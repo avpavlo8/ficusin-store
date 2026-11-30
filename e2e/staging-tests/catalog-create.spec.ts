@@ -174,8 +174,11 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     expect(response.ok(), await response.text()).toBeTruthy();
     return response.json();
   };
-  await expect.poll(async () => (await readPlan()).links[String(variants[0].id)]?.wb, { timeout: 45_000 }).toBeTruthy();
+  await expect.poll(async () => (await readPlan()).publications.find((job: { channel: string }) =>
+    job.channel === "wb")?.status, { timeout: 45_000 }).toBe("created");
+  expect((await readPlan()).links[String(variants[0].id)]?.wb).toBeTruthy();
 
+  await page.evaluate(id => localStorage.removeItem(`ficusin:product-edit-draft:v1:${id}`), product.id);
   await page.goto(`/admin?section=products&product=${product.id}`);
   await editor.getByRole("tab", { name: "Товар", exact: true }).click();
   await editor.getByRole("button", { name: "Вручную", exact: true }).click();
