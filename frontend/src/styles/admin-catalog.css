@@ -760,3 +760,18 @@
   font-size: 12px;
   font-weight: 700;
 }
+
+@media (max-width: 760px) {
+  .catalog-product-notices {
+    position: relative;
+  }
+  .catalog-product-notices .catalog-notice {
+    position: static;
+  }
+  .catalog-product-notices .catalog-notice-content {
+    width: 100%;
+    max-height: min(260px, 48dvh);
+    overflow-y: auto;
+    box-sizing: border-box;
+  }
+}

@@ -780,6 +780,9 @@ test('@desktop @phone a photo failure names the marketplace in the catalogue aft
  await expect(row.getByText('Заполните: Влажность',{exact:true})).toBeVisible();
  await row.getByRole('button',{name:'Ошибка обмена',exact:true}).click();
  await expect(error).toBeVisible();
+ await expect(row.getByText('Заполните: Освещение',{exact:true})).toBeHidden();
+ const messageBox=await error.boundingBox();
+ expect(messageBox!.x+messageBox!.width).toBeLessThanOrEqual(await page.evaluate(()=>innerWidth));
  await expect(error).toContainText('Wildberries');
  await expect(error).toContainText('Фотографии не обновлены. Площадка отклонила файл');
  await expect(page.getByText('Обновляем',{exact:true})).toHaveCount(0);

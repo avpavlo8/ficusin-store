@@ -62,34 +62,47 @@ function CatalogChannels({ product }: { product: Product }) {
   );
 }
 
+type CatalogNoticeState = { key: string; pinned: boolean } | null;
+type CatalogNoticeInteraction = {
+  active: CatalogNoticeState;
+  setActive: React.Dispatch<React.SetStateAction<CatalogNoticeState>>;
+};
+
 function CatalogNotice({
   label,
   error,
   children,
+  noticeKey,
+  interaction,
 }: {
   label: string;
   error?: boolean;
   children: React.ReactNode;
+  noticeKey: string;
+  interaction: CatalogNoticeInteraction;
 }) {
   const id = useId();
-  const [open, setOpen] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const visible = open || hovered;
+  const { active, setActive } = interaction;
+  const visible = active?.key === noticeKey;
+  const close = (keepPinned = false) =>
+    setActive((current) =>
+      current?.key === noticeKey && !(keepPinned && current.pinned) ? null : current,
+    );
   return (
     <div
       className="catalog-notice"
       onPointerEnter={(event) => {
-        if (event.pointerType === "mouse") setHovered(true);
+        if (event.pointerType === "mouse")
+          setActive((current) =>
+            current?.key === noticeKey ? current : { key: noticeKey, pinned: false },
+          );
       }}
-      onPointerLeave={() => setHovered(false)}
+      onPointerLeave={() => close(true)}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        if (!event.currentTarget.contains(event.relatedTarget)) close();
       }}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          setOpen(false);
-          setHovered(false);
-        }
+        if (event.key === "Escape") close();
       }}
     >
       <button
@@ -99,7 +112,11 @@ function CatalogNotice({
         aria-label={label}
         aria-expanded={visible}
         aria-controls={id}
-        onClick={() => setOpen(!open)}
+        onClick={() =>
+          setActive((current) =>
+            current?.key === noticeKey && current.pinned ? null : { key: noticeKey, pinned: true },
+          )
+        }
       >
         {error ? "!" : "?"}
       </button>
@@ -110,13 +127,23 @@ function CatalogNotice({
   );
 }
 
-function CatalogSyncStatus({ sync, onOpen }: { sync?: EditorSyncSummary; onOpen?: () => void }) {
+function CatalogSyncStatus({
+  sync,
+  onOpen,
+  noticeKey,
+  interaction,
+}: {
+  sync?: EditorSyncSummary;
+  onOpen?: () => void;
+  noticeKey: string;
+  interaction: CatalogNoticeInteraction;
+}) {
   if (!sync?.updating && !sync?.errors.length) return null;
   return (
     <div className="catalog-sync-status">
       {sync.updating && <span className="admin-pill">Обновляем</span>}
       {sync.errors.length > 0 && (
-        <CatalogNotice label="Ошибка обмена" error>
+        <CatalogNotice label="Ошибка обмена" error noticeKey={noticeKey} interaction={interaction}>
           <div className="catalog-sync-error">
             <strong>Ошибка обмена</strong>
             <ul>
@@ -507,6 +534,8 @@ export function Products({
   const [removing, setRemoving] = useState<Product | null>(null);
   const [notice, setNotice] = useState("");
   const [syncStatuses, setSyncStatuses] = useState<Record<number, EditorSyncSummary>>({});
+  const [activeNotice, setActiveNotice] = useState<CatalogNoticeState>(null);
+  const noticeInteraction = { active: activeNotice, setActive: setActiveNotice };
   const [syncRefresh, setSyncRefresh] = useState(0);
   const [result, setResult] = useState<{
     published: number[];
@@ -1388,7 +1417,11 @@ export function Products({
                             </small>
                             <div className="catalog-product-notices">
                               {tasks.length > 0 && (
-                                <CatalogNotice label="Рекомендации по заполнению">
+                                <CatalogNotice
+                                  label="Рекомендации по заполнению"
+                                  noticeKey={`recommendations:${product.id}`}
+                                  interaction={noticeInteraction}
+                                >
                                   <strong>Что заполнить</strong>
                                   <ul>
                                     {tasks.map((task, index) => (
@@ -1411,6 +1444,8 @@ export function Products({
                               )}
                               <CatalogSyncStatus
                                 sync={syncStatuses[product.id]}
+                                noticeKey={`sync:${product.id}`}
+                                interaction={noticeInteraction}
                                 onOpen={
                                   can("products.edit")
                                     ? () => open(product.id, "relationships")
