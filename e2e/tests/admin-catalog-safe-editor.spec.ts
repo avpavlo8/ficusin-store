@@ -408,9 +408,11 @@ test('@desktop @phone Flowwow channel saves site-authoritative publication setti
   expect(save!.y+save!.height).toBeLessThanOrEqual((await tabbar.boundingBox())!.y);
  }
  await page.screenshot({path:testInfo.outputPath('flowwow-editor.png')});
+ await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+ await editor.getByLabel('Цена Flowwow, ₽',{exact:true}).fill('3450');
  await saveEditor(editor);
  const saved=state.mutations.filter(x=>x.path.endsWith('/editor-sync')&&x.method==='POST'&&!x.body.captureGallery).at(-1)?.body;
- expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe('101');expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
+ expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe('101');expect(saved.config.variants[0].flowwow.priceMinor).toBe(345000);expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
 });
 
 for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${role} has the full product editor`,async({page})=>{
