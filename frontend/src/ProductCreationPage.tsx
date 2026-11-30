@@ -7,7 +7,10 @@ import {
 } from "./marketplaceAutofill";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
-import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
+import {
+  readRetailMarketplacePrices,
+  useProductMarketplacePricing,
+} from "./useProductMarketplacePricing";
 import { EditorPricePublications } from "./EditorPricePublications";
 import {
   positivePriceMinor,
@@ -73,27 +76,29 @@ import "./styles/product-creation.css";
 function EditorSaveLock({
   saving,
   blocked,
+  checkingPrices,
   overlay,
   children,
 }: {
   saving: boolean;
   blocked: boolean;
+  checkingPrices: boolean;
   overlay?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
-      {saving && (
+      {(saving || checkingPrices) && (
         <span className="editor-save-announcement" role="status">
-          Сохраняем товар…
+          {checkingPrices ? "Рассчитываем цены…" : "Сохраняем товар…"}
         </span>
       )}
       <fieldset
         className="product-creation-page editor-page"
         aria-label="Редактор товара"
-        aria-busy={saving}
-        disabled={saving}
-        inert={saving}
+        aria-busy={saving || checkingPrices}
+        disabled={saving || checkingPrices}
+        inert={saving || checkingPrices}
         data-refresh-blocked={blocked ? "true" : undefined}
       >
         {children}
@@ -188,6 +193,7 @@ export function ProductCreationPage({
   const [saving, setSaving] = useState(false);
   const [confirmPrices, setConfirmPrices] = useState<PriceConfirmationLine[] | null>(null);
   const [priceError, setPriceError] = useState("");
+  const [checkingPrices, setCheckingPrices] = useState(false);
   const savedPrices = useRef(new Map<number, { wb?: string; ozon?: string; flowwow?: number }>());
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
@@ -1404,6 +1410,36 @@ export function ProductCreationPage({
       ),
     });
   };
+  const openPriceConfirmation = async (lines: PriceConfirmationLine[]) => {
+    const autoPriced = lines.filter(
+      (line) => line.formula && ("wb" in line.amounts || "ozon" in line.amounts),
+    );
+    setRemoteError("");
+    setPriceError("");
+    if (!autoPriced.length) {
+      setConfirmPrices(lines);
+      return;
+    }
+    setCheckingPrices(true);
+    try {
+      const signal = AbortSignal.timeout(12000);
+      const calculated = await Promise.all(
+        autoPriced.map(async (line) => {
+          const row = latest.current.variants?.find((item) => item.serverId === line.variantId);
+          if (!row) return line;
+          const quote = await readRetailMarketplacePrices(row.price, row.attributes, signal);
+          const amounts = { ...line.amounts };
+          if ("wb" in amounts) amounts.wb = quote.wb;
+          if ("ozon" in amounts) amounts.ozon = quote.ozon;
+          return { ...line, amounts };
+        }),
+      );
+      const byId = new Map(calculated.map((line) => [line.variantId, line]));
+      setConfirmPrices(lines.map((line) => byId.get(line.variantId) ?? line));
+    } finally {
+      setCheckingPrices(false);
+    }
+  };
   const marketplacePriceField = (provider: "wb" | "ozon", label: string) => {
     return (
       <label>
@@ -1470,7 +1506,8 @@ export function ProductCreationPage({
   return (
     <EditorSaveLock
       saving={saving}
-      blocked={saving || mediaBusy || !!saveError}
+      checkingPrices={checkingPrices}
+      blocked={saving || checkingPrices || mediaBusy || !!saveError}
       overlay={
         confirmPrices ? (
           <MarketplacePriceConfirm
@@ -2363,11 +2400,8 @@ export function ProductCreationPage({
                   ]
                 : [];
             });
-            if (changes.length) {
-              setRemoteError("");
-              setPriceError("");
-              setConfirmPrices(changes);
-            } else void apply();
+            if (changes.length) void openPriceConfirmation(changes);
+            else void apply();
           }}
         >
           {saving ? "Сохраняем…" : product ? "Сохранить" : "Создать товар"}

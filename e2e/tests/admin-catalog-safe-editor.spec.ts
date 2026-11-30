@@ -791,3 +791,32 @@ test('@desktop @phone editor confirms exact independent prices only for selected
   {channel:'wb',priceMinor:270000},{channel:'flowwow',priceMinor:345678},
  ]}]}]);
 });
+
+test('@desktop confirmation refreshes calculated prices before saving the new retail price',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+  config:{variants:[]},publications:[],links:{10:{wb:'100',ozon:'OZ-100'}},barcodes:{},publicationMode:'live',
+ }}));
+ await page.route('**/api/v1/admin/procurement/pricing/preview',route=>{
+  const retail=route.request().postDataJSON().retailRub;
+  return route.fulfill({json:{quotes:{wb:{priceRub:retail+1000},ozon:{priceRub:retail+1500}}}});
+ });
+ const approvals:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-prices/confirm',route=>{
+  approvals.push(route.request().postDataJSON());
+  return route.fulfill({status:202,json:{jobs:[101,102]}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ await expect(editor.getByLabel('Цена Wildberries, ₽',{exact:true})).toHaveValue('2490');
+ await editor.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1750');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'Подтвердить новые цены'});
+ await expect(confirm.getByRole('button',{name:'Сохранить и отправить'})).toBeEnabled();
+ expect(f.updates).toHaveLength(0);
+ await confirm.getByRole('button',{name:'Сохранить и отправить'}).click();
+ await expect(editor).toHaveCount(0);
+ expect(approvals).toEqual([{variants:[{variantId:10,sitePriceMinor:175000,prices:[
+  {channel:'wb',priceMinor:275000,formula:true},{channel:'ozon',priceMinor:325000,formula:true},
+ ]}]}]);
+});
