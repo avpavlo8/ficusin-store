@@ -9,6 +9,7 @@ import (
 	"math"
 	urlpkg "net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -158,8 +159,10 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			}
 		}
 		if submit && v.Flowwow.Enabled {
-			if v.Flowwow.Mode == "link" && strings.TrimSpace(v.Flowwow.ExistingID) == "" {
-				return fmt.Errorf("%w: укажите ID карточки Flowwow", ErrInvalidInput)
+			if v.Flowwow.Mode == "link" {
+				if id, err := strconv.ParseInt(strings.TrimSpace(v.Flowwow.ExistingID), 10, 64); err != nil || id <= 0 {
+					return fmt.Errorf("%w: укажите числовой ID карточки Flowwow", ErrInvalidInput)
+				}
 			}
 			if v.Flowwow.Mode != "link" && v.Flowwow.Category.ID == "" {
 				return fmt.Errorf("%w: выберите подкатегорию Flowwow", ErrInvalidInput)
@@ -217,6 +220,11 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		return EditorPlanView{}, err
 	}
 	defer tx.Rollback(ctx)
+	if submit && slices.ContainsFunc(plan.Variants, func(variant EditorVariantPlan) bool { return variant.Flowwow.Enabled }) {
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flowwow-attach:'||$1,0))`, mode); err != nil {
+			return EditorPlanView{}, err
+		}
+	}
 	var productName, description string
 	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&productName, &description); err != nil {
 		return EditorPlanView{}, err
@@ -269,6 +277,9 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		}
 		if linked["ozon"] != "" {
 			validation.Marketplace.Ozon.Enabled = false
+		}
+		if linked["flowwow"] != "" {
+			validation.Flowwow.Enabled = false
 		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
 			return EditorPlanView{}, err
@@ -367,6 +378,26 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: true}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if channel == "flowwow" && !ch.Enabled {
+				continue
+			}
+			if channel == "flowwow" {
+				offer := sku
+				if ch.Article != nil && strings.TrimSpace(*ch.Article) != "" {
+					offer = strings.TrimSpace(*ch.Article)
+				}
+				var bindingPending bool
+				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM flowwow_attach_claims
+					WHERE execution_mode=$2 AND (variant_id=$1 OR remote_id::text=$3 OR offer_id=$4))`, v.VariantID, mode, ch.ExistingID, offer).Scan(&bindingPending); err != nil {
+					return EditorPlanView{}, err
+				}
+				if bindingPending {
+					return EditorPlanView{}, fmt.Errorf("%w: завершается привязка карточки Flowwow; повторите сохранение после её проверки", ErrInvalidInput)
+				}
+				if ch.Article != nil && strings.TrimSpace(*ch.Article) == "" {
+					ch.Article = nil
+				}
+			}
 			action := "create"
 			existing := linked[channel]
 			if channel == "saby" {
@@ -380,6 +411,9 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			} else if existing != "" {
 				action = "update"
 				ch.Enabled = true
+				if channel == "flowwow" {
+					ch.Mode = "create" // Reuse the verified link in the publication worker.
+				}
 			} else if ch.Mode == "link" {
 				ch.Enabled = true
 				action = "link"
@@ -518,6 +552,10 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 				return EditorPlanView{}, err
 			}
 		}
+	}
+	// Flowwow is a destination for this save; keep its settings, not the selection.
+	for i := range plan.Variants {
+		plan.Variants[i].Flowwow.Enabled = false
 	}
 	raw, _ := json.Marshal(plan)
 	if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,catalog_editor_canonical_plan($2)) ON CONFLICT(product_id) DO UPDATE SET config=EXCLUDED.config,updated_at=NOW()`, productID, raw); err != nil {

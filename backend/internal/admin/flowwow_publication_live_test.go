@@ -9,6 +9,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -62,7 +63,33 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	client := integration.NewMockFlowwowClient()
-	publisher := ce.ChannelPublishers{"flowwow": client}
+	// At creation time Saby need not have published its first balance yet.
+	mockService := &fw.Service{Pool: pool, Client: client, Mode: "mock"}
+	if e = ce.PublicationStep(ctx, pool, ce.ChannelPublishers{"flowwow": mockService}, "mock"); e != nil {
+		t.Fatal(e)
+	}
+	var waitingStatus, waitingMessage string
+	if e = pool.QueryRow(ctx, `SELECT status,message FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&waitingStatus, &waitingMessage); e != nil || waitingStatus != "prepared" || !strings.Contains(waitingMessage, "ждём доступный остаток") {
+		t.Fatalf("waiting for stock: %s %s %v", waitingStatus, waitingMessage, e)
+	}
+	sabyID := "flowwow-test-" + tag
+	if _, e = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,name) VALUES($1,'Test source')`, sabyID); e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
+	if _, e = pool.Exec(ctx, `UPDATE products SET status='published',saby_fields=ARRAY['stock'] WHERE id=$1`, p.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE product_variants SET saby_id=$2,is_active=1 WHERE id=$1`, id, sabyID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `INSERT INTO inventory(variant_id,warehouse_id,available_qty,reserved_qty,synced_at) SELECT $1,id,5,0,NOW() FROM warehouses WHERE saby_id='saby-ryazan-main' ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET available_qty=5,reserved_qty=0,synced_at=NOW()`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_publications SET next_attempt_at=NOW() WHERE variant_id=$1 AND channel='flowwow'`, id); e != nil {
+		t.Fatal(e)
+	}
+	publisher := ce.ChannelPublishers{"flowwow": mockService}
 	for i := 0; i < 4; i++ {
 		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
 			t.Fatal(e)
@@ -76,16 +103,28 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e := client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" {
+	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" || items[0].Stock != 5 {
 		t.Fatalf("site authority %+v %v", items, e)
 	}
-	// Established links keep updating even if the create checkbox is cleared.
+	// Unchecked saves keep the link without publishing content.
 	plan.Variants[0].Flowwow.Enabled = false
 	if _, e = pool.Exec(ctx, `UPDATE product_variants SET base_price_minor=234567 WHERE id=$1`, id); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e != nil {
 		t.Fatal(e)
+	}
+	if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
+		t.Fatal(e)
+	}
+	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+	if e != nil || len(items) != 1 || items[0].Price != "1234.00" {
+		t.Fatalf("unchecked save changed Flowwow: %+v %v", items, e)
+	}
+	plan.Variants[0].Flowwow.Enabled = true
+	view, e := repo.SaveEditorPlan(ctx, actor, p.ID, plan, true)
+	if e != nil || len(view.Config.Variants) != 1 || view.Config.Variants[0].Flowwow.Enabled {
+		t.Fatalf("save selection persisted: %+v %v", view.Config, e)
 	}
 	for i := 0; i < 4; i++ {
 		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
@@ -102,8 +141,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = pool.Exec(ctx, `UPDATE products SET description='Administrator saved content' WHERE id=$1`, p.ID); e != nil {
 		t.Fatal(e)
 	}
-	syncResult, e := repo.SyncExistingEditorPlan(ctx, Actor{CustomerID: customer, Role: RoleAdministrator}, p.ID)
-	if e != nil || syncResult.Queued != 1 {
+	syncResult, e := repo.SyncExistingEditorPlan(ctx, Actor{CustomerID: customer, Role: RoleAdministrator}, p.ID, id)
+	if e != nil || syncResult.Queued < 1 {
 		t.Fatalf("stored Flowwow sync %+v %v", syncResult, e)
 	}
 	for i := 0; i < 3; i++ {
@@ -122,17 +161,6 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 
 	// Exercise the inventory worker with a network-isolated API adapter and live
 	// receipt namespace. A stale Saby snapshot must send zero, not its old balance.
-	sabyID := "flowwow-test-" + tag
-	if _, e = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,name) VALUES($1,'Test source')`, sabyID); e != nil {
-		t.Fatal(e)
-	}
-	defer pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
-	if _, e = pool.Exec(ctx, `UPDATE products SET status='published',saby_fields=ARRAY['stock'] WHERE id=$1`, p.ID); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = pool.Exec(ctx, `UPDATE product_variants SET saby_id=$2,is_active=1 WHERE id=$1`, id, sabyID); e != nil {
-		t.Fatal(e)
-	}
 	if _, e = pool.Exec(ctx, `INSERT INTO inventory(variant_id,warehouse_id,available_qty,reserved_qty,synced_at) SELECT $1,id,5,0,NOW() FROM warehouses WHERE saby_id='saby-ryazan-main' ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET available_qty=5,reserved_qty=0,synced_at=NOW()`, id); e != nil {
 		t.Fatal(e)
 	}

@@ -249,6 +249,7 @@ type PriceRequest struct {
 }
 
 type Request struct {
+	FlowwowPreservePrice    bool           `json:"-"`
 	ProcurementMeasurements bool           `json:"procurementMeasurements,omitempty"`
 	Price                   *PriceRequest  `json:"price,omitempty"`
 	Saby                    Saby           `json:"saby,omitempty"`

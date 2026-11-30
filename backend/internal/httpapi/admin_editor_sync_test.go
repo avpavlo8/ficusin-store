@@ -12,14 +12,16 @@ import (
 
 type editorSyncStub struct {
 	adminRepositoryStub
-	called bool
-	actor  admin.Actor
-	id     int64
-	err    error
+	called            bool
+	actor             admin.Actor
+	id                int64
+	flowwowVariantIDs []int64
+	err               error
 }
 
-func (s *editorSyncStub) SyncExistingEditorPlan(_ context.Context, actor admin.Actor, id int64) (admin.EditorSyncResult, error) {
+func (s *editorSyncStub) SyncExistingEditorPlan(_ context.Context, actor admin.Actor, id int64, flowwowVariantIDs ...int64) (admin.EditorSyncResult, error) {
 	s.called, s.actor, s.id = true, actor, id
+	s.flowwowVariantIDs = flowwowVariantIDs
 	return admin.EditorSyncResult{Queued: 1, Skipped: 1, Warnings: []string{"Связь требует проверки"}}, s.err
 }
 
@@ -27,9 +29,12 @@ func TestEditorSyncManagerUsesAuthenticatedActorAndServerProduct(t *testing.T) {
 	stub := &editorSyncStub{}
 	response := httptest.NewRecorder()
 	NewRouter(discardLogger(), adminDependencies(stub, admin.RoleManager, "manager@example.com")).ServeHTTP(response,
-		adminRequest(http.MethodPost, "/api/v1/admin/products/61/editor-plan/sync-existing", `{}`))
+		adminRequest(http.MethodPost, "/api/v1/admin/products/61/editor-plan/sync-existing", `{"flowwowVariantIds":[9]}`))
 	if response.Code != http.StatusOK || !stub.called || stub.id != 61 || stub.actor.CustomerID != 1 || stub.actor.Role != admin.RoleManager {
 		t.Fatalf("status=%d called=%v product=%d actor=%+v body=%s", response.Code, stub.called, stub.id, stub.actor, response.Body.String())
+	}
+	if len(stub.flowwowVariantIDs) != 1 || stub.flowwowVariantIDs[0] != 9 {
+		t.Fatalf("Flowwow selection was lost: %v", stub.flowwowVariantIDs)
 	}
 	var result admin.EditorSyncResult
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Queued != 1 || result.Skipped != 1 || len(result.Warnings) != 1 {

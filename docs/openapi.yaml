@@ -594,6 +594,40 @@ paths:
       responses:
         2XX: { description: Current Flowwow data. }
         default: { $ref: "#/components/responses/ValidationError" }
+  /admin/flowwow/links:
+    post:
+      operationId: post_admin_flowwow_links
+      x-source: backend/internal/httpapi/flowwow_attach.go#flowwowAttachHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [integrations.edit, products.manage]
+      description: Attach an exact current Flowwow card from the configured shop to a site variant. Repeating an identical pair is safe. The request preserves seller content and price and assigns the site SKU only if the Flowwow card has no offer ID. It does not queue a content update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variantId, remoteId]
+              additionalProperties: false
+              properties:
+                variantId: { type: integer, format: int64, minimum: 1 }
+                remoteId: { type: integer, format: int64, minimum: 1 }
+                expectedSku: { type: string, minLength: 1, description: If supplied, must equal the current site variant SKU exactly. }
+      responses:
+        200:
+          description: Verified Flowwow link, including an existing identical link.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [variantId, remoteId, offerId, executionMode]
+                properties:
+                  variantId: { type: integer, format: int64 }
+                  remoteId: { type: integer, format: int64 }
+                  offerId: { type: string }
+                  executionMode: { type: string, enum: [mock, live] }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/avito:
     get:
       operationId: get_admin_avito
@@ -4237,7 +4271,7 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.edit]
-      description: Refresh saved product content, photos, attributes and seasonal packaging for already linked channels using their established publication payload. For photos, the worker applies site additions and confirmed removals to the vendor gallery. Accepts no configuration. Preserves prices, seller articles, categories, links and draft plans; never creates or relinks a vendor card. Missing configuration or unresolved operations are reported as skipped warnings while site content remains saved. In-flight updates retain their receipts and coalesce the latest content snapshot.
+      description: Refresh saved product content, photos, attributes and seasonal packaging for already linked channels using their established publication payload. Flowwow is included only for the listed variants of this product. For photos, the worker applies site additions and confirmed removals to the vendor gallery. Preserves seller configuration and never creates or relinks a vendor card. Missing configuration or unresolved operations are reported as skipped warnings while site content remains saved. In-flight updates retain their receipts and coalesce the latest content snapshot.
       parameters:
         - in: path
           name: id
@@ -4247,7 +4281,14 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object, additionalProperties: false }
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                flowwowVariantIds:
+                  type: array
+                  maxItems: 100
+                  items: { type: integer, format: int64, minimum: 1 }
       responses:
         2XX:
           description: Existing-channel synchronization outcome. Queued counts newly staged updates, not completed vendor writes.
