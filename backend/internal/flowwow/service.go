@@ -210,30 +210,41 @@ func (s *Service) InventoryStep(ctx context.Context) error {
 				var price int64
 				var stock int
 				var offer, remoteID string
-				var preservePrice bool
-				if e := conn.QueryRow(ctx, `SELECT v.base_price_minor,`+stockSQL+`,l.offer_id,l.remote_id,l.preserve_price
+				var preservePrice, freshStock bool
+				if e := conn.QueryRow(ctx, `SELECT v.base_price_minor,`+stockSQL+`,l.offer_id,l.remote_id,l.preserve_price,(`+verifiedStockSourceSQL+`)
 					FROM product_variants v JOIN products p ON p.id=v.product_id
 					JOIN catalog_editor_remote_links l ON l.variant_id=v.id AND l.channel='flowwow' AND l.execution_mode='live'
-					WHERE v.id=$1`, variantID).Scan(&price, &stock, &offer, &remoteID, &preservePrice); e != nil {
+					WHERE v.id=$1`, variantID).Scan(&price, &stock, &offer, &remoteID, &preservePrice, &freshStock); e != nil {
 					return e
 				}
 				if preservePrice {
 					// Zero distinguishes a stock-only snapshot from a price publication.
 					price = 0
 				}
-				var same bool
-				if e := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM flowwow_inventory_sync WHERE variant_id=$1 AND price_minor=$2 AND stock=$3 AND offer_id=$4 AND shop_id=$5 AND last_error='')`, variantID, price, stock, offer, s.Client.ShopID()).Scan(&same); e != nil {
+				var lastSync *time.Time
+				if e := conn.QueryRow(ctx, `SELECT max(synced_at) FROM flowwow_inventory_sync WHERE variant_id=$1 AND price_minor=$2 AND stock=$3 AND offer_id=$4 AND shop_id=$5 AND last_error=''`, variantID, price, stock, offer, s.Client.ShopID()).Scan(&lastSync); e != nil {
 					return e
 				}
-				if same {
+				confirmedZero := stock == 0 && freshStock
+				if lastSync != nil && (!confirmedZero || time.Since(*lastSync) < time.Hour) {
 					return nil
 				}
-				if preservePrice {
-					if err := s.Client.SyncStock(ctx, offer, remoteID, stock); err != nil {
+				writeInventory := true
+				if confirmedZero {
+					alreadyZero, err := s.Client.HideOutOfStock(ctx, offer, remoteID)
+					if err != nil {
 						return err
 					}
-				} else if err := s.Client.SyncInventory(ctx, offer, price, stock); err != nil {
-					return err
+					writeInventory = !alreadyZero || (!preservePrice && lastSync == nil)
+				}
+				if writeInventory {
+					if preservePrice {
+						if err := s.Client.SyncStock(ctx, offer, remoteID, stock); err != nil {
+							return err
+						}
+					} else if err := s.Client.SyncInventory(ctx, offer, price, stock); err != nil {
+						return err
+					}
 				}
 				_, e := conn.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,price_minor,stock,offer_id,shop_id,synced_at) VALUES($1,$2,$3,$4,$5,NOW()) ON CONFLICT(variant_id) DO UPDATE SET price_minor=$2,stock=$3,offer_id=$4,shop_id=$5,last_error='',next_attempt_at=NOW(),synced_at=NOW()`, variantID, price, stock, offer, s.Client.ShopID())
 				return e

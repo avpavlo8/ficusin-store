@@ -175,10 +175,26 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 5 {
+	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].IsActive == nil || !*items[0].IsActive {
 		t.Fatalf("fresh stock %+v %v", items, e)
 	}
-	if _, e = pool.Exec(ctx, `UPDATE inventory SET synced_at=NOW()-INTERVAL '3 hours' WHERE variant_id=$1`, id); e != nil {
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET preserve_price=true WHERE variant_id=$1 AND channel='flowwow' AND execution_mode='live'`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE inventory SET available_qty=0,synced_at=NOW() WHERE variant_id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
+	if e = service.InventoryStep(ctx); e != nil {
+		t.Fatal(e)
+	}
+	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+	if e != nil || len(items) != 1 || items[0].Stock != 0 || items[0].IsActive == nil || *items[0].IsActive || items[0].Price != "2345.67" {
+		t.Fatalf("fresh zero must hide and preserve price %+v %v", items, e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET preserve_price=false WHERE variant_id=$1 AND channel='flowwow' AND execution_mode='live'`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE inventory SET available_qty=5,synced_at=NOW()-INTERVAL '3 hours' WHERE variant_id=$1`, id); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = pool.Exec(ctx, `UPDATE product_variants SET base_price_minor=345678 WHERE id=$1`, id); e != nil {

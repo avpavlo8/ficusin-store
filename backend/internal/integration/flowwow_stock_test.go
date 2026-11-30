@@ -64,3 +64,52 @@ func TestFlowwowStockOnlyConfirmsRefusedZeroForSameHiddenCard(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
+	const activeZero = `{"offerId":"SITE-1","productId":10,"isActive":true,"stock":0}`
+	const hidden = `{"data":[{"offerId":"SITE-1","productId":10,"isActive":false}],"errors":[]}`
+	for _, tc := range []struct {
+		name, card, response string
+		zero, success        bool
+	}{
+		{"active zero", activeZero, hidden, true, true},
+		{"active with unsynced quantity", `{"offerId":"SITE-1","productId":10,"isActive":true,"stock":2}`, hidden, false, true},
+		{"already hidden", `{"offerId":"SITE-1","productId":10,"isActive":false,"stock":0}`, "", true, true},
+		{"visibility absent", `{"offerId":"SITE-1","productId":10,"stock":0}`, "", false, false},
+		{"wrong card", `{"offerId":"SITE-1","productId":11,"isActive":true,"stock":0}`, "", false, false},
+		{"wrong offer", `{"offerId":"OTHER","productId":10,"isActive":true,"stock":0}`, "", false, false},
+		{"wrong receipt", activeZero, `{"data":[{"offerId":"SITE-1","productId":11,"isActive":false}],"errors":[]}`, false, false},
+		{"still active", activeZero, `{"data":[{"offerId":"SITE-1","productId":10,"isActive":true}],"errors":[]}`, false, false},
+		{"provider rejection", activeZero, `{"data":[],"errors":[{"offerId":"SITE-1","message":"Товар не скрыт"}]}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewFlowwowClient("secret", "255831")
+			var paths []string
+			client.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+				paths = append(paths, r.URL.Path)
+				var body string
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/apiseller/products":
+					body = `{"items":[` + tc.card + `]}`
+				case r.Method == http.MethodPost && r.URL.Path == "/apiseller/products/hide" && tc.response != "":
+					var request struct{ Offers []map[string]string }
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Offers) != 1 || request.Offers[0]["offerId"] != "SITE-1" || len(request.Offers[0]) != 1 {
+						t.Fatalf("unexpected hide request: %+v, %v", request, err)
+					}
+					body = tc.response
+				default:
+					t.Fatalf("unexpected seller request %s %s", r.Method, r.URL.Path)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			zero, err := client.HideOutOfStock(context.Background(), "SITE-1", "10")
+			calls := 1
+			if tc.response != "" {
+				calls++
+			}
+			if len(paths) != calls || zero != tc.zero || (err == nil) != tc.success {
+				t.Fatalf("calls=%v zero=%v error=%v", paths, zero, err)
+			}
+		})
+	}
+}

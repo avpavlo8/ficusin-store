@@ -129,6 +129,7 @@ type FlowwowProduct struct {
 	IsPostDelivery bool           `json:"isDeliveryPost"`
 	ProductID      int64          `json:"productId"`
 	OfferID        string         `json:"offerId"`
+	IsActive       *bool          `json:"isActive,omitempty"`
 	IsArchived     bool           `json:"isArchived"`
 	Name           string         `json:"name"`
 	Description    string         `json:"description"`
@@ -563,36 +564,71 @@ func (c *FlowwowClient) SyncStock(ctx context.Context, offer, remoteID string, s
 	err := c.syncStock(ctx, offer, stock, 0)
 	var rejected *FlowwowValidationError
 	if stock == 0 && errors.As(err, &rejected) &&
-		rejected.Message == "Flowwow: товар не принят — Товар не может иметь доступное количество" &&
-		c.confirmedHiddenZero(ctx, offer, remoteID) {
-		return nil
+		rejected.Message == "Flowwow: товар не принят — Товар не может иметь доступное количество" {
+		card, readErr := c.stockCard(ctx, offer, remoteID)
+		if readErr == nil && card.IsActive != nil && !*card.IsActive && card.Stock != nil && *card.Stock == 0 {
+			return nil
+		}
 	}
 	return err
 }
 
-// A refused write is a no-op only when the same card is independently
-// observed hidden and at zero. Omitted fields cannot confirm either value.
-func (c *FlowwowClient) confirmedHiddenZero(ctx context.Context, offer, remoteID string) bool {
+type flowwowStockCard struct {
+	ProductID  int64  `json:"productId"`
+	OfferID    string `json:"offerId"`
+	IsActive   *bool  `json:"isActive"`
+	IsArchived bool   `json:"isArchived"`
+	Stock      *int   `json:"stock"`
+}
+
+func (c *FlowwowClient) stockCard(ctx context.Context, offer, remoteID string) (flowwowStockCard, error) {
 	id, err := strconv.ParseInt(remoteID, 10, 64)
-	if err != nil || id <= 0 {
-		return false
+	if err != nil || id <= 0 || offer == "" {
+		return flowwowStockCard{}, errors.New("Flowwow: проверьте ID и артикул связанной карточки")
 	}
 	var result struct {
-		Items []struct {
-			ProductID  int64  `json:"productId"`
-			OfferID    string `json:"offerId"`
-			IsActive   *bool  `json:"isActive"`
-			IsArchived bool   `json:"isArchived"`
-			Stock      *int   `json:"stock"`
-		} `json:"items"`
+		Items []flowwowStockCard `json:"items"`
 	}
-	err = c.call(ctx, "POST", "products", map[string]any{"productIds": []int64{id}, "withArchive": false, "limit": 2}, &result)
-	if err != nil || len(result.Items) != 1 {
-		return false
+	if err = c.call(ctx, "POST", "products", map[string]any{"productIds": []int64{id}, "withArchive": false, "limit": 2}, &result); err != nil {
+		return flowwowStockCard{}, err
 	}
-	card := result.Items[0]
-	return card.ProductID == id && card.OfferID == offer && !card.IsArchived &&
-		card.IsActive != nil && !*card.IsActive && card.Stock != nil && *card.Stock == 0
+	if len(result.Items) == 1 {
+		card := result.Items[0]
+		if card.ProductID == id && card.OfferID == offer && !card.IsArchived {
+			return card, nil
+		}
+	}
+	return flowwowStockCard{}, errors.New("Flowwow: связанная карточка не найдена по ID и артикулу")
+}
+
+// HideOutOfStock applies an independently confirmed zero from the source
+// warehouse, including made-to-order cards that reject numeric stock changes.
+func (c *FlowwowClient) HideOutOfStock(ctx context.Context, offer, remoteID string) (stockAlreadyZero bool, err error) {
+	card, err := c.stockCard(ctx, offer, remoteID)
+	if err != nil {
+		return false, err
+	}
+	if card.IsActive == nil {
+		return false, errors.New("Flowwow: не удалось подтвердить видимость карточки")
+	}
+	stockAlreadyZero = card.Stock != nil && *card.Stock == 0
+	if !*card.IsActive {
+		return stockAlreadyZero, nil
+	}
+	var result struct {
+		Data   []flowwowStockCard `json:"data"`
+		Errors []json.RawMessage  `json:"errors"`
+	}
+	if err = c.call(ctx, "POST", "products/hide", map[string]any{"offers": []map[string]string{{"offerId": offer}}}, &result); err != nil {
+		return false, err
+	}
+	if len(result.Errors) == 0 && len(result.Data) == 1 {
+		confirmed := result.Data[0]
+		if confirmed.ProductID == card.ProductID && confirmed.OfferID == offer && confirmed.IsActive != nil && !*confirmed.IsActive {
+			return stockAlreadyZero, nil
+		}
+	}
+	return false, errors.New("Flowwow: API не подтвердил скрытие связанной карточки")
 }
 
 func (c *FlowwowClient) syncStock(ctx context.Context, offer string, stock int, price int64) error {
