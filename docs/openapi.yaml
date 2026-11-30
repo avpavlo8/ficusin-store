@@ -4186,6 +4186,109 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/admin.ProductCreate"
+  /admin/products/editor-sync:
+    get:
+      operationId: get_admin_products_editor_sync
+      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSyncJobHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Lists the latest pending or failed save for each product. Fully confirmed saves are omitted.
+      responses:
+        "200":
+          description: Current publication status for the catalogue.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [products]
+                properties:
+                  products:
+                    type: array
+                    items:
+                      type: object
+                      required: [productId, saveId, updating, errors]
+                      properties:
+                        productId: { type: integer }
+                        saveId: { type: string, format: uuid }
+                        updating: { type: boolean }
+                        errors:
+                          type: array
+                          items:
+                            type: object
+                            required: [message]
+                            properties:
+                              channel: { type: string, enum: [saby, ozon, wb, flowwow] }
+                              variantId: { type: integer }
+                              variant: { type: string }
+                              message: { type: string }
+        default:
+          $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/editor-sync:
+    post:
+      operationId: post_admin_products_id_editor_sync
+      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSyncJobHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.edit, products.manage]
+      description: Accepts a committed site save for background preparation. Config requires products.manage. Before local media edits, captureGallery records the server gallery under the same saveId without starting exchange. Repeating the same request with the same saveId is safe.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [saveId]
+              properties:
+                saveId: { type: string, format: uuid }
+                captureGallery: { type: boolean }
+                galleryChanged: { type: boolean }
+                measurementChanges:
+                  type: object
+                  description: Site measurement fields edited on this save, by variant ID.
+                  additionalProperties:
+                    type: array
+                    maxItems: 2
+                    items: { type: string, enum: [height_cm, pot_diameter_cm] }
+                config:
+                  type: object
+                  required: [variants]
+                  properties:
+                    flowwowOnly: { type: boolean, description: Explicit Flowwow-only send without site edits. }
+                    variants:
+                      type: array
+                      maxItems: 100
+                      items:
+                        type: object
+                        required: [variantId]
+                        properties:
+                          variantId: { type: integer }
+                          saby: { type: object, additionalProperties: true }
+                          marketplace: { type: object, additionalProperties: true }
+                          flowwow: { $ref: "#/components/schemas/FlowwowChannel" }
+                          ozonPrice: { type: string }
+                          wbPrice: { type: string }
+                          priceMode: { type: string, enum: [auto, manual] }
+      responses:
+        "202":
+          description: Gallery snapshot recorded or background work durably accepted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [saveId]
+                properties:
+                  saveId: { type: string, format: uuid }
+        "409":
+          description: The save ID already belongs to a different request.
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/products/{id}/editor-plan:
     get:
       operationId: get_admin_products_id_editor_plan

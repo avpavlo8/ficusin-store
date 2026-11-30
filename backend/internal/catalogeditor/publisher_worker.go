@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -70,6 +71,12 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
+	}
+	if request.SavedContent && progress.SitePhotos == nil {
+		progress.SitePhotos = request.GalleryBefore
+		if progress.SitePhotos == nil {
+			progress.SitePhotos = &SitePhotoBaseline{Before: request.Images}
+		}
 	}
 	if request.ProcurementMeasurements {
 		// An Ozon content import includes a readback copy of the current price.
@@ -213,6 +220,14 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if attempts > 250 && result.Status == "queued" {
 		result.Status = "needs_attention"
 		result.Message = "Площадка долго не подтверждает операцию. Отправка повторной карточки не выполнялась."
+	}
+	if request.SavedContent && (result.Status == "failed" || result.Status == "needs_attention") {
+		stage := result.Progress.Stage
+		isPhotoStage := stage == "media" || stage == "media-unknown" || stage == "gallery-update-unknown" ||
+			channel == "wb" && (stage == "price" || stage == "price-readback")
+		if isPhotoStage && !strings.Contains(strings.ToLower(result.Message), "фото") {
+			result.Message = "Фотографии не обновлены. " + result.Message
+		}
 	}
 	if mode == "mock" {
 		result.Message = "Локальная проверка: " + result.Message + " Реальная площадка не изменялась."

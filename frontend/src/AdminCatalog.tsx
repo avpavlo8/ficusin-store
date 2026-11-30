@@ -22,12 +22,41 @@ import {
   type ReadinessCode,
   type RegisterCatalogLeave,
 } from "./adminCatalogLogic";
-import type { Category, CategoryAttribute, Product, ReviewModerationItem } from "./adminTypes";
+import type {
+  Category,
+  CategoryAttribute,
+  EditorSyncSummary,
+  Product,
+  ReviewModerationItem,
+} from "./adminTypes";
 
 import type { ProductRemovalResult } from "./CatalogProductRemoval";
 const CatalogProductRemoval = lazy(() =>
   import("./CatalogProductRemoval").then((module) => ({ default: module.CatalogProductRemoval })),
 );
+
+function CatalogSyncStatus({ sync }: { sync?: EditorSyncSummary }) {
+  if (!sync?.updating && !sync?.errors.length) return null;
+  return (
+    <div className="catalog-sync-status">
+      {sync.updating && <span className="admin-pill">Обновляем</span>}
+      {sync.errors.length > 0 && (
+        <div className="catalog-sync-error">
+          <strong>Ошибка обмена</strong>
+          <ul>
+            {sync.errors.map((error, index) => (
+              <li key={`${error.channel}-${error.variantId}-${index}`}>
+                {error.channel && <strong>{channelLabels[error.channel] || error.channel}</strong>}
+                {error.variant && <span> · {error.variant}</span>}
+                <div>{error.message}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const ProductCreationPage = lazy(() =>
   import("./ProductCreationPage").then((module) => ({ default: module.ProductCreationPage })),
@@ -393,6 +422,8 @@ export function Products({
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<Product | null>(null);
   const [notice, setNotice] = useState("");
+  const [syncStatuses, setSyncStatuses] = useState<Record<number, EditorSyncSummary>>({});
+  const [syncRefresh, setSyncRefresh] = useState(0);
   const [result, setResult] = useState<{
     published: number[];
     blocked: Array<{ productId: number; name: string; reason: string }>;
@@ -449,6 +480,37 @@ export function Products({
       .then((data) => setCategories(data.categories || []))
       .catch((error) => onError(`Не удалось загрузить категории каталога. ${error.message}`));
   }, [reload, onError]);
+  useEffect(() => {
+    if (creating || editingId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      let delay = 4000;
+      try {
+        const { products } = await api<{ products?: EditorSyncSummary[] }>(
+          "/api/v1/admin/products/editor-sync",
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        const server = Object.fromEntries((products || []).map((item) => [item.productId, item]));
+        setSyncStatuses((current) => ({
+          ...Object.fromEntries(
+            Object.entries(current).filter(([id, item]) => item.registrationFailed && !server[id]),
+          ),
+          ...server,
+        }));
+        if (!(products || []).some((item) => item.updating)) delay = 12000;
+      } catch {
+        // Retain the last known status if the connection is temporarily unavailable.
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), delay);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [creating, editingId, syncRefresh]);
   useEffect(() => {
     if (creating || editingId) return;
     const ids = [...new Set(items.map((x) => x.categoryId).filter((x): x is number => !!x))].filter(
@@ -636,7 +698,11 @@ export function Products({
     );
     editorURL.current = location.href;
   };
-  const saved = (product: Product, message: string) => {
+  const saved = (product: Product, message: string, sync?: EditorSyncSummary) => {
+    if (sync) {
+      setSyncStatuses((current) => ({ ...current, [product.id]: sync }));
+      setSyncRefresh((value) => value + 1);
+    }
     locallyUpdated.current.set(product.id, ++mutationRevision.current);
     setItems((current) =>
       current.some((item) => item.id === product.id)
@@ -1247,6 +1313,7 @@ export function Products({
                                 {tasks.length > 1 ? ` и ещё ${tasks.length - 1}` : ""}
                               </button>
                             )}
+                            <CatalogSyncStatus sync={syncStatuses[product.id]} />
                           </td>
                           <td data-label="Статус">
                             <span className={`admin-pill ${product.status}`}>

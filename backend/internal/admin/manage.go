@@ -514,6 +514,10 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 }
 
 func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Product, error) {
+	return repository.listProducts(ctx, nil)
+}
+
+func (repository *PostgresRepository) listProducts(ctx context.Context, productID *int64) ([]Product, error) {
 	rows, err := repository.pool.Query(ctx, `
 		SELECT p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
 			p.short_description, p.description, p.care_instructions, p.status,
@@ -621,8 +625,9 @@ func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Produ
 				FILTER(WHERE variant_id IS NOT NULL),'[]'::jsonb) variant_tasks
 			FROM invalid
 		) invalid_enums
+		WHERE ($1::bigint IS NULL OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
-	`)
+	`, productID)
 	if err != nil {
 		return nil, fmt.Errorf("query admin products: %w", err)
 	}
@@ -972,14 +977,12 @@ func (repository *PostgresRepository) categoryByID(ctx context.Context, id int64
 }
 
 func (repository *PostgresRepository) productByID(ctx context.Context, id int64) (Product, error) {
-	products, err := repository.ListProducts(ctx)
+	products, err := repository.listProducts(ctx, &id)
 	if err != nil {
 		return Product{}, err
 	}
-	for _, product := range products {
-		if product.ID == id {
-			return product, nil
-		}
+	if len(products) > 0 {
+		return products[0], nil
 	}
 	return Product{}, pgx.ErrNoRows
 }

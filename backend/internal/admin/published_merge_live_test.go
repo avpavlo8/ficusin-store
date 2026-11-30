@@ -204,6 +204,17 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM launch_hidden_extra_plant_variants WHERE variant_id=$1`, sourceVariantID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,queued_at)
+		VALUES($1,gen_random_uuid(),$2,'owner',NOW())`, sourceID, ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if preview, err := repository.PreviewPublishedMerge(ctx, actor, request); err != nil || preview.Ready ||
+		len(preview.Blockers) != 1 || !strings.Contains(preview.Blockers[0], "завершения обмена") {
+		t.Fatalf("active marketplace exchange must block merge: %+v, %v", preview, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE catalog_editor_sync_jobs SET prepared=TRUE WHERE product_id=$1`, sourceID); err != nil {
+		t.Fatal(err)
+	}
 	readyPreview, err := repository.PreviewPublishedMerge(ctx, actor, request)
 	if err != nil || !readyPreview.Ready || len(readyPreview.Blockers) != 0 {
 		t.Fatalf("distinct pot sizes with matching botanical data should pass read-only preview: %+v, %v", readyPreview, err)

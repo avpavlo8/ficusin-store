@@ -207,6 +207,14 @@ export type Order = {
   }>;
 };
 
+export type EditorSyncSummary = {
+  productId: number;
+  saveId: string;
+  updating: boolean;
+  errors: Array<{ channel?: string; variantId?: number; variant?: string; message: string }>;
+  registrationFailed?: boolean;
+};
+
 export type Product = {
   totalStock?: number;
   minPrice?: number;

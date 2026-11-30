@@ -355,9 +355,20 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			}
 			count := len(r.Images)
 			p.PhotoCount, p.PhotoWrite = &count, changes.Added
-			item, e = c.productPayload(ctx, r, offer, remote)
+			if r.SavedContent {
+				p.PhotoRemoved = changes.RemovedSources
+			}
+			fields := map[string]string{}
+			item, e = c.productPayloadWithMeasurements(ctx, r, offer, remote, fields)
 			if e != nil {
-				return ce.Result{}, e
+				return ce.Result{Progress: p}, e
+			}
+			if r.SavedContent {
+				properties := map[string]any{}
+				for field := range fields {
+					properties[field] = item[field]
+				}
+				p.Native, _ = json.Marshal(flowwowMeasurementReceipt{Properties: properties, Fields: fields})
 			}
 		}
 		path := "products/" + p.Stage
@@ -380,7 +391,11 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			}
 			return ce.Result{Progress: p}, e
 		}
-		p.IDs = ce.RemoteIDs{ProductID: fmt.Sprint(b.Data[0].ProductID), OfferID: offer}
+		remoteID := fmt.Sprint(b.Data[0].ProductID)
+		if p.Stage == "update" && remoteID != p.IDs.ProductID {
+			return result("update", "needs_attention", "Flowwow вернул другой ID после обновления. Проверьте существующую карточку"), nil
+		}
+		p.IDs = ce.RemoteIDs{ProductID: remoteID, OfferID: offer}
 		p.Checks = 0
 		return result("verify", "queued", "Flowwow принял данные; проверяем карточку"), nil
 	case "verify":
@@ -409,6 +424,29 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			}
 			return result("verify", "queued", "Ожидаем обновления данных и обработки фото Flowwow (до 30 минут)"), nil
 		}
+		if r.SavedContent {
+			var receipt flowwowMeasurementReceipt
+			if err := json.Unmarshal(p.Native, &receipt); err != nil {
+				return result("verify", "needs_attention", "Не удалось проверить отправленные характеристики Flowwow"), nil
+			}
+			available := map[string]bool{}
+			for field, want := range receipt.Properties {
+				desired, _ := json.Marshal(want)
+				actual, _ := json.Marshal(remote.Properties[field])
+				if string(actual) != string(desired) {
+					message := "Flowwow не подтвердил высоту растения"
+					if receipt.Fields[field] == "pot_diameter_cm" {
+						message = "Flowwow не подтвердил диаметр горшка"
+					}
+					if p.Checks >= 15 {
+						return result("verify", "needs_attention", message), nil
+					}
+					return result("verify", "queued", message), nil
+				}
+				available[receipt.Fields[field]] = true
+			}
+			p.MissingMeasurements = ce.MissingMeasurementMessage(r.ChangedMeasurements, available)
+		}
 		return result("done", "synced", "Карточка обновлена и проверена в Flowwow"), nil
 	case "done":
 		return result("done", "synced", "Данные Flowwow обновлены"), nil
@@ -436,7 +474,7 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		}
 		category = fmt.Sprint(remote.SubCategoryID)
 		if r.Channel.Category.ID != "" && r.Channel.Category.ID != category {
-			return nil, errors.New("Flowwow: API не позволяет менять подкатегорию существующей карточки")
+			return nil, errors.New("Подкатегория не обновлена: API Flowwow не позволяет менять подкатегорию существующей карточки")
 		}
 	}
 	raw, e := c.Reference(ctx, "attributes", category)
@@ -466,9 +504,12 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		if v, ok := r.Channel.Attributes[f.Field]; ok {
 			item[f.Field] = v
 		}
-		if remote == nil && item[f.Field] == nil {
+		if (remote == nil && item[f.Field] == nil) || r.SavedContent {
 			if code, value := flowwowPlantMeasurement(f, r.SiteAttributes); code != "" {
 				item[f.Field] = value
+				if measurements != nil {
+					measurements[f.Field] = code
+				}
 			}
 		}
 		if r.ProcurementMeasurements && measurements != nil {

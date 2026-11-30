@@ -67,6 +67,9 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 		FROM product_variants v WHERE v.id=$1`, r.VariantID, s.Mode).Scan(&r.FlowwowPreservePrice, &r.PriceMinor); e != nil {
 		return ce.Result{}, e
 	}
+	if r.SavedContent && r.Action == "update" {
+		r.FlowwowPreservePrice = true
+	}
 	if p.Stage == "" || p.Stage == "create" || p.Stage == "update" {
 		var stock int
 		if e = conn.QueryRow(ctx, `SELECT `+stockSQL+` FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, r.VariantID).Scan(&stock); e != nil {

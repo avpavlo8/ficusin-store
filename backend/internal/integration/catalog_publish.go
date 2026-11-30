@@ -38,6 +38,9 @@ func catalogContent(r ce.Request) (string, string) {
 	if strings.TrimSpace(d) == "" && !r.Marketplace.ContentFromMarketplace {
 		d = r.Description
 	}
+	if r.SavedContent {
+		d = r.Description
+	}
 	return strings.TrimSpace(n), strings.TrimSpace(d)
 }
 func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
@@ -111,7 +114,7 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 		raw := r.Channel.Attributes[strconv.FormatInt(a.Key(), 10)]
 		if code := ce.SiteAttributeCode(a); code != "" {
 			value := r.SiteAttributes[code]
-			if r.ProcurementMeasurements {
+			if r.ProcurementMeasurements || r.SavedContent {
 				value = procurementMarketplaceMeasurement(a, value, ch)
 			}
 			if value != nil || r.Action != "updating" {
@@ -515,6 +518,24 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if s.ReapplyPayload && s.IDs.ProductID != "" && ids.ProductID != s.IDs.ProductID {
 				return ce.Result{}, errors.New("идентификатор ранее созданной карточки изменился; нужна проверка связи")
 			}
+			if ch == "wb" && r.SavedContent && r.Action == "updating" {
+				verified, err := p.verifySavedMarketplaceContent(ctx, ch, r, ids)
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				if verified != "" {
+					if err = p.wbCardErrors(ctx, r.SellerArticle(ch)); err != nil {
+						return ce.Result{Progress: s}, err
+					}
+					s.Checks++
+					if s.Checks > 10 {
+						return result("needs_attention", verified)
+					}
+					return result("queued", verified)
+				}
+				s.Checks = 0
+				s.MissingMeasurements = savedMarketplaceMeasurementWarning(r, ch)
+			}
 			s.IDs = ids
 			if ch == "ozon" && s.ReapplyPayload {
 				s.Stage = "update"
@@ -592,6 +613,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					if len(changes.Added)+len(changes.Removed) > 0 {
 						count := len(r.Images)
 						s.PhotoCount, s.PhotoWrite = &count, changes.Added
+						if r.SavedContent {
+							s.PhotoRemoved = changes.RemovedSources
+						}
 					}
 				}
 			}
@@ -729,7 +753,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				return ce.Result{}, errors.New("Ozon отклонил импорт")
 			}
 			if v.Status == "imported" && v.ProductID > 0 {
-				s.IDs.ProductID = strconv.FormatInt(v.ProductID, 10)
+				productID := strconv.FormatInt(v.ProductID, 10)
+				if r.SavedContent && s.IDs.ProductID != "" && s.IDs.ProductID != productID {
+					return result("needs_attention", "Ozon вернул другой ID после обновления. Связь с существующей карточкой сохранена")
+				}
+				s.IDs.ProductID = productID
 				s.IDs.OfferID = v.Offer
 				s.Stage = "ozon-readback"
 				if r.ProcurementMeasurements {
@@ -768,6 +796,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if s.ReapplyPayload && (ids.ProductID != s.IDs.ProductID || r.Barcode == "" || ids.Barcode != r.Barcode) {
 			return result("needs_attention", "Ozon не подтвердил идентификаторы обновлённой карточки. Проверьте связь; повтор не отправлен.")
 		}
+		if r.SavedContent && r.Action == "updating" && ids.ProductID != s.IDs.ProductID {
+			return result("needs_attention", "Ozon не подтвердил ID существующей карточки")
+		}
 		s.IDs = ids
 		confirmed, err := catalogPhotoWriteConfirmed(ctx, nil, ids.Gallery.Photos, s)
 		if err != nil {
@@ -781,6 +812,20 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("queued", "Ozon обрабатывает фотографии карточки.")
 		}
 		if r.Action == "updating" {
+			if r.SavedContent {
+				verified, err := p.verifySavedMarketplaceContent(ctx, ch, r, ids)
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				if verified != "" {
+					s.Checks++
+					if s.Checks > 10 {
+						return result("needs_attention", verified)
+					}
+					return result("queued", verified)
+				}
+				s.MissingMeasurements = savedMarketplaceMeasurementWarning(r, ch)
+			}
 			return result("synced", "Данные связанной карточки Ozon обновлены")
 		}
 		message := "Карточка создана в Ozon. Допуск к продаже зависит от проверки площадки."
@@ -815,6 +860,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			count := len(media)
 			s.PhotoCount = &count
 			s.PhotoWrite = append(s.PhotoWrite, changes.Added...)
+			if r.SavedContent {
+				s.PhotoRemoved = append(s.PhotoRemoved, changes.RemovedSources...)
+			}
 			s.WBPhotoMatching = true
 			if live.Gallery.Video != "" {
 				video, err := url.Parse(live.Gallery.Video)
@@ -836,7 +884,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return ce.Result{Progress: s}, e
 		}
 		if out.Error {
-			return ce.Result{}, errors.New(safeRemoteMessage(out.ErrorText))
+			return ce.Result{Progress: s}, errors.New(safeRemoteMessage(out.ErrorText))
 		}
 		s.Stage = "price"
 		if r.Action == "updating" {

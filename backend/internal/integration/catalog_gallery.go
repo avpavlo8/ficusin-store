@@ -15,8 +15,9 @@ import (
 )
 
 type catalogGalleryChanges struct {
-	Removed []int
-	Added   []string
+	Removed        []int
+	RemovedSources []string
+	Added          []string
 }
 
 func (c catalogGalleryChanges) apply(current []string) []string {
@@ -64,6 +65,7 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 		}
 		if len(matches) == 1 {
 			changes.Removed = append(changes.Removed, matches[0])
+			changes.RemovedSources = append(changes.RemovedSources, source)
 		}
 	}
 	for _, source := range added {
@@ -195,6 +197,13 @@ func (matcher *catalogPhotoMatcher) confirms(ctx context.Context, actual []strin
 	if len(actual) != *progress.PhotoCount {
 		return false, nil
 	}
+	for _, photo := range progress.PhotoRemoved {
+		matches, err := matcher.matches(ctx, photo, actual)
+		if err != nil || len(matches) != 0 {
+			return false, err
+		}
+	}
+
 	for _, source := range progress.PhotoWrite {
 		matches, err := matcher.matches(ctx, source, actual)
 		if err != nil || len(matches) == 0 {
