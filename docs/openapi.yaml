@@ -4246,6 +4246,9 @@ paths:
                   type: object
                   required: [variants]
                   properties:
+                    flowwowOnly:
+                      type: boolean
+                      description: With submit enabled, prepare only the checked Flowwow variants. Other channel publications and price drafts are preserved.
                     variants:
                       type: array
                       maxItems: 100

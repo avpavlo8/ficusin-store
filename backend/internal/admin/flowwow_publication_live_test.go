@@ -59,7 +59,24 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "101"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
-	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e != nil {
+	// A linked marketplace with a missing price must not block a Flowwow-only save.
+	if _, e = pool.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id)
+		VALUES($1,'ozon','mock',$2,$2),($1,'wb','mock',$2,$2)`, id, tag); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e == nil {
+		t.Fatal("ordinary multi-channel save must still require linked marketplace prices")
+	}
+	plan.FlowwowOnly = true
+	view, e := repo.SaveEditorPlan(ctx, actor, p.ID, plan, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if view.Config.FlowwowOnly || len(view.Publications) != 1 || view.Publications[0].Channel != "flowwow" {
+		t.Fatalf("Flowwow-only save must queue only Flowwow and remain one-time: %+v", view)
+	}
+	plan.FlowwowOnly = false
+	if _, e = pool.Exec(ctx, `DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel IN ('ozon','wb')`, id); e != nil {
 		t.Fatal(e)
 	}
 	client := integration.NewMockFlowwowClient()
@@ -122,7 +139,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatalf("unchecked save changed Flowwow: %+v %v", items, e)
 	}
 	plan.Variants[0].Flowwow.Enabled = true
-	view, e := repo.SaveEditorPlan(ctx, actor, p.ID, plan, true)
+	view, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true)
 	if e != nil || len(view.Config.Variants) != 1 || view.Config.Variants[0].Flowwow.Enabled {
 		t.Fatalf("save selection persisted: %+v %v", view.Config, e)
 	}
