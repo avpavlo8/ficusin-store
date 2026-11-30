@@ -157,7 +157,7 @@ func (r *PostgresRepository) ConfirmMarketplacePrices(ctx context.Context, actor
 				return nil, ErrPriceChannelUnavailable
 			}
 			req := ce.Request{Action: "price", ProductID: pid, VariantID: v.VariantID, PriceMinor: current,
-				Price: &ce.PriceRequest{TargetID: links[channel], PriceMinor: choice.PriceMinor}}
+				Price: &ce.PriceRequest{TargetID: links[channel], PriceMinor: choice.PriceMinor, AfterContent: true}}
 			origin := "explicit"
 			switch channel {
 			case "flowwow":

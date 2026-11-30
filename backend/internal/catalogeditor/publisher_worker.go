@@ -54,11 +54,17 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e != nil {
 		return e
 	}
+	// Prices confirmed during a save yield to its content until their price
+	// write starts. Independently approved prices retain their existing priority.
 	var priceBusy bool
-	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND channel=$3
-		AND (status IN('processing','needs_attention') OR status='queued' AND (
-			COALESCE(progress->>'stage','') NOT IN('','price-send','price-native-send')
-			OR progress->>'ambiguous'='true')))`, variant, mode, channel).Scan(&priceBusy); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM catalog_editor_price_publications
+		WHERE variant_id=$1 AND execution_mode=$2 AND status IN ('queued','processing','needs_attention')
+			AND (COALESCE(payload#>>'{price,afterContent}','')<>'true'
+				OR channel=$3 AND (status<>'queued' OR
+					COALESCE(progress->>'stage','') NOT IN ('','price-send','price-native-send')
+					OR progress->>'ambiguous'='true'))
+	)`, variant, mode, channel).Scan(&priceBusy); e != nil {
 		return e
 	}
 	if priceBusy {

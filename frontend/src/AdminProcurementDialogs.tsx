@@ -1,11 +1,5 @@
 import { AdminProductSearch } from "./AdminProductSearch";
 import { NumericInput } from "./NumericInput";
-import {
-  type PriceChannel,
-  type PriceConfirmationLine,
-  type MarketplacePriceSelection,
-} from "./marketplacePriceConfirmation";
-import { MarketplacePriceConfirm } from "./MarketplacePriceConfirm";
 import { currentActionFailures, recommendedPackageCount } from "./lib/procurement-state";
 import { receivingModeLabel } from "./procurementUX";
 import type { PublicationNotice } from "./ProcurementChangesTable";
@@ -1329,11 +1323,6 @@ export function ProcurementOrderDetailDialog({
   );
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [priceConfirmation, setPriceConfirmation] = useState<{
-    lines: PriceConfirmationLine[];
-    enabled: PriceChannel[];
-    error?: string;
-  } | null>(null);
   const [arrivalDate, setArrivalDate] = useState<string | null>(null);
   const [pairingLineID, setPairingLineID] = useState<number | null>(null);
   const [matchingLine, setMatchingLine] = useState<ProcurementOrderLine | null>(null);
@@ -1562,67 +1551,6 @@ export function ProcurementOrderDetailDialog({
       await load(true);
     } finally {
       if (!grouped) setSaving(false);
-    }
-  };
-  const orderFlowwowPricesURL = `/api/v1/admin/procurement/orders/${orderId}/flowwow-prices`;
-  const openPriceConfirmation = async (available: PriceChannel[]) => {
-    setSaving(true);
-    try {
-      const { variants = [] } = await api<{
-        variants: Array<{
-          variantId: number;
-          sitePriceMinor: number;
-          priceMinor: number;
-          name: string;
-        }>;
-      }>(orderFlowwowPricesURL);
-      setPriceConfirmation({
-        enabled: variants.length ? [...available, "flowwow"] : available,
-        lines: variants.map(({ priceMinor, ...variant }) => ({
-          ...variant,
-          amounts: { flowwow: priceMinor ? String(priceMinor / 100) : "" },
-        })),
-      });
-    } catch (cause) {
-      setPriceConfirmation({
-        enabled: available,
-        lines: [],
-        error: `Flowwow · ${(cause as Error).message}`,
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-  const confirmMarketplacePrices = async (
-    channels: PriceChannel[],
-    prices: MarketplacePriceSelection[],
-  ) => {
-    setPriceConfirmation(null);
-    setSaving(true);
-    try {
-      for (const channel of channels) {
-        if (channel !== "flowwow") {
-          await publishChanges(channel, true);
-          continue;
-        }
-        try {
-          const { jobs } = await api<{ jobs: number[] }>(orderFlowwowPricesURL, {
-            method: "POST",
-            body: JSON.stringify({ variants: prices }),
-          });
-          setPublicationNotices((current) => ({
-            ...current,
-            flowwow: { text: `Flowwow · На обновление цен поставлено в очередь: ${jobs.length}.` },
-          }));
-        } catch (cause) {
-          setPublicationNotices((current) => ({
-            ...current,
-            flowwow: { text: `Flowwow · ${(cause as Error).message}`, error: true },
-          }));
-        }
-      }
-    } finally {
-      setSaving(false);
     }
   };
   const approve = async (batch: ProcurementActionBatch) => {
@@ -2351,7 +2279,10 @@ export function ProcurementOrderDetailDialog({
                   onOpenReview={() => openOrderSection(needsInvoice ? "documents" : "lines")}
                   onCalculate={calculate}
                   onPublish={publishChanges}
-                  onConfirmPrices={(channels) => void openPriceConfirmation(channels)}
+                  onPriceSaving={setSaving}
+                  onFlowwowNotice={(notice) =>
+                    setPublicationNotices((current) => ({ ...current, flowwow: notice }))
+                  }
                   publicationNotices={publicationNotices}
                   priceChangeThreshold={settings?.priceChangeThreshold ?? 0}
                   onEditPrice={setPricingLine}
@@ -3108,16 +3039,6 @@ export function ProcurementOrderDetailDialog({
           </div>
         )}
       </div>
-      {priceConfirmation && (
-        <MarketplacePriceConfirm
-          lines={priceConfirmation.lines}
-          enabled={priceConfirmation.enabled}
-          busy={saving}
-          error={priceConfirmation.error}
-          onCancel={() => setPriceConfirmation(null)}
-          onConfirm={(channels, prices) => void confirmMarketplacePrices(channels, prices)}
-        />
-      )}
       {pricingLine && (
         <Suspense fallback={<p role="status">Загружаем расходы продажи…</p>}>
           <ProcurementLinePricing

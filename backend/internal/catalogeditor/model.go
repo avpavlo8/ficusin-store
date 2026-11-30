@@ -244,6 +244,7 @@ type Packaging struct {
 	Weight float64 `json:"weightGrams"`
 }
 type PriceRequest struct {
+	AfterContent   bool   `json:"afterContent,omitempty"`
 	TargetID       string `json:"targetId"`
 	PriceMinor     int64  `json:"priceMinor"`
 	CompareAtMinor *int64 `json:"compareAtMinor,omitempty"`
