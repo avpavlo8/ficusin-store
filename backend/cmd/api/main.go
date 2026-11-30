@@ -208,11 +208,13 @@ func main() {
 	}
 	shippingWorker := order.NewShippingWorker(pool, cdekClient, shopSettings, pushService, logger)
 	orderService.WithShipmentWake(shippingWorker.Wake)
+	flowwowClient := integration.NewFlowwowClient(cfg.Marketplaces.FlowwowToken, cfg.Marketplaces.FlowwowShopID)
 	adminRepository := admin.NewPostgresRepository(pool).WithFileStorage(privateStorage).WithNotifier(pushService).WithShipmentQuotes(cdekClient).WithPriceChannelsConfigured(map[string]bool{
-		"wb":    cfg.CatalogMarketplaces.WBToken != "",
-		"ozon":  cfg.CatalogMarketplaces.OzonClientID != "" && cfg.CatalogMarketplaces.OzonAPIKey != "",
-		"saby":  cfg.Saby.AppClientID != "" && cfg.Saby.AppSecret != "" && cfg.Saby.SecretKey != "",
-		"avito": cfg.Marketplaces.AvitoClientID != "" && cfg.Marketplaces.AvitoClientSecret != "",
+		"flowwow": flowwowClient.Configured(),
+		"wb":      cfg.CatalogMarketplaces.WBToken != "",
+		"ozon":    cfg.CatalogMarketplaces.OzonClientID != "" && cfg.CatalogMarketplaces.OzonAPIKey != "",
+		"saby":    cfg.Saby.AppClientID != "" && cfg.Saby.AppSecret != "" && cfg.Saby.SecretKey != "",
+		"avito":   cfg.Marketplaces.AvitoClientID != "" && cfg.Marketplaces.AvitoClientSecret != "",
 	})
 	paymentService := payment.NewService(
 		pool,
@@ -276,7 +278,7 @@ func main() {
 	go adminRepository.RunEditorSyncJobs(ctx, logger)
 	editorReferences := integration.NewMarketplaceExecutor(cfg.CatalogMarketplaces.WBToken, cfg.CatalogMarketplaces.OzonClientID, cfg.CatalogMarketplaces.OzonAPIKey).WithWBRequestLimiter(procurementStore).WithIntegrationRequestLimiter(procurementStore)
 	avitoService := avito.New(pool, cfg.Marketplaces.AvitoClientID, cfg.Marketplaces.AvitoClientSecret, cfg.SiteURL, cfg.Marketplaces.AvitoAddress, cfg.Marketplaces.AvitoManagerName, cfg.Marketplaces.AvitoContactPhone, cfg.Marketplaces.AvitoCategory, cfg.Marketplaces.AvitoGoodsType)
-	flowwowService := &flowwow.Service{Pool: pool, Client: integration.NewFlowwowClient(cfg.Marketplaces.FlowwowToken, cfg.Marketplaces.FlowwowShopID), Mode: cfg.CatalogPublicationMode}
+	flowwowService := &flowwow.Service{Pool: pool, Client: flowwowClient, Mode: cfg.CatalogPublicationMode}
 	go flowwowService.Run(ctx, logger)
 
 	var editorPublisher catalogeditor.Publisher

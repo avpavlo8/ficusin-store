@@ -150,6 +150,9 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			return fmt.Errorf("%w: проверьте варианты товара", ErrInvalidInput)
 		}
 		seen[v.VariantID] = true
+		if v.Flowwow.PriceMinor < 0 || v.Flowwow.PriceMinor > 100_000_000_000 {
+			return fmt.Errorf("%w: проверьте цену Flowwow", ErrInvalidInput)
+		}
 		if v.PriceMode != "" && v.PriceMode != "auto" && v.PriceMode != "manual" {
 			return ErrInvalidInput
 		}

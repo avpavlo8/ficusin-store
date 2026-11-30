@@ -55,7 +55,10 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		return e
 	}
 	var priceBusy bool
-	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND status IN('queued','processing','needs_attention'))`, variant, mode).Scan(&priceBusy); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND channel=$3
+		AND (status IN('processing','needs_attention') OR status='queued' AND (
+			COALESCE(progress->>'stage','') NOT IN('','price-send','price-native-send')
+			OR progress->>'ambiguous'='true')))`, variant, mode, channel).Scan(&priceBusy); e != nil {
 		return e
 	}
 	if priceBusy {

@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { NumericInput } from "./NumericInput";
+import type { PriceChannel } from "./marketplacePriceConfirmation";
 import { money } from "./adminShared";
 import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
 import UnifiedPricingPreview from "./UnifiedPricingPreview";
@@ -24,6 +25,7 @@ export default function ProcurementOrderCosts({
   onOpenReview,
   onCalculate,
   onPublish,
+  onConfirmPrices,
   onEditPrice,
   publicationNotices,
   priceChangeThreshold,
@@ -39,6 +41,7 @@ export default function ProcurementOrderCosts({
   onOpenReview: () => void;
   onCalculate: () => void;
   onPublish: (channel: string) => void;
+  onConfirmPrices: (channels: PriceChannel[]) => void;
   publicationNotices: Record<string, PublicationNotice>;
   priceChangeThreshold: number;
   onEditPrice: (line: ProcurementOrderLine) => void;
@@ -67,6 +70,7 @@ export default function ProcurementOrderCosts({
           notices={publicationNotices}
           threshold={priceChangeThreshold}
           onPublish={onPublish}
+          onConfirmPrices={onConfirmPrices}
           onEditPrice={onEditPrice}
         />
       )}

@@ -58,7 +58,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = pool.Exec(ctx, `INSERT INTO product_media(product_id,object_key,is_primary) VALUES($1,'https://images.example.test/flowwow.jpg',1)`, p.ID); e != nil {
 		t.Fatal(e)
 	}
-	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "101"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
+	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", PriceMinor: 167890, Category: EditorCategory{ID: "101"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
 	// A linked marketplace with a missing price must not block a Flowwow-only save.
 	if _, e = pool.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id)
 		VALUES($1,'ozon','mock',$2,$2),($1,'wb','mock',$2,$2)`, id, tag); e != nil {
@@ -120,8 +120,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e := client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" || items[0].Stock != 5 {
-		t.Fatalf("site authority %+v %v", items, e)
+	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" || items[0].Stock != 5 || items[0].Price != "1678.90" {
+		t.Fatalf("site content, stock and independent initial price %+v %v", items, e)
 	}
 	// Unchecked saves keep the link without publishing content.
 	plan.Variants[0].Flowwow.Enabled = false
@@ -135,7 +135,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Price != "1234.00" {
+	if e != nil || len(items) != 1 || items[0].Price != "1678.90" {
 		t.Fatalf("unchecked save changed Flowwow: %+v %v", items, e)
 	}
 	plan.Variants[0].Flowwow.Enabled = true
@@ -149,7 +149,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		}
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || fmt.Sprint(items[0].ProductID) != remote || items[0].Price != "2345.67" {
+	if e != nil || len(items) != 1 || fmt.Sprint(items[0].ProductID) != remote || items[0].Price != "1678.90" {
 		t.Fatalf("linked update %+v %v", items, e)
 	}
 
@@ -171,6 +171,88 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if e != nil || len(items) != 1 || items[0].Description != "Administrator saved content" || fmt.Sprint(items[0].ProductID) != remote {
 		t.Fatalf("stored content sync %+v %v", items, e)
 	}
+	// Confirm only Flowwow while a Flowwow content publication is pending.
+	if _, e = pool.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id)
+		VALUES($1,'ozon','mock',$2,$2),($1,'wb','mock',$2,$2)`, id, tag); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = repo.SyncExistingEditorPlan(ctx, Actor{CustomerID: customer, Role: RoleAdministrator}, p.ID, id); e != nil {
+		t.Fatal(e)
+	}
+	jobs, e := repo.ConfirmMarketplacePrices(ctx, actor, p.ID, 0, []MarketplacePriceVariant{{
+		VariantID: id, SitePriceMinor: 234567, Prices: []MarketplacePriceChoice{{Channel: "flowwow", PriceMinor: 812345}},
+	}})
+	if e != nil || len(jobs) != 1 {
+		t.Fatalf("confirm Flowwow only: %v %v", jobs, e)
+	}
+	if _, e = pool.Exec(ctx, `DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel IN ('ozon','wb')`, id); e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 6; i++ {
+		if _, e = pool.Exec(ctx, `UPDATE catalog_editor_price_publications SET next_attempt_at=NOW() WHERE id=$1`, jobs[0]); e != nil {
+			t.Fatal(e)
+		}
+		if e = ce.PricePublicationStep(ctx, pool, publisher, "mock"); e != nil {
+			t.Fatal(e)
+		}
+		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var priceStatus string
+	if e = pool.QueryRow(ctx, `SELECT status FROM catalog_editor_price_publications WHERE id=$1`, jobs[0]).Scan(&priceStatus); e != nil || priceStatus != "synced" {
+		t.Fatalf("selected price not confirmed behind content: %q %v", priceStatus, e)
+	}
+	var unselected int
+	if e = pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE product_id=$1 AND approved_at IS NOT NULL AND channel<>'flowwow'`, p.ID).Scan(&unselected); e != nil || unselected != 0 {
+		t.Fatalf("unselected prices were approved: %d %v", unselected, e)
+	}
+	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+	if e != nil || len(items) != 1 || items[0].Price != "8123.45" {
+		t.Fatalf("approved separate Flowwow price: %+v %v", items, e)
+	}
+
+	var supplierID, orderID int64
+	if e = pool.QueryRow(ctx, `INSERT INTO procurement_suppliers(name,kind,default_currency) VALUES($1,'domestic','RUB') RETURNING id`, "Flowwow "+tag).Scan(&supplierID); e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Exec(ctx, `DELETE FROM procurement_suppliers WHERE id=$1`, supplierID)
+	if e = pool.QueryRow(ctx, `INSERT INTO procurement_orders(supplier_id,currency,status) VALUES($1,'RUB','received') RETURNING id`, supplierID).Scan(&orderID); e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Exec(ctx, `DELETE FROM procurement_orders WHERE id=$1`, orderID)
+	if _, e = pool.Exec(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,canonical_variant_id,raw_name,invoiced_qty,match_status)
+		VALUES($1,$2,'Matched Flowwow unit',1,'confirmed')`, orderID, id); e != nil {
+		t.Fatal(e)
+	}
+	quoted, e := repo.ProcurementFlowwowPrices(ctx, actor, orderID)
+	if e != nil || len(quoted) != 1 || quoted[0].VariantID != id || quoted[0].PriceMinor != 812345 {
+		t.Fatalf("procurement Flowwow candidates: %+v %v", quoted, e)
+	}
+	if _, e = repo.ConfirmMarketplacePrices(ctx, actor, 0, orderID, []MarketplacePriceVariant{{
+		VariantID: id, SitePriceMinor: 234567, Prices: []MarketplacePriceChoice{{Channel: "wb", PriceMinor: 480000}},
+	}}); e == nil {
+		t.Fatal("order's Flowwow endpoint accepted another channel")
+	}
+	jobs, e = repo.ConfirmMarketplacePrices(ctx, actor, 0, orderID, []MarketplacePriceVariant{{
+		VariantID: id, SitePriceMinor: 234567, Prices: []MarketplacePriceChoice{{Channel: "flowwow", PriceMinor: 820017}},
+	}})
+	if e != nil || len(jobs) != 1 {
+		t.Fatalf("confirm order Flowwow price: %v %v", jobs, e)
+	}
+	for i := 0; i < 3; i++ {
+		if _, e = pool.Exec(ctx, `UPDATE catalog_editor_price_publications SET next_attempt_at=NOW() WHERE id=$1`, jobs[0]); e != nil {
+			t.Fatal(e)
+		}
+		if e = ce.PricePublicationStep(ctx, pool, publisher, "mock"); e != nil {
+			t.Fatal(e)
+		}
+	}
+	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+	if e != nil || len(items) != 1 || items[0].Price != "8200.17" {
+		t.Fatalf("confirmed order price not applied: %+v %v", items, e)
+	}
+
 	var leaked int
 	if e = pool.QueryRow(ctx, `SELECT count(*) FROM product_external_ids WHERE variant_id=$1 AND provider IN ('flowwow','wildberries','ozon')`, id).Scan(&leaked); e != nil || leaked != 0 {
 		t.Fatal("mock IDs leaked", leaked, e)
@@ -205,7 +287,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 0 || items[0].IsActive == nil || *items[0].IsActive || items[0].Price != "2345.67" {
+	if e != nil || len(items) != 1 || items[0].Stock != 0 || items[0].IsActive == nil || *items[0].IsActive || items[0].Price != "8200.17" {
 		t.Fatalf("fresh zero must hide and preserve price %+v %v", items, e)
 	}
 	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET preserve_price=false WHERE variant_id=$1 AND channel='flowwow' AND execution_mode='live'`, id); e != nil {
@@ -221,9 +303,24 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 0 || items[0].Price != "3456.78" {
+	if e != nil || len(items) != 1 || items[0].Stock != 0 || items[0].Price != "8200.17" || items[0].IsActive == nil || *items[0].IsActive {
 		t.Fatalf("stale stock/price %+v %v", items, e)
 	}
+	if _, e = pool.Exec(ctx, `UPDATE inventory SET available_qty=7,synced_at=NOW() WHERE variant_id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
+	if e = service.InventoryStep(ctx); e != nil {
+		t.Fatal(e)
+	}
+	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+	if e != nil || len(items) != 1 || items[0].Stock != 7 || items[0].IsActive == nil || !*items[0].IsActive || items[0].Price != "8200.17" {
+		t.Fatalf("confirmed restock did not restore the card and preserve the price: %+v %v", items, e)
+	}
+	var hiddenID string
+	if e = pool.QueryRow(ctx, `SELECT hidden_remote_id FROM flowwow_inventory_sync WHERE variant_id=$1`, id).Scan(&hiddenID); e != nil || hiddenID != "" {
+		t.Fatalf("restored card still marked hidden: %q %v", hiddenID, e)
+	}
+
 	if e = pool.QueryRow(ctx, `SELECT last_error FROM flowwow_inventory_sync WHERE variant_id=$1`, id).Scan(&status); e != nil || status != "" {
 		t.Fatal("inventory failed", status, e)
 	}

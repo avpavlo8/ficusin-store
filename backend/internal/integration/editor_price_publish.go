@@ -23,7 +23,7 @@ type EditorPublisher struct {
 }
 
 func (p *EditorPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
-	if r.Action == "price" {
+	if r.Action == "price" && ch != "flowwow" {
 		return p.Prices.Advance(ctx, ch, r, s)
 	}
 	return p.Cards.Advance(ctx, ch, r, s)

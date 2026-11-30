@@ -323,8 +323,8 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
     const originalFetch = window.fetch.bind(window);
     let salesResolved = false;
     let salesIgnored = false;
-    const sabyExports: unknown[] = [];
-    Object.assign(window, { sabyExports });
+    const sabyExports: unknown[] = [], flowwowWrites: unknown[] = [], priceBatches: unknown[] = [];
+    Object.assign(window, { sabyExports, flowwowWrites, priceBatches });
 
     const drafts: Array<{ id: number; title: string; payload: unknown; createdAt: string; updatedAt: string }> = [];
     const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), {
@@ -413,8 +413,18 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
         procurement.review=[];procurement.summary.unresolvedAliases=0;
         return json({alias:{id:9,...body}});
       }
+      if(path==="/api/v1/admin/procurement/orders/4/flowwow-prices") {
+        if(init?.method==="POST") {
+          flowwowWrites.push(JSON.parse(String(init.body)));
+          return json({jobs:[101]});
+        }
+        return json({variants:orderDetail.order.status==="received"?[
+          {variantId:77,priceMinor:230000,sitePriceMinor:170500,name:"Unified plant D12"},
+        ]:[]});
+      }
       if(path==="/api/v1/admin/procurement/orders/4/batches" && init?.method==="POST" && orderDetail.order.status==="received") {
         const body=JSON.parse(String(init.body));
+        priceBatches.push(body);
         if(body.kind!=="prices"||body.channels?.length!==1||body.channels[0]!=="ozon")return Promise.resolve(new Response(JSON.stringify({error:"Wrong channel"}),{status:400}));
         const batch={id:99,kind:"prices",unified:true,status:"draft",createdAt:"2026-10-19T18:00:00Z",items:[{id:991,lineId:1,productName:"Unified plant D12",productCode:"X1",channel:"ozon",externalArticle:"plant-d12",oldValue:3000,newValue:2191,status:"draft",errorMessage:""}]};
         Object.assign(orderDetail,{batches:[batch]});return json({batch});
@@ -1365,8 +1375,17 @@ test("@desktop @phone dimension review keeps arithmetic blockers visible",async(
  const list=dialog.getByRole('table',{name:'Изменения цен и размеров по каналам'});
  await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries']);
  await expect(list.getByRole('row').filter({hasText:'Unified plant D12'})).toContainText('2 191');
- await dialog.getByRole('button',{name:'Выгрузить на Ozon',exact:true}).click();
+ await dialog.getByRole('button',{name:'Подтвердить новые цены',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'Подтвердить новые цены',exact:true});
+ for(const name of ['Wildberries','Ozon','Flowwow'])await expect(confirm.getByRole('checkbox',{name,exact:true})).toBeChecked();
+ await confirm.getByRole('checkbox',{name:'Wildberries',exact:true}).uncheck();
+ await confirm.getByLabel('Flowwow, ₽',{exact:true}).fill('2400.17');
+ await confirm.getByRole('button',{name:'Отправить цены',exact:true}).click();
  await expect(dialog.getByText('Ozon · Цены выгружены.',{exact:true})).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'flowwowWrites'))).toEqual([{variants:[{
+  variantId:77,sitePriceMinor:170500,prices:[{channel:'flowwow',priceMinor:240017}],
+ }]}]);
+ expect(await page.evaluate(()=>Reflect.get(window,'priceBatches'))).toEqual([{kind:'prices',channels:['ozon']}]);
  await expect(dialog.locator('#procurement-action-history')).toBeHidden();
  await expect(list).toBeVisible();
  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);

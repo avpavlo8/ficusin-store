@@ -26,7 +26,7 @@ func TestFlowwowStockOnlyConfirmsRefusedZeroForSameHiddenCard(t *testing.T) {
 		{"wrong offer ID", refused, `{"offerId":"SITE-2","productId":10,"isActive":false,"stock":0}`, 0, 1, false},
 		{"archived card", refused, `{"offerId":"SITE-1","productId":10,"isArchived":true,"isActive":false,"stock":0}`, 0, 1, false},
 		{"other error", "Склад недоступен", `{"offerId":"SITE-1","productId":10,"isActive":false,"stock":0}`, 0, 0, false},
-		{"positive desired stock", refused, `{"offerId":"SITE-1","productId":10,"isActive":false,"stock":0}`, 2, 0, false},
+		{"positive desired stock", refused, `{"offerId":"SITE-1","productId":10,"isActive":false,"stock":0}`, 2, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := NewFlowwowClient("secret", "255831")
@@ -85,6 +85,7 @@ func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := NewFlowwowClient("secret", "255831")
 			var paths []string
+			recorded := false
 			client.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
 				paths = append(paths, r.URL.Path)
 				var body string
@@ -92,6 +93,9 @@ func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
 				case r.Method == http.MethodPost && r.URL.Path == "/apiseller/products":
 					body = `{"items":[` + tc.card + `]}`
 				case r.Method == http.MethodPost && r.URL.Path == "/apiseller/products/hide" && tc.response != "":
+					if !recorded {
+						t.Fatal("hide was attempted before recording the exact card")
+					}
 					var request struct{ Offers []map[string]string }
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Offers) != 1 || request.Offers[0]["offerId"] != "SITE-1" || len(request.Offers[0]) != 1 {
 						t.Fatalf("unexpected hide request: %+v, %v", request, err)
@@ -102,7 +106,10 @@ func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
-			zero, err := client.HideOutOfStock(context.Background(), "SITE-1", "10")
+			zero, err := client.HideOutOfStock(context.Background(), "SITE-1", "10", func() error {
+				recorded = true
+				return nil
+			})
 			calls := 1
 			if tc.response != "" {
 				calls++

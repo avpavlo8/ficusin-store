@@ -60,7 +60,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		p = out.Progress
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "2233.44" {
+	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" {
 		t.Fatalf("update %+v", remote)
 	}
 	documents, _ := json.Marshal(remote.Properties["complianceDocuments"])
@@ -70,12 +70,27 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	if flowering, ok := remote.Properties["isFlowering"].(bool); !ok || flowering {
 		t.Fatalf("numeric false was not normalized: %#v", remote.Properties["isFlowering"])
 	}
-	if e = c.SyncInventory(ctx, "SITE-1", 340099, 0); e != nil {
+	card = mock.cards["SITE-1"]
+	card.Discount = "7"
+	mock.cards["SITE-1"] = card
+	price := ce.Request{Action: "price", ExistingID: "SITE-1", Price: &ce.PriceRequest{TargetID: fmt.Sprint(id), PriceMinor: 340099}}
+	p = ce.Progress{}
+	for i := 0; i < 3; i++ {
+		out, err := c.Advance(ctx, "flowwow", price, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = out.Progress
+		if i == 2 && out.Status != "synced" {
+			t.Fatalf("price: %+v", out)
+		}
+	}
+	if e = c.SyncStock(ctx, "SITE-1", fmt.Sprint(id), 0); e != nil {
 		t.Fatal(e)
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.Price != "3400.99" || remote.Stock != 0 {
-		t.Fatalf("inventory %+v", remote)
+	if remote.Price != "3400.99" || remote.Discount != "7" || remote.Stock != 0 {
+		t.Fatalf("inventory or approved price %+v", remote)
 	}
 }
 func TestFlowwowLostCreateIsNeverReplayed(t *testing.T) {
