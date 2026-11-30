@@ -93,6 +93,53 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		t.Fatalf("inventory or approved price %+v", remote)
 	}
 }
+func TestFlowwowExistingLookupAppliesMarketplaceContentAndPreservesPrice(t *testing.T) {
+	ctx := t.Context()
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	request.Action = "create"
+	request.Channel.PriceMinor = 208033
+	run := func() string {
+		t.Helper()
+		p := ce.Progress{}
+		status := ""
+		for range 3 {
+			result, err := client.Advance(ctx, "flowwow", request, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, status = result.Progress, result.Status
+		}
+		return status
+	}
+	if status := run(); status != "synced" {
+		t.Fatal(status)
+	}
+	raw, err := client.Reference(ctx, "existing", request.SKU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Card FlowwowProduct `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || response.Card.ProductID <= 0 || response.Card.Price != "2080.33" {
+		t.Fatalf("lookup: %+v %v", response, err)
+	}
+	request.Action = "link"
+	request.Channel.ExistingID = fmt.Sprint(response.Card.ProductID)
+	request.Channel.Content = &ce.ChannelContent{Name: "Название площадки", Description: "Описание площадки"}
+	request.Channel.PriceMinor = 300000
+	if status := run(); status != "synced" {
+		t.Fatal(status)
+	}
+	card, err := client.find(ctx, request.SKU, "")
+	if err != nil || card == nil || card.ProductID != response.Card.ProductID ||
+		card.Name != request.Channel.Content.Name || card.Description != request.Channel.Content.Description ||
+		card.Price != response.Card.Price {
+		t.Fatalf("updated card: %+v %v", card, err)
+	}
+}
+
 func TestFlowwowLostCreateIsNeverReplayed(t *testing.T) {
 	c := NewMockFlowwowClient()
 	transport := c.client.Transport

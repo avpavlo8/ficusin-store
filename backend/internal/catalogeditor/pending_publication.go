@@ -7,7 +7,7 @@ func PendingPublicationProgress(channel, status string, previous, next Request, 
 	if next.ProductID <= 0 || next.VariantID <= 0 || next.ProductID != previous.ProductID || next.VariantID != previous.VariantID {
 		return Progress{}, false
 	}
-	if (channel == "wb" || channel == "ozon") && (next.SellerArticle(channel) == "" || next.Barcode == "") {
+	if (channel == "wb" || channel == "ozon") && !next.PackagingOnly && (next.SellerArticle(channel) == "" || next.Barcode == "") {
 		return Progress{}, false
 	}
 	if channel == "ozon" && OzonReapplyOutcomeUnknown(receipt) {

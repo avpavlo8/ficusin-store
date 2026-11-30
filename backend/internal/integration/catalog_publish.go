@@ -31,6 +31,9 @@ func catalogPrice(raw string) (float64, error) {
 	return p, nil
 }
 func catalogContent(r ce.Request) (string, string) {
+	if content := r.Channel.Content; content != nil {
+		return strings.TrimSpace(content.Name), strings.TrimSpace(content.Description)
+	}
 	n, d := r.Marketplace.Name, r.Marketplace.Description
 	if strings.TrimSpace(n) == "" && !r.Marketplace.ContentFromMarketplace {
 		n = r.Name
@@ -368,6 +371,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if s.Stage == "packaging-obsolete" {
+		return ce.Result{Progress: s, Status: "synced", Message: "Упаковка изменилась после постановки в очередь. Старая отправка пропущена."}, nil
+	}
 	if s.Stage == "gallery-update-unknown" {
 		return ce.Result{Progress: s, Status: "needs_attention", Message: "Площадка не подтвердила сохранение. Проверьте карточку и галерею в кабинете"}, nil
 	}
@@ -542,7 +548,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				s.Ambiguous = false
 				return result("queued", "Созданная этой попыткой карточка проверена. Отправим исправленные данные.")
 			} else if ch == "wb" {
-				if r.ProcurementMeasurements {
+				if r.PackagingOnly {
+					s.Stage = "packaging-readback"
+					return result("queued", "Проверяем габариты упаковки Wildberries.")
+				} else if r.ProcurementMeasurements {
 					s.Stage = "measurements-readback"
 					return result("queued", "Проверяем размеры растения в карточке Wildberries.")
 				}
@@ -602,7 +611,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if live.Gallery.Incomplete {
 					return result("needs_attention", "Ozon не вернул полный список фотографий. Галерею нужно проверить")
 				}
-				if r.ProcurementMeasurements {
+				if r.ProcurementMeasurements || r.PackagingOnly {
 					r.Images = live.Gallery.Photos
 				} else {
 					changes, err := catalogGalleryDelta(ctx, nil, live.Gallery.Photos, s.SitePhotos, r.Images)
@@ -645,7 +654,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				if ambiguousCatalogError(e) {
 					s.Stage = "reconcile"
-					if r.ProcurementMeasurements {
+					if r.PackagingOnly {
+						s.Stage = "packaging-readback"
+					} else if r.ProcurementMeasurements {
 						s.Stage = "measurements-readback"
 					} else if updating {
 						s.Stage = "gallery-update-unknown"
@@ -666,7 +677,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 			if out.Result.TaskID <= 0 {
 				s.Stage = "reconcile"
-				if r.ProcurementMeasurements {
+				if r.PackagingOnly {
+					s.Stage = "packaging-readback"
+				} else if r.ProcurementMeasurements {
 					s.Stage = "measurements-readback"
 				} else if updating {
 					s.Stage = "gallery-update-unknown"
@@ -691,7 +704,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			endpoint := "/content/v2/cards/upload"
 			var requestBody any = body
 			if updating {
-				updated, err := p.wbUpdate(ctx, s.IDs.ProductID, body)
+				updated, err := p.wbUpdate(ctx, s.IDs.ProductID, body, r.PackagingOnly)
 				if err != nil {
 					return ce.Result{}, err
 				}
@@ -702,7 +715,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				if ambiguousCatalogError(e) {
 					s.Stage = "reconcile"
-					if r.ProcurementMeasurements {
+					if r.PackagingOnly {
+						s.Stage = "packaging-readback"
+					} else if r.ProcurementMeasurements {
 						s.Stage = "measurements-readback"
 					} else if updating {
 						s.Stage = "update"
@@ -716,7 +731,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, errors.New(safeRemoteMessage(out.ErrorText))
 			}
 			s.Stage = "reconcile"
-			if r.ProcurementMeasurements {
+			if r.PackagingOnly {
+				s.Stage = "packaging-readback"
+			} else if r.ProcurementMeasurements {
 				s.Stage = "measurements-readback"
 			}
 		}
@@ -760,7 +777,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				s.IDs.ProductID = productID
 				s.IDs.OfferID = v.Offer
 				s.Stage = "ozon-readback"
-				if r.ProcurementMeasurements {
+				if r.PackagingOnly {
+					s.Stage = "packaging-readback"
+				} else if r.ProcurementMeasurements {
 					s.Stage = "measurements-readback"
 				}
 				return result("queued", "Ozon импортировал карточку. Проверяем данные и модерацию.")
@@ -771,6 +790,22 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("needs_attention", "Ozon долго обрабатывает задание. Повторная отправка не выполнялась.")
 		}
 		return result("queued", "Ожидаем результат задания Ozon.")
+	case "packaging-readback":
+		actual, ids, err := p.hydrateCatalogUpdate(ctx, ch, ce.Request{ExistingID: r.ExistingID, WBPrice: r.WBPrice, OzonPrice: r.OzonPrice})
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID {
+			return result("needs_attention", "Габариты упаковки не подтверждены: связь с карточкой изменилась")
+		}
+		if catalogPackagingMatches(actual.Packaging, r.Packaging, ch) {
+			return result("synced", "Габариты выбранной упаковки обновлены")
+		}
+		s.Checks++
+		if s.Checks >= 10 {
+			return result("needs_attention", "Площадка не подтвердила габариты выбранной упаковки")
+		}
+		return result("queued", "Ожидаем подтверждения габаритов упаковки")
 	case "measurements-readback":
 		return p.verifyProcurementMarketplaceMeasurements(ctx, ch, r, s)
 	case "ozon-reapply-unknown":
@@ -1014,7 +1049,22 @@ func (e *MarketplaceExecutor) LookupEditorCard(ctx context.Context, channel, ide
 	return (&CatalogPublisher{Executor: e}).lookup(ctx, channel, strings.TrimSpace(identifier), false)
 }
 
-func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []map[string]any) ([]map[string]any, error) {
+func catalogPackagingMatches(actual, desired ce.Packaging, channel string) bool {
+	scale := 1.0
+	weight := desired.Weight
+	if channel == "ozon" {
+		scale = 10
+		weight = math.Ceil(weight)
+	}
+	for _, size := range [][2]float64{{actual.Length, desired.Length}, {actual.Width, desired.Width}, {actual.Height, desired.Height}} {
+		if math.Abs(size[0]-math.Ceil(size[1]*scale)/scale) > .001 {
+			return false
+		}
+	}
+	return math.Abs(actual.Weight-weight) <= .001
+}
+
+func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []map[string]any, packagingOnly bool) ([]map[string]any, error) {
 	var out struct {
 		Cards []map[string]any `json:"cards"`
 	}
@@ -1032,6 +1082,10 @@ func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []ma
 			if v, ok := card[key]; ok {
 				update[key] = v
 			}
+		}
+		if packagingOnly {
+			update["dimensions"] = desired["dimensions"]
+			return []map[string]any{update}, nil
 		}
 		for _, key := range []string{"vendorCode", "title", "description", "brand", "dimensions"} {
 			update[key] = desired[key]

@@ -103,24 +103,26 @@ export function MarketplacePriceConfirm({
             : "Выберите площадки, на которые нужно отправить новые цены."}
         </p>
         <fieldset disabled={busy} aria-label="Площадки для обновления цен">
-          {priceChannels.map(([id, name]) => (
-            <label className="marketplace-price-confirm-channel" key={id}>
-              <input
-                type="checkbox"
-                checked={selected.includes(id)}
-                disabled={!enabled.includes(id)}
-                onChange={({ target }) =>
-                  setSelected((channels) =>
-                    target.checked
-                      ? [...channels, id]
-                      : channels.filter((channel) => channel !== id),
-                  )
-                }
-              />
-              {name}
-              {!enabled.includes(id) && <small>Недоступно</small>}
-            </label>
-          ))}
+          {priceChannels
+            .filter(([id]) => !editor || enabled.includes(id))
+            .map(([id, name]) => (
+              <label className="marketplace-price-confirm-channel" key={id}>
+                <input
+                  type="checkbox"
+                  checked={selected.includes(id)}
+                  disabled={!enabled.includes(id)}
+                  onChange={({ target }) =>
+                    setSelected((channels) =>
+                      target.checked
+                        ? [...channels, id]
+                        : channels.filter((channel) => channel !== id),
+                    )
+                  }
+                />
+                {name}
+                {!enabled.includes(id) && <small>Недоступно</small>}
+              </label>
+            ))}
         </fieldset>
         {lines.some((line) => selected.some((channel) => channel in line.amounts)) && (
           <ul className="marketplace-price-confirm-lines">
@@ -133,7 +135,7 @@ export function MarketplacePriceConfirm({
                 <li key={line.variantId}>
                   <strong>{line.name}</strong>
                   {channels.map(([channel, label]) =>
-                    channel === "flowwow" ? (
+                    channel === "flowwow" && !editor ? (
                       <label key={channel}>
                         {label}, ₽
                         <NumericInput

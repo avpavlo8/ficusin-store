@@ -3,7 +3,12 @@ export type ChannelCategory = { id: string; name: string; typeId?: number };
 export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
+export type ChannelContent = Pick<
+  MarketplaceCommon,
+  "name" | "description" | "brand" | "brandId" | "model" | "tnved" | "tnvedId" | "units"
+>;
 export type MarketplaceChannel = {
+  content?: ChannelContent;
   article?: string;
   linkedArticle?: string;
   replaceLink?: boolean;
@@ -75,7 +80,11 @@ export function marketplaceMissing(
     }
     if (!ch.enabled && ch.mode !== "link") continue;
     if (ch.mode === "link") {
-      if (!ch.existingId.trim()) missing.push(`Артикул существующего товара ${label}`);
+      if (!ch.existingId.trim() || !ch.content) {
+        missing.push(`Проверка существующей карточки ${label}`);
+      } else if (!ch.content.name.trim()) {
+        missing.push(`Название ${label}`);
+      }
       continue;
     }
     if (!ch.category.id) missing.push(`Категория ${label}`);

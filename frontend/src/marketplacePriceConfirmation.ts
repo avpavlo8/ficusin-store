@@ -25,3 +25,7 @@ export function positivePriceMinor(value: string | undefined) {
   const minor = Math.round(Number(value) * 100);
   return minor > 0 && minor <= 100_000_000_000 ? minor : 0;
 }
+
+export function automaticFlowwowPrice(sitePrice: string) {
+  return positivePriceMinor(sitePrice.trim().replace(",", "."));
+}

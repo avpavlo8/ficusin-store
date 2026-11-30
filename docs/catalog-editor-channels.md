@@ -27,7 +27,7 @@ Unexpected database/service errors retain the generic response.
 - Ozon: build `/v3/product/import` with offer ID, category/type, attribute/dictionary IDs, VAT, price, ordered photos, millimetres and grams; persist `task_id`; poll `/v1/product/import/info`; surface item errors even on HTTP 200; read back `/v3/product/info/list`, external IDs, photo availability and remote status.
 - WB: build `/content/v2/cards/upload` with subject, article, characteristics, barcode, centimetres and kilograms; reconcile asynchronous creation through the exact article, checking paginated `/content/v2/cards/error/list` batches; attach the complete photo set through `/content/v3/media/save`; submit the price and read it back before reporting completion. Check that the photo set appeared on the card.
 - A later content save for a card already created by this editor updates its verified ID. WB updates preserve existing sizes, barcodes, documents and unmanaged characteristics. Repeated unchanged saves retain the receipt and do not recreate cards.
-- Link mode only reads the seller catalogue, accepts exact WB nmID/vendorCode or Ozon seller offer ID (`sku:...` and `id:...` are explicit alternatives), and verifies ownership of the local link. The first binding is read-only and does not require a creation checkbox. On subsequent saves, established editor or canonical catalogue links always receive updates, regardless of creation checkboxes or link/create mode. The UI offers a read-only “Проверить товар” action before saving.
+- Link mode only reads the seller catalogue, accepts exact WB nmID/vendorCode or Ozon seller offer ID (`sku:...` and `id:...` are explicit alternatives), and verifies ownership of the local link. A lookup loads the current category, editable content and attributes of the exact card. The first save verifies ownership, attaches that card and applies the edited fields without a creation checkbox. It preserves the existing marketplace price and gallery. On subsequent saves, established editor or canonical catalogue links always receive updates, regardless of creation checkboxes or link/create mode. The UI offers a read-only “Проверить товар” action before saving.
 
 The bottom checkboxes only select new destinations and are hidden for established links. Site/Saby creation badges only appear for a new site product. The explanatory photo/packaging hint has been removed. WB pot diameter is mapped from the selected variant’s canonical `pot_diameter_cm`, not entered a second time.
 
@@ -116,3 +116,12 @@ remaining order/reservation scope.
 Wildberries и Flowwow показывают причину при попытке сменить категорию через
 маршрут, который не поддерживает это изменение. В СБИС диаметр входит в
 название товара, а высота добавляется в описание.
+
+
+## Создание, цены и сезон упаковки
+
+Новая карточка проходит шаги «Товар» и «Маркетплейсы». На первом шаге требуются название и категория сайта, цена, вес, летние и зимние габариты каждого варианта. Для СБИС требуются категория и раздел при создании либо существующий код при привязке. На втором шаге кнопка учитывает обязательные поля выбранных площадок и правила их категорий. Для точной привязки Ozon, Wildberries и Flowwow сначала проверяется существующая карточка. Отдельные значения, загруженные при проверке, сохраняются за выбранной площадкой.
+
+В режиме «Авто» цена Flowwow равна цене сайта. При сохранении связанного товара редактор показывает суммы, которые изменились, и отправляет только подтверждённые цены. Каталог выделяет ошибки обмена отдельно от подсказок о заполнении карточки. Владелец, администратор и менеджер пользуются тем же путём сохранения. При обрыве запроса редактор сохраняет черновик и показывает, на каком шаге пропал ответ.
+
+Смена сезона в настройках ставит фоновое обновление габаритов связанных вариантов Ozon и Wildberries. Обмен сверяет действующий сезон, существующую карточку и подтверждение размеров. Отсутствующие размеры и неподдерживаемые поля транспортной упаковки Flowwow видны в каталоге. СБИС не участвует в смене транспортной упаковки.

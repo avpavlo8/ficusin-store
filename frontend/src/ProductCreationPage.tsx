@@ -1,5 +1,5 @@
 import { ProductFlowwow } from "./ProductFlowwow";
-import { blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
+import { blankFlowwow, type FlowwowChannel, type FlowwowField } from "./flowwowTypes";
 import {
   mergeMarketplaceCards,
   replaceMarketplaceCard,
@@ -13,6 +13,7 @@ import {
 } from "./useProductMarketplacePricing";
 import { EditorPricePublications } from "./EditorPricePublications";
 import {
+  automaticFlowwowPrice,
   positivePriceMinor,
   priceChannels,
   type MarketplacePriceSelection,
@@ -23,7 +24,7 @@ import { NumericInput } from "./NumericInput";
 import { AutoTextarea } from "./AutoTextarea";
 import { categoryVariantName } from "./variantNaming";
 import { CategoryPicker } from "./CategoryPicker";
-import { channelLabels, rootCategory } from "./adminCatalogLogic";
+import { rootCategory } from "./adminCatalogLogic";
 import { plantEditorSchema } from "./plantCharacteristicSchema";
 import { PlantCharacteristicsEditor } from "./PlantCharacteristicsEditor";
 import { ProductPackagingEditor } from "./ProductPackagingEditor";
@@ -41,6 +42,7 @@ import {
   commonCover,
 } from "./galleryOrder";
 import { MarketplaceEditor } from "./MarketplaceEditor";
+import { attributeRole } from "./marketplaceAttributes";
 import { SabyEditorFields } from "./SabyEditorFields";
 import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
@@ -49,6 +51,7 @@ import {
   marketplaceMissing,
   blankCategory,
   type MarketplaceCommon,
+  type OzonAttribute,
   type SabyEditorConfig,
   type SabyEditorField,
   type SabyReadLink,
@@ -70,6 +73,24 @@ import {
 } from "./productCreationDraft";
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
+
+const packageFields = [
+  "package_length_cm",
+  "package_width_cm",
+  "package_height_cm",
+  "package_winter_length_cm",
+  "package_winter_width_cm",
+  "package_winter_height_cm",
+  "package_weight_grams",
+];
+
+function editorVariantName(row: DraftVariant, section: string | undefined, index: number) {
+  return (
+    categoryVariantName(row, section) ||
+    row.label.trim() ||
+    (index ? `Вариант ${index + 1}` : "Основной")
+  );
+}
 
 // Native controls inherit disabled; inert also covers custom focus, pointer and
 // drag controls. Saving may update the draft internally without admitting edits.
@@ -133,7 +154,7 @@ export function ProductCreationPage({
     };
   });
   const [tab, setTab] = useState<"product" | "channels" | "faq">(() =>
-    new URLSearchParams(location.search).get("editor") === "media"
+    !product || new URLSearchParams(location.search).get("editor") === "media"
       ? "product"
       : new URLSearchParams(location.search).get("editor") === "faq" ||
           initial.draft.editorTab === "faq"
@@ -194,7 +215,11 @@ export function ProductCreationPage({
   const [confirmPrices, setConfirmPrices] = useState<PriceConfirmationLine[] | null>(null);
   const [priceError, setPriceError] = useState("");
   const [checkingPrices, setCheckingPrices] = useState(false);
-  const savedPrices = useRef(new Map<number, { wb?: string; ozon?: string; flowwow?: number }>());
+  const [requiredSchemas, setRequiredSchemas] = useState<Record<string, string[] | "error">>({});
+  const [schemaRetry, setSchemaRetry] = useState(0);
+  const savedPrices = useRef(
+    new Map<number, { wb?: string; ozon?: string; flowwow?: number; mode?: "auto" | "manual" }>(),
+  );
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
@@ -473,6 +498,7 @@ export function ProductCreationPage({
                 wb: saved?.wbPrice,
                 ozon: saved?.ozonPrice,
                 flowwow: saved?.flowwow?.priceMinor,
+                mode: saved?.priceMode,
               });
             const linked =
               data.sabyLinks?.[String(row.serverId)] ||
@@ -565,10 +591,12 @@ export function ProductCreationPage({
     }
     return section;
   };
-  const variants = (draft.variants?.length ? draft.variants : [seedVariant(draft)]).map((item) => ({
-    ...item,
-    label: categoryVariantName(item, categorySection),
-  }));
+  const variants = (draft.variants?.length ? draft.variants : [seedVariant(draft)]).map(
+    (item, index) => ({
+      ...item,
+      label: editorVariantName(item, categorySection, index),
+    }),
+  );
   const variant = variants.find((item) => item.id === draft.selectedVariantId) || variants[0];
   const marketplaceLinkKey = JSON.stringify(channelLinks[String(variant.serverId)] || {});
   useEffect(() => {
@@ -784,9 +812,9 @@ export function ProductCreationPage({
     const section = submissionSection();
     if (!section) return;
     const plant = section === "plants";
-    const variants = (latest.current.variants || []).map((row) => ({
+    const variants = (latest.current.variants || []).map((row, index) => ({
       ...row,
-      label: categoryVariantName(row, section),
+      label: editorVariantName(row, section, index),
     }));
     const variant =
       variants.find((row) => row.id === latest.current.selectedVariantId) || variants[0];
@@ -821,10 +849,6 @@ export function ProductCreationPage({
       setRemoteError("Заполните вопрос и ответ в каждой строке FAQ.");
       return;
     }
-    if (plant && variants.some((item) => !item.removePending && !item.archived && !item.label)) {
-      setRemoteError("Укажите диаметр горшка для каждого варианта в характеристиках.");
-      return;
-    }
     if (
       variants.some(
         (item) =>
@@ -843,6 +867,7 @@ export function ProductCreationPage({
     }
     setSaving(true);
     setRemoteError("");
+    let saveStep = "Сохранение товара на сайте";
     try {
       const base = original.current!;
       const body: Record<string, unknown> = {};
@@ -925,7 +950,7 @@ export function ProductCreationPage({
         );
       }
       let save = syncSave.current;
-      if (!created && !save) {
+      if (!save) {
         save = { id: crypto.randomUUID(), galleryChanged: false, measurementChanges: {} };
         syncSave.current = save;
       }
@@ -953,6 +978,7 @@ export function ProductCreationPage({
         original.current = result.product;
       }
       if (edits.length) {
+        saveStep = "Проверка сохранённых вариантов";
         const rows = await api<{ variants: AdminVariant[] }>(
           `/api/v1/admin/products/${targetProduct.id}/variants`,
         );
@@ -992,6 +1018,7 @@ export function ProductCreationPage({
         items.some((item) => !known.some((photo) => photo.id === item.serverId)) ||
         items.find((item) => item.type.startsWith("image/"))?.serverId !==
           known.find((photo) => photo.primary)?.id;
+      saveStep = "Сохранение фотографий";
       if (
         save &&
         !save.galleryChanged &&
@@ -1142,6 +1169,7 @@ export function ProductCreationPage({
       if (original.current && primary?.source) {
         original.current = { ...original.current, image: primary.source };
       }
+      saveStep = "Сохранение подборок";
       for (const [collectionId, included] of Object.entries(
         latest.current.collectionMemberships || {},
       )) {
@@ -1160,25 +1188,17 @@ export function ProductCreationPage({
           marketplace: marketplaceOf(row),
           ozonPrice: row.ozon.price,
           wbPrice: row.wb.price,
-          flowwow: row.flowwow || blankFlowwow(),
+          flowwow: {
+            ...(row.flowwow || blankFlowwow()),
+            enabled:
+              !channelLinks[String(row.serverId)]?.flowwow &&
+              Boolean(row.flowwow?.enabled || row.flowwow?.mode === "link"),
+            ...(row.marketplacePriceMode !== "manual" &&
+              !channelLinks[String(row.serverId)]?.flowwow && {
+                priceMinor: automaticFlowwowPrice(row.price) || undefined,
+              }),
+          },
         }));
-      if (created && canManage) {
-        const submitted = await api<{
-          publications?: Array<{ channel: string; status: string; message: string }>;
-        }>(`/api/v1/admin/products/${targetProduct.id}/editor-plan`, {
-          method: "PUT",
-          body: JSON.stringify({
-            config: { variants: planVariants },
-            submit: true,
-          }),
-        });
-        for (const publication of submitted.publications || []) {
-          if (["failed", "needs_attention", "blocked"].includes(publication.status))
-            syncWarnings.push(
-              `${channelLabels[publication.channel] || publication.channel}: ${publication.message || "требуется проверка обмена"}`,
-            );
-        }
-      }
       setCollectionsRevision((value) => value + 1);
       const removed = variants.filter((item) => item.removePending && item.serverId);
       const archived = removed.filter((item) =>
@@ -1193,7 +1213,7 @@ export function ProductCreationPage({
         );
       if (created) {
         saveProductDraft(
-          { ...latest.current, remoteInitialized: true },
+          { ...latest.current, remoteInitialized: true, editorTab: "product" },
           `ficusin:product-edit-draft:v1:${targetProduct.id}`,
         );
         // The receipt remains recoverable until every creation step succeeds.
@@ -1204,29 +1224,23 @@ export function ProductCreationPage({
       if (save) {
         const receipt = save;
         sync = { productId: targetProduct.id, saveId: receipt.id, updating: true, errors: [] };
-        const flowwowOnly =
-          !Object.keys(body).length &&
-          !receipt.galleryChanged &&
-          !Object.keys(receipt.measurementChanges).length &&
-          !Object.keys(latest.current.collectionMemberships || {}).length &&
-          planVariants.some((row) => row.flowwow.enabled) &&
-          !planVariants.some((row) =>
-            (["ozon", "wb"] as const).some((channel) => {
-              const setting = row.marketplace[channel];
-              const linked = channelLinks[String(row.variantId)]?.[channel];
-              return (
-                setting.replaceLink || (!linked && (setting.enabled || setting.mode === "link"))
-              );
-            }),
-          );
         const queue = () =>
           api(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
             method: "POST",
             body: JSON.stringify({
               saveId: receipt.id,
               ...(canManage &&
-                (planLoaded.current || planVariants.some((row) => row.flowwow.enabled)) && {
-                  config: { variants: planVariants, ...(flowwowOnly && { flowwowOnly }) },
+                (created ||
+                  planLoaded.current ||
+                  planVariants.some(
+                    (row) =>
+                      row.flowwow.enabled ||
+                      row.marketplace.wb.enabled ||
+                      row.marketplace.wb.mode === "link" ||
+                      row.marketplace.ozon.enabled ||
+                      row.marketplace.ozon.mode === "link",
+                  )) && {
+                  config: { variants: planVariants },
                 }),
               galleryChanged: receipt.galleryChanged,
               measurementChanges: receipt.measurementChanges,
@@ -1257,18 +1271,28 @@ export function ProductCreationPage({
           });
           syncWarnings.push("Цены выбранных площадок поставлены в очередь.");
         } catch (cause) {
-          setPriceError(
-            `Изменения товара сохранены. Цены площадок не поставлены в очередь. ${(cause as Error).message}`,
-          );
-          return;
+          const reason =
+            cause instanceof TypeError
+              ? "Сервер не подтвердил постановку в очередь. Откройте обмен и проверьте статус цен."
+              : (cause as Error).message;
+          syncWarnings.push(`Проверьте отправку цен. ${reason}`);
+          if (sync)
+            sync = {
+              ...sync,
+              errors: [...sync.errors, { message: `Цены площадок. ${reason}` }],
+            };
         }
       }
       setConfirmPrices(null);
       const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
       onSaved(original.current || targetProduct, message, sync);
     } catch (cause) {
-      if (confirmPrices) setPriceError((cause as Error).message);
-      else setRemoteError((cause as Error).message);
+      const message =
+        cause instanceof TypeError
+          ? `${saveStep}. Сервер не ответил. Черновик сохранён. Проверьте связь и повторите сохранение.`
+          : (cause as Error).message;
+      if (confirmPrices) setPriceError(message);
+      else setRemoteError(message);
     } finally {
       setSaving(false);
     }
@@ -1285,13 +1309,6 @@ export function ProductCreationPage({
     const currentVariants = (current.variants || []).filter(
       (row) => !row.removePending && !row.archived,
     );
-    for (const row of currentVariants) {
-      const saby = sabyOf(row);
-      if (saby.mode === "link" ? !saby.existingCode.trim() : !saby.category.id || !saby.folder.id) {
-        setRemoteError("Выберите категорию и раздел СБИС или укажите код уже созданного товара.");
-        return;
-      }
-    }
     // Persist identity before the first request. If its response is lost, the
     // same draft replays the server receipt instead of creating another card.
     const creationId = current.creationId || crypto.randomUUID();
@@ -1333,13 +1350,13 @@ export function ProductCreationPage({
           `/api/v1/admin/products/${created.id}/variants`,
         );
         let mapped = [{ ...first, serverId: initial.variants[0].id }];
-        for (const row of currentVariants.slice(1)) {
+        for (const [index, row] of currentVariants.slice(1).entries()) {
           const result = await api<{ variant: AdminVariant }>(
             `/api/v1/admin/products/${created.id}/variants`,
             {
               method: "POST",
               body: JSON.stringify({
-                label: categoryVariantName(row, categorySection) || row.label,
+                label: editorVariantName(row, categorySection, index + 1),
                 priceMinor: Math.round(Number(row.price) * 100),
                 wholesaleMinQty: Number(row.wholesaleMinQty) || 1,
                 active: false,
@@ -1372,14 +1389,203 @@ export function ProductCreationPage({
   const marketplace = marketplaceOf(variant);
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
   const flowwow = variant.flowwow || blankFlowwow();
-  const canSendFlowwow =
+  const displayedFlowwowPrice =
+    variant.marketplacePriceMode === "manual"
+      ? flowwow.priceMinor
+      : automaticFlowwowPrice(variant.price);
+  const canCreateFlowwow =
+    canManage &&
     !variant.archived &&
     !variant.removePending &&
-    (canManage || Boolean(linkedMarketplaces.flowwow));
+    !linkedMarketplaces.flowwow &&
+    flowwow.mode === "create";
   const changeFlowwow = (value: FlowwowChannel) => {
     changeVariant({ flowwow: value });
     setRemoteError((message) => (message.startsWith("Заполните:") ? "" : message));
   };
+  const activeVariants = variants.filter((row) => !row.removePending && !row.archived);
+  const requiredReferences = JSON.stringify(
+    [
+      ...new Set(
+        activeVariants.flatMap((row) => {
+          const links = channelLinks[String(row.serverId)] || {};
+          const m = row.marketplace;
+          const keys = (["wb", "ozon"] as const).flatMap((channel) => {
+            const ch = m[channel];
+            return !links[channel] && ch.enabled && ch.mode === "create" && ch.category.id
+              ? [`${channel}:${ch.category.id}:${ch.category.typeId || 0}`]
+              : [];
+          });
+          if (
+            !links.flowwow &&
+            row.flowwow?.enabled &&
+            row.flowwow.mode === "create" &&
+            row.flowwow.category.id
+          )
+            keys.push(`flowwow:${row.flowwow.category.id}:0`);
+          return keys;
+        }),
+      ),
+    ].sort(),
+  );
+  useEffect(() => {
+    if (!canManage || (!product && tab !== "channels")) return;
+    const controller = new AbortController();
+    for (const key of JSON.parse(requiredReferences) as string[]) {
+      const [channel, category, typeId] = key.split(":");
+      const ref =
+        channel === "flowwow"
+          ? `/api/v1/admin/flowwow/references?kind=attributes&category=${encodeURIComponent(category)}`
+          : `/api/v1/admin/catalog-editor/references?channel=${channel}&kind=attributes&category=${category}&typeId=${typeId}`;
+      void api<{ data: FlowwowField[] | { result?: OzonAttribute[]; data?: OzonAttribute[] } }>(
+        ref,
+        { signal: controller.signal },
+      )
+        .then(({ data }) => {
+          if (controller.signal.aborted) return;
+          let fields: string[];
+          if (Array.isArray(data)) {
+            fields = data
+              .filter(
+                (f) =>
+                  f.required &&
+                  ![
+                    "offerId",
+                    "productType",
+                    "name",
+                    "description",
+                    "price",
+                    "discount",
+                    "images",
+                    "stock",
+                    "productionTime",
+                  ].includes(f.field),
+              )
+              .map((f) => JSON.stringify([f.field, f.name, f.dependsOn || []]));
+          } else {
+            fields = (data.result || data.data || [])
+              .filter(
+                (f) => (f.required || f.is_required) && !attributeRole(f, channel as "wb" | "ozon"),
+              )
+              .map((f) => JSON.stringify([String(f.id || f.charcID), f.name, []]));
+          }
+          setRequiredSchemas((s) => ({ ...s, [key]: fields }));
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setRequiredSchemas((s) => ({ ...s, [key]: "error" }));
+        });
+    }
+    return () => controller.abort();
+  }, [canManage, product, requiredReferences, schemaRetry, tab]);
+  const productMissing = [
+    !draft.name.trim() && "Название товара",
+    !draft.categoryId && "Категория сайта",
+    !activeVariants.length && "Вариант товара",
+    ...activeVariants.flatMap((row) => {
+      const fields: string[] = [];
+      const saby = sabyOf(row);
+      if (
+        !row.price.trim() ||
+        !Number.isFinite(Number(row.price)) ||
+        (product ? Number(row.price) < 0 : Number(row.price) <= 0)
+      )
+        fields.push("Цена на сайте");
+      if (!product) {
+        if (saby.mode === "link" && !saby.existingCode.trim()) fields.push("Код товара СБИС");
+        if (saby.mode === "create") {
+          if (!saby.category.id) fields.push("Категория СБИС");
+          if (!saby.folder.id) fields.push("Раздел СБИС");
+        }
+        if (
+          draft.categoryId &&
+          packageFields.some((field) => {
+            const value = Number(row.attributes[field]);
+            return !Number.isFinite(value) || value <= 0;
+          })
+        )
+          fields.push("Летние и зимние габариты и вес упаковки");
+      }
+      return fields.map((field) => `${field} (${row.label})`);
+    }),
+  ].filter(Boolean);
+  const channelMissing = canManage
+    ? activeVariants.flatMap((row) => {
+        const marketplace = marketplaceOf(row);
+        const links = channelLinks[String(row.serverId)] || {};
+        const fields = marketplaceMissing(marketplace, links);
+        const flow = row.flowwow;
+        for (const channel of ["wb", "ozon"] as const) {
+          const title = channel === "wb" ? "Wildberries" : "Ozon";
+          if (
+            links[channel] ||
+            !marketplace[channel].enabled ||
+            marketplace[channel].mode !== "create"
+          )
+            continue;
+          if (!(marketplace.name || draft.name).trim()) fields.push(`Название ${title}`);
+          if (!(marketplace.description || draft.description).trim())
+            fields.push(`Описание ${title}`);
+          if (!positivePriceMinor(row[channel].price)) fields.push(`Цена ${title}`);
+          if (!variantGallery(draft, row.id).some((photo) => photo.type.startsWith("image/")))
+            fields.push(`Фото ${title}`);
+          if (marketplace[channel].category.id) {
+            const required =
+              requiredSchemas[
+                `${channel}:${marketplace[channel].category.id}:${marketplace[channel].category.typeId || 0}`
+              ];
+            if (!required || required === "error") fields.push(`Справочник характеристик ${title}`);
+            else
+              for (const field of required) {
+                const [key, name] = JSON.parse(field) as [string, string];
+                const value = /диаметр.*(?:горш|кашпо)/i.test(name)
+                  ? row.attributes.pot_diameter_cm
+                  : /высота.*(?:растен|цветк)/i.test(name)
+                    ? row.attributes.height_cm
+                    : marketplace[channel].attributes?.[key];
+                if (value == null || value === "" || (Array.isArray(value) && !value.length))
+                  fields.push(`${name} · ${title}`);
+              }
+          }
+        }
+        if (flow && !links.flowwow) {
+          if (flow.mode === "link" && (!/^[1-9]\d*$/.test(flow.existingId.trim()) || !flow.content))
+            fields.push("Проверка существующей карточки Flowwow");
+          if (flow.mode === "create" && flow.enabled) {
+            if (!flow.category.id) fields.push("Подкатегория Flowwow");
+            if (
+              !(row.marketplacePriceMode === "manual"
+                ? flow.priceMinor
+                : automaticFlowwowPrice(row.price))
+            )
+              fields.push("Цена Flowwow");
+            if (!variantGallery(draft, row.id).some((photo) => photo.type.startsWith("image/")))
+              fields.push("Фото Flowwow");
+            if (flow.category.id) {
+              const required = requiredSchemas[`flowwow:${flow.category.id}:0`];
+              if (!required || required === "error")
+                fields.push("Справочник характеристик Flowwow");
+              else
+                for (const field of required) {
+                  const [key, name, alternatives] = JSON.parse(field) as [string, string, string[]];
+                  if (
+                    ![key, ...alternatives].some((k) => {
+                      const value = flow.attributes?.[k];
+                      return (
+                        value != null && value !== "" && (!Array.isArray(value) || value.length > 0)
+                      );
+                    })
+                  )
+                    fields.push(`${name} · Flowwow`);
+                }
+            }
+          }
+        }
+        return fields.map((field) => `${field} (${row.label})`);
+      })
+    : [];
+  const gettingStarted = !product && tab === "product";
+  const missingFields = [...productMissing, ...(!gettingStarted ? channelMissing : [])];
+
   const creationChannels = (
     [
       ["ozon", "Ozon"],
@@ -1416,26 +1622,67 @@ export function ProductCreationPage({
     );
     setRemoteError("");
     setPriceError("");
-    if (!autoPriced.length) {
-      setConfirmPrices(lines);
-      return;
-    }
     setCheckingPrices(true);
     try {
       const signal = AbortSignal.timeout(12000);
+      const existing = product
+        ? api<{
+            prices: Array<{
+              id: number;
+              variantId: number;
+              channel: string;
+              status: string;
+              priceMinor: number;
+            }>;
+          }>(`/api/v1/admin/products/${product.id}/editor-prices`, { signal }).catch(() => null)
+        : null;
       const calculated = await Promise.all(
         autoPriced.map(async (line) => {
           const row = latest.current.variants?.find((item) => item.serverId === line.variantId);
           if (!row) return line;
           const quote = await readRetailMarketplacePrices(row.price, row.attributes, signal);
           const amounts = { ...line.amounts };
-          if ("wb" in amounts) amounts.wb = quote.wb;
-          if ("ozon" in amounts) amounts.ozon = quote.ozon;
+          for (const channel of ["wb", "ozon"] as const) {
+            if (!(channel in amounts)) continue;
+            amounts[channel] = quote[channel];
+          }
           return { ...line, amounts };
         }),
       );
       const byId = new Map(calculated.map((line) => [line.variantId, line]));
-      setConfirmPrices(lines.map((line) => byId.get(line.variantId) ?? line));
+      const recorded = (await existing)?.prices || [];
+      const changed = lines
+        .map((line) => {
+          const calculated = byId.get(line.variantId) ?? line;
+          const amounts = { ...calculated.amounts };
+          for (const channel of ["wb", "ozon", "flowwow"] as const) {
+            if (!(channel in amounts)) continue;
+            const history = recorded
+              .filter(
+                (price) =>
+                  price.variantId === line.variantId &&
+                  price.channel === channel &&
+                  ["synced", "queued", "processing", "failed", "needs_attention"].includes(
+                    price.status,
+                  ),
+              )
+              .sort((a, b) => b.id - a.id)[0];
+            const baseline = savedPrices.current.get(line.variantId);
+            const comparison = history
+              ? ["synced", "queued", "processing"].includes(history.status)
+                ? history.priceMinor
+                : undefined
+              : channel === "flowwow"
+                ? baseline?.flowwow
+                : positivePriceMinor(baseline?.[channel]);
+            const proposed = positivePriceMinor(amounts[channel]);
+            if (proposed && proposed === comparison) delete amounts[channel];
+          }
+          return { ...calculated, amounts };
+        })
+        .filter((line) => Object.keys(line.amounts).length);
+      if (changed.length) setConfirmPrices(changed);
+      else void apply();
     } finally {
       setCheckingPrices(false);
     }
@@ -1606,32 +1853,46 @@ export function ProductCreationPage({
           )}
         </p>
       )}
-      <div className="editor-tabs" role="tablist" aria-label="Разделы товара">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "product"}
-          onClick={() => selectTab("product")}
-        >
-          Товар
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "channels"}
-          onClick={() => selectTab("channels")}
-        >
-          Маркетплейсы
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "faq"}
-          onClick={() => selectTab("faq")}
-        >
-          Вопросы и ответы
-        </button>
-      </div>
+      {!product ? (
+        <nav className="editor-tabs editor-steps" aria-label="Шаги создания товара">
+          <button
+            type="button"
+            aria-current={tab === "product" ? "step" : undefined}
+            onClick={() => selectTab("product")}
+          >
+            Товар
+          </button>
+          <span aria-hidden="true">›</span>
+          <span aria-current={tab === "channels" ? "step" : undefined}>Маркетплейсы</span>
+        </nav>
+      ) : (
+        <div className="editor-tabs" role="tablist" aria-label="Разделы товара">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "product"}
+            onClick={() => selectTab("product")}
+          >
+            Товар
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "channels"}
+            onClick={() => selectTab("channels")}
+          >
+            Маркетплейсы
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "faq"}
+            onClick={() => selectTab("faq")}
+          >
+            Вопросы и ответы
+          </button>
+        </div>
+      )}
       <section className="editor-variants" aria-label="Варианты товара">
         <div>
           <h2>
@@ -1879,10 +2140,11 @@ export function ProductCreationPage({
                     Цена Flowwow, ₽
                     <NumericInput
                       disabled={!canManage || variant.removePending || variant.archived}
+                      readOnly={!manualMarketplacePrices}
                       min="0.01"
                       step="0.01"
-                      value={flowwow.priceMinor ? flowwow.priceMinor / 100 : ""}
-                      placeholder="Укажите цену"
+                      value={displayedFlowwowPrice ? displayedFlowwowPrice / 100 : ""}
+                      placeholder={manualMarketplacePrices ? "Укажите цену" : "По цене сайта"}
                       onChange={(event) =>
                         changeFlowwow({
                           ...flowwow,
@@ -1951,6 +2213,7 @@ export function ProductCreationPage({
                 {packagingSchema.length ? (
                   <ProductPackagingEditor
                     schema={packagingSchema}
+                    required={!product}
                     values={variant.attributes}
                     onChange={changeAttributes}
                   />
@@ -2149,6 +2412,7 @@ export function ProductCreationPage({
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor
+                  key={variant.id}
                   productId={productId || undefined}
                   variantId={variant.serverId}
                   linked={linkedMarketplaces}
@@ -2264,101 +2528,88 @@ export function ProductCreationPage({
             Готовим поля выбранной категории…
           </span>
         )}
-        {((canManage && (!product || creationChannels.length > 0)) || canSendFlowwow) && (
-          <div
-            className="editor-destinations"
-            role="group"
-            aria-label={product ? "Куда отправить изменения" : "Где создать товар"}
-          >
-            {!product && (
-              <>
+        {!gettingStarted &&
+          ((canManage && (!product || creationChannels.length > 0)) || canCreateFlowwow) && (
+            <div
+              className="editor-destinations"
+              role="group"
+              aria-label={product ? "Куда отправить изменения" : "Где создать товар"}
+            >
+              {!product && (
+                <>
+                  <label>
+                    <input type="checkbox" checked disabled />
+                    Сайт
+                  </label>
+                  <label>
+                    <input type="checkbox" checked disabled />
+                    СБИС
+                  </label>
+                </>
+              )}
+              {canManage &&
+                creationChannels.map(([id, title]) => (
+                  <label key={id}>
+                    <input
+                      type="checkbox"
+                      checked={marketplace[id].enabled}
+                      onChange={(e) =>
+                        changeMarketplace({
+                          ...marketplace,
+                          [id]: { ...marketplace[id], enabled: e.target.checked },
+                        })
+                      }
+                    />
+                    {title}
+                  </label>
+                ))}
+              {canCreateFlowwow && (
                 <label>
-                  <input type="checkbox" checked disabled />
-                  Сайт
-                </label>
-                <label>
-                  <input type="checkbox" checked disabled />
-                  СБИС
-                </label>
-              </>
-            )}
-            {canManage &&
-              creationChannels.map(([id, title]) => (
-                <label key={id}>
                   <input
                     type="checkbox"
-                    checked={marketplace[id].enabled}
-                    onChange={(e) =>
-                      changeMarketplace({
-                        ...marketplace,
-                        [id]: { ...marketplace[id], enabled: e.target.checked },
-                      })
+                    checked={flowwow.enabled}
+                    onChange={(event) =>
+                      changeFlowwow({ ...flowwow, enabled: event.target.checked })
                     }
                   />
-                  {title}
+                  Flowwow
                 </label>
-              ))}
-            {canSendFlowwow && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={flowwow.enabled}
-                  onChange={(event) => changeFlowwow({ ...flowwow, enabled: event.target.checked })}
-                />
-                Flowwow
-              </label>
-            )}
-          </div>
+              )}
+            </div>
+          )}
+        {missingFields.length > 0 && !loading && (
+          <p className="editor-required-summary" id="editor-required-summary" role="status">
+            Заполните обязательные поля: {[...new Set(missingFields)].join(", ")}.
+            {!gettingStarted &&
+              (JSON.parse(requiredReferences) as string[]).some(
+                (key) => requiredSchemas[key] === "error",
+              ) && (
+                <button
+                  type="button"
+                  className="admin-action"
+                  onClick={() => setSchemaRetry((value) => value + 1)}
+                >
+                  Повторить загрузку справочников
+                </button>
+              )}
+          </p>
         )}
         <button
           type="button"
           className="admin-primary"
-          disabled={loading || !remoteLoaded || saving || mediaBusy || !metadataReady}
+          aria-describedby={missingFields.length ? "editor-required-summary" : undefined}
+          disabled={
+            loading ||
+            !remoteLoaded ||
+            saving ||
+            mediaBusy ||
+            !metadataReady ||
+            missingFields.length > 0
+          }
           onClick={() => {
-            const missing =
-              !product && canManage
-                ? variants
-                    .filter((row) => !row.removePending && !row.archived)
-                    .flatMap((row) => {
-                      const m = marketplaceOf(row),
-                        links = channelLinks[String(row.serverId)] || {};
-                      return marketplaceMissing(m, links);
-                    })
-                : [];
-            if (missing.length) {
-              setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
-              return;
-            }
-            const incompleteFlowwow = variants.find(
-              (row) =>
-                !row.removePending &&
-                !row.archived &&
-                row.flowwow?.enabled &&
-                !channelLinks[String(row.serverId)]?.flowwow &&
-                (row.flowwow.mode === "link"
-                  ? !/^[1-9]\d*$/.test(row.flowwow.existingId.trim())
-                  : !row.flowwow.category.id || !row.flowwow.priceMinor),
-            );
-            if (incompleteFlowwow) {
+            if (gettingStarted) {
               selectTab("channels");
-              update({ selectedVariantId: incompleteFlowwow.id });
-              setRemoteError(
-                incompleteFlowwow.flowwow?.mode === "link"
-                  ? "Заполните: ID существующей карточки Flowwow."
-                  : "Укажите подкатегорию Flowwow и цену в разделе «Цена и вариант».",
-              );
-              return;
-            }
-            const invalidPrice = variants.find(
-              (item) =>
-                !item.price.trim() ||
-                !Number.isFinite(Number(item.price)) ||
-                Number(item.price) < 0,
-            );
-            if (invalidPrice) {
-              setRemoteError(
-                `Укажите цену на сайте для варианта «${invalidPrice.label || "Диаметр не указан"}».`,
-              );
+              setRemoteError("");
               return;
             }
             if (!product) {
@@ -2374,21 +2625,34 @@ export function ProductCreationPage({
               const siteChanged = sitePriceMinor !== Math.round(old.price * 100);
               const links = channelLinks[String(id)] || {};
               const amounts: PriceConfirmationLine["amounts"] = {};
+              const manual = row.marketplacePriceMode === "manual";
+              const modeChanged =
+                (row.marketplacePriceMode || "auto") !== (baseline?.mode || "auto");
+              const packagingChanged = Object.keys(row.attributes).some(
+                (key) => key.startsWith("package_") && row.attributes[key] !== old.attributes[key],
+              );
               for (const channel of ["wb", "ozon"] as const) {
-                const manual = row.marketplacePriceMode === "manual";
+                if (!links[channel] || links[channel] === "!ambiguous") continue;
                 if (
-                  links[channel] &&
-                  links[channel] !== "!ambiguous" &&
-                  (siteChanged || (manual && baseline?.[channel] !== row[channel].price))
+                  manual
+                    ? positivePriceMinor(baseline?.[channel]) !==
+                      positivePriceMinor(row[channel].price)
+                    : siteChanged || packagingChanged || modeChanged
                 ) {
                   amounts[channel] = row[channel].price;
                 }
               }
-              const flow = row.flowwow?.priceMinor;
-              if (links.flowwow && (siteChanged || (flow && baseline?.flowwow !== flow))) {
+              const flow = manual ? row.flowwow?.priceMinor : automaticFlowwowPrice(row.price);
+              const beforeFlow = baseline?.flowwow ?? automaticFlowwowPrice(String(old.price));
+              if (
+                links.flowwow &&
+                links.flowwow !== "!ambiguous" &&
+                (manual || siteChanged || modeChanged) &&
+                flow !== beforeFlow
+              ) {
                 amounts.flowwow = flow ? String(flow / 100) : "";
               }
-              return siteChanged || Object.keys(amounts).length
+              return Object.keys(amounts).length
                 ? [
                     {
                       variantId: id,
@@ -2404,7 +2668,13 @@ export function ProductCreationPage({
             else void apply();
           }}
         >
-          {saving ? "Сохраняем…" : product ? "Сохранить" : "Создать товар"}
+          {saving
+            ? "Сохраняем…"
+            : gettingStarted
+              ? "Далее"
+              : product
+                ? "Сохранить"
+                : "Создать товар"}
         </button>
       </footer>
     </EditorSaveLock>

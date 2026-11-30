@@ -670,6 +670,10 @@
 }
 
 .catalog-sync-error {
+  padding: 0.5rem 0.625rem;
+  border: 1px solid #edc5c0;
+  border-radius: 0.5rem;
+  background: #fff3f1;
   color: var(--ws-danger, #9a2b2b);
   font-size: 0.8125rem;
 }
@@ -681,4 +685,37 @@
   padding-inline-start: 0;
   list-style: none;
   overflow-wrap: anywhere;
+}
+
+.catalog-sync-open {
+  margin-top: 0.375rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+.catalog-channel-list {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catalog-channel-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.catalog-channel-list img {
+  width: 1rem;
+  height: 1rem;
+  object-fit: contain;
 }

@@ -15,15 +15,27 @@ type Category struct {
 	Name   string `json:"name"`
 	TypeID int64  `json:"typeId,omitempty"`
 }
+type ChannelContent struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Brand       string `json:"brand"`
+	BrandID     int64  `json:"brandId,omitempty"`
+	Model       string `json:"model"`
+	TNVED       string `json:"tnved"`
+	TNVEDID     int64  `json:"tnvedId,omitempty"`
+	Units       int    `json:"units"`
+}
+
 type Channel struct {
-	PriceMinor  int64          `json:"priceMinor,omitempty"`
-	Article     *string        `json:"article,omitempty"`
-	ReplaceLink bool           `json:"replaceLink,omitempty"`
-	Enabled     bool           `json:"enabled"`
-	Mode        string         `json:"mode"`
-	ExistingID  string         `json:"existingId"`
-	Category    Category       `json:"category"`
-	Attributes  map[string]any `json:"attributes,omitempty"`
+	Content     *ChannelContent `json:"content,omitempty"`
+	PriceMinor  int64           `json:"priceMinor,omitempty"`
+	Article     *string         `json:"article,omitempty"`
+	ReplaceLink bool            `json:"replaceLink,omitempty"`
+	Enabled     bool            `json:"enabled"`
+	Mode        string          `json:"mode"`
+	ExistingID  string          `json:"existingId"`
+	Category    Category        `json:"category"`
+	Attributes  map[string]any  `json:"attributes,omitempty"`
 }
 type Marketplace struct {
 	ContentFromMarketplace bool    `json:"contentFromMarketplace,omitempty"`
@@ -251,6 +263,7 @@ type PriceRequest struct {
 }
 
 type Request struct {
+	PackagingOnly           bool               `json:"packagingOnly,omitempty"`
 	ChangedMeasurements     []string           `json:"changedMeasurements,omitempty"`
 	SavedContent            bool               `json:"savedContent,omitempty"`
 	GalleryBefore           *SitePhotoBaseline `json:"galleryBefore,omitempty"`

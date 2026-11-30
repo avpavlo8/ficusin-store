@@ -2594,6 +2594,10 @@
     font-size: 13px;
   }
   .admin-page .ws-main table.products .catalog-channels-cell {
+    grid-column: 3;
+    grid-row: 4;
+  }
+  .admin-page .ws-main table.products .catalog-channels-cell[data-empty] {
     display: none;
   }
   .admin-page .ws-main table.products .catalog-actions-cell {

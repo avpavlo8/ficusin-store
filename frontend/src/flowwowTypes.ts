@@ -1,4 +1,5 @@
 export type FlowwowChannel = {
+  content?: { name: string; description: string };
   enabled: boolean;
   mode: "create" | "link";
   existingId: string;

@@ -227,7 +227,6 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 
 type editorSyncTarget struct {
 	channel            string
-	stagePrice         bool
 	galleryChanged     bool
 	galleryBefore      *catalogeditor.SitePhotoBaseline
 	measurementChanges []string
@@ -471,6 +470,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				ch.Enabled = true
 				action = "link"
 			}
+			if action == "link" && ch.Content != nil && (channel == "wb" || channel == "ozon") {
+				action, existing = "update", ch.ExistingID
+			}
 			if !ch.Enabled {
 				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='cancelled',message='Площадка отключена до отправки',updated_at=NOW() WHERE variant_id=$1 AND channel=$2 AND status IN ('prepared','queued')`, v.VariantID, channel); err != nil {
 					return err
@@ -482,7 +484,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
 				}
 			}
-			if existing != "" && (channel == "wb" || channel == "ozon") && (target == nil || target.stagePrice) {
+			if linked[channel] != "" && (channel == "wb" || channel == "ozon") && target == nil {
 				text := v.WBPrice
 				if channel == "ozon" {
 					text = v.OzonPrice
@@ -555,6 +557,14 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			if channel == "flowwow" {
 				payload["name"], payload["description"] = productName, description
+				if action == "link" && ch.Content != nil {
+					payload["savedContent"] = true
+				}
+			}
+			if ch.Mode == "link" && ch.Content != nil && (channel == "wb" || channel == "ozon") && linked[channel] == "" {
+				payload["wbPrice"], payload["ozonPrice"] = "", ""
+				payload["savedContent"] = true
+				delete(payload, "galleryBefore")
 			}
 			raw, _ := json.Marshal(payload)
 			hash := editorPublicationFingerprint(channel, raw)

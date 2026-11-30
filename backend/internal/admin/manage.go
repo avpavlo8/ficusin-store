@@ -540,9 +540,16 @@ func (repository *PostgresRepository) listProducts(ctx context.Context, productI
 			p.category_id, p.plant_passport, p.important_warnings,
 			COALESCE((SELECT jsonb_agg(jsonb_build_object(
 				'provider', e.provider, 'type', e.id_type, 'externalId', e.external_id)
-				ORDER BY e.provider,e.id_type) FROM product_external_ids e
-				WHERE e.product_id=p.id AND e.status='active'
-					AND NOT (e.provider='wildberries' AND e.id_type IN ('sku','nm_id'))), '[]'::jsonb),
+				ORDER BY e.provider,e.id_type,e.external_id) FROM (
+					SELECT provider,id_type,external_id FROM product_external_ids
+					WHERE product_id=p.id AND status='active'
+						AND NOT (provider='wildberries' AND id_type IN ('sku','nm_id'))
+					UNION
+					SELECT 'flowwow','offer_id',link.offer_id FROM catalog_editor_remote_links link
+					JOIN product_variants v ON v.id=link.variant_id
+					WHERE v.product_id=p.id AND v.archived_at IS NULL
+						AND link.channel='flowwow' AND link.execution_mode=$2
+				) e), '[]'::jsonb),
 			COALESCE((SELECT jsonb_object_agg(a.code,v.value) FROM product_attribute_values v
 				JOIN attribute_definitions a ON a.id=v.attribute_id WHERE v.product_id=p.id), '{}'::jsonb),
 			EXISTS(
@@ -627,7 +634,7 @@ func (repository *PostgresRepository) listProducts(ctx context.Context, productI
 		) invalid_enums
 		WHERE ($1::bigint IS NULL OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
-	`, productID)
+	`, productID, repository.editorPublicationMode)
 	if err != nil {
 		return nil, fmt.Errorf("query admin products: %w", err)
 	}

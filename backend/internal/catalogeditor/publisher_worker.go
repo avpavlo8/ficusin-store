@@ -87,7 +87,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.SitePhotos = &SitePhotoBaseline{Before: request.Images}
 		}
 	}
-	if request.ProcurementMeasurements {
+	if request.ProcurementMeasurements || request.PackagingOnly {
 		// An Ozon content import includes a readback copy of the current price.
 		// A combined approval queues both jobs. Let its price upload finish
 		// before taking the first content lease to avoid restoring an old price.
@@ -108,6 +108,8 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 				return tx.Commit(ctx)
 			}
 		}
+	}
+	if request.ProcurementMeasurements {
 		// Confirm that the queued physical data still belongs to this card.
 		// Complete readback for an already-sent revision before promoting its
 		// pending replacement. Never replay a stale write after a lost reply.
@@ -131,6 +133,22 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 				return e
 			}
 			return tx.Commit(ctx)
+		}
+	}
+	if request.PackagingOnly && (progress.Stage == "" || progress.Stage == "update" && status != "processing") {
+		var current bool
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants v WHERE v.id=$1
+			AND v.archived_at IS NULL
+			AND COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer')=$2
+			AND shipping_package_dimension(v.id,'package_length_cm')=$3
+			AND shipping_package_dimension(v.id,'package_width_cm')=$4
+			AND shipping_package_dimension(v.id,'package_height_cm')=$5
+			AND variant_numeric_attribute(v.id,'package_weight_grams')=$6)`,
+			variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width, request.Packaging.Height, request.Packaging.Weight).Scan(&current); e != nil {
+			return e
+		}
+		if !current {
+			progress.Stage = "packaging-obsolete"
 		}
 	}
 	if progress.Stage == "" && request.Channel.Mode != "link" && request.Action != "resolve" {
@@ -167,6 +185,9 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if status == "processing" && request.Action == "update" {
 		switch {
+		case request.PackagingOnly && progress.Stage == "update" && progress.UpdateRequest != nil:
+			progress.Stage = "packaging-readback"
+			progress.Ambiguous = true
 		case (channel == "ozon" || channel == "wb") && request.ProcurementMeasurements && progress.Stage == "update" && progress.UpdateRequest != nil:
 			progress.Stage = "measurements-readback"
 			progress.Ambiguous = true

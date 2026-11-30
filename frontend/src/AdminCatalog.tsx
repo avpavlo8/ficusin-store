@@ -35,7 +35,35 @@ const CatalogProductRemoval = lazy(() =>
   import("./CatalogProductRemoval").then((module) => ({ default: module.CatalogProductRemoval })),
 );
 
-function CatalogSyncStatus({ sync }: { sync?: EditorSyncSummary }) {
+const catalogChannelLogos: Record<string, string> = {
+  ozon: "ozon",
+  saby: "saby",
+  wildberries: "wb",
+  flowwow: "flowwow",
+};
+
+function CatalogChannels({ product }: { product: Product }) {
+  const connected = new Set(
+    (product.externalIds || []).map(({ provider }) =>
+      provider === "wb" ? "wildberries" : provider,
+    ),
+  );
+  const channels = Object.keys(catalogChannelLogos).filter((channel) => connected.has(channel));
+  return channels.length ? (
+    <ul className="catalog-channel-list" role="list">
+      {channels.map((channel) => (
+        <li key={channel}>
+          <img src={`/assets/instructions/logos/${catalogChannelLogos[channel]}.svg`} alt="" />
+          <span>{channelLabels[channel]}</span>
+        </li>
+      ))}
+    </ul>
+  ) : (
+    "—"
+  );
+}
+
+function CatalogSyncStatus({ sync, onOpen }: { sync?: EditorSyncSummary; onOpen?: () => void }) {
   if (!sync?.updating && !sync?.errors.length) return null;
   return (
     <div className="catalog-sync-status">
@@ -52,6 +80,11 @@ function CatalogSyncStatus({ sync }: { sync?: EditorSyncSummary }) {
               </li>
             ))}
           </ul>
+          {onOpen && (
+            <button type="button" className="catalog-sync-open" onClick={onOpen}>
+              Открыть обмен
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -1313,7 +1346,14 @@ export function Products({
                                 {tasks.length > 1 ? ` и ещё ${tasks.length - 1}` : ""}
                               </button>
                             )}
-                            <CatalogSyncStatus sync={syncStatuses[product.id]} />
+                            <CatalogSyncStatus
+                              sync={syncStatuses[product.id]}
+                              onOpen={
+                                can("products.edit")
+                                  ? () => open(product.id, "relationships")
+                                  : undefined
+                              }
+                            />
                           </td>
                           <td data-label="Статус">
                             <span className={`admin-pill ${product.status}`}>
@@ -1335,16 +1375,16 @@ export function Products({
                               ? `${product.totalStock ?? product.stock} шт.`
                               : "0 шт."}
                           </td>
-                          <td data-label="Каналы" className="catalog-channels-cell">
-                            {[
-                              ...new Set(
-                                (product.externalIds || [])
-                                  .map((x) => x.provider)
-                                  .filter((x) => x !== "ficusin"),
-                              ),
-                            ]
-                              .map((x) => channelLabels[x] || "Другая система")
-                              .join(", ") || "—"}
+                          <td
+                            data-label="Каналы"
+                            className="catalog-channels-cell"
+                            data-empty={
+                              !product.externalIds.some(({ provider }) =>
+                                ["ozon", "saby", "wb", "wildberries", "flowwow"].includes(provider),
+                              ) || undefined
+                            }
+                          >
+                            <CatalogChannels product={product} />
                           </td>
                           <td className="catalog-actions-cell">
                             {can("products.edit") && (

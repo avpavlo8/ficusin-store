@@ -179,6 +179,30 @@ func (c *FlowwowClient) find(ctx context.Context, offer, product string) (*Floww
 	return &p, nil
 }
 func (c *FlowwowClient) Reference(ctx context.Context, kind, category string) (json.RawMessage, error) {
+	if kind == "existing" {
+		identifier := strings.TrimSpace(category)
+		if identifier == "" || len(identifier) > 64 {
+			return nil, errors.New("Flowwow: укажите артикул или ID карточки")
+		}
+		var card *FlowwowProduct
+		var err error
+		if strings.HasPrefix(identifier, "id:") {
+			id, parseErr := strconv.ParseInt(strings.TrimPrefix(identifier, "id:"), 10, 64)
+			if parseErr != nil || id <= 0 {
+				return nil, errors.New("Flowwow: укажите числовой ID карточки")
+			}
+			card, err = c.ReadAttachCard(ctx, id)
+		} else {
+			card, err = c.find(ctx, strings.TrimPrefix(identifier, "offer:"), "")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if card == nil || card.IsArchived || card.Type != 1 {
+			return nil, errors.New("Активная карточка Flowwow не найдена в каталоге магазина")
+		}
+		return json.Marshal(map[string]any{"data": card})
+	}
 	path := "categories/tree"
 	if kind == "attributes" {
 		id, e := strconv.ParseInt(category, 10, 64)
@@ -243,6 +267,12 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	}
 	if r.Action == "price" {
 		return c.advancePrice(ctx, r, p)
+	}
+	if r.Action == "create" && r.Channel.PriceMinor > 0 {
+		r.PriceMinor = r.Channel.PriceMinor
+	}
+	if r.Channel.Content != nil {
+		r.Name, r.Description = r.Channel.Content.Name, r.Channel.Content.Description
 	}
 	offer := strings.TrimSpace(r.SKU)
 	if r.Channel.Article != nil {

@@ -139,8 +139,8 @@ func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorS
 		WITH latest AS (
 			SELECT DISTINCT ON(product_id) * FROM catalog_editor_sync_jobs WHERE queued_at IS NOT NULL ORDER BY product_id,queued_at DESC,id DESC
 		)
-		SELECT j.product_id,j.save_id::text,NOT j.prepared OR COALESCE(work.updating,FALSE),
-			j.errors || COALESCE(work.errors,'[]'::jsonb)
+		SELECT j.product_id,j.save_id::text,NOT j.prepared OR COALESCE(work.updating,FALSE) OR COALESCE(prices.updating,FALSE),
+			j.errors || COALESCE(work.errors,'[]'::jsonb) || COALESCE(prices.errors,'[]'::jsonb)
 		FROM latest j
 		CROSS JOIN LATERAL (
 			SELECT bool_or(pub.status IN ('prepared','queued','processing') AND
@@ -158,7 +158,21 @@ func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorS
 			JOIN product_variants v ON v.id=ref."variantId" AND v.product_id=j.product_id AND v.archived_at IS NULL
 			LEFT JOIN catalog_editor_publications pub ON pub.variant_id=v.id AND pub.channel=ref.channel AND pub.execution_mode=$1
 		) work
-		WHERE NOT j.prepared OR work.updating OR j.errors <> '[]'::jsonb OR work.errors IS NOT NULL
+		CROSS JOIN LATERAL (
+			SELECT bool_or(price.status IN ('queued','processing')) AS updating,
+				jsonb_agg(jsonb_build_object('channel',price.channel,'variantId',v.id,'variant',v.label,
+					'message','Цена. '||COALESCE(NULLIF(price.message,''),'Площадка не подтвердила новую цену'))
+					ORDER BY price.channel,v.id) FILTER (WHERE price.status IN ('failed','needs_attention')) AS errors
+			FROM (
+				SELECT DISTINCT ON (variant_id,channel) variant_id,channel,status,message
+				FROM catalog_editor_price_publications
+				WHERE product_id=j.product_id AND execution_mode=$1 AND approved_at>=j.queued_at
+					AND payload#>>'{price,afterContent}'='true'
+				ORDER BY variant_id,channel,approved_at DESC,id DESC
+			) price
+			JOIN product_variants v ON v.id=price.variant_id AND v.archived_at IS NULL
+		) prices
+		WHERE NOT j.prepared OR work.updating OR prices.updating OR j.errors <> '[]'::jsonb OR work.errors IS NOT NULL OR prices.errors IS NOT NULL
 		ORDER BY j.product_id`, r.editorPublicationMode)
 	if err != nil {
 		return nil, err
@@ -204,7 +218,7 @@ func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
 	var id, productID int64
 	var actor Actor
 	var plan *EditorPlan
-	var galleryChanged bool
+	var galleryChanged, packagingOnly bool
 	var galleryBefore map[int64][]string
 	var measurementChanges map[int64][]string
 	var attempts int
@@ -215,11 +229,16 @@ func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
 				AND (earlier.queued_at,earlier.id)<=(j.queued_at,j.id)
 				AND NOT earlier.prepared AND earlier.gallery_before IS NOT NULL
 			 ORDER BY earlier.queued_at,earlier.id LIMIT 1),
-			measurement_changes,attempts
+			measurement_changes,attempts,packaging_only
 		FROM catalog_editor_sync_jobs j
 		WHERE NOT prepared AND queued_at IS NOT NULL AND next_attempt_at<=NOW()
-			AND NOT EXISTS (SELECT 1 FROM catalog_editor_sync_jobs next WHERE next.product_id=j.product_id AND (next.queued_at,next.id)>(j.queued_at,j.id))
-		ORDER BY next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &productID, &actor.CustomerID, &actor.Role, &plan, &galleryChanged, &galleryBefore, &measurementChanges, &attempts)
+			AND NOT EXISTS (SELECT 1 FROM catalog_editor_sync_jobs next WHERE next.product_id=j.product_id
+                AND (next.queued_at,next.id)>(j.queued_at,j.id) AND (j.packaging_only OR NOT next.packaging_only))
+            AND (NOT j.packaging_only OR NOT EXISTS (
+                SELECT 1 FROM catalog_editor_sync_jobs earlier
+                WHERE earlier.product_id=j.product_id AND NOT earlier.prepared AND NOT earlier.packaging_only
+                    AND earlier.queued_at IS NOT NULL AND (earlier.queued_at,earlier.id)<(j.queued_at,j.id)))
+		ORDER BY next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &productID, &actor.CustomerID, &actor.Role, &plan, &galleryChanged, &galleryBefore, &measurementChanges, &attempts, &packagingOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -230,7 +249,14 @@ func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	publications, issues, prepareErr := r.prepareEditorSync(ctx, savepoint, actor, productID, plan, galleryChanged || galleryBefore != nil, galleryBefore, measurementChanges)
+	var publications []editorSyncPublication
+	var issues []EditorSyncIssue
+	var prepareErr error
+	if packagingOnly {
+		publications, issues, prepareErr = r.prepareSeasonPackaging(ctx, savepoint, productID)
+	} else {
+		publications, issues, prepareErr = r.prepareEditorSync(ctx, savepoint, actor, productID, plan, galleryChanged || galleryBefore != nil, galleryBefore, measurementChanges)
+	}
 	if prepareErr != nil {
 		if err = savepoint.Rollback(ctx); err != nil {
 			return errors.Join(prepareErr, err)
@@ -254,7 +280,8 @@ func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
 	}
 	if _, err = tx.Exec(ctx, `UPDATE catalog_editor_sync_jobs previous SET prepared=TRUE
 		FROM catalog_editor_sync_jobs current WHERE current.id=$1 AND previous.product_id=current.product_id
-			AND NOT previous.prepared AND (previous.queued_at,previous.id)<(current.queued_at,current.id)`, id); err != nil {
+			AND NOT previous.prepared AND (NOT current.packaging_only OR previous.packaging_only)
+            AND (previous.queued_at,previous.id)<(current.queued_at,current.id)`, id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -352,7 +379,6 @@ func (r *PostgresRepository) prepareEditorSync(ctx context.Context, tx pgx.Tx, a
 			}
 			target := &editorSyncTarget{
 				channel:            channel,
-				stagePrice:         editable && editorSyncPriceChanged(channel, previous, variant),
 				galleryChanged:     galleryChanged,
 				galleryBefore:      editorGalleryBefore(galleryBefore, item.id),
 				measurementChanges: measurementChanges[item.id],
@@ -407,19 +433,6 @@ func editorChannelSelected(v EditorVariantPlan, channel string) bool {
 		return v.Marketplace.WB.Enabled || v.Marketplace.WB.Mode == "link"
 	case "flowwow":
 		return v.Flowwow.Enabled
-	default:
-		return false
-	}
-}
-
-func editorSyncPriceChanged(channel string, previous, next EditorVariantPlan) bool {
-	// A normal content save must not revalidate a formula or restage a price which
-	// was never edited. Price confirmation is still handled by its own workflow.
-	switch channel {
-	case "ozon":
-		return strings.TrimSpace(next.OzonPrice) != "" && next.OzonPrice != previous.OzonPrice && next.PriceMode == "manual"
-	case "wb":
-		return strings.TrimSpace(next.WBPrice) != "" && next.WBPrice != previous.WBPrice && next.PriceMode == "manual"
 	default:
 		return false
 	}

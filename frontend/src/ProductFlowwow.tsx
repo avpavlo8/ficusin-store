@@ -45,6 +45,44 @@ export function ProductFlowwow({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [lookupError, setLookupError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [identifier, setIdentifier] = useState(value.existingId ? `id:${value.existingId}` : "");
+
+  const check = async () => {
+    setChecking(true);
+    setLookupError("");
+    try {
+      const { data } = await api<{
+        data: {
+          productId: number;
+          offerId: string;
+          name: string;
+          description: string;
+          subCategoryId: number;
+          price: string;
+          properties: Record<string, unknown>;
+        };
+      }>(
+        `/api/v1/admin/flowwow/references?kind=existing&category=${encodeURIComponent(identifier.trim())}`,
+      );
+      const id = String(data.subCategoryId);
+      onChange({
+        ...value,
+        existingId: String(data.productId),
+        article: data.offerId || value.article,
+        category: categories.find((category) => category.id === id) || { id, name: id },
+        content: { name: data.name || "", description: data.description || "" },
+        attributes: Object.fromEntries(
+          Object.entries(data.properties || {}).filter(([key]) => !managed.has(key)),
+        ),
+      });
+    } catch (error) {
+      setLookupError((error as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
@@ -239,7 +277,21 @@ export function ProductFlowwow({
               type="button"
               className="admin-action"
               aria-pressed={value.mode === "create"}
-              onClick={() => change({ mode: "create" })}
+              onClick={() => {
+                if (value.content) setIdentifier("");
+                change(
+                  value.content
+                    ? {
+                        mode: "create",
+                        existingId: "",
+                        content: undefined,
+                        article: undefined,
+                        category: { id: "", name: "" },
+                        attributes: {},
+                      }
+                    : { mode: "create" },
+                );
+              }}
             >
               Создать новый
             </button>
@@ -253,14 +305,39 @@ export function ProductFlowwow({
             </button>
           </div>
           {value.mode === "link" && (
-            <label>
-              ID существующей карточки Flowwow
-              <input
-                inputMode="numeric"
-                value={value.existingId}
-                onChange={(e) => change({ existingId: e.target.value })}
-              />
-            </label>
+            <div className="editor-existing-card">
+              <label>
+                Артикул существующей карточки Flowwow
+                <input
+                  placeholder="Артикул продавца или id:…"
+                  disabled={checking}
+                  value={identifier}
+                  onChange={(e) => {
+                    setLookupError("");
+                    setIdentifier(e.target.value);
+                    change({ existingId: "", content: undefined });
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                className="admin-action"
+                disabled={checking || !identifier.trim()}
+                onClick={() => void check()}
+              >
+                {checking ? "Проверяем…" : "Проверить товар"}
+              </button>
+              {value.content && (
+                <p className="editor-existing-found" role="status">
+                  ✓ Карточка Flowwow найдена
+                </p>
+              )}
+              {lookupError && (
+                <p className="editor-secondary" role="alert">
+                  {lookupError}
+                </p>
+              )}
+            </div>
           )}
           <label>
             Артикул Flowwow
@@ -273,12 +350,12 @@ export function ProductFlowwow({
           </label>
         </>
       )}
-      {!linked && value.mode === "link" ? null : (
+      {!linked && value.mode === "link" && !value.content ? null : (
         <label htmlFor={categoryId}>
           Подкатегория Flowwow{linked ? "" : " *"}
           <select
             id={categoryId}
-            disabled={Boolean(linked)}
+            disabled={Boolean(linked || (value.mode === "link" && value.content))}
             value={value.category.id}
             onChange={(e) =>
               change({
@@ -300,7 +377,30 @@ export function ProductFlowwow({
         </label>
       )}
       <p className="editor-secondary">Доступно на сайте · {stock} шт.</p>
-      <p className="editor-secondary">Название, описание и до 6 фото берутся с сайта.</p>
+      {value.content ? (
+        <>
+          <label>
+            Название Flowwow
+            <input
+              value={value.content.name}
+              onChange={(event) =>
+                change({ content: { ...value.content!, name: event.target.value } })
+              }
+            />
+          </label>
+          <label>
+            Описание Flowwow
+            <textarea
+              value={value.content.description}
+              onChange={(event) =>
+                change({ content: { ...value.content!, description: event.target.value } })
+              }
+            />
+          </label>
+        </>
+      ) : (
+        <p className="editor-secondary">Название, описание и до 6 фото берутся с сайта.</p>
+      )}
       {loading && <p role="status">Загружаем поля Flowwow…</p>}
       {error && (
         <p role="alert">
@@ -310,7 +410,7 @@ export function ProductFlowwow({
           </button>
         </p>
       )}
-      {(linked || value.mode === "create") &&
+      {(linked || value.mode === "create" || value.content) &&
         fields
           .filter((f) => !managed.has(f.field))
           .map((f) => (

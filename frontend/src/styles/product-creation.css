@@ -1385,3 +1385,21 @@
   color: #66725e;
   font-weight: 600;
 }
+
+.editor-steps {
+  align-items: center;
+  gap: 12px;
+  color: #5e6d60;
+}
+
+.editor-steps [aria-current="step"] {
+  color: #244e36;
+  font-weight: 700;
+}
+
+.editor-required-summary {
+  flex: 1 1 18rem;
+  margin: 0;
+  color: #5e6d60;
+  font-size: 0.875rem;
+}

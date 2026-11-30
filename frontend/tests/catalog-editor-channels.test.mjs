@@ -37,12 +37,14 @@ test("editor plan excludes picker baselines while preserving explicit relinks", 
 });
 test("unselected marketplaces never block incomplete drafts", () =>
   assert.deepEqual(marketplaceMissing(common()), []));
-test("existing product requires only its channel article", () => {
+test("existing product requires verification before linking", () => {
   const m = common();
   m.wb = { ...m.wb, enabled: true, mode: "link", existingId: "123456" };
+  assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
+  m.wb.content = { name: "Товар с WB", description: "", brand: "", model: "", tnved: "", units: 1 };
   assert.deepEqual(marketplaceMissing(m), []);
   m.wb.existingId = "";
-  assert.deepEqual(marketplaceMissing(m), ["Артикул существующего товара Wildberries"]);
+  assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
 });
 test("enabled new marketplaces require common data and their own category", () => {
   const m = common();
@@ -95,10 +97,10 @@ test("creation choices never disable existing links or an explicit link action",
   const m = common();
   m.wb.mode = "link";
   m.wb.enabled = false;
-  assert.deepEqual(marketplaceMissing(m), ["Артикул существующего товара Wildberries"]);
+  assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
   assert.deepEqual(marketplaceMissing(m, { wb: "123" }), []);
   m.wb.existingId = "123";
-  assert.deepEqual(marketplaceMissing(m), []);
+  assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
 });
 
 test("linked card autofill imports metadata and preserves local edits", async () => {

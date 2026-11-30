@@ -596,10 +596,10 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read-only Flowwow references. Credentials stay in server environment. No seller writes.
+      description: Read-only Flowwow category references or an active card looked up by seller offer ID or explicit product ID. Credentials stay in server environment.
       parameters:
-        - { in: query, name: kind, required: true, schema: { type: string, enum: [categories, attributes] } }
-        - { in: query, name: category, schema: { type: string } }
+        - { in: query, name: kind, required: true, schema: { type: string, enum: [categories, attributes, existing] } }
+        - { in: query, name: category, description: Subcategory ID for attributes or seller offer ID / explicit product ID for existing., schema: { type: string } }
       responses:
         2XX: { description: Current Flowwow data. }
         default: { $ref: "#/components/responses/ValidationError" }
