@@ -1081,11 +1081,27 @@ export function ProductCreationPage({
           flowwow: row.flowwow || blankFlowwow(),
         }));
       if (canManage) {
+        const flowwowOnly =
+          !created &&
+          original.current &&
+          planVariants.some((row) => row.flowwow.enabled) &&
+          !planVariants.some((row) =>
+            (["ozon", "wb"] as const).some((channel) => {
+              const setting = row.marketplace[channel];
+              const linked = channelLinks[String(row.variantId)]?.[channel];
+              return (
+                setting.replaceLink || (!linked && (setting.enabled || setting.mode === "link"))
+              );
+            }),
+          );
         const submitted = await api<{
           publications?: Array<{ channel: string; status: string; message: string }>;
         }>(`/api/v1/admin/products/${targetProduct.id}/editor-plan`, {
           method: "PUT",
-          body: JSON.stringify({ config: { variants: planVariants }, submit: true }),
+          body: JSON.stringify({
+            config: { variants: planVariants, ...(flowwowOnly && { flowwowOnly }) },
+            submit: true,
+          }),
         });
         for (const publication of submitted.publications || []) {
           if (["failed", "needs_attention", "blocked"].includes(publication.status))
