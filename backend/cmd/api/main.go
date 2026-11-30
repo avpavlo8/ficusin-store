@@ -273,6 +273,7 @@ func main() {
 		go catalogeditor.RunPreview(ctx, pool, cfg.Environment, logger)
 	}
 	adminRepository.WithEditorPublicationMode(cfg.CatalogPublicationMode)
+	go adminRepository.RunEditorSyncJobs(ctx, logger)
 	editorReferences := integration.NewMarketplaceExecutor(cfg.CatalogMarketplaces.WBToken, cfg.CatalogMarketplaces.OzonClientID, cfg.CatalogMarketplaces.OzonAPIKey).WithWBRequestLimiter(procurementStore).WithIntegrationRequestLimiter(procurementStore)
 	avitoService := avito.New(pool, cfg.Marketplaces.AvitoClientID, cfg.Marketplaces.AvitoClientSecret, cfg.SiteURL, cfg.Marketplaces.AvitoAddress, cfg.Marketplaces.AvitoManagerName, cfg.Marketplaces.AvitoContactPhone, cfg.Marketplaces.AvitoCategory, cfg.Marketplaces.AvitoGoodsType)
 	flowwowService := &flowwow.Service{Pool: pool, Client: integration.NewFlowwowClient(cfg.Marketplaces.FlowwowToken, cfg.Marketplaces.FlowwowShopID), Mode: cfg.CatalogPublicationMode}

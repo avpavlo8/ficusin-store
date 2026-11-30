@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"math"
 	"strconv"
+	"strings"
 )
 
 // Hydrate updates from the existing remote card. Missing creation-form fields
@@ -67,7 +69,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		}
 		r.Name, _ = card[key].(string)
 	}
-	if r.Description == "" {
+	if r.Description == "" && !r.SavedContent {
 		r.Description, _ = card["description"].(string)
 	}
 	configuredCategory := r.Channel.Category.ID != ""
@@ -78,7 +80,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	}
 	if r.Channel.Category.ID != "" {
 		if ch == "wb" && r.Channel.Category.ID != category.ID {
-			return r, ids, errors.New("категория созданной карточки Wildberries отличается; проверьте связь")
+			return r, ids, errors.New("Категория не обновлена: API Wildberries не меняет предмет существующей карточки")
 		}
 		category = r.Channel.Category
 	}
@@ -171,7 +173,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		v := values[0]
 		switch a.Role(ch) {
 		case "description":
-			if r.Description == "" {
+			if r.Description == "" && !r.SavedContent {
 				r.Description = v.Value
 			}
 		case "brand":
@@ -262,6 +264,56 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	r.Action = "updating"
 	return r, ids, nil
 }
+
+func savedMarketplaceMeasurementWarning(request ce.Request, channel string) string {
+	available := map[string]bool{}
+	for _, attribute := range request.Schema {
+		code := ce.SiteAttributeCode(attribute)
+		if code != "" && procurementMarketplaceMeasurement(attribute, request.SiteAttributes[code], channel) != nil {
+			available[code] = true
+		}
+	}
+	return ce.MissingMeasurementMessage(request.ChangedMeasurements, available)
+}
+
+// Readback compares the edited fields against the same card and its current schema.
+func (p *CatalogPublisher) verifySavedMarketplaceContent(ctx context.Context, channel string, wanted ce.Request, identity ce.RemoteIDs) (string, error) {
+	actual, ids, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: wanted.ExistingID,
+		WBPrice: wanted.WBPrice, OzonPrice: wanted.OzonPrice})
+	if err != nil {
+		return "", err
+	}
+	if ids.ProductID != identity.ProductID || ids.OfferID != identity.OfferID {
+		return "Площадка вернула другие идентификаторы карточки", nil
+	}
+	if actual.Channel.Category.ID != wanted.Channel.Category.ID || actual.Channel.Category.TypeID != wanted.Channel.Category.TypeID {
+		return "Площадка не подтвердила изменение категории", nil
+	}
+	name, description := catalogContent(wanted)
+	if strings.TrimSpace(actual.Name) != name {
+		return "Площадка не подтвердила название", nil
+	}
+	if strings.TrimSpace(actual.Description) != description {
+		return "Площадка не подтвердила описание", nil
+	}
+	for _, attr := range actual.Schema {
+		code := ce.SiteAttributeCode(attr)
+		value, numeric := procurementMarketplaceMeasurement(attr, wanted.SiteAttributes[code], channel).(float64)
+		if code == "" || !numeric {
+			continue
+		}
+		values := ce.Values(actual.Channel.Attributes[strconv.FormatInt(attr.Key(), 10)])
+		if len(values) == 1 {
+			got, err := strconv.ParseFloat(strings.ReplaceAll(values[0].Value, ",", "."), 64)
+			if err == nil && math.Abs(got-value) < .001 {
+				continue
+			}
+		}
+		return fmt.Sprintf("Площадка не подтвердила характеристику «%s»", attr.Name), nil
+	}
+	return "", nil
+}
+
 func number(raw any) float64 {
 	switch v := raw.(type) {
 	case float64:

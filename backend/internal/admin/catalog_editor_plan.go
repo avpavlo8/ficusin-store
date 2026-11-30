@@ -208,56 +208,75 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 	if !Can(actor.Role, PermissionProductsManage) {
 		return EditorPlanView{}, ErrForbidden
 	}
-	flowwowOnly := plan.FlowwowOnly
-	plan.FlowwowOnly = false
-	plan = canonicalEditableEditorPlan(plan)
-	if err := ValidateEditorPlan(plan, false); err != nil {
-		return EditorPlanView{}, err
-	}
-	flowwowSelected := slices.ContainsFunc(plan.Variants, func(variant EditorVariantPlan) bool { return variant.Flowwow.Enabled })
-	if flowwowOnly && (!submit || !flowwowSelected) {
-		return EditorPlanView{}, fmt.Errorf("%w: выберите варианты для отправки в Flowwow", ErrInvalidInput)
-	}
-	mode := r.editorPublicationMode
-	if mode != "live" && mode != "mock" {
-		mode = "disabled"
-	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return EditorPlanView{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := r.saveEditorPlanTx(ctx, tx, actor, productID, plan, submit, nil); err != nil {
+		return EditorPlanView{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return EditorPlanView{}, err
+	}
+	return r.ReadEditorPlan(ctx, productID)
+}
+
+type editorSyncTarget struct {
+	channel            string
+	stagePrice         bool
+	galleryChanged     bool
+	galleryBefore      *catalogeditor.SitePhotoBaseline
+	measurementChanges []string
+}
+
+func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, plan EditorPlan, submit bool, target *editorSyncTarget) error {
+	flowwowOnly := plan.FlowwowOnly
+	plan.FlowwowOnly = false
+	plan = canonicalEditableEditorPlan(plan)
+	if err := ValidateEditorPlan(plan, false); err != nil {
+		return err
+	}
+	flowwowSelected := (target == nil || target.channel == "flowwow") && slices.ContainsFunc(plan.Variants, func(variant EditorVariantPlan) bool { return variant.Flowwow.Enabled })
+	if flowwowOnly && (!submit || !flowwowSelected) {
+		return fmt.Errorf("%w: выберите варианты для отправки в Flowwow", ErrInvalidInput)
+	}
+	mode := r.editorPublicationMode
+	if mode != "live" && mode != "mock" {
+		mode = "disabled"
+	}
+	var err error
 	if submit && flowwowSelected {
 		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flowwow-attach:'||$1,0))`, mode); err != nil {
-			return EditorPlanView{}, err
+			return err
 		}
 	}
 	var productName, description string
 	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&productName, &description); err != nil {
-		return EditorPlanView{}, err
+		return err
 	}
 	for _, v := range plan.Variants {
 		var sabyID, sku string
 		var price int64
 		var attrs map[string]any
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),sku,base_price_minor,COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1 AND product_id=$2 FOR UPDATE`, v.VariantID, productID).Scan(&sabyID, &sku, &price, &attrs); err != nil {
-			return EditorPlanView{}, fmt.Errorf("%w: вариант не принадлежит карточке", ErrInvalidInput)
+			return fmt.Errorf("%w: вариант не принадлежит карточке", ErrInvalidInput)
 		}
 		if !submit || flowwowOnly && !v.Flowwow.Enabled {
 			continue
 		}
-		if !flowwowOnly {
+		if !flowwowOnly && target == nil {
 			if err = catalogeditor.GuardContentPriceConflict(ctx, tx, v.VariantID, mode); err != nil {
-				return EditorPlanView{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+				return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 			}
 		}
 		linked, err := editorLinkedChannels(ctx, tx, v.VariantID, r.editorPublicationMode)
 		if err != nil {
-			return EditorPlanView{}, err
+			return err
 		}
 		for channel, id := range linked {
-			if id == "!ambiguous" && (!flowwowOnly || channel == "flowwow") {
-				return EditorPlanView{}, fmt.Errorf("%w: у варианта несколько связей %s; проверьте соответствие карточек", ErrInvalidInput, channel)
+			if id == "!ambiguous" && (!flowwowOnly || channel == "flowwow") && (target == nil || target.channel == channel) {
+				return fmt.Errorf("%w: у варианта несколько связей %s; проверьте соответствие карточек", ErrInvalidInput, channel)
 			}
 		}
 		channels := map[string]EditorChannel{"flowwow": v.Flowwow}
@@ -268,16 +287,19 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		}
 		replacing := map[string]bool{}
 		for channel, ch := range marketplaces {
+			if target != nil && target.channel != channel {
+				continue
+			}
 			channels[channel] = ch
 			if !ch.ReplaceLink || ch.Article == nil {
 				continue
 			}
 			if strings.TrimSpace(*ch.Article) == "" {
-				return EditorPlanView{}, fmt.Errorf("%w: укажите артикул продавца %s", ErrInvalidInput, channel)
+				return fmt.Errorf("%w: укажите артикул продавца %s", ErrInvalidInput, channel)
 			}
 			article, err := editorLinkedArticle(ctx, tx, v.VariantID, channel, r.editorPublicationMode)
 			if err != nil {
-				return EditorPlanView{}, err
+				return err
 			}
 			replacing[channel] = article != strings.TrimSpace(*ch.Article)
 		}
@@ -301,23 +323,28 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			validation.Marketplace.WB.Enabled = false
 			validation.Marketplace.Ozon.Enabled = false
 		}
+		if target != nil {
+			validation.Marketplace.WB.Enabled = target.channel == "wb" && validation.Marketplace.WB.Enabled
+			validation.Marketplace.Ozon.Enabled = target.channel == "ozon" && validation.Marketplace.Ozon.Enabled
+			validation.Flowwow.Enabled = target.channel == "flowwow" && validation.Flowwow.Enabled
+		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
-			return EditorPlanView{}, err
+			return err
 		}
 		if err = validateEditorDictionaries(ctx, tx, validation, r.editorPublicationMode, attrs); err != nil {
-			return EditorPlanView{}, err
+			return err
 		}
 
-		if !flowwowOnly && v.Saby.Mode == "link" {
+		if !flowwowOnly && (target == nil || target.channel == "saby") && v.Saby.Mode == "link" {
 			code := strings.TrimSpace(v.Saby.ExistingCode)
 			if code == "" {
-				return EditorPlanView{}, fmt.Errorf("%w: укажите код существующего товара СБИС", ErrInvalidInput)
+				return fmt.Errorf("%w: укажите код существующего товара СБИС", ErrInvalidInput)
 			}
 			var id string
 			var existingCodeMatches bool
 			if sabyID != "" {
 				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM saby_nomenclature WHERE saby_id=$1 AND lower(code)=lower($2) AND missing_since IS NULL) OR EXISTS(SELECT 1 FROM product_external_ids WHERE product_id=$3 AND variant_id=$4 AND provider='saby' AND id_type='code' AND status='active' AND lower(external_id)=lower($2))`, sabyID, code, productID, v.VariantID).Scan(&existingCodeMatches); err != nil {
-					return EditorPlanView{}, err
+					return err
 				}
 			}
 			if existingCodeMatches {
@@ -325,29 +352,29 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			} else {
 				var matches int
 				if err = tx.QueryRow(ctx, `SELECT count(*),COALESCE(min(saby_id),'') FROM saby_nomenclature WHERE lower(code)=lower($1) AND missing_since IS NULL`, code).Scan(&matches, &id); err != nil {
-					return EditorPlanView{}, err
+					return err
 				}
 				if matches != 1 {
-					return EditorPlanView{}, fmt.Errorf("%w: код СБИС не найден в загруженном справочнике", ErrInvalidInput)
+					return fmt.Errorf("%w: код СБИС не найден в загруженном справочнике", ErrInvalidInput)
 				}
 			}
 			var occupied bool
 			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$1 AND id<>$2) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND id_type='id' AND external_id=$1 AND (variant_id IS DISTINCT FROM $2) AND product_id<>$3)`, id, v.VariantID, productID).Scan(&occupied); err != nil {
-				return EditorPlanView{}, err
+				return err
 			}
 			if occupied || sabyID != "" && sabyID != id {
-				return EditorPlanView{}, fmt.Errorf("%w: связь СБИС уже занята; требуется проверка перед заменой", ErrInvalidInput)
+				return fmt.Errorf("%w: связь СБИС уже занята; требуется проверка перед заменой", ErrInvalidInput)
 			}
 			if _, err = tx.Exec(ctx, `UPDATE product_variants SET saby_id=$2 WHERE id=$1`, v.VariantID, id); err != nil {
-				return EditorPlanView{}, err
+				return err
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,source) VALUES($1,$2,'saby','id',$3,'manual') ON CONFLICT(provider,id_type,external_id) DO UPDATE SET variant_id=EXCLUDED.variant_id WHERE product_external_ids.product_id=EXCLUDED.product_id`, productID, v.VariantID, id); err != nil {
-				return EditorPlanView{}, err
+				return err
 			}
 			sabyID = id
 		}
-		if !flowwowOnly && sabyID == "" && (v.Saby.Category.ID == "" || v.Saby.Folder.ID == "") {
-			return EditorPlanView{}, fmt.Errorf("%w: выберите категорию и раздел СБИС", ErrInvalidInput)
+		if !flowwowOnly && (target == nil || target.channel == "saby") && sabyID == "" && (v.Saby.Category.ID == "" || v.Saby.Folder.ID == "") {
+			return fmt.Errorf("%w: выберите категорию и раздел СБИС", ErrInvalidInput)
 		}
 		var sabyUUID string
 		if !flowwowOnly && sabyID != "" {
@@ -356,10 +383,10 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			 SELECT external_id alias FROM product_external_ids WHERE product_id=$1 AND variant_id=$2 AND provider='saby' AND id_type='alias' AND status='active'
 			 UNION SELECT unnest(external_ids) FROM saby_nomenclature WHERE saby_id=$3 AND missing_since IS NULL
 			 ) candidates WHERE alias~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')`, productID, v.VariantID, sabyID).Scan(&uuids); err != nil {
-				return EditorPlanView{}, err
+				return err
 			}
 			if len(uuids) > 1 {
-				return EditorPlanView{}, fmt.Errorf("%w: найдено несколько UUID связи СБИС; проверьте соответствие карточки", ErrInvalidInput)
+				return fmt.Errorf("%w: найдено несколько UUID связи СБИС; проверьте соответствие карточки", ErrInvalidInput)
 			}
 			if len(uuids) == 1 {
 				sabyUUID = uuids[0]
@@ -367,19 +394,19 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		}
 		var barcode string
 		if err = tx.QueryRow(ctx, `UPDATE product_variants SET generated_barcode=COALESCE(generated_barcode,catalog_editor_barcode()) WHERE id=$1 RETURNING generated_barcode`, v.VariantID).Scan(&barcode); err != nil {
-			return EditorPlanView{}, err
+			return err
 		}
 		images := []string{}
 		seenImages := map[string]bool{}
 		rows, e := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id IS NULL OR p.variant_id=$2) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, v.VariantID)
 		if e != nil {
-			return EditorPlanView{}, e
+			return e
 		}
 		for rows.Next() {
 			var url string
 			if e = rows.Scan(&url); e != nil {
 				rows.Close()
-				return EditorPlanView{}, e
+				return e
 			}
 			parsed, parseErr := urlpkg.Parse(url)
 			if parseErr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && !editorVideoURL(parsed.Path) && !seenImages[url] {
@@ -390,15 +417,18 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		e = rows.Err()
 		rows.Close()
 		if e != nil {
-			return EditorPlanView{}, e
+			return e
 		}
 		var packaging catalogeditor.Packaging
 		if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer'),COALESCE(shipping_package_dimension($1,'package_length_cm'),0),COALESCE(shipping_package_dimension($1,'package_width_cm'),0),COALESCE(shipping_package_dimension($1,'package_height_cm'),0),COALESCE(variant_numeric_attribute($1,'package_weight_grams'),0)`, v.VariantID).Scan(&packaging.Season, &packaging.Length, &packaging.Width, &packaging.Height, &packaging.Weight); err != nil {
-			return EditorPlanView{}, err
+			return err
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range channels {
-			if channel == "flowwow" && !ch.Enabled {
+			if target != nil && target.channel != channel {
+				continue
+			}
+			if channel == "flowwow" && !ch.Enabled && target == nil {
 				continue
 			}
 			if channel == "flowwow" {
@@ -409,10 +439,10 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 				var bindingPending bool
 				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM flowwow_attach_claims
 					WHERE execution_mode=$2 AND (variant_id=$1 OR remote_id::text=$3 OR offer_id=$4))`, v.VariantID, mode, ch.ExistingID, offer).Scan(&bindingPending); err != nil {
-					return EditorPlanView{}, err
+					return err
 				}
 				if bindingPending {
-					return EditorPlanView{}, fmt.Errorf("%w: завершается привязка карточки Flowwow; повторите сохранение после её проверки", ErrInvalidInput)
+					return fmt.Errorf("%w: завершается привязка карточки Flowwow; повторите сохранение после её проверки", ErrInvalidInput)
 				}
 				if ch.Article != nil && strings.TrimSpace(*ch.Article) == "" {
 					ch.Article = nil
@@ -440,46 +470,46 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			}
 			if !ch.Enabled {
 				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='cancelled',message='Площадка отключена до отправки',updated_at=NOW() WHERE variant_id=$1 AND channel=$2 AND status IN ('prepared','queued')`, v.VariantID, channel); err != nil {
-					return EditorPlanView{}, err
+					return err
 				}
 				continue
 			}
 			if channel != "saby" && action == "create" {
 				if price <= 0 || len(images) == 0 {
-					return EditorPlanView{}, fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
+					return fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
 				}
 			}
-			if existing != "" && (channel == "wb" || channel == "ozon") {
+			if existing != "" && (channel == "wb" || channel == "ozon") && (target == nil || target.stagePrice) {
 				text := v.WBPrice
 				if channel == "ozon" {
 					text = v.OzonPrice
 				}
 				value, e := strconv.ParseFloat(text, 64)
 				if e != nil {
-					return EditorPlanView{}, ErrInvalidInput
+					return ErrInvalidInput
 				}
 				minor, e := money.Minor(value)
 				if e != nil || minor <= 0 {
-					return EditorPlanView{}, ErrInvalidInput
+					return ErrInvalidInput
 				}
 				var strike float64
 				if e = tx.QueryRow(ctx, "SELECT marketplace_strike_markup::float8 FROM procurement_pricing_settings WHERE id=1").Scan(&strike); e != nil {
-					return EditorPlanView{}, e
+					return e
 				}
 				compare := procurement.CompareAtPrice(int64(math.Ceil(value)), strike) * 100
 				origin := "explicit"
 				wanted, formulaCompare, available, e := catalogeditor.PriceFormula(ctx, tx, v.VariantID, channel, price)
 				if e != nil {
-					return EditorPlanView{}, e
+					return e
 				}
 				if v.PriceMode == "auto" {
 					if !available || wanted != minor {
-						return EditorPlanView{}, fmt.Errorf("%w: формула цены изменилась; пересчитайте цену %s перед сохранением", ErrInvalidInput, channel)
+						return fmt.Errorf("%w: формула цены изменилась; пересчитайте цену %s перед сохранением", ErrInvalidInput, channel)
 					}
 					origin, compare = "formula", formulaCompare
 				}
 				if e = stageEditorPrice(ctx, tx, actor, productID, v.VariantID, channel, existing, price, minor, &compare, origin); e != nil {
-					return EditorPlanView{}, e
+					return e
 				}
 			}
 			channelBarcode := barcode
@@ -490,10 +520,19 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 					e = tx.QueryRow(ctx, `SELECT catalog_editor_barcode()`).Scan(&channelBarcode)
 				}
 				if e != nil {
-					return EditorPlanView{}, e
+					return e
 				}
 			}
 			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": images, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
+			if target != nil && action == "update" {
+				payload["savedContent"] = true
+				if len(target.measurementChanges) > 0 {
+					payload["changedMeasurements"] = target.measurementChanges
+				}
+				if target.galleryChanged {
+					payload["galleryBefore"] = target.galleryBefore
+				}
+			}
 			if channel == "saby" {
 				payload["action"], payload["existingId"] = action, existing
 			}
@@ -502,7 +541,7 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 				if action == "create" && channel != "flowwow" {
 					schema, err = editorSchema(ctx, tx, channel, ch, r.editorPublicationMode)
 					if err != nil {
-						return EditorPlanView{}, err
+						return err
 					}
 				}
 				payload["action"] = action
@@ -523,12 +562,12 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			var priorPayload []byte
 			priorErr := tx.QueryRow(ctx, `SELECT status,fingerprint,execution_mode,progress,payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, v.VariantID, channel).Scan(&priorStatus, &priorHash, &priorMode, &priorProgress, &priorPayload)
 			if priorErr != nil && priorErr != pgx.ErrNoRows {
-				return EditorPlanView{}, priorErr
+				return priorErr
 			}
 			if priorErr == nil && priorMode != mode {
 				finished := priorStatus == "created" || priorStatus == "synced" || priorStatus == "linked" || priorStatus == "simulated"
 				if !finished && (priorProgress.CreateAttempted || priorProgress.Ambiguous || priorStatus == "processing" || priorStatus == "queued" || priorStatus == "needs_attention") {
-					return EditorPlanView{}, fmt.Errorf("%w: предыдущая отправка площадки не завершена; сначала проверьте её результат", ErrInvalidInput)
+					return fmt.Errorf("%w: предыдущая отправка площадки не завершена; сначала проверьте её результат", ErrInvalidInput)
 				}
 			}
 			uncertainWB := channel == "wb" && priorStatus == "failed" && (priorProgress.Ambiguous || priorProgress.CreateAttempted && priorProgress.IDs.ProductID == "")
@@ -547,7 +586,7 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 			uncertainOzon := channel == "ozon" && priorStatus == "failed" && catalogeditor.OzonReapplyOutcomeUnknown(priorProgress)
 			if priorHash != "" && priorHash != hash && priorMode == mode && (priorStatus == "processing" || priorStatus == "queued" || priorStatus == "needs_attention" || uncertainWB || uncertainSaby || uncertainOzon) {
 				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=$3,pending_fingerprint=$4,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, v.VariantID, channel, raw, hash); err != nil {
-					return EditorPlanView{}, err
+					return err
 				}
 				continue
 			}
@@ -569,9 +608,12 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 				}
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,fingerprint,payload,status,message,execution_mode) VALUES($1,$2,$3,$4,'prepared','Подготовлено к созданию',$5) ON CONFLICT(variant_id,channel) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,payload=EXCLUDED.payload,execution_mode=EXCLUDED.execution_mode,pending_payload=NULL,pending_fingerprint=NULL,progress=CASE WHEN catalog_editor_publications.fingerprint=EXCLUDED.fingerprint AND catalog_editor_publications.execution_mode=EXCLUDED.execution_mode THEN catalog_editor_publications.progress ELSE $6::jsonb END,next_attempt_at=NOW(),status=CASE WHEN catalog_editor_publications.fingerprint=EXCLUDED.fingerprint AND catalog_editor_publications.execution_mode=EXCLUDED.execution_mode AND catalog_editor_publications.status<>'cancelled' THEN catalog_editor_publications.status ELSE 'prepared' END,message=CASE WHEN catalog_editor_publications.fingerprint=EXCLUDED.fingerprint AND catalog_editor_publications.execution_mode=EXCLUDED.execution_mode THEN catalog_editor_publications.message ELSE EXCLUDED.message END,updated_at=NOW()`, v.VariantID, channel, hash, raw, mode, resetProgress); err != nil {
-				return EditorPlanView{}, err
+				return err
 			}
 		}
+	}
+	if target != nil {
+		return nil
 	}
 	// Flowwow is a destination for this save; keep its settings, not the selection.
 	for i := range plan.Variants {
@@ -579,15 +621,12 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 	}
 	raw, _ := json.Marshal(plan)
 	if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,catalog_editor_canonical_plan($2)) ON CONFLICT(product_id) DO UPDATE SET config=EXCLUDED.config,updated_at=NOW()`, productID, raw); err != nil {
-		return EditorPlanView{}, err
+		return err
 	}
 	if err = insertAudit(ctx, tx, actor, "catalog.editor.plan.save", "product", fmt.Sprint(productID), nil, plan); err != nil {
-		return EditorPlanView{}, err
+		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return EditorPlanView{}, err
-	}
-	return r.ReadEditorPlan(ctx, productID)
+	return nil
 }
 
 func editorVideoURL(path string) bool {
@@ -602,6 +641,7 @@ func editorVideoURL(path string) bool {
 func editorPublicationFingerprint(channel string, raw []byte) string {
 	fingerprintPayload := map[string]any{}
 	_ = json.Unmarshal(raw, &fingerprintPayload)
+	delete(fingerprintPayload, "galleryBefore")
 	if channel == "saby" {
 		for _, key := range []string{"action", "existingId", "sabyId", "sabyUUID", "actorId", "marketplace", "channel", "ozonPrice", "wbPrice", "vat", "season"} {
 			delete(fingerprintPayload, key)

@@ -40,6 +40,9 @@ func CarrySitePhotos(channel, status string, previous, next Request, receipt Pro
 		}
 		return baseline
 	default:
+		if receipt.SitePhotos == nil {
+			return previous.GalleryBefore
+		}
 		return receipt.SitePhotos
 	}
 }

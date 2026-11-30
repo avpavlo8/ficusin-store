@@ -1,0 +1,446 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type EditorSyncJobInput struct {
+	SaveID             string             `json:"saveId"`
+	Config             *EditorPlan        `json:"config,omitempty"`
+	GalleryChanged     bool               `json:"galleryChanged,omitempty"`
+	CaptureGallery     bool               `json:"captureGallery,omitempty"`
+	MeasurementChanges map[int64][]string `json:"measurementChanges,omitempty"`
+}
+
+type EditorSyncIssue struct {
+	Channel   string `json:"channel,omitempty"`
+	VariantID int64  `json:"variantId,omitempty"`
+	Variant   string `json:"variant,omitempty"`
+	Message   string `json:"message"`
+}
+
+type EditorSyncSummary struct {
+	ProductID int64             `json:"productId"`
+	SaveID    string            `json:"saveId"`
+	Updating  bool              `json:"updating"`
+	Errors    []EditorSyncIssue `json:"errors"`
+}
+
+type editorSyncPublication struct {
+	VariantID   int64  `json:"variantId"`
+	Channel     string `json:"channel"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+var ErrEditorSaveIDReused = errors.New("editor save id reused")
+
+func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, productID int64, input EditorSyncJobInput) error {
+	if !Can(actor.Role, PermissionProductsEdit) || input.Config != nil && !Can(actor.Role, PermissionProductsManage) {
+		return ErrForbidden
+	}
+	var saveID pgtype.UUID
+	if err := saveID.Scan(input.SaveID); err != nil || !saveID.Valid || saveID.Bytes == [16]byte{} {
+		return ErrInvalidInput
+	}
+	if len(input.MeasurementChanges) > 100 {
+		return ErrInvalidInput
+	}
+	for variantID, codes := range input.MeasurementChanges {
+		if variantID <= 0 || len(codes) > 2 {
+			return ErrInvalidInput
+		}
+		for _, code := range codes {
+			if code != "height_cm" && code != "pot_diameter_cm" {
+				return ErrInvalidInput
+			}
+		}
+	}
+	if input.CaptureGallery {
+		if input.Config != nil || input.GalleryChanged || len(input.MeasurementChanges) != 0 {
+			return ErrInvalidInput
+		}
+		return r.captureEditorSyncGallery(ctx, actor, productID, saveID)
+	}
+	var config []byte
+	if input.Config != nil {
+		if err := ValidateEditorPlan(*input.Config, false); err != nil {
+			return ErrInvalidInput
+		}
+		if input.Config.FlowwowOnly && (input.GalleryChanged || len(input.MeasurementChanges) != 0 ||
+			!slices.ContainsFunc(input.Config.Variants, func(item EditorVariantPlan) bool { return item.Flowwow.Enabled })) {
+			return ErrInvalidInput
+		}
+		config, _ = json.Marshal(input.Config)
+	}
+	measurements := input.MeasurementChanges
+	if measurements == nil {
+		measurements = map[int64][]string{}
+	}
+	command, err := r.pool.Exec(ctx, `
+		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, config, gallery_changed, queued_at, measurement_changes)
+		SELECT id, $2, $3, $4, $5, $6, clock_timestamp(), $7 FROM products WHERE id=$1 AND status <> 'archived'
+		ON CONFLICT(save_id) DO UPDATE
+			SET config=EXCLUDED.config, gallery_changed=EXCLUDED.gallery_changed, queued_at=clock_timestamp(),
+				measurement_changes=EXCLUDED.measurement_changes
+			WHERE catalog_editor_sync_jobs.queued_at IS NULL AND catalog_editor_sync_jobs.product_id=EXCLUDED.product_id
+				AND catalog_editor_sync_jobs.actor_id=EXCLUDED.actor_id`, productID, saveID, actor.CustomerID, actor.Role, config, input.GalleryChanged, measurements)
+	if err != nil || command.RowsAffected() > 0 {
+		return err
+	}
+	var same bool
+	err = r.pool.QueryRow(ctx, `SELECT product_id=$1 AND actor_id=$3 AND config IS NOT DISTINCT FROM $4::jsonb AND gallery_changed=$5 AND measurement_changes=$6::jsonb
+		FROM catalog_editor_sync_jobs WHERE save_id=$2`, productID, saveID, actor.CustomerID, config, input.GalleryChanged, measurements).Scan(&same)
+	if err == nil && !same {
+		return ErrEditorSaveIDReused
+	}
+	return err
+}
+
+func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor Actor, productID int64, saveID pgtype.UUID) error {
+	command, err := r.pool.Exec(ctx, `
+		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, gallery_before)
+		SELECT p.id,$2,$3,$4,COALESCE((
+			SELECT jsonb_object_agg(COALESCE(variant_id,0), images) FROM (
+				SELECT media.variant_id,jsonb_agg(COALESCE(mirror.large_url,media.object_key)
+					ORDER BY media.is_primary DESC,media.sort_order,media.id) images
+				FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
+				WHERE media.product_id=p.id GROUP BY media.variant_id
+			) galleries
+		),'{}'::jsonb)
+		FROM products p WHERE p.id=$1 AND p.status <> 'archived' ON CONFLICT(save_id) DO NOTHING`,
+		productID, saveID, actor.CustomerID, actor.Role)
+	if err != nil || command.RowsAffected() > 0 {
+		return err
+	}
+	var same bool
+	err = r.pool.QueryRow(ctx, `SELECT product_id=$1 AND actor_id=$3 AND gallery_before IS NOT NULL
+		FROM catalog_editor_sync_jobs WHERE save_id=$2`, productID, saveID, actor.CustomerID).Scan(&same)
+	if err == nil && !same {
+		return ErrEditorSaveIDReused
+	}
+	return err
+}
+
+// Keep the catalogue poll small. Read the latest save and only the publications
+// attributed to that save, including a revision behind an in-flight write.
+func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorSyncSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		WITH latest AS (
+			SELECT DISTINCT ON(product_id) * FROM catalog_editor_sync_jobs WHERE queued_at IS NOT NULL ORDER BY product_id,queued_at DESC,id DESC
+		)
+		SELECT j.product_id,j.save_id::text,NOT j.prepared OR COALESCE(work.updating,FALSE),
+			j.errors || COALESCE(work.errors,'[]'::jsonb)
+		FROM latest j
+		CROSS JOIN LATERAL (
+			SELECT bool_or(pub.status IN ('prepared','queued','processing') AND
+				(ref.fingerprint=pub.fingerprint OR ref.fingerprint=pub.pending_fingerprint)) AS updating,
+				jsonb_agg(jsonb_build_object('channel',ref.channel,'variantId',ref."variantId",'variant',v.label,'message',
+					CASE WHEN pub.variant_id IS NULL OR ref.fingerprint IS DISTINCT FROM pub.fingerprint
+						AND ref.fingerprint IS DISTINCT FROM pub.pending_fingerprint THEN 'Обмен изменился; сохраните карточку ещё раз'
+						WHEN pub.status IN ('synced','linked','created','simulated') THEN pub.progress->>'missingMeasurements'
+						ELSE COALESCE(NULLIF(pub.message,''),'Площадка не подтвердила изменения') END)
+					ORDER BY ref.channel,ref."variantId") FILTER (WHERE pub.variant_id IS NULL OR
+						(ref.fingerprint IS DISTINCT FROM pub.fingerprint AND ref.fingerprint IS DISTINCT FROM pub.pending_fingerprint) OR
+						pub.status IN ('failed','needs_attention','blocked','cancelled') OR
+						pub.status IN ('synced','linked','created','simulated') AND COALESCE(pub.progress->>'missingMeasurements','') <> '') AS errors
+			FROM jsonb_to_recordset(j.publications) ref("variantId" bigint,channel text,fingerprint text)
+			JOIN product_variants v ON v.id=ref."variantId" AND v.product_id=j.product_id AND v.archived_at IS NULL
+			LEFT JOIN catalog_editor_publications pub ON pub.variant_id=v.id AND pub.channel=ref.channel AND pub.execution_mode=$1
+		) work
+		WHERE NOT j.prepared OR work.updating OR j.errors <> '[]'::jsonb OR work.errors IS NOT NULL
+		ORDER BY j.product_id`, r.editorPublicationMode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EditorSyncSummary{}
+	for rows.Next() {
+		var summary EditorSyncSummary
+		if err = rows.Scan(&summary.ProductID, &summary.SaveID, &summary.Updating, &summary.Errors); err != nil {
+			return nil, err
+		}
+		out = append(out, summary)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresRepository) RunEditorSyncJobs(ctx context.Context, logger *slog.Logger) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := r.editorSyncJobStep(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("prepare saved catalog changes", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout='3s'"); err != nil {
+		return err
+	}
+	var id, productID int64
+	var actor Actor
+	var plan *EditorPlan
+	var galleryChanged bool
+	var galleryBefore map[int64][]string
+	var measurementChanges map[int64][]string
+	var attempts int
+	err = tx.QueryRow(ctx, `
+		SELECT id,product_id,actor_id,actor_role,config,gallery_changed,
+			(SELECT earlier.gallery_before FROM catalog_editor_sync_jobs earlier
+			 WHERE earlier.product_id=j.product_id AND earlier.queued_at IS NOT NULL
+				AND (earlier.queued_at,earlier.id)<=(j.queued_at,j.id)
+				AND NOT earlier.prepared AND earlier.gallery_before IS NOT NULL
+			 ORDER BY earlier.queued_at,earlier.id LIMIT 1),
+			measurement_changes,attempts
+		FROM catalog_editor_sync_jobs j
+		WHERE NOT prepared AND queued_at IS NOT NULL AND next_attempt_at<=NOW()
+			AND NOT EXISTS (SELECT 1 FROM catalog_editor_sync_jobs next WHERE next.product_id=j.product_id AND (next.queued_at,next.id)>(j.queued_at,j.id))
+		ORDER BY next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &productID, &actor.CustomerID, &actor.Role, &plan, &galleryChanged, &galleryBefore, &measurementChanges, &attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	publications, issues, prepareErr := r.prepareEditorSync(ctx, savepoint, actor, productID, plan, galleryChanged || galleryBefore != nil, galleryBefore, measurementChanges)
+	if prepareErr != nil {
+		if err = savepoint.Rollback(ctx); err != nil {
+			return errors.Join(prepareErr, err)
+		}
+		attempts++
+		done := attempts >= 3
+		if done {
+			issues = []EditorSyncIssue{{Message: "Не удалось подготовить обмен. Сохраните карточку ещё раз"}}
+		}
+		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_sync_jobs SET attempts=$2,prepared=$3,
+			next_attempt_at=NOW()+INTERVAL '10 seconds',errors=$4 WHERE id=$1`, id, attempts, done, issuesOrEmpty(issues)); err != nil {
+			return errors.Join(prepareErr, err)
+		}
+		return errors.Join(prepareErr, tx.Commit(ctx))
+	}
+	if err = savepoint.Commit(ctx); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE catalog_editor_sync_jobs SET prepared=TRUE,publications=$2,errors=$3 WHERE id=$1`, id, publications, issuesOrEmpty(issues)); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE catalog_editor_sync_jobs previous SET prepared=TRUE
+		FROM catalog_editor_sync_jobs current WHERE current.id=$1 AND previous.product_id=current.product_id
+			AND NOT previous.prepared AND (previous.queued_at,previous.id)<(current.queued_at,current.id)`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func issuesOrEmpty(issues []EditorSyncIssue) []EditorSyncIssue {
+	if issues == nil {
+		return []EditorSyncIssue{}
+	}
+	return issues
+}
+
+func (r *PostgresRepository) prepareEditorSync(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, requested *EditorPlan, galleryChanged bool, galleryBefore map[int64][]string, measurementChanges map[int64][]string) ([]editorSyncPublication, []EditorSyncIssue, error) {
+	publications := []editorSyncPublication{}
+	var issues []EditorSyncIssue
+	if requested != nil && slices.ContainsFunc(requested.Variants, func(variant EditorVariantPlan) bool { return variant.Flowwow.Enabled }) {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flowwow-attach:'||$1,0))`, r.editorPublicationMode); err != nil {
+			return nil, nil, err
+		}
+	}
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&status)
+	if err != nil || status == "archived" {
+		return publications, issues, err
+	}
+	var saved EditorPlan
+	if err = tx.QueryRow(ctx, `SELECT config FROM catalog_editor_plans WHERE product_id=$1`, productID).Scan(&saved); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, err
+	}
+	old := make(map[int64]EditorVariantPlan)
+	for _, variant := range saved.Variants {
+		old[variant.VariantID] = variant
+	}
+	wanted := make(map[int64]EditorVariantPlan)
+	if requested != nil {
+		for _, variant := range requested.Variants {
+			wanted[variant.VariantID] = variant
+		}
+	}
+	type variantInfo struct {
+		id    int64
+		label string
+		saby  string
+	}
+	rows, err := tx.Query(ctx, `SELECT id,label,COALESCE(saby_id,'') FROM product_variants
+		WHERE product_id=$1 AND archived_at IS NULL ORDER BY id FOR UPDATE`, productID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var variants []variantInfo
+	for rows.Next() {
+		var item variantInfo
+		if err = rows.Scan(&item.id, &item.label, &item.saby); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		variants = append(variants, item)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	nextPlan := EditorPlan{Variants: make([]EditorVariantPlan, 0, len(variants))}
+	for _, item := range variants {
+		previous := old[item.id]
+		variant, editable := wanted[item.id]
+		if !editable {
+			variant = previous
+		}
+		variant.VariantID = item.id
+		nextPlan.Variants = append(nextPlan.Variants, variant)
+		links, err := editorLinkedChannels(ctx, tx, item.id, r.editorPublicationMode)
+		if err != nil {
+			return nil, nil, err
+		}
+		links["saby"] = item.saby
+		for _, channel := range []string{"saby", "ozon", "wb", "flowwow"} {
+			if requested != nil && requested.FlowwowOnly && !galleryChanged && (channel != "flowwow" || !variant.Flowwow.Enabled) {
+				continue
+			}
+			linked := links[channel]
+			if linked == "" && !(editable && editorChannelSelected(variant, channel)) {
+				continue
+			}
+			issue := EditorSyncIssue{Channel: channel, VariantID: item.id, Variant: item.label}
+			if r.editorPublicationMode != "live" && r.editorPublicationMode != "mock" {
+				issue.Message = "Обмен с площадкой отключён"
+				issues = append(issues, issue)
+				continue
+			}
+			if !editable {
+				variant.Marketplace.WB.ReplaceLink = false
+				variant.Marketplace.Ozon.ReplaceLink = false
+			}
+			target := &editorSyncTarget{
+				channel:            channel,
+				stagePrice:         editable && editorSyncPriceChanged(channel, previous, variant),
+				galleryChanged:     galleryChanged,
+				galleryBefore:      editorGalleryBefore(galleryBefore, item.id),
+				measurementChanges: measurementChanges[item.id],
+			}
+			ref, err := r.prepareEditorSyncChannel(ctx, tx, actor, productID, variant, target)
+			if errors.Is(err, ErrInvalidInput) {
+				issue.Message = strings.TrimPrefix(err.Error(), ErrInvalidInput.Error()+": ")
+				if issue.Message == ErrInvalidInput.Error() {
+					issue.Message = "Проверьте настройки карточки на площадке"
+				}
+				issues = append(issues, issue)
+				continue
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("prepare %s variant %d: %w", channel, item.id, err)
+			}
+			if ref.Fingerprint != "" {
+				publications = append(publications, ref)
+			}
+		}
+	}
+	if requested != nil {
+		if err := r.saveEditorPlanTx(ctx, tx, actor, productID, nextPlan, false, nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	return publications, issues, nil
+}
+
+func editorGalleryBefore(galleries map[int64][]string, variantID int64) *ce.SitePhotoBaseline {
+	if galleries == nil {
+		return nil
+	}
+	before := []string{}
+	for _, scope := range []int64{0, variantID} {
+		for _, url := range galleries[scope] {
+			if (strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://")) && !editorVideoURL(url) && !slices.Contains(before, url) {
+				before = append(before, url)
+			}
+		}
+	}
+	return &ce.SitePhotoBaseline{Before: before}
+}
+
+func editorChannelSelected(v EditorVariantPlan, channel string) bool {
+	switch channel {
+	case "saby":
+		return v.Saby.Mode == "link" || v.Saby.Category.ID != "" || v.Saby.Folder.ID != ""
+	case "ozon":
+		return v.Marketplace.Ozon.Enabled || v.Marketplace.Ozon.Mode == "link"
+	case "wb":
+		return v.Marketplace.WB.Enabled || v.Marketplace.WB.Mode == "link"
+	case "flowwow":
+		return v.Flowwow.Enabled
+	default:
+		return false
+	}
+}
+
+func editorSyncPriceChanged(channel string, previous, next EditorVariantPlan) bool {
+	// A normal content save must not revalidate a formula or restage a price which
+	// was never edited. Price confirmation is still handled by its own workflow.
+	switch channel {
+	case "ozon":
+		return strings.TrimSpace(next.OzonPrice) != "" && next.OzonPrice != previous.OzonPrice && next.PriceMode == "manual"
+	case "wb":
+		return strings.TrimSpace(next.WBPrice) != "" && next.WBPrice != previous.WBPrice && next.PriceMode == "manual"
+	default:
+		return false
+	}
+}
+
+func (r *PostgresRepository) prepareEditorSyncChannel(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, variant EditorVariantPlan, target *editorSyncTarget) (editorSyncPublication, error) {
+	ref := editorSyncPublication{VariantID: variant.VariantID, Channel: target.channel}
+	sub, err := tx.Begin(ctx)
+	if err != nil {
+		return ref, err
+	}
+	defer sub.Rollback(ctx)
+	err = r.saveEditorPlanTx(ctx, sub, actor, productID, EditorPlan{Variants: []EditorVariantPlan{variant}}, true, target)
+	if err != nil {
+		return ref, err
+	}
+	err = sub.QueryRow(ctx, `SELECT COALESCE(pending_fingerprint,fingerprint)
+		FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3`,
+		ref.VariantID, ref.Channel, r.editorPublicationMode).Scan(&ref.Fingerprint)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ref, err
+	}
+	return ref, sub.Commit(ctx)
+}

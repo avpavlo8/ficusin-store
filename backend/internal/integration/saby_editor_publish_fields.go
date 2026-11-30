@@ -39,6 +39,19 @@ func validateSabyEditorNativeIdentity(card *sabyEditorNativeRecord, r ce.Request
 	}
 	return nil
 }
+func sabyEditorContentDescription(r ce.Request) string {
+	height := ce.Values(r.SiteAttributes["height_cm"])
+	if !r.SavedContent || len(height) != 1 {
+		return r.Description
+	}
+	value, err := strconv.ParseFloat(height[0].Value, 64)
+	if err != nil || value <= 0 {
+		return r.Description
+	}
+	line := "Высота растения: " + strconv.FormatFloat(value, 'f', -1, 64) + " см"
+	return strings.TrimSpace(strings.TrimSpace(r.Description) + "\n\n" + line)
+}
+
 func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) (map[string]json.RawMessage, []string, error) {
 	fields := map[string]json.RawMessage{}
 	set := func(key string, value any) { fields[key], _ = json.Marshal(value) }
@@ -50,14 +63,16 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 		folder, _ := strconv.ParseInt(r.Saby.Folder.ID, 10, 64)
 		set("Folder", folder)
 	}
-	description, err := sabyEditorDescription(r.Description)
+	description, err := sabyEditorDescription(sabyEditorContentDescription(r))
 	if err != nil {
 		return nil, nil, err
 	}
 	fields["Description"] = description
-	fields["CodeList"], err = sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
-	if err != nil {
-		return nil, nil, err
+	if !r.SavedContent || state.Created {
+		fields["CodeList"], err = sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	// Existing-card content saves do not approve a price change. Omit the
 	// unmanaged price list so only the explicit price publication can alter it.
@@ -209,28 +224,30 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	if json.Unmarshal(card.value("IsDraft"), &draft) != nil || draft {
 		return errors.New("СБИС ещё не подтвердил окончательное сохранение карточки")
 	}
-	expected, err := sabyEditorDescription(r.Description)
+	expected, err := sabyEditorDescription(sabyEditorContentDescription(r))
 	if err != nil {
 		return err
 	}
 	if !sabyEditorJSONEqual(card.value("Description"), expected) {
 		return errors.New("СБИС не подтвердил сохранённое описание")
 	}
-	codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))
-	if err != nil {
-		return err
-	}
-	barcodeFound := false
-	for i := range codes.rows {
-		var code string
-		json.Unmarshal(codes.cell(i, "Code"), &code)
-		typ, e := sabyEditorNativeInt(codes.cell(i, "Type"))
-		if code == r.Barcode && e == nil && typ == 2 {
-			barcodeFound = true
+	if !r.SavedContent || state.Created {
+		codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))
+		if err != nil {
+			return err
 		}
-	}
-	if !barcodeFound {
-		return errors.New("СБИС не подтвердил штрихкод EAN-13")
+		barcodeFound := false
+		for i := range codes.rows {
+			var code string
+			json.Unmarshal(codes.cell(i, "Code"), &code)
+			typ, e := sabyEditorNativeInt(codes.cell(i, "Type"))
+			if code == r.Barcode && e == nil && typ == 2 {
+				barcodeFound = true
+			}
+		}
+		if !barcodeFound {
+			return errors.New("СБИС не подтвердил штрихкод EAN-13")
+		}
 	}
 	if state.Created && state.BasePriceIncluded {
 		matched, err := sabyEditorBasePriceMatches(card, r.PriceMinor)

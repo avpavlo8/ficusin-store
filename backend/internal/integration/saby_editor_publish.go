@@ -40,6 +40,9 @@ type sabyEditorPublishState struct {
 }
 
 func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
+	if r.SavedContent && s.UpdateRequest != nil {
+		r = *s.UpdateRequest
+	}
 	result := func(status, message string) (ce.Result, error) {
 		return ce.Result{Progress: s, Status: status, Message: message}, nil
 	}
@@ -153,6 +156,15 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if r.Saby.Mode == "link" && r.Action != "update" && !native.Created {
 			s.Stage = "done"
 			return result("linked", "Карточка СБИС найдена и связана. Данные площадки не изменялись.")
+		}
+		if r.SavedContent && r.Action == "update" {
+			if r.Saby.Category.ID == "" {
+				r.Saby.Category.ID, _ = card.scalarString("Category")
+			}
+			if r.Saby.Folder.ID == "" {
+				r.Saby.Folder.ID, _ = card.scalarString("Folder")
+			}
+			s.UpdateRequest = &r
 		}
 		if err = validateSabyEditorPublishRequest(r); err != nil {
 			return ce.Result{Progress: s}, err
@@ -347,7 +359,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 				return result("needs_attention", "Контент СБИС проверен, основная цена — нет. Повторите проверку или отдельно подтвердите изменение цены. Сохранение повторно не отправлялось.")
 			}
 		}
-		s.IDs.Barcode = r.Barcode
+		if !r.SavedContent || native.Created {
+			s.IDs.Barcode = r.Barcode
+		}
 		if native.Gallery == nil || native.Gallery.changed() {
 			s.IDs.ImageCount = len(native.ImageIDs)
 		}
@@ -371,10 +385,10 @@ func sabyEditorCardFields() []string {
 	return []string{"CodeList", "Images", "ImageData", "PriceData", "Category", "CategoryName", "CategoryObject", "Number", "Name", "NameBase", "Description", "Identifier", "IsDraft", "VAT", "MeasureUnit", "Path"}
 }
 func validateSabyEditorPublishRequest(r ce.Request) error {
-	if _, err := sabyEditorDescription(r.Description); err != nil {
+	if _, err := sabyEditorDescription(sabyEditorContentDescription(r)); err != nil {
 		return err
 	}
-	if strings.TrimSpace(r.Name) == "" || r.PriceMinor <= 0 {
+	if strings.TrimSpace(r.Name) == "" || r.PriceMinor <= 0 && !r.SavedContent {
 		return errors.New("Заполните название и цену сайта для СБИС")
 	}
 	for _, id := range []string{r.Saby.Category.ID, r.Saby.Folder.ID} {
@@ -383,7 +397,7 @@ func validateSabyEditorPublishRequest(r ce.Request) error {
 			return errors.New("Выберите действительные категорию и раздел СБИС")
 		}
 	}
-	if err := validateSabyEditorEAN13(r.Barcode); err != nil {
+	if err := validateSabyEditorEAN13(r.Barcode); err != nil && !r.SavedContent {
 		return err
 	}
 	if r.Action != "update" && (len(r.Images) == 0 || len(r.Images) > 30) {

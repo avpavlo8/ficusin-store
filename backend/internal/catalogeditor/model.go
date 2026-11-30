@@ -249,29 +249,32 @@ type PriceRequest struct {
 }
 
 type Request struct {
-	FlowwowPreservePrice    bool           `json:"-"`
-	ProcurementMeasurements bool           `json:"procurementMeasurements,omitempty"`
-	Price                   *PriceRequest  `json:"price,omitempty"`
-	Saby                    Saby           `json:"saby,omitempty"`
-	SabyID                  string         `json:"sabyId,omitempty"`
-	SabyUUID                string         `json:"sabyUUID,omitempty"`
-	PriceMinor              int64          `json:"priceMinor,omitempty"`
-	Action                  string         `json:"action,omitempty"`
-	ExistingID              string         `json:"existingId,omitempty"`
-	SiteAttributes          map[string]any `json:"attributes,omitempty"`
-	VariantID               int64          `json:"variantId"`
-	ProductID               int64          `json:"productId"`
-	Name                    string         `json:"name"`
-	Description             string         `json:"description"`
-	SKU                     string         `json:"sku"`
-	Barcode                 string         `json:"barcode"`
-	Images                  []string       `json:"images"`
-	Packaging               Packaging      `json:"packaging"`
-	Marketplace             Marketplace    `json:"marketplace"`
-	Channel                 Channel        `json:"channel"`
-	OzonPrice               string         `json:"ozonPrice"`
-	WBPrice                 string         `json:"wbPrice"`
-	Schema                  []Attribute    `json:"schema"`
+	ChangedMeasurements     []string           `json:"changedMeasurements,omitempty"`
+	SavedContent            bool               `json:"savedContent,omitempty"`
+	GalleryBefore           *SitePhotoBaseline `json:"galleryBefore,omitempty"`
+	FlowwowPreservePrice    bool               `json:"-"`
+	ProcurementMeasurements bool               `json:"procurementMeasurements,omitempty"`
+	Price                   *PriceRequest      `json:"price,omitempty"`
+	Saby                    Saby               `json:"saby,omitempty"`
+	SabyID                  string             `json:"sabyId,omitempty"`
+	SabyUUID                string             `json:"sabyUUID,omitempty"`
+	PriceMinor              int64              `json:"priceMinor,omitempty"`
+	Action                  string             `json:"action,omitempty"`
+	ExistingID              string             `json:"existingId,omitempty"`
+	SiteAttributes          map[string]any     `json:"attributes,omitempty"`
+	VariantID               int64              `json:"variantId"`
+	ProductID               int64              `json:"productId"`
+	Name                    string             `json:"name"`
+	Description             string             `json:"description"`
+	SKU                     string             `json:"sku"`
+	Barcode                 string             `json:"barcode"`
+	Images                  []string           `json:"images"`
+	Packaging               Packaging          `json:"packaging"`
+	Marketplace             Marketplace        `json:"marketplace"`
+	Channel                 Channel            `json:"channel"`
+	OzonPrice               string             `json:"ozonPrice"`
+	WBPrice                 string             `json:"wbPrice"`
+	Schema                  []Attribute        `json:"schema"`
 }
 type Saby struct {
 	Category     Category `json:"category"`
@@ -299,19 +302,21 @@ type RemoteIDs struct {
 	Barcode      string         `json:"barcode,omitempty"`
 }
 type Progress struct {
-	WBPhotoMatching bool               `json:"wbPhotoMatching,omitempty"`
-	PhotoCount      *int               `json:"photoCount,omitempty"`
-	SitePhotos      *SitePhotoBaseline `json:"sitePhotos,omitempty"`
-	PhotoWrite      []string           `json:"photoWrite,omitempty"`
-	ReapplyPayload  bool               `json:"reapplyPayload,omitempty"`
-	Native          json.RawMessage    `json:"native,omitempty"`
-	UpdateRequest   *Request           `json:"updateRequest,omitempty"`
-	Stage           string             `json:"stage,omitempty"`
-	TaskID          int64              `json:"taskId,omitempty"`
-	IDs             RemoteIDs          `json:"ids"`
-	CreateAttempted bool               `json:"createAttempted,omitempty"`
-	Ambiguous       bool               `json:"ambiguous,omitempty"`
-	Checks          int                `json:"checks,omitempty"`
+	MissingMeasurements string             `json:"missingMeasurements,omitempty"`
+	WBPhotoMatching     bool               `json:"wbPhotoMatching,omitempty"`
+	PhotoCount          *int               `json:"photoCount,omitempty"`
+	SitePhotos          *SitePhotoBaseline `json:"sitePhotos,omitempty"`
+	PhotoRemoved        []string           `json:"photoRemoved,omitempty"`
+	PhotoWrite          []string           `json:"photoWrite,omitempty"`
+	ReapplyPayload      bool               `json:"reapplyPayload,omitempty"`
+	Native              json.RawMessage    `json:"native,omitempty"`
+	UpdateRequest       *Request           `json:"updateRequest,omitempty"`
+	Stage               string             `json:"stage,omitempty"`
+	TaskID              int64              `json:"taskId,omitempty"`
+	IDs                 RemoteIDs          `json:"ids"`
+	CreateAttempted     bool               `json:"createAttempted,omitempty"`
+	Ambiguous           bool               `json:"ambiguous,omitempty"`
+	Checks              int                `json:"checks,omitempty"`
 }
 type Result struct {
 	Progress Progress
@@ -332,6 +337,25 @@ func (p ChannelPublishers) Advance(ctx context.Context, channel string, request 
 		return Result{}, fmt.Errorf("публикация %s не подключена", channel)
 	}
 	return provider.Advance(ctx, channel, request, progress)
+}
+
+func MissingMeasurementMessage(changed []string, available map[string]bool) string {
+	var missing []string
+	for _, code := range changed {
+		if available[code] {
+			continue
+		}
+		switch code {
+		case "height_cm":
+			missing = append(missing, "высота растения")
+		case "pot_diameter_cm":
+			missing = append(missing, "диаметр горшка")
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "Не обновлены характеристики: " + strings.Join(missing, ", ") + ". Проверьте поля категории площадки"
 }
 
 func SiteAttributeCode(a Attribute) string {
