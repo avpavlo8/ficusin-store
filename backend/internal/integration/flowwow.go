@@ -556,11 +556,43 @@ func (c *FlowwowClient) SyncInventory(ctx context.Context, offer string, price i
 	return c.syncStock(ctx, offer, stock, price)
 }
 
-func (c *FlowwowClient) SyncStock(ctx context.Context, offer string, stock int) error {
+func (c *FlowwowClient) SyncStock(ctx context.Context, offer, remoteID string, stock int) error {
 	if stock < 0 {
 		return errors.New("Flowwow: неверный остаток")
 	}
-	return c.syncStock(ctx, offer, stock, 0)
+	err := c.syncStock(ctx, offer, stock, 0)
+	var rejected *FlowwowValidationError
+	if stock == 0 && errors.As(err, &rejected) &&
+		rejected.Message == "Flowwow: товар не принят — Товар не может иметь доступное количество" &&
+		c.confirmedHiddenZero(ctx, offer, remoteID) {
+		return nil
+	}
+	return err
+}
+
+// A refused write is a no-op only when the same card is independently
+// observed hidden and at zero. Omitted fields cannot confirm either value.
+func (c *FlowwowClient) confirmedHiddenZero(ctx context.Context, offer, remoteID string) bool {
+	id, err := strconv.ParseInt(remoteID, 10, 64)
+	if err != nil || id <= 0 {
+		return false
+	}
+	var result struct {
+		Items []struct {
+			ProductID  int64  `json:"productId"`
+			OfferID    string `json:"offerId"`
+			IsActive   *bool  `json:"isActive"`
+			IsArchived bool   `json:"isArchived"`
+			Stock      *int   `json:"stock"`
+		} `json:"items"`
+	}
+	err = c.call(ctx, "POST", "products", map[string]any{"productIds": []int64{id}, "withArchive": false, "limit": 2}, &result)
+	if err != nil || len(result.Items) != 1 {
+		return false
+	}
+	card := result.Items[0]
+	return card.ProductID == id && card.OfferID == offer && !card.IsArchived &&
+		card.IsActive != nil && !*card.IsActive && card.Stock != nil && *card.Stock == 0
 }
 
 func (c *FlowwowClient) syncStock(ctx context.Context, offer string, stock int, price int64) error {

@@ -209,12 +209,12 @@ func (s *Service) InventoryStep(ctx context.Context) error {
 				// Re-read under the same lock used by the content publisher.
 				var price int64
 				var stock int
-				var offer string
+				var offer, remoteID string
 				var preservePrice bool
-				if e := conn.QueryRow(ctx, `SELECT v.base_price_minor,`+stockSQL+`,l.offer_id,l.preserve_price
+				if e := conn.QueryRow(ctx, `SELECT v.base_price_minor,`+stockSQL+`,l.offer_id,l.remote_id,l.preserve_price
 					FROM product_variants v JOIN products p ON p.id=v.product_id
 					JOIN catalog_editor_remote_links l ON l.variant_id=v.id AND l.channel='flowwow' AND l.execution_mode='live'
-					WHERE v.id=$1`, variantID).Scan(&price, &stock, &offer, &preservePrice); e != nil {
+					WHERE v.id=$1`, variantID).Scan(&price, &stock, &offer, &remoteID, &preservePrice); e != nil {
 					return e
 				}
 				if preservePrice {
@@ -229,7 +229,7 @@ func (s *Service) InventoryStep(ctx context.Context) error {
 					return nil
 				}
 				if preservePrice {
-					if err := s.Client.SyncStock(ctx, offer, stock); err != nil {
+					if err := s.Client.SyncStock(ctx, offer, remoteID, stock); err != nil {
 						return err
 					}
 				} else if err := s.Client.SyncInventory(ctx, offer, price, stock); err != nil {
