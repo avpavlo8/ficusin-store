@@ -314,10 +314,14 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if mode == "mock" {
 		delay = 0
 	}
-	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
+	waitingForFlowwowStock := channel == "flowwow" && result.Status == "prepared"
+	if waitingForFlowwowStock {
+		delay = time.Minute
+	}
+	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,attempts=CASE WHEN $7 THEN 0 ELSE attempts END,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String(), waitingForFlowwowStock); e != nil {
 		return e
 	}
-	if result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
+	if waitingForFlowwowStock || result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
 		var pendingRaw []byte
 		err := tx.QueryRow(ctx, `SELECT pending_payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND pending_fingerprint IS NOT NULL`, variant, channel).Scan(&pendingRaw)
 		if err != nil && err != pgx.ErrNoRows {

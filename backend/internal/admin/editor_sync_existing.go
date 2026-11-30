@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -20,7 +21,7 @@ type EditorSyncResult struct {
 
 // SyncExistingEditorPlan never consumes an editor draft. Only an established
 // publication supplies vendor configuration; only saved content is refreshed.
-func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor Actor, productID int64) (EditorSyncResult, error) {
+func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor Actor, productID int64, flowwowVariantIDs ...int64) (EditorSyncResult, error) {
 	out := EditorSyncResult{Warnings: []string{}}
 	if !Can(actor.Role, PermissionProductsEdit) {
 		return out, ErrForbidden
@@ -52,6 +53,11 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 	if err != nil {
 		return out, err
 	}
+	for _, variant := range flowwowVariantIDs {
+		if !slices.Contains(variants, variant) {
+			return out, ErrInvalidInput
+		}
+	}
 	skip := func(channel, reason string) {
 		out.Skipped++
 		out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %s", channel, reason))
@@ -68,6 +74,9 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 		}
 		links["saby"] = sabyID
 		for _, channel := range []string{"saby", "wb", "ozon", "flowwow"} {
+			if channel == "flowwow" && !slices.Contains(flowwowVariantIDs, variant) {
+				continue
+			}
 			linked := strings.TrimSpace(links[channel])
 			if linked == "" {
 				continue

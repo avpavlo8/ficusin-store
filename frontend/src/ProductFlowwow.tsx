@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "./adminShared";
+import { NumericInput } from "./NumericInput";
 import type { FlowwowChannel, FlowwowField } from "./flowwowTypes";
 const units: Record<number, string> = {
   1: "шт.",
@@ -41,6 +42,7 @@ export function ProductFlowwow({
   stock: number;
   onChange: (value: FlowwowChannel) => void;
 }) {
+  const categoryId = useId();
   const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
   const [fields, setFields] = useState<FlowwowField[]>([]);
   const [error, setError] = useState("");
@@ -226,41 +228,33 @@ export function ProductFlowwow({
     return <span role="status">Поле пока не поддерживается. Обратитесь к администратору.</span>;
   };
   return (
-    <section className="editor-channel-panel" aria-label="Flowwow">
-      <h3>Flowwow</h3>
-      <p className="editor-secondary">
-        Название, описание, фотографии и цена берутся с сайта. Остаток — из складского учёта сайта.
-      </p>
-      <p className="editor-secondary">
-        Flowwow принимает первые 6 фотографий по порядку сайта, включая обложку.
-      </p>
-      <p>
-        Цена: {price || "—"} ₽ · Остаток: {stock} шт.
-      </p>
+    <div
+      className="editor-fields editor-marketplace-specific"
+      role="group"
+      aria-label="Настройки Flowwow"
+    >
       {linked ? (
-        <p role="status">
-          Карточка связана · Артикул {linked}. При сохранении обновится в Flowwow.
-        </p>
+        <p className="editor-secondary">Связана · Артикул {linked}</p>
       ) : (
-        <div className="admin-form-grid">
-          <label>
-            <input
-              type="checkbox"
-              checked={value.enabled}
-              onChange={(e) => change({ enabled: e.target.checked })}
-            />
-            Отправлять в Flowwow
-          </label>
-          <label>
-            Действие
-            <select
-              value={value.mode}
-              onChange={(e) => change({ mode: e.target.value as "create" | "link" })}
+        <>
+          <div className="editor-channel-mode" role="group" aria-label="Создание или связь Flowwow">
+            <button
+              type="button"
+              className="admin-action"
+              aria-pressed={value.mode === "create"}
+              onClick={() => change({ mode: "create" })}
             >
-              <option value="create">Создать карточку</option>
-              <option value="link">Связать существующую</option>
-            </select>
-          </label>
+              Создать новый
+            </button>
+            <button
+              type="button"
+              className="admin-action"
+              aria-pressed={value.mode === "link"}
+              onClick={() => change({ mode: "link" })}
+            >
+              Уже есть на Flowwow
+            </button>
+          </div>
           {value.mode === "link" && (
             <label>
               ID существующей карточки Flowwow
@@ -275,32 +269,45 @@ export function ProductFlowwow({
             Артикул Flowwow
             <input
               value={value.article ?? sku}
+              placeholder="Артикул сайта"
               maxLength={50}
               onChange={(e) => change({ article: e.target.value })}
             />
           </label>
-        </div>
+        </>
+      )}
+      {!linked && value.mode === "link" ? null : (
+        <label htmlFor={categoryId}>
+          Подкатегория Flowwow{linked ? "" : " *"}
+          <select
+            id={categoryId}
+            disabled={Boolean(linked)}
+            value={value.category.id}
+            onChange={(e) =>
+              change({
+                category: categories.find((c) => c.id === e.target.value) || { id: "", name: "" },
+                attributes: {},
+              })
+            }
+          >
+            <option value="">{linked ? "По карточке Flowwow" : "Выберите подкатегорию"}</option>
+            {value.category.id && !categories.some((c) => c.id === value.category.id) && (
+              <option value={value.category.id}>{value.category.name || value.category.id}</option>
+            )}
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       <label>
-        Подкатегория Flowwow
-        <select
-          disabled={Boolean(linked && value.category.id)}
-          value={value.category.id}
-          onChange={(e) =>
-            change({
-              category: categories.find((c) => c.id === e.target.value) || { id: "", name: "" },
-              attributes: {},
-            })
-          }
-        >
-          <option value="">Выберите подкатегорию</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+        Цена сайта, ₽
+        <NumericInput readOnly value={price} placeholder="Цена с сайта" />
       </label>
+      <p className="editor-secondary">Доступно на сайте · {stock} шт.</p>
+      <p className="editor-secondary">Название, описание и до 6 фото берутся с сайта.</p>
       {loading && <p role="status">Загружаем поля Flowwow…</p>}
       {error && (
         <p role="alert">
@@ -310,8 +317,8 @@ export function ProductFlowwow({
           </button>
         </p>
       )}
-      <div className="admin-form-grid">
-        {fields
+      {(linked || value.mode === "create") &&
+        fields
           .filter((f) => !managed.has(f.field))
           .map((f) => (
             <label key={f.field}>
@@ -323,8 +330,7 @@ export function ProductFlowwow({
               ) : null}
             </label>
           ))}
-      </div>
-    </section>
+    </div>
   );
 }
 function FlowwowComposition({

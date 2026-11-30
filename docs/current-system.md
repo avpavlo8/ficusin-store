@@ -451,7 +451,7 @@ DB cases. Все 159 DB-проверок имеют нужные selectors и о
 ## Flowwow
 
 
-Ветка `feature/flowwow-integration` расширяет действующую систему отдельным
+Действующая интеграция представлена отдельным
 разделом Flowwow (`AdminFlowwow`), настройками канала в общем редакторе товара
 (`ProductFlowwow`), адаптером Seller API (`integration/flowwow*`) и службой
 `flowwow.Service`.

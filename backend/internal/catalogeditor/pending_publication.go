@@ -22,6 +22,9 @@ func PendingPublicationProgress(channel, status string, previous, next Request, 
 	if status == "created" || status == "synced" || status == "linked" {
 		return Progress{}, true
 	}
+	if channel == "flowwow" && status == "prepared" && !receipt.CreateAttempted && !receipt.Ambiguous && receipt.IDs.ProductID == "" {
+		return Progress{}, true
+	}
 	if status != "failed" {
 		return Progress{}, false
 	}

@@ -2,7 +2,7 @@ import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { MarketplaceExistingProductField } from "./MarketplaceExistingProductField";
 import { attributeRole } from "./marketplaceAttributes";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { NumericInput } from "./NumericInput";
 import { ChannelReferencePicker } from "./ChannelReferencePicker";
@@ -154,6 +154,7 @@ export function MarketplaceEditor({
   name,
   description,
   prices,
+  flowwow,
 }: {
   linked?: Partial<Record<"wb" | "ozon", string>>;
   productId?: number;
@@ -164,18 +165,25 @@ export function MarketplaceEditor({
   name: string;
   description: string;
   prices: { ozon: string; wb: string };
+  flowwow: ReactNode;
 }) {
   const patch = (p: Partial<MarketplaceCommon>) => onChange({ ...value, ...p });
   const showFields = (channel: "wb" | "ozon") =>
     !!linked[channel] || value[channel].mode === "create";
   const hasCreate = showFields("wb") || showFields("ozon");
   return (
-    <>
-      <table className="editor-marketplace-table" aria-label="Поля Wildberries и Ozon">
+    <div
+      className="editor-marketplace-scroll"
+      role="region"
+      aria-label="Настройки площадок"
+      tabIndex={0}
+    >
+      <table className="editor-marketplace-table" aria-label="Поля Wildberries, Ozon и Flowwow">
         <thead>
           <tr>
             <th scope="col">Wildberries</th>
             <th scope="col">Ozon</th>
+            <th scope="col">Flowwow</th>
           </tr>
         </thead>
         <tbody>
@@ -239,6 +247,7 @@ export function MarketplaceEditor({
                 </td>
               );
             })}
+            <td rowSpan={hasCreate ? 7 : 1}>{flowwow}</td>
           </tr>
           {hasCreate && (
             <>
@@ -408,6 +417,6 @@ export function MarketplaceEditor({
           )}
         </tbody>
       </table>
-    </>
+    </div>
   );
 }
