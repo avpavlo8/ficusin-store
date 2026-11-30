@@ -12,6 +12,8 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 )
 
+var errSabyDescriptionUnconfirmed = errors.New("СБИС не подтвердил сохранённое описание. Откройте обмен и повторите проверку после сверки описания в СБИС")
+
 var sabyEditorUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func validateSabyEditorNativeIdentity(card *sabyEditorNativeRecord, r ce.Request, ids ce.RemoteIDs) error {
@@ -228,8 +230,8 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	if err != nil {
 		return err
 	}
-	if !sabyEditorJSONEqual(card.value("Description"), expected) {
-		return errors.New("СБИС не подтвердил сохранённое описание")
+	if !sabyEditorDescriptionMatches(card.value("Description"), expected) {
+		return errSabyDescriptionUnconfirmed
 	}
 	if !r.SavedContent || state.Created {
 		codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))

@@ -62,6 +62,13 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		r.Channel, r.Marketplace = ce.Channel{}, ce.Marketplace{}
 		r.WBPrice, r.OzonPrice = "", ""
 	}
+	if r.PackagingOnly {
+		r.Name, r.Description = "", ""
+		r.Channel, r.Marketplace = ce.Channel{}, ce.Marketplace{}
+		r.SiteAttributes = nil
+		r.SavedContent = false
+	}
+	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
 	if r.Name == "" {
 		key := "name"
 		if ch == "wb" {
@@ -227,7 +234,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		}
 		r.Packaging = pack
 	}
-	if r.Action == "" && len(r.Images) == 0 {
+	if (r.Action == "" || r.PackagingOnly) && len(r.Images) == 0 {
 		r.Images = ids.Gallery.Photos
 	}
 	if ch == "wb" {

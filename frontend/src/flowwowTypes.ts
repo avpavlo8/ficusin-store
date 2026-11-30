@@ -1,4 +1,6 @@
 export type FlowwowChannel = {
+  lookupVerified?: boolean;
+  content?: { name: string; description: string };
   enabled: boolean;
   mode: "create" | "link";
   existingId: string;

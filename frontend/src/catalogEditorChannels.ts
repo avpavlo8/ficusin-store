@@ -3,7 +3,13 @@ export type ChannelCategory = { id: string; name: string; typeId?: number };
 export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
+export type ChannelContent = Pick<
+  MarketplaceCommon,
+  "name" | "description" | "brand" | "brandId" | "model" | "tnved" | "tnvedId" | "units"
+>;
 export type MarketplaceChannel = {
+  lookupVerified?: boolean;
+  content?: ChannelContent;
   article?: string;
   linkedArticle?: string;
   replaceLink?: boolean;
@@ -75,19 +81,24 @@ export function marketplaceMissing(
     }
     if (!ch.enabled && ch.mode !== "link") continue;
     if (ch.mode === "link") {
-      if (!ch.existingId.trim()) missing.push(`Артикул существующего товара ${label}`);
+      if (!ch.existingId.trim() || !ch.lookupVerified || !ch.content) {
+        missing.push(`Проверка существующей карточки ${label}`);
+      } else if (!ch.content.name.trim()) {
+        missing.push(`Название ${label}`);
+      }
       continue;
     }
     if (!ch.category.id) missing.push(`Категория ${label}`);
+    if (ch.article !== undefined && !ch.article.trim()) missing.push(`Артикул продавца ${label}`);
+    const content = ch.content || m;
     for (const [value, title] of [
-      [ch.article ?? m.article, `Артикул продавца ${label}`],
-      [m.brand, "Бренд"],
-      [m.tnved, "ТН ВЭД"],
+      [content.brand, `Бренд ${label}`],
+      [content.tnved, `ТН ВЭД ${label}`],
     ] as const)
       if (!value.trim()) missing.push(title);
     if (label === "Ozon") {
-      if (!m.model.trim()) missing.push("Название модели");
-      if (m.units < 1) missing.push("Единиц в одном товаре");
+      if (!content.model.trim()) missing.push("Название модели");
+      if (content.units < 1) missing.push("Единиц в одном товаре");
     }
   }
   return [...new Set(missing)];

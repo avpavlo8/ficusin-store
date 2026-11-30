@@ -20,3 +20,75 @@ func sabyEditorDescription(text string) (json.RawMessage, error) {
 	}
 	return json.Marshal(paragraphs)
 }
+
+// Saby can reserialize the same description with inline nodes, paragraph
+// metadata and empty paragraphs. Compare the readable text before escalating.
+func sabyEditorDescriptionMatches(actual, expected json.RawMessage) bool {
+	if sabyEditorJSONEqual(actual, expected) {
+		return true
+	}
+	read := func(raw json.RawMessage) (string, bool) {
+		var value any
+		if json.Unmarshal(raw, &value) != nil {
+			return "", false
+		}
+		if encoded, ok := value.(string); ok {
+			var nested any
+			if json.Unmarshal([]byte(encoded), &nested) == nil {
+				if _, ok := nested.([]any); ok {
+					value = nested
+				}
+			}
+		}
+		var text strings.Builder
+		if !appendSabyDescriptionText(&text, value) {
+			return "", false
+		}
+		return strings.Join(strings.Fields(text.String()), " "), true
+	}
+	got, ok := read(actual)
+	want, valid := read(expected)
+	return ok && valid && got == want
+}
+
+func appendSabyDescriptionText(text *strings.Builder, value any) bool {
+	switch node := value.(type) {
+	case nil:
+		return true
+	case string:
+		text.WriteString(node)
+	case []any:
+		if len(node) == 0 {
+			return true
+		}
+		start := 0
+		var block bool
+		if tag, ok := node[0].(string); ok {
+			switch strings.ToLower(tag) {
+			case "p", "div", "br", "li", "ul", "ol":
+				block = true
+				text.WriteByte(' ')
+			case "span", "strong", "b", "em", "i", "u", "a":
+			default:
+				return false
+			}
+			start = 1
+			if len(node) > 1 {
+				if _, ok := node[1].(map[string]any); ok {
+					start++
+				}
+			}
+		}
+		for _, child := range node[start:] {
+			if !appendSabyDescriptionText(text, child) {
+				return false
+			}
+		}
+		if block {
+			text.WriteByte(' ')
+		}
+	default:
+		return false
+	}
+	return true
+}

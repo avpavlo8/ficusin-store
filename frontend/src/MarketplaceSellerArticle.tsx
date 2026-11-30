@@ -23,7 +23,8 @@ export function MarketplaceSellerArticle({
   onResolved: (card: RemoteMarketplaceCard) => void;
 }) {
   const title = channel === "wb" ? "Wildberries" : "Ozon";
-  const article = value.article ?? (linked ? value.linkedArticle || "" : fallback);
+  const linkedArticle = value.linkedArticle || fallback;
+  const article = value.article ?? linkedArticle;
   const [status, setStatus] = useState<{
     article: string;
     message: string;
@@ -86,7 +87,7 @@ export function MarketplaceSellerArticle({
               onChange({
                 ...value,
                 article: e.target.value,
-                replaceLink: linked && e.target.value.trim() !== (value.linkedArticle || ""),
+                replaceLink: linked && e.target.value.trim() !== linkedArticle,
               });
             }}
           />

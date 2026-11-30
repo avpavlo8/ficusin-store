@@ -1,6 +1,6 @@
 # Product editor: marketplace publication
 
-The editor stores common name, brand, annotation and TN VED once per variant, with a separate seller article per marketplace. Model name and units per item are Ozon-specific. Each marketplace has its own category/type, enabled flag, create/link mode and typed category attributes. Category schemas come from the vendor APIs; dictionary values retain vendor IDs, numeric values remain numbers, and multi-value attributes retain their values. Brand/TN VED work for WB without an Ozon category. Required attributes are validated on the server against a fresh category schema and cached dictionary selections.
+The editor stores a separate seller article and editable fields per marketplace. Existing plans with shared name, brand, annotation and TN VED use those values as defaults. Model name and units per item are Ozon-specific. Each marketplace has its own category/type, enabled flag, create/link mode and typed category attributes. Category schemas come from the vendor APIs; dictionary values retain vendor IDs, numeric values remain numbers, and multi-value attributes retain their values. Brand/TN VED work for WB without an Ozon category. Required attributes are validated on the server against a fresh category schema and cached dictionary selections.
 
 Creation and editing of site variants use the same category-scoped attribute validation, including summer and winter packaging. `GET/PUT /api/v1/admin/products/{id}/editor-plan` persists channel settings. Incomplete drafts use `submit:false`. `submit:true` freezes category schemas, current prices, the active packaging season/dimensions/weight, resolved image URLs and stable generated EAN-13 into a durable fingerprinted publication request. Uploaded/mirrored photos resolve through `media_mirror`; videos are not sent as images. Live publication rejects local/private/non-HTTPS photo URLs.
 
@@ -27,7 +27,7 @@ Unexpected database/service errors retain the generic response.
 - Ozon: build `/v3/product/import` with offer ID, category/type, attribute/dictionary IDs, VAT, price, ordered photos, millimetres and grams; persist `task_id`; poll `/v1/product/import/info`; surface item errors even on HTTP 200; read back `/v3/product/info/list`, external IDs, photo availability and remote status.
 - WB: build `/content/v2/cards/upload` with subject, article, characteristics, barcode, centimetres and kilograms; reconcile asynchronous creation through the exact article, checking paginated `/content/v2/cards/error/list` batches; attach the complete photo set through `/content/v3/media/save`; submit the price and read it back before reporting completion. Check that the photo set appeared on the card.
 - A later content save for a card already created by this editor updates its verified ID. WB updates preserve existing sizes, barcodes, documents and unmanaged characteristics. Repeated unchanged saves retain the receipt and do not recreate cards.
-- Link mode only reads the seller catalogue, accepts exact WB nmID/vendorCode or Ozon seller offer ID (`sku:...` and `id:...` are explicit alternatives), and verifies ownership of the local link. The first binding is read-only and does not require a creation checkbox. On subsequent saves, established editor or canonical catalogue links always receive updates, regardless of creation checkboxes or link/create mode. The UI offers a read-only “Проверить товар” action before saving.
+- Link mode only reads the seller catalogue, accepts exact WB nmID/vendorCode or Ozon seller offer ID (`sku:...` and `id:...` are explicit alternatives), and verifies ownership of the local link. A lookup loads the current category, editable content and attributes of the exact card. The first save verifies ownership, attaches that card and applies the edited fields without a creation checkbox. It preserves the existing marketplace price and gallery. On subsequent saves, established editor or canonical catalogue links always receive updates, regardless of creation checkboxes or link/create mode. The UI offers a read-only “Проверить товар” action before saving.
 
 The bottom checkboxes only select new destinations and are hidden for established links. Site/Saby creation badges only appear for a new site product. The explanatory photo/packaging hint has been removed. WB pot diameter is mapped from the selected variant’s canonical `pot_diameter_cm`, not entered a second time.
 
@@ -93,7 +93,7 @@ Vendor references: [Ozon import flow](https://dev.ozon.ru/start/294-Avtomatiches
 Each channel now stores `article` separately. Omitting it keeps legacy shared-article compatibility; an explicitly empty article never falls back. Existing-card imports initialize channel articles from their actual remote identities, not the old shared draft article. Explicit changes set `replaceLink`; the worker resolves the exact new seller article before any write. An existing target is hydrated and updated; a free target gets a new card and a fresh barcode, leaving the previous card intact. A target owned by another local variant fails before updates and retains the previous link. Same-article saves keep the receipt. Link replacements retain history in `catalog_editor_link_history`; live canonical links retire previous identities to legacy and update the procurement mirror. Read-only exact-article preview uses optional `channel` and `article` query parameters on the marketplace-cards endpoint. New links apply on Save, never on typing.
 
 
-Exact article selection now replaces the editor's common name/description, brand and dictionary IDs, TN VED and dictionary ID, plus the selected channel's category and entire attribute set. Ozon selection also replaces model and units. Missing remote values clear old values; imported empty descriptions do not restore old site text. Site photos, packaging and calculated prices keep their existing source. A changed article response is applied to the latest draft only if its offer still matches. Returning to the original article reloads its content as well. The green check and NEW status sit outside the input on its right.
+Exact article selection replaces the selected channel's name, description, brand, dictionary IDs, TN VED, category and attributes. Ozon selection also replaces model and units. Missing remote values clear old values; imported empty descriptions do not restore old site text. Site photos, packaging and calculated prices keep their existing source. A changed article response is applied to the latest draft only if its offer still matches. Returning to the original article reloads its content as well. The green check and NEW status sit outside the input on its right.
 
 ## Flowwow
 
@@ -116,3 +116,27 @@ remaining order/reservation scope.
 Wildberries и Flowwow показывают причину при попытке сменить категорию через
 маршрут, который не поддерживает это изменение. В СБИС диаметр входит в
 название товара, а высота добавляется в описание.
+
+
+## Создание, цены и сезон упаковки
+
+Новая карточка проходит шаги «Товар» и «Маркетплейсы». На первом шаге требуются название и категория сайта, цена, вес, летние и зимние габариты каждого варианта. Для СБИС требуются категория и раздел при создании либо существующий код при привязке. На втором шаге кнопка учитывает обязательные поля выбранных площадок и правила их категорий. Для точной привязки Ozon, Wildberries и Flowwow сначала проверяется существующая карточка. Отдельные значения, загруженные при проверке, сохраняются за выбранной площадкой.
+
+В режиме «Авто» цена Flowwow равна цене сайта. При сохранении связанного товара редактор показывает суммы, которые изменились, и отправляет только подтверждённые цены. Каталог выделяет ошибки обмена отдельно от подсказок о заполнении карточки. Владелец, администратор и менеджер пользуются тем же путём сохранения. При обрыве запроса редактор сохраняет черновик и показывает, на каком шаге пропал ответ.
+
+Смена сезона в настройках ставит фоновое обновление габаритов связанных вариантов Ozon, Wildberries и Flowwow с доступными полями почтовой доставки. Обмен сверяет действующий сезон, существующую карточку и подтверждение размеров. Отсутствующие размеры и ограничения категории Flowwow видны в каталоге. СБИС не участвует в смене транспортной упаковки.
+
+
+В редакторе сведения сайта и блок СБИС расположены рядом с фотографиями.
+Код СБИС выбирает связь с найденной записью. Пустое поле у нового варианта
+вместе с категорией и разделом даёт команду создать запись. Смена кода
+проходит с проверкой владельца цели и активных резервов. Подтверждённая
+смена сохраняет старые идентификаторы в истории и сбрасывает доступный
+остаток до следующей выгрузки.
+
+На вкладке «Маркетплейсы» отдельная форма каждой площадки начинается
+с артикула и категории. При пустом артикуле команда создания использует
+артикул варианта на сайте. Данные площадок и признак выбора создания
+сохраняются через общую кнопку редактора. В каталоге «?» открывает список
+рекомендаций, а «!» показывает последнюю ошибку обмена. Полные названия
+подключённых каналов доступны у однобуквенных обозначений.

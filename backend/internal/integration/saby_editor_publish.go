@@ -346,6 +346,10 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		content.BasePriceIncluded = false
 		if err = p.verifySabyEditorFields(card, r, content); err != nil {
 			s.Stage = "verify" // Revoke the price-only exception on content drift.
+			if errors.Is(err, errSabyDescriptionUnconfirmed) && s.Checks < 3 {
+				s.Checks++
+				return result("queued", "Ожидаем обновления описания в СБИС.")
+			}
 			return result("needs_attention", err.Error())
 		}
 		if native.Created {
