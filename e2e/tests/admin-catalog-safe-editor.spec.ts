@@ -59,7 +59,10 @@ async function chooseCategory(editor:ReturnType<Page['locator']>){await editor.g
 const savedMessages=new WeakMap<object,string>();
 async function saveEditor(editor:ReturnType<Page['locator']>){
  const page=editor.page(),url=page.url();await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
- await expect(editor).toHaveCount(0,{timeout:15000});const notice=page.locator('.catalog-action-notice');await expect(notice).toContainText('Изменения товара сохранены');savedMessages.set(editor,await notice.innerText());
+ const siteOnly=page.getByRole('button',{name:'Сохранить на сайте',exact:true}),notice=page.locator('.catalog-action-notice');
+ await expect(siteOnly.or(notice)).toBeVisible({timeout:15000});
+ if(await siteOnly.isVisible())await siteOnly.click();
+ await expect(editor).toHaveCount(0,{timeout:15000});await expect(notice).toContainText('Изменения товара сохранены');savedMessages.set(editor,await notice.innerText());
  // Subsequent assertions explicitly reopen the card; Save itself returns to the list.
  await page.goto(url);await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
 }
@@ -405,9 +408,11 @@ test('@desktop @phone Flowwow channel saves site-authoritative publication setti
   expect(save!.y+save!.height).toBeLessThanOrEqual((await tabbar.boundingBox())!.y);
  }
  await page.screenshot({path:testInfo.outputPath('flowwow-editor.png')});
+ await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+ await editor.getByLabel('Цена Flowwow, ₽',{exact:true}).fill('3450');
  await saveEditor(editor);
  const saved=state.mutations.filter(x=>x.path.endsWith('/editor-sync')&&x.method==='POST'&&!x.body.captureGallery).at(-1)?.body;
- expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe('101');expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
+ expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe('101');expect(saved.config.variants[0].flowwow.priceMinor).toBe(345000);expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
 });
 
 for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${role} has the full product editor`,async({page})=>{
@@ -753,4 +758,65 @@ test('@desktop failed delayed Save unlocks the editor and permits another autosa
  await page.route('**/api/v1/admin/products/1',async route=>{if(route.request().method()==='PATCH'){started=true;await gate}await route.fallback()});
  await open(page);const e=await edit(page),description=e.getByRole('textbox',{name:'О растении',exact:true,includeHidden:true});await description.fill('Первая правка');await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect.poll(()=>started).toBe(true);await expect(description).toBeDisabled();release();
  await expect(e.getByRole('alert')).toContainText('Ошибка сохранения');await expect(e).not.toHaveAttribute('inert','');await expect(description).toBeEnabled();await description.fill('После ошибки правка сохранена');await page.reload();await expect(description).toHaveValue('После ошибки правка сохранена');
+});
+
+test('@desktop @phone editor confirms exact independent prices only for selected marketplaces',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+  config:{variants:[]},publications:[],links:{10:{wb:'100',ozon:'OZ-100',flowwow:'FLOW-100'}},barcodes:{},publicationMode:'live',
+ }}));
+ const approvals:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-prices/confirm',route=>{
+  approvals.push(route.request().postDataJSON());
+  return route.fulfill({status:202,json:{jobs:[101,102]}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ await editor.getByRole('button',{name:'Вручную',exact:true}).click();
+ await editor.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1500');
+ await editor.getByLabel('Цена Wildberries, ₽',{exact:true}).fill('2700');
+ await editor.getByLabel('Цена Ozon, ₽',{exact:true}).fill('3150');
+ await editor.getByLabel('Цена Flowwow, ₽',{exact:true}).fill('3456.78');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'Подтвердить новые цены'});
+ await expect(confirmation).toBeVisible();
+ for(const name of ['Wildberries','Ozon','Flowwow'])await expect(confirmation.getByRole('checkbox',{name,exact:true})).toBeChecked();
+ expect(f.updates).toHaveLength(0);
+ expect(approvals).toHaveLength(0);
+ await confirmation.getByRole('checkbox',{name:'Ozon',exact:true}).uncheck();
+ await confirmation.getByRole('button',{name:'Сохранить и отправить'}).click();
+ await expect(editor).toHaveCount(0);
+ expect(f.updates[0].body.variants[0].priceMinor).toBe(150000);
+ expect(approvals).toEqual([{variants:[{variantId:10,sitePriceMinor:150000,prices:[
+  {channel:'wb',priceMinor:270000},{channel:'flowwow',priceMinor:345678},
+ ]}]}]);
+});
+
+test('@desktop confirmation refreshes calculated prices before saving the new retail price',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+  config:{variants:[]},publications:[],links:{10:{wb:'100',ozon:'OZ-100'}},barcodes:{},publicationMode:'live',
+ }}));
+ await page.route('**/api/v1/admin/procurement/pricing/preview',route=>{
+  const retail=route.request().postDataJSON().retailRub;
+  return route.fulfill({json:{quotes:{wb:{priceRub:retail+1000},ozon:{priceRub:retail+1500}}}});
+ });
+ const approvals:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-prices/confirm',route=>{
+  approvals.push(route.request().postDataJSON());
+  return route.fulfill({status:202,json:{jobs:[101,102]}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ await expect(editor.getByLabel('Цена Wildberries, ₽',{exact:true})).toHaveValue('2490');
+ await editor.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1750');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'Подтвердить новые цены'});
+ await expect(confirm.getByRole('button',{name:'Сохранить и отправить'})).toBeEnabled();
+ expect(f.updates).toHaveLength(0);
+ await confirm.getByRole('button',{name:'Сохранить и отправить'}).click();
+ await expect(editor).toHaveCount(0);
+ expect(approvals).toEqual([{variants:[{variantId:10,sitePriceMinor:175000,prices:[
+  {channel:'wb',priceMinor:275000,formula:true},{channel:'ozon',priceMinor:325000,formula:true},
+ ]}]}]);
 });

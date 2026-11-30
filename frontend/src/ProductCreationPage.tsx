@@ -7,8 +7,18 @@ import {
 } from "./marketplaceAutofill";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
-import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
+import {
+  readRetailMarketplacePrices,
+  useProductMarketplacePricing,
+} from "./useProductMarketplacePricing";
 import { EditorPricePublications } from "./EditorPricePublications";
+import {
+  positivePriceMinor,
+  priceChannels,
+  type MarketplacePriceSelection,
+  type PriceConfirmationLine,
+} from "./marketplacePriceConfirmation";
+import { MarketplacePriceConfirm } from "./MarketplacePriceConfirm";
 import { NumericInput } from "./NumericInput";
 import { AutoTextarea } from "./AutoTextarea";
 import { categoryVariantName } from "./variantNaming";
@@ -66,29 +76,34 @@ import "./styles/product-creation.css";
 function EditorSaveLock({
   saving,
   blocked,
+  checkingPrices,
+  overlay,
   children,
 }: {
   saving: boolean;
   blocked: boolean;
+  checkingPrices: boolean;
+  overlay?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
-      {saving && (
+      {(saving || checkingPrices) && (
         <span className="editor-save-announcement" role="status">
-          Сохраняем товар…
+          {checkingPrices ? "Рассчитываем цены…" : "Сохраняем товар…"}
         </span>
       )}
       <fieldset
         className="product-creation-page editor-page"
         aria-label="Редактор товара"
-        aria-busy={saving}
-        disabled={saving}
-        inert={saving}
+        aria-busy={saving || checkingPrices}
+        disabled={saving || checkingPrices}
+        inert={saving || checkingPrices}
         data-refresh-blocked={blocked ? "true" : undefined}
       >
         {children}
       </fieldset>
+      {overlay}
     </>
   );
 }
@@ -176,6 +191,10 @@ export function ProductCreationPage({
   const planLoaded = useRef(false);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [confirmPrices, setConfirmPrices] = useState<PriceConfirmationLine[] | null>(null);
+  const [priceError, setPriceError] = useState("");
+  const [checkingPrices, setCheckingPrices] = useState(false);
+  const savedPrices = useRef(new Map<number, { wb?: string; ozon?: string; flowwow?: number }>());
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
@@ -449,6 +468,12 @@ export function ProductCreationPage({
           const current = latest.current;
           const hydrated = current.variants?.map((row) => {
             const saved = data.config?.variants?.find((v) => v.variantId === row.serverId);
+            if (row.serverId)
+              savedPrices.current.set(row.serverId, {
+                wb: saved?.wbPrice,
+                ozon: saved?.ozonPrice,
+                flowwow: saved?.flowwow?.priceMinor,
+              });
             const linked =
               data.sabyLinks?.[String(row.serverId)] ||
               (row.sabyId
@@ -754,7 +779,7 @@ export function ProductCreationPage({
     };
     update({ variants: [...variants, next], selectedVariantId: next.id });
   };
-  const apply = async (created?: Product) => {
+  const apply = async (created?: Product, prices: MarketplacePriceSelection[] = []) => {
     const targetProduct = created || product;
     const section = submissionSection();
     if (!section) return;
@@ -1224,10 +1249,26 @@ export function ProductCreationPage({
         }
         syncSave.current = null;
       }
+      if (prices.length) {
+        try {
+          await api(`/api/v1/admin/products/${targetProduct.id}/editor-prices/confirm`, {
+            method: "POST",
+            body: JSON.stringify({ variants: prices }),
+          });
+          syncWarnings.push("Цены выбранных площадок поставлены в очередь.");
+        } catch (cause) {
+          setPriceError(
+            `Изменения товара сохранены. Цены площадок не поставлены в очередь. ${(cause as Error).message}`,
+          );
+          return;
+        }
+      }
+      setConfirmPrices(null);
       const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
       onSaved(original.current || targetProduct, message, sync);
     } catch (cause) {
-      setRemoteError((cause as Error).message);
+      if (confirmPrices) setPriceError((cause as Error).message);
+      else setRemoteError((cause as Error).message);
     } finally {
       setSaving(false);
     }
@@ -1369,6 +1410,36 @@ export function ProductCreationPage({
       ),
     });
   };
+  const openPriceConfirmation = async (lines: PriceConfirmationLine[]) => {
+    const autoPriced = lines.filter(
+      (line) => line.formula && ("wb" in line.amounts || "ozon" in line.amounts),
+    );
+    setRemoteError("");
+    setPriceError("");
+    if (!autoPriced.length) {
+      setConfirmPrices(lines);
+      return;
+    }
+    setCheckingPrices(true);
+    try {
+      const signal = AbortSignal.timeout(12000);
+      const calculated = await Promise.all(
+        autoPriced.map(async (line) => {
+          const row = latest.current.variants?.find((item) => item.serverId === line.variantId);
+          if (!row) return line;
+          const quote = await readRetailMarketplacePrices(row.price, row.attributes, signal);
+          const amounts = { ...line.amounts };
+          if ("wb" in amounts) amounts.wb = quote.wb;
+          if ("ozon" in amounts) amounts.ozon = quote.ozon;
+          return { ...line, amounts };
+        }),
+      );
+      const byId = new Map(calculated.map((line) => [line.variantId, line]));
+      setConfirmPrices(lines.map((line) => byId.get(line.variantId) ?? line));
+    } finally {
+      setCheckingPrices(false);
+    }
+  };
   const marketplacePriceField = (provider: "wb" | "ozon", label: string) => {
     return (
       <label>
@@ -1433,7 +1504,49 @@ export function ProductCreationPage({
       </div>
     );
   return (
-    <EditorSaveLock saving={saving} blocked={saving || mediaBusy || !!saveError}>
+    <EditorSaveLock
+      saving={saving}
+      checkingPrices={checkingPrices}
+      blocked={saving || checkingPrices || mediaBusy || !!saveError}
+      overlay={
+        confirmPrices ? (
+          <MarketplacePriceConfirm
+            editor
+            lines={confirmPrices}
+            enabled={priceChannels
+              .filter(([id]) => confirmPrices.some((row) => id in row.amounts))
+              .map(([id]) => id)}
+            busy={saving}
+            error={priceError || remoteError}
+            onCancel={() => {
+              setConfirmPrices(null);
+              if (priceError) setRemoteError(priceError);
+            }}
+            onConfirm={(_, prices) => {
+              const amounts = new Map(
+                prices.flatMap((row) =>
+                  row.prices
+                    .filter((choice) => choice.channel === "flowwow")
+                    .map((choice) => [row.variantId, choice.priceMinor] as const),
+                ),
+              );
+              if (amounts.size)
+                update({
+                  variants: latest.current.variants?.map((row) => {
+                    const priceMinor = amounts.get(row.serverId ?? 0);
+                    return priceMinor
+                      ? { ...row, flowwow: { ...(row.flowwow || blankFlowwow()), priceMinor } }
+                      : row;
+                  }),
+                });
+              setRemoteError("");
+              setPriceError("");
+              void apply(undefined, prices);
+            }}
+          />
+        ) : null
+      }
+    >
       <header className="editor-heading">
         <div>
           <h1>{product ? draft.name || "Редактирование товара" : "Новый товар"}</h1>
@@ -1750,10 +1863,6 @@ export function ProductCreationPage({
                     </label>
                   )}
                   {priceField}
-                  <p className="editor-secondary">
-                    Цены Wildberries и Ozon подтверждаются отдельно во вкладке «Маркетплейсы» после
-                    сохранения.
-                  </p>
                   <label>
                     Оптовый минимум, шт.
                     <NumericInput
@@ -1766,6 +1875,22 @@ export function ProductCreationPage({
                   </label>
                   {marketplacePriceField("wb", "Цена Wildberries, ₽")}
                   {marketplacePriceField("ozon", "Цена Ozon, ₽")}
+                  <label>
+                    Цена Flowwow, ₽
+                    <NumericInput
+                      disabled={!canManage || variant.removePending || variant.archived}
+                      min="0.01"
+                      step="0.01"
+                      value={flowwow.priceMinor ? flowwow.priceMinor / 100 : ""}
+                      placeholder="Укажите цену"
+                      onChange={(event) =>
+                        changeFlowwow({
+                          ...flowwow,
+                          priceMinor: positivePriceMinor(event.target.value) || undefined,
+                        })
+                      }
+                    />
+                  </label>
                   <div
                     className="editor-marketplace-price-mode"
                     role="group"
@@ -2057,7 +2182,6 @@ export function ProductCreationPage({
                       value={flowwow}
                       linked={linkedMarketplaces.flowwow}
                       sku={variant.sku}
-                      price={variant.price}
                       stock={
                         serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
                         0
@@ -2213,15 +2337,15 @@ export function ProductCreationPage({
                 !channelLinks[String(row.serverId)]?.flowwow &&
                 (row.flowwow.mode === "link"
                   ? !/^[1-9]\d*$/.test(row.flowwow.existingId.trim())
-                  : !row.flowwow.category.id),
+                  : !row.flowwow.category.id || !row.flowwow.priceMinor),
             );
-            if (!product && incompleteFlowwow) {
+            if (incompleteFlowwow) {
               selectTab("channels");
               update({ selectedVariantId: incompleteFlowwow.id });
               setRemoteError(
                 incompleteFlowwow.flowwow?.mode === "link"
                   ? "Заполните: ID существующей карточки Flowwow."
-                  : "Заполните: подкатегория Flowwow.",
+                  : "Укажите подкатегорию Flowwow и цену в разделе «Цена и вариант».",
               );
               return;
             }
@@ -2237,8 +2361,47 @@ export function ProductCreationPage({
               );
               return;
             }
-            if (product) void apply();
-            else void createProduct();
+            if (!product) {
+              void createProduct();
+              return;
+            }
+            const changes = variants.flatMap((row) => {
+              const id = row.serverId;
+              const old = serverVariants.current.find((candidate) => candidate.id === id);
+              if (!canManage || !id || !old || row.archived || row.removePending) return [];
+              const baseline = savedPrices.current.get(id);
+              const sitePriceMinor = Math.round(Number(row.price) * 100);
+              const siteChanged = sitePriceMinor !== Math.round(old.price * 100);
+              const links = channelLinks[String(id)] || {};
+              const amounts: PriceConfirmationLine["amounts"] = {};
+              for (const channel of ["wb", "ozon"] as const) {
+                const manual = row.marketplacePriceMode === "manual";
+                if (
+                  links[channel] &&
+                  links[channel] !== "!ambiguous" &&
+                  (siteChanged || (manual && baseline?.[channel] !== row[channel].price))
+                ) {
+                  amounts[channel] = row[channel].price;
+                }
+              }
+              const flow = row.flowwow?.priceMinor;
+              if (links.flowwow && (siteChanged || (flow && baseline?.flowwow !== flow))) {
+                amounts.flowwow = flow ? String(flow / 100) : "";
+              }
+              return siteChanged || Object.keys(amounts).length
+                ? [
+                    {
+                      variantId: id,
+                      sitePriceMinor,
+                      name: row.label || row.sku || draft.name,
+                      amounts,
+                      formula: row.marketplacePriceMode !== "manual",
+                    },
+                  ]
+                : [];
+            });
+            if (changes.length) void openPriceConfirmation(changes);
+            else void apply();
           }}
         >
           {saving ? "Сохраняем…" : product ? "Сохранить" : "Создать товар"}

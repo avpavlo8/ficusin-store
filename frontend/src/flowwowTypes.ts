@@ -3,6 +3,7 @@ export type FlowwowChannel = {
   mode: "create" | "link";
   existingId: string;
   article?: string;
+  priceMinor?: number;
   category: { id: string; name: string };
   attributes?: Record<string, unknown>;
 };

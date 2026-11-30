@@ -67,6 +67,28 @@ paths:
           description: Proposal is stale or publication is unavailable.
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/products/{productId}/editor-prices/confirm:
+    post:
+      operationId: post_admin_marketplace_price_confirmation
+      x-source: backend/internal/httpapi/admin_editor_prices.go#marketplacePriceConfirmationHandler
+      tags: [Administration]
+      security:
+        - Session: []
+      x-permissions: [products.manage]
+      parameters:
+        - in: path
+          name: productId
+          required: true
+          schema: { type: integer }
+      description: Queue exactly the confirmed prices for linked marketplace cards after saving the site price.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MarketplacePriceConfirmation" }
+      responses:
+        "202": { $ref: "#/components/responses/MarketplacePricesQueued" }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{productId}/editor-prices/{priceId}/approve:
     post:
       operationId: post_admin_editor_prices_approve
@@ -3317,6 +3339,56 @@ paths:
           required: true
           schema:
             type: string
+  /admin/procurement/orders/{id}/flowwow-prices:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: integer }
+    get:
+      operationId: get_admin_procurement_flowwow_prices
+      x-source: backend/internal/httpapi/admin_editor_prices.go#marketplacePriceConfirmationHandler
+      tags: [Procurement]
+      security:
+        - Session: []
+      x-permissions: [procurement.read]
+      responses:
+        "200":
+          description: Confirmed order variants linked to Flowwow and their saved Flowwow prices, when available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [variants]
+                properties:
+                  variants:
+                    type: array
+                    items:
+                      type: object
+                      required: [variantId, productId, name, sitePriceMinor, priceMinor]
+                      properties:
+                        variantId: { type: integer }
+                        productId: { type: integer }
+                        name: { type: string }
+                        sitePriceMinor: { type: integer, minimum: 0 }
+                        priceMinor: { type: integer, minimum: 0 }
+        default: { $ref: "#/components/responses/ValidationError" }
+    post:
+      operationId: post_admin_procurement_flowwow_prices
+      x-source: backend/internal/httpapi/admin_editor_prices.go#marketplacePriceConfirmationHandler
+      tags: [Procurement]
+      security:
+        - Session: []
+      x-permissions: [procurement.edit]
+      description: Queue explicitly entered Flowwow prices for eligible order variants. Accepts only the flowwow channel.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MarketplacePriceConfirmation" }
+      responses:
+        "202": { $ref: "#/components/responses/MarketplacePricesQueued" }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/procurement/orders/{id}/batches:
     post:
       operationId: post_admin_procurement_orders_id_batches
@@ -7173,6 +7245,17 @@ paths:
         - payments.refund
 components:
   responses:
+    MarketplacePricesQueued:
+      description: Exact selected price publications queued or already pending.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [jobs]
+            properties:
+              jobs:
+                type: array
+                items: { type: integer }
     PrivateFileStorageUnavailable:
       description: Private object storage is not configured or available. No new file reference is committed; text-only operations remain available.
       content:
@@ -7263,14 +7346,39 @@ components:
               sabyId: { type: string }
               quantity: { type: integer, minimum: 1 }
               unitPrice: { type: string, description: Exact original RUB decimal, not binary floating point. }
+    MarketplacePriceConfirmation:
+      type: object
+      required: [variants]
+      properties:
+        variants:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            required: [variantId, sitePriceMinor, prices]
+            properties:
+              variantId: { type: integer, minimum: 1 }
+              sitePriceMinor: { type: integer, minimum: 0 }
+              prices:
+                type: array
+                minItems: 1
+                maxItems: 3
+                items:
+                  type: object
+                  required: [channel, priceMinor]
+                  properties:
+                    channel: { type: string, enum: [wb, ozon, flowwow] }
+                    priceMinor: { type: integer, minimum: 1 }
+                    formula: { type: boolean, description: Revalidate a WB or Ozon retail calculation. }
     EditorPricePublication:
       type: object
       required: [id, variantId, channel, targetId, priceMinor, compareAtMinor, expectedSitePriceMinor, status, message, fingerprint, executionMode, canApprove, canRetry, blockReason, createdAt]
       properties:
         id: { type: integer }
         variantId: { type: integer }
-        channel: { type: string, enum: [wb, ozon, saby, avito] }
-        targetId: { type: string, description: "Exact WB nmID, Ozon offer ID, Saby business code or Avito listing ID." }
+        channel: { type: string, enum: [wb, ozon, saby, avito, flowwow] }
+        targetId: { type: string, description: "Exact WB nmID, Ozon offer ID, Saby business code, Avito listing ID or Flowwow product ID." }
         priceMinor: { type: integer, minimum: 1, description: "Frozen calculated target in kopecks. WB receives whole-ruble base and integer discount; the UI shows the effective rounded price before approval." }
         compareAtMinor: { type: [integer, "null"], description: "Frozen compare-at amount in kopecks; WB base/discount or Ozon old_price." }
         expectedSitePriceMinor: { type: integer }
@@ -7887,6 +7995,7 @@ components:
         enabled: { type: boolean }
         mode: { type: string, enum: [create, link] }
         existingId: { type: string, description: Numeric Flowwow product ID for initial binding. }
+        priceMinor: { type: integer, minimum: 1, description: Separate Flowwow price in kopecks. }
         article: { type: string, maxLength: 50 }
         category:
           type: object

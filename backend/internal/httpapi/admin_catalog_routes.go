@@ -4,6 +4,7 @@ import "net/http"
 
 func registerAdminCatalogToolRoutes(mux *http.ServeMux, adminAPI adminHandlers, storage productPhotoStorage) {
 	mux.HandleFunc("GET /api/v1/admin/products/{productId}/editor-prices", editorPricesHandler(adminAPI))
+	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/confirm", marketplacePriceConfirmationHandler(adminAPI, false))
 	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/{priceId}/approve", editorPriceMutationHandler(adminAPI, false))
 	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/{priceId}/retry", editorPriceMutationHandler(adminAPI, true))
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/media", listProductMediaHandler(adminAPI))

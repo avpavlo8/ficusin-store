@@ -20,6 +20,7 @@ type PricePublication = {
 const names: Record<string, string> = {
   wb: "Wildberries",
   ozon: "Ozon",
+  flowwow: "Flowwow",
   avito: "Авито",
   saby: "СБИС",
 };
@@ -102,8 +103,7 @@ export function EditorPricePublications({
     <section className="editor-section" aria-label="Подтверждение цен площадок">
       <h3>Цены площадок</h3>
       <p className="editor-secondary">
-        Изменение цены сайта готовит отдельные предложения. Каждую цену площадки нужно подтвердить
-        явно; сохранение карточки её не отправляет.
+        Здесь видны цены, ожидающие подтверждения, и результаты отправки по площадкам.
       </p>
       {mode === "disabled" && (
         <p role="status">

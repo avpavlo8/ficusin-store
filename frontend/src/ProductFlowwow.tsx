@@ -1,6 +1,5 @@
 import { useEffect, useId, useState } from "react";
 import { api } from "./adminShared";
-import { NumericInput } from "./NumericInput";
 import type { FlowwowChannel, FlowwowField } from "./flowwowTypes";
 const units: Record<number, string> = {
   1: "шт.",
@@ -31,14 +30,12 @@ export function ProductFlowwow({
   value,
   linked,
   sku,
-  price,
   stock,
   onChange,
 }: {
   value: FlowwowChannel;
   linked?: string;
   sku: string;
-  price: string;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
 }) {
@@ -302,10 +299,6 @@ export function ProductFlowwow({
           </select>
         </label>
       )}
-      <label>
-        Цена сайта, ₽
-        <NumericInput readOnly value={price} placeholder="Цена с сайта" />
-      </label>
       <p className="editor-secondary">Доступно на сайте · {stock} шт.</p>
       <p className="editor-secondary">Название, описание и до 6 фото берутся с сайта.</p>
       {loading && <p role="status">Загружаем поля Flowwow…</p>}

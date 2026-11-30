@@ -1497,14 +1497,14 @@ export function ProcurementOrderDetailDialog({
       setSaving(false);
     }
   };
-  const publishChanges = async (channel: string) => {
+  const publishChanges = async (channel: string, grouped = false) => {
     const name = channel === "saby_price" ? "СБИС" : channelLabel(channel);
     const note = (text: string, error = false, batchId?: number) =>
       setPublicationNotices((current) => ({
         ...current,
         [channel]: { text: `${name} · ${text}`, error, batchId },
       }));
-    setSaving(true);
+    if (!grouped) setSaving(true);
     note("Выгружаем…");
     try {
       const received = detail?.order.status === "received";
@@ -1521,7 +1521,7 @@ export function ProcurementOrderDetailDialog({
         },
       );
       const { batch } = await api<{ batch: ProcurementActionBatch }>(
-        `/api/v1/admin/procurement/batches/${draft.id}/approve${received ? "" : "?includeMeasurements=1"}`,
+        `/api/v1/admin/procurement/batches/${draft.id}/approve${received || grouped ? "" : "?includeMeasurements=1"}`,
         { method: "POST" },
       );
       const sizeNote = batch.measurementsQueued
@@ -1550,7 +1550,7 @@ export function ProcurementOrderDetailDialog({
       note(failure.userMessage || failure.message, true);
       await load(true);
     } finally {
-      setSaving(false);
+      if (!grouped) setSaving(false);
     }
   };
   const approve = async (batch: ProcurementActionBatch) => {
@@ -2279,6 +2279,10 @@ export function ProcurementOrderDetailDialog({
                   onOpenReview={() => openOrderSection(needsInvoice ? "documents" : "lines")}
                   onCalculate={calculate}
                   onPublish={publishChanges}
+                  onPriceSaving={setSaving}
+                  onFlowwowNotice={(notice) =>
+                    setPublicationNotices((current) => ({ ...current, flowwow: notice }))
+                  }
                   publicationNotices={publicationNotices}
                   priceChangeThreshold={settings?.priceChangeThreshold ?? 0}
                   onEditPrice={setPricingLine}

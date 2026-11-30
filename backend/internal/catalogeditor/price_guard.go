@@ -73,6 +73,17 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 				return "Формула, скидка или себестоимость изменилась", nil
 			}
 		}
+	case "flowwow":
+		var mapped bool
+		err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links
+			WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2 AND remote_id=$3 AND offer_id=$4)`,
+			r.VariantID, mode, r.Price.TargetID, r.ExistingID).Scan(&mapped)
+		if err != nil {
+			return "", err
+		}
+		if !mapped {
+			return "Связь карточки Flowwow изменилась", nil
+		}
 	case "saby":
 		if sabyID == "" || code != r.Price.TargetID || r.SabyID != "" && r.SabyID != sabyID {
 			return "Связь СБИС изменилась", nil

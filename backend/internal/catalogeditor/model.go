@@ -16,6 +16,7 @@ type Category struct {
 	TypeID int64  `json:"typeId,omitempty"`
 }
 type Channel struct {
+	PriceMinor  int64          `json:"priceMinor,omitempty"`
 	Article     *string        `json:"article,omitempty"`
 	ReplaceLink bool           `json:"replaceLink,omitempty"`
 	Enabled     bool           `json:"enabled"`
@@ -243,6 +244,7 @@ type Packaging struct {
 	Weight float64 `json:"weightGrams"`
 }
 type PriceRequest struct {
+	AfterContent   bool   `json:"afterContent,omitempty"`
 	TargetID       string `json:"targetId"`
 	PriceMinor     int64  `json:"priceMinor"`
 	CompareAtMinor *int64 `json:"compareAtMinor,omitempty"`
@@ -252,7 +254,6 @@ type Request struct {
 	ChangedMeasurements     []string           `json:"changedMeasurements,omitempty"`
 	SavedContent            bool               `json:"savedContent,omitempty"`
 	GalleryBefore           *SitePhotoBaseline `json:"galleryBefore,omitempty"`
-	FlowwowPreservePrice    bool               `json:"-"`
 	ProcurementMeasurements bool               `json:"procurementMeasurements,omitempty"`
 	Price                   *PriceRequest      `json:"price,omitempty"`
 	Saby                    Saby               `json:"saby,omitempty"`
