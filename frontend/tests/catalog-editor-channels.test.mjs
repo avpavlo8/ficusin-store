@@ -42,6 +42,8 @@ test("existing product requires verification before linking", () => {
   m.wb = { ...m.wb, enabled: true, mode: "link", existingId: "123456" };
   assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
   m.wb.content = { name: "Товар с WB", description: "", brand: "", model: "", tnved: "", units: 1 };
+  assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
+  m.wb.lookupVerified = true;
   assert.deepEqual(marketplaceMissing(m), []);
   m.wb.existingId = "";
   assert.deepEqual(marketplaceMissing(m), ["Проверка существующей карточки Wildberries"]);
@@ -203,7 +205,7 @@ test("remote identity migrates legacy drafts without making their shared article
   assert.equal(done.wb.replaceLink, false);
 });
 
-test("switching an article replaces populated common fields and channel attributes", async () => {
+test("switching an article replaces only the selected channel content", async () => {
   const { replaceMarketplaceCard } = await import("../src/marketplaceAutofill.ts");
   const current = common();
   Object.assign(current, {
@@ -238,26 +240,27 @@ test("switching an article replaces populated common fields and channel attribut
     externalIds: { productId: "99", offerId: "new-ozon" },
   };
   const next = replaceMarketplaceCard(current, "ozon", remote);
-  assert.equal(next.name, "Новая карточка");
-  assert.equal(next.description, "Новое описание");
-  assert.equal(next.brand, "Новый бренд");
-  assert.equal(next.brandId, undefined);
-  assert.equal(next.tnved, "");
-  assert.equal(next.tnvedId, undefined);
-  assert.equal(next.model, "Новая модель");
-  assert.equal(next.units, 2);
+  assert.equal(next.ozon.content.name, "Новая карточка");
+  assert.equal(next.ozon.content.description, "Новое описание");
+  assert.equal(next.ozon.content.brand, "Новый бренд");
+  assert.equal(next.ozon.content.brandId, undefined);
+  assert.equal(next.ozon.content.tnved, "");
+  assert.equal(next.ozon.content.tnvedId, undefined);
+  assert.equal(next.ozon.content.model, "Новая модель");
+  assert.equal(next.ozon.content.units, 2);
   assert.equal(next.ozon.category.id, "new");
   assert.deepEqual(next.ozon.attributes, { country: "Нидерланды" });
   assert.equal(next.ozon.linkedArticle, "old-ozon");
   assert.equal(next.ozon.replaceLink, true);
   assert.equal(next.ozon.existingId, "new-ozon");
   assert.deepEqual(next.wb, current.wb);
-  assert.equal(next.contentFromMarketplace, true);
+  assert.equal(next.name, current.name);
+  assert.equal(next.brandId, current.brandId);
   const empty = replaceMarketplaceCard(current, "ozon", {
     ...remote,
     card: { ...remote.card, description: "" },
   });
-  assert.equal(empty.description, "");
+  assert.equal(empty.ozon.content.description, "");
   current.ozon.article = "changed-again";
   assert.equal(
     replaceMarketplaceCard(current, "ozon", remote),

@@ -1,4 +1,8 @@
-import type { MarketplaceCommon, MarketplaceChannel } from "./catalogEditorChannels";
+import type {
+  ChannelContent,
+  MarketplaceCommon,
+  MarketplaceChannel,
+} from "./catalogEditorChannels";
 export type RemoteMarketplaceCard = {
   card: {
     name: string;
@@ -69,7 +73,21 @@ export function mergeMarketplaceCards(
   return merged;
 }
 
-// Switching identity replaces content rather than merging it with the old card.
+export function marketplaceCardContent({ card }: RemoteMarketplaceCard): ChannelContent {
+  const source = card.marketplace;
+  return {
+    name: source.name || card.name || "",
+    description: source.description || card.description || "",
+    brand: source.brand || "",
+    brandId: source.brandId,
+    tnved: source.tnved || "",
+    tnvedId: source.tnvedId,
+    model: source.model || "",
+    units: source.units || 0,
+  };
+}
+
+// Switching an identity replaces only the selected channel's content.
 export function replaceMarketplaceCard(
   current: MarketplaceCommon,
   channel: "wb" | "ozon",
@@ -77,22 +95,14 @@ export function replaceMarketplaceCard(
 ): MarketplaceCommon {
   const local = current[channel];
   if (local.article?.trim() !== remote.externalIds.offerId) return current;
-  const source = remote.card.marketplace;
   return {
     ...current,
-    name: source.name || remote.card.name || "",
-    description: source.description || remote.card.description || "",
-    contentFromMarketplace: true,
-    brand: source.brand || "",
-    brandId: source.brandId,
-    tnved: source.tnved || "",
-    tnvedId: source.tnvedId,
-    ...(channel === "ozon" ? { model: source.model || "", units: source.units || 0 } : {}),
     [channel]: {
       ...local,
       existingId: channel === "wb" ? remote.externalIds.productId : remote.externalIds.offerId,
       category: { ...remote.card.channel.category },
       attributes: { ...remote.card.channel.attributes },
+      content: marketplaceCardContent(remote),
     },
   };
 }

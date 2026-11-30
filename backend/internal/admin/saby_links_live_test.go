@@ -26,6 +26,7 @@ func TestLinkVariantToSabyOnLiveDatabase(t *testing.T) {
 	sabyID := fmt.Sprintf("manual-link-%d", unique)
 	secondSabyID := fmt.Sprintf("manual-link-second-%d", unique)
 	replacementSabyID := fmt.Sprintf("manual-link-replacement-%d", unique)
+	editorSabyID := fmt.Sprintf("manual-link-editor-%d", unique)
 	code := fmt.Sprintf("X%d", unique)
 	var productID, variantID, secondVariantID, ownerID int64
 	defer func() {
@@ -34,14 +35,15 @@ func TestLinkVariantToSabyOnLiveDatabase(t *testing.T) {
 			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_log WHERE action='variant.saby.relink' AND entity_id=$1`, fmt.Sprint(variantID))
 		}
 		if secondVariantID != 0 {
-			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_log WHERE action='variant.saby.link' AND entity_id=$1`, fmt.Sprint(secondVariantID))
+			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_log WHERE action IN ('variant.saby.link','variant.saby.relink') AND entity_id=$1`, fmt.Sprint(secondVariantID))
 		}
 		if productID != 0 {
+			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_log WHERE action='catalog.editor.plan.save' AND entity_id=$1`, fmt.Sprint(productID))
 			_, _ = pool.Exec(ctx, `DELETE FROM products WHERE id=$1`, productID)
 		}
 		_, _ = pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
 		_, _ = pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, secondSabyID)
-		_, _ = pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, replacementSabyID)
+		_, _ = pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id IN($1,$2)`, replacementSabyID, editorSabyID)
 		if ownerID != 0 {
 			_, _ = pool.Exec(ctx, `DELETE FROM customers WHERE id=$1`, ownerID)
 		}
@@ -175,4 +177,22 @@ func TestLinkVariantToSabyOnLiveDatabase(t *testing.T) {
 	if err = repository.RebindVariantToSaby(ctx, owner, variantID, sabyID, replacementSabyID); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("stale expected identity must block rebind: %v", err)
 	}
+	if _, err = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,name) VALUES($1,$2,'Новая связь из редактора')`, editorSabyID, code+"-editor"); err != nil {
+		t.Fatal(err)
+	}
+	editor := repository.WithEditorPublicationMode("mock")
+	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: secondVariantID, Saby: EditorSaby{Mode: "link", ExistingCode: code + "-editor"}}}}
+	if _, err = editor.SaveEditorPlan(ctx, owner, productID, plan, true); err != nil {
+		t.Fatal(err)
+	}
+	var queuedIdentity string
+	if err = pool.QueryRow(ctx, `SELECT v.saby_id, p.payload->>'existingId'
+		FROM product_variants v JOIN catalog_editor_publications p ON p.variant_id=v.id AND p.channel='saby'
+		WHERE v.id=$1`, secondVariantID).Scan(&variantSabyID, &queuedIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if variantSabyID != editorSabyID || queuedIdentity != editorSabyID {
+		t.Fatalf("editor rebind=%q, queued=%q", variantSabyID, queuedIdentity)
+	}
+
 }

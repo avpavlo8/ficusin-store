@@ -368,6 +368,7 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 	return ce.RemoteIDs{}, nil
 }
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
+	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}

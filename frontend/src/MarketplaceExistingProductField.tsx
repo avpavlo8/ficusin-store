@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { api } from "./adminShared";
 export function MarketplaceExistingProductField({
@@ -16,6 +16,16 @@ export function MarketplaceExistingProductField({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const sequence = useRef(0);
+  const resolved = useRef(onResolved);
+  useEffect(() => {
+    resolved.current = onResolved;
+  });
+  useEffect(
+    () => () => {
+      sequence.current++;
+    },
+    [],
+  );
   const title = channel === "wb" ? "Wildberries" : "Ozon";
   const check = async () => {
     const seq = ++sequence.current;
@@ -32,7 +42,7 @@ export function MarketplaceExistingProductField({
         `/api/v1/admin/catalog-editor/references?channel=${channel}&kind=existing&q=${encodeURIComponent(value.trim())}`,
       );
       if (seq !== sequence.current) return;
-      onResolved(r.data.editor);
+      resolved.current(r.data.editor);
       setResult(`Найден товар ${r.data.card.offerId} · ID ${r.data.card.productId}`);
     } catch (e) {
       if (seq === sequence.current) setError((e as Error).message);
@@ -61,14 +71,16 @@ export function MarketplaceExistingProductField({
           }}
         />
       </label>
-      <button
-        className="admin-action"
-        type="button"
-        disabled={busy || !value.trim()}
-        onClick={() => void check()}
-      >
-        {busy ? "Проверяем…" : "Проверить товар"}
-      </button>
+      {value.trim() && (
+        <button
+          className="admin-action"
+          type="button"
+          disabled={busy || !value.trim()}
+          onClick={() => void check()}
+        >
+          {busy ? "Проверяем…" : "Проверить товар"}
+        </button>
+      )}
       {result && (
         <p className="editor-existing-found" role="status">
           ✓ {result}

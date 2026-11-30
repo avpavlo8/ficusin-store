@@ -140,6 +140,14 @@ func (repository *PostgresRepository) RebindVariantToSaby(ctx context.Context, a
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err = rebindVariantToSabyTx(ctx, tx, actor, variantID, oldID, newID, false); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func rebindVariantToSabyTx(ctx context.Context, tx pgx.Tx, actor Actor, variantID int64, oldID, newID string, editorChange bool) error {
+	var err error
 	var productID int64
 	var sku, currentID string
 	var archived bool
@@ -154,8 +162,25 @@ func (repository *PostgresRepository) RebindVariantToSaby(ctx context.Context, a
 		EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$1 AND id<>$2)`, oldID, variantID).Scan(&oldStillCurrent, &otherUsesOld); err != nil {
 		return err
 	}
-	if oldStillCurrent || otherUsesOld {
+	if oldStillCurrent && !editorChange || otherUsesOld {
 		return fmt.Errorf("%w: старая запись ещё актуальна или используется другим размером", ErrInvalidInput)
+	}
+	if editorChange {
+		if _, err = tx.Exec(ctx, `SELECT 1 FROM inventory WHERE variant_id=$1 FOR UPDATE`, variantID); err != nil {
+			return err
+		}
+		var busy bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'
+			AND (status IN ('prepared','queued','processing','needs_attention') OR pending_payload IS NOT NULL
+			OR status='failed' AND progress->>'ambiguous'='true'))
+			OR EXISTS (SELECT 1 FROM cashier_stock_layers l JOIN cashier_stock_reservations r ON r.id=l.reservation_id
+				WHERE l.variant_id=$1 AND l.released_quantity<l.quantity AND r.completed_at IS NULL AND r.cancelled_at IS NULL)`, variantID).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return fmt.Errorf("%w: дождитесь завершения обмена СБИС и снятия активных резервов перед сменой кода", ErrInvalidInput)
+		}
 	}
 	var newCode string
 	var missing bool
@@ -216,6 +241,15 @@ func (repository *PostgresRepository) RebindVariantToSaby(ctx context.Context, a
 			return err
 		}
 	}
+	if editorChange {
+		if _, err = tx.Exec(ctx, `UPDATE product_external_ids SET status='legacy',is_primary=FALSE,updated_at=NOW()
+			WHERE product_id=$1 AND variant_id=$2 AND provider='saby' AND id_type='alias' AND status='active'`, productID, variantID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='saby' AND remote_id=$2`, variantID, oldID); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(ctx, `UPDATE inventory SET available_qty=0,synced_at=TIMESTAMPTZ '1970-01-01 00:00:00+00' WHERE variant_id=$1`, variantID); err != nil {
 		return err
 	}
@@ -223,5 +257,5 @@ func (repository *PostgresRepository) RebindVariantToSaby(ctx context.Context, a
 		map[string]any{"sku": sku, "sabyId": oldID}, map[string]any{"sku": sku, "productId": productID, "sabyId": newID, "code": newCode}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }

@@ -68,11 +68,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		r.SiteAttributes = nil
 		r.SavedContent = false
 	}
-	if content := r.Channel.Content; content != nil {
-		r.Marketplace.Brand, r.Marketplace.BrandID = content.Brand, content.BrandID
-		r.Marketplace.Model, r.Marketplace.Units = content.Model, content.Units
-		r.Marketplace.TNVED, r.Marketplace.TNVEDID = content.TNVED, content.TNVEDID
-	}
+	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
 	if r.Name == "" {
 		key := "name"
 		if ch == "wb" {

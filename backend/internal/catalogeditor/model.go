@@ -52,6 +52,16 @@ type Marketplace struct {
 	WB                     Channel `json:"wb"`
 }
 
+func (m Marketplace) WithChannelContent(content *ChannelContent) Marketplace {
+	if content != nil {
+		m.Name, m.Description = content.Name, content.Description
+		m.Brand, m.BrandID = content.Brand, content.BrandID
+		m.Model, m.Units = content.Model, content.Units
+		m.TNVED, m.TNVEDID = content.TNVED, content.TNVEDID
+	}
+	return m
+}
+
 // SellerArticle keeps old drafts readable while each channel owns its identity.
 func (m Marketplace) SellerArticle(channel string) string {
 	c := m.WB

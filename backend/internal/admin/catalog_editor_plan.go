@@ -195,7 +195,7 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			if ch.Category.ID == "" {
 				return fmt.Errorf("%w: выберите категорию %s", ErrInvalidInput, name)
 			}
-			m := v.Marketplace
+			m := v.Marketplace.WithChannelContent(ch.Content)
 			if name == "Ozon" && (strings.TrimSpace(m.Model) == "" || m.Units < 1) {
 				return fmt.Errorf("%w: укажите название модели и количество единиц для Ozon", ErrInvalidInput)
 			}
@@ -337,7 +337,8 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			return err
 		}
 
-		if !flowwowOnly && (target == nil || target.channel == "saby") && v.Saby.Mode == "link" {
+		var sabyRebound bool
+		if !flowwowOnly && (target == nil || target.channel == "saby") && v.Saby.Mode == "link" && (sabyID == "" || strings.TrimSpace(v.Saby.ExistingCode) != "") {
 			code := strings.TrimSpace(v.Saby.ExistingCode)
 			if code == "" {
 				return fmt.Errorf("%w: укажите код существующего товара СБИС", ErrInvalidInput)
@@ -364,8 +365,14 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$1 AND id<>$2) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND id_type='id' AND external_id=$1 AND (variant_id IS DISTINCT FROM $2) AND product_id<>$3)`, id, v.VariantID, productID).Scan(&occupied); err != nil {
 				return err
 			}
-			if occupied || sabyID != "" && sabyID != id {
-				return fmt.Errorf("%w: связь СБИС уже занята; требуется проверка перед заменой", ErrInvalidInput)
+			if occupied {
+				return fmt.Errorf("%w: код уже связан с другим товаром СБИС", ErrInvalidInput)
+			}
+			if sabyID != "" && sabyID != id {
+				if err = rebindVariantToSabyTx(ctx, tx, actor, v.VariantID, sabyID, id, true); err != nil {
+					return err
+				}
+				sabyRebound = true
 			}
 			if _, err = tx.Exec(ctx, `UPDATE product_variants SET saby_id=$2 WHERE id=$1`, v.VariantID, id); err != nil {
 				return err
@@ -540,6 +547,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			if channel == "saby" {
 				payload["action"], payload["existingId"] = action, existing
+				if sabyRebound {
+					payload["sabyBindingRevision"] = existing
+				}
 			}
 			if channel != "saby" {
 				schema := []catalogeditor.Attribute{}

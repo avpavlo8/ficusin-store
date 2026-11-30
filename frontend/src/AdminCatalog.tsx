@@ -1,5 +1,5 @@
 import { orderCategoryTree } from "./CategoryPicker";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ImportDialog,
   MergeProductsDialog,
@@ -35,11 +35,11 @@ const CatalogProductRemoval = lazy(() =>
   import("./CatalogProductRemoval").then((module) => ({ default: module.CatalogProductRemoval })),
 );
 
-const catalogChannelLogos: Record<string, string> = {
-  ozon: "ozon",
-  saby: "saby",
-  wildberries: "wb",
-  flowwow: "flowwow",
+const catalogChannelLetters: Record<string, string> = {
+  ozon: "О",
+  saby: "С",
+  wildberries: "В",
+  flowwow: "Ф",
 };
 
 function CatalogChannels({ product }: { product: Product }) {
@@ -48,18 +48,65 @@ function CatalogChannels({ product }: { product: Product }) {
       provider === "wb" ? "wildberries" : provider,
     ),
   );
-  const channels = Object.keys(catalogChannelLogos).filter((channel) => connected.has(channel));
+  const channels = Object.keys(catalogChannelLetters).filter((channel) => connected.has(channel));
   return channels.length ? (
     <ul className="catalog-channel-list" role="list">
       {channels.map((channel) => (
-        <li key={channel}>
-          <img src={`/assets/instructions/logos/${catalogChannelLogos[channel]}.svg`} alt="" />
-          <span>{channelLabels[channel]}</span>
+        <li key={channel} aria-label={channelLabels[channel]} title={channelLabels[channel]}>
+          <span aria-hidden="true">{catalogChannelLetters[channel]}</span>
         </li>
       ))}
     </ul>
   ) : (
     "—"
+  );
+}
+
+function CatalogNotice({
+  label,
+  error,
+  children,
+}: {
+  label: string;
+  error?: boolean;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const visible = open || hovered;
+  return (
+    <div
+      className="catalog-notice"
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setHovered(true);
+      }}
+      onPointerLeave={() => setHovered(false)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          setOpen(false);
+          setHovered(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        className="catalog-notice-trigger"
+        data-error={error || undefined}
+        aria-label={label}
+        aria-expanded={visible}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        {error ? "!" : "?"}
+      </button>
+      <div id={id} className="catalog-notice-content" hidden={!visible}>
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -69,23 +116,27 @@ function CatalogSyncStatus({ sync, onOpen }: { sync?: EditorSyncSummary; onOpen?
     <div className="catalog-sync-status">
       {sync.updating && <span className="admin-pill">Обновляем</span>}
       {sync.errors.length > 0 && (
-        <div className="catalog-sync-error">
-          <strong>Ошибка обмена</strong>
-          <ul>
-            {sync.errors.map((error, index) => (
-              <li key={`${error.channel}-${error.variantId}-${index}`}>
-                {error.channel && <strong>{channelLabels[error.channel] || error.channel}</strong>}
-                {error.variant && <span> · {error.variant}</span>}
-                <div>{error.message}</div>
-              </li>
-            ))}
-          </ul>
-          {onOpen && (
-            <button type="button" className="catalog-sync-open" onClick={onOpen}>
-              Открыть обмен
-            </button>
-          )}
-        </div>
+        <CatalogNotice label="Ошибка обмена" error>
+          <div className="catalog-sync-error">
+            <strong>Ошибка обмена</strong>
+            <ul>
+              {sync.errors.map((error, index) => (
+                <li key={`${error.channel}-${error.variantId}-${index}`}>
+                  {error.channel && (
+                    <strong>{channelLabels[error.channel] || error.channel}</strong>
+                  )}
+                  {error.variant && <span> · {error.variant}</span>}
+                  <div>{error.message}</div>
+                </li>
+              ))}
+            </ul>
+            {onOpen && (
+              <button type="button" className="catalog-sync-open" onClick={onOpen}>
+                Открыть обмен
+              </button>
+            )}
+          </div>
+        </CatalogNotice>
       )}
     </div>
   );
@@ -1335,25 +1386,38 @@ export function Products({
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}
                             </small>
-                            {tasks.length > 0 && (
-                              <button
-                                type="button"
-                                className="catalog-task"
-                                disabled={!can("products.edit")}
-                                onClick={() => open(product.id, tasks[0].section)}
-                              >
-                                {tasks[0].label}
-                                {tasks.length > 1 ? ` и ещё ${tasks.length - 1}` : ""}
-                              </button>
-                            )}
-                            <CatalogSyncStatus
-                              sync={syncStatuses[product.id]}
-                              onOpen={
-                                can("products.edit")
-                                  ? () => open(product.id, "relationships")
-                                  : undefined
-                              }
-                            />
+                            <div className="catalog-product-notices">
+                              {tasks.length > 0 && (
+                                <CatalogNotice label="Рекомендации по заполнению">
+                                  <strong>Что заполнить</strong>
+                                  <ul>
+                                    {tasks.map((task, index) => (
+                                      <li key={`${task.label}-${index}`}>
+                                        {can("products.edit") ? (
+                                          <button
+                                            type="button"
+                                            className="catalog-notice-link"
+                                            onClick={() => open(product.id, task.section)}
+                                          >
+                                            {task.label}
+                                          </button>
+                                        ) : (
+                                          task.label
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </CatalogNotice>
+                              )}
+                              <CatalogSyncStatus
+                                sync={syncStatuses[product.id]}
+                                onOpen={
+                                  can("products.edit")
+                                    ? () => open(product.id, "relationships")
+                                    : undefined
+                                }
+                              />
+                            </div>
                           </td>
                           <td data-label="Статус">
                             <span className={`admin-pill ${product.status}`}>
