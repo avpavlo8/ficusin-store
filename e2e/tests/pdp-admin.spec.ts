@@ -54,6 +54,7 @@ test("@desktop владелец открывает из PDP общий реда�
     if(path.endsWith('/media'))return send({media:path.includes('/products/')?[{id:7,productId:1,url:adminProduct.image,primary:true,sortOrder:0}]:[]});
     if(path.endsWith('/collection-definitions'))return send({collections:[]});
     if(path.endsWith('/catalog-editor/references'))return send({categories:[],folders:[]});
+    if(path.endsWith('/editor-sync')&&req.method()==='POST'){const body=req.postDataJSON();if(body.config)plan=body.config;return send({saveId:body.saveId});}
     if(path.endsWith('/editor-plan')){if(req.method()==='PUT')plan=req.postDataJSON().config;return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/settings'))return send({values:{'cdek.packaging_season':'summer'}});
     if(path==='/api/v1/admin/products/1'&&req.method()==='PATCH'){
@@ -97,6 +98,7 @@ async function unifiedPhotoFixture(page: import('@playwright/test').Page, role: 
     if(path.endsWith('/collection-definitions'))return send({collections:[]});
     if(path.endsWith('/catalog-editor/references'))return send({categories:[],folders:[]});
     if(path.endsWith('/editor-plan/sync-existing'))return send({queued:0,skipped:0,warnings:[]});
+    if(path.endsWith('/editor-sync')&&req.method()==='POST'){const body=req.postDataJSON();if(body.config)plan=body.config;return send({saveId:body.saveId});}
     if(path.endsWith('/editor-plan')){if(method==='PUT'){plan=req.postDataJSON().config;}return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/catalog-editor/settings'))return send({values:{'cdek.packaging_season':'summer'}});
     if(path==='/api/v1/admin/products/1'&&method==='PATCH'){saved={...saved,...req.postDataJSON()};return send({product:saved});}

@@ -179,6 +179,7 @@ export const channelLabels: Record<string, string> = {
   wildberries: "Wildberries",
   wb: "Wildberries",
   ozon: "Ozon",
+  flowwow: "Flowwow",
   avito: "Авито",
   site: "Сайт",
   ficusin: "Фикусин",

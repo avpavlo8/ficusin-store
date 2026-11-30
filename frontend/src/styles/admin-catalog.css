@@ -660,3 +660,25 @@
   content: none;
   display: none;
 }
+
+.catalog-sync-status {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+  margin-block-start: 0.3rem;
+  max-inline-size: 17rem;
+}
+
+.catalog-sync-error {
+  color: var(--ws-danger, #9a2b2b);
+  font-size: 0.8125rem;
+}
+
+.catalog-sync-status ul {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.3rem 0 0;
+  padding-inline-start: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}

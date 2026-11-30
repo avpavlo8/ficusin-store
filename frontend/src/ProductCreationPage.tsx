@@ -43,7 +43,7 @@ import {
   type SabyEditorField,
   type SabyReadLink,
 } from "./catalogEditorChannels";
-import type { Category, CategoryAttribute, Product } from "./adminTypes";
+import type { Category, CategoryAttribute, EditorSyncSummary, Product } from "./adminTypes";
 import type { AdminVariant } from "./AdminPim";
 import type { ProductMedia } from "./adminTypes";
 import {
@@ -101,7 +101,7 @@ export function ProductCreationPage({
 }: {
   onClose: () => void;
   product?: Product;
-  onSaved: (product: Product, message: string) => void;
+  onSaved: (product: Product, message: string, sync?: EditorSyncSummary) => void;
   canManage: boolean;
 }) {
   const productId = product?.id;
@@ -173,12 +173,18 @@ export function ProductCreationPage({
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   const loadedMarketplaceCards = useRef(new Set<string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
+  const planLoaded = useRef(false);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
   const original = useRef(product);
+  const syncSave = useRef<{
+    id: string;
+    galleryChanged: boolean;
+    measurementChanges: Record<number, string[]>;
+  } | null>(null);
   const serverVariants = useRef<AdminVariant[]>([]);
   const serverMedia = useRef<ProductMedia[]>([]);
   const serverVariantMedia = useRef(new Map<number, ProductMedia[]>());
@@ -435,6 +441,7 @@ export function ProductCreationPage({
         .then((data) => {
           if (!active) return;
           setChannelLinks(data.links || {});
+          planLoaded.current = true;
           setSabyLinks(data.sabyLinks || {});
           setPublicationMode(data.publicationMode || "disabled");
           setChannelStatuses(data.publications || []);
@@ -892,6 +899,23 @@ export function ProductCreationPage({
             : { id: item.serverId, label: item.label, attributes },
         );
       }
+      let save = syncSave.current;
+      if (!created && !save) {
+        save = { id: crypto.randomUUID(), galleryChanged: false, measurementChanges: {} };
+        syncSave.current = save;
+      }
+      if (save) {
+        for (const edit of edits) {
+          const { id, attributes } = edit;
+          if (!id || id < 0 || !attributes) continue;
+          const changed = ["height_cm", "pot_diameter_cm"].filter((code) => code in attributes);
+          if (changed.length) {
+            save.measurementChanges[id] = [
+              ...new Set([...(save.measurementChanges[id] || []), ...changed]),
+            ];
+          }
+        }
+      }
       if (edits.length) body.variants = edits;
       if (Object.keys(body).length) {
         const result = await api<{ product: Product }>(
@@ -903,45 +927,74 @@ export function ProductCreationPage({
         );
         original.current = result.product;
       }
-      const rows = await api<{ variants: AdminVariant[] }>(
-        `/api/v1/admin/products/${targetProduct.id}/variants`,
-      );
-      serverVariants.current = rows.variants || [];
-      const selectedIndex = variants.findIndex((item) => item.id === variant.id);
-      const nextVariants = serverVariants.current.map((row) => {
-        const previous =
-          variants.find((item) => item.serverId === row.id) ||
-          variants.find((item) => !item.serverId && item.label === row.label);
-        return {
-          ...variantToDraft(row),
-          ...(previous
-            ? {
-                marketplacePriceMode: previous.marketplacePriceMode,
-                marketplace: previous.marketplace,
-                flowwow: previous.flowwow,
-                marketplaceInitialized: previous.marketplaceInitialized,
+      if (edits.length) {
+        const rows = await api<{ variants: AdminVariant[] }>(
+          `/api/v1/admin/products/${targetProduct.id}/variants`,
+        );
+        serverVariants.current = rows.variants || [];
+        const selectedIndex = variants.findIndex((item) => item.id === variant.id);
+        const nextVariants = serverVariants.current.map((row) => {
+          const previous =
+            variants.find((item) => item.serverId === row.id) ||
+            variants.find((item) => !item.serverId && item.label === row.label);
+          return {
+            ...variantToDraft(row),
+            ...(previous
+              ? {
+                  marketplacePriceMode: previous.marketplacePriceMode,
+                  marketplace: previous.marketplace,
+                  flowwow: previous.flowwow,
+                  marketplaceInitialized: previous.marketplaceInitialized,
 
-                sabyEditor: previous.sabyEditor,
-                sabyEditorTouched: previous.sabyEditorTouched,
-                ozon: previous.ozon,
-                wb: previous.wb,
-                media: previous.media,
-                mediaInitialized: previous.mediaInitialized,
-                mediaCustomized: previous.mediaCustomized,
-              }
-            : {}),
-        };
-      });
-      update({
-        variants: nextVariants,
-        selectedVariantId: nextVariants[selectedIndex]?.id || nextVariants[0]?.id,
-      });
+                  sabyEditor: previous.sabyEditor,
+                  sabyEditorTouched: previous.sabyEditorTouched,
+                  ozon: previous.ozon,
+                  wb: previous.wb,
+                  media: previous.media,
+                  mediaInitialized: previous.mediaInitialized,
+                  mediaCustomized: previous.mediaCustomized,
+                }
+              : {}),
+          };
+        });
+        update({
+          variants: nextVariants,
+          selectedVariantId: nextVariants[selectedIndex]?.id || nextVariants[0]?.id,
+        });
+      }
+      const mediaChanged = (items: DraftMedia[], known: ProductMedia[]) =>
+        items.length !== known.length ||
+        items.some((item) => !known.some((photo) => photo.id === item.serverId)) ||
+        items.find((item) => item.type.startsWith("image/"))?.serverId !==
+          known.find((photo) => photo.primary)?.id;
+      if (
+        save &&
+        !save.galleryChanged &&
+        (mediaChanged(latest.current.media, serverMedia.current) ||
+          (latest.current.variants || []).some(
+            (row) =>
+              row.serverId &&
+              row.mediaInitialized &&
+              !row.archived &&
+              !row.removePending &&
+              mediaChanged(
+                variantMediaToPersist(latest.current, row.id),
+                serverVariantMedia.current.get(row.serverId) || [],
+              ),
+          ))
+      ) {
+        await api(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
+          method: "POST",
+          body: JSON.stringify({ saveId: save.id, captureGallery: true }),
+        });
+        save.galleryChanged = true;
+      }
       const syncGallery = async (
         initialItems: DraftMedia[],
         known: ProductMedia[],
         path: string,
-        primaryMethod: "POST" | "PATCH",
         persist: (items: DraftMedia[]) => void,
+        remember: (items: ProductMedia[]) => void,
       ) => {
         let items = [...initialItems];
         const synced = [...known];
@@ -954,6 +1007,7 @@ export function ProductCreationPage({
               body: JSON.stringify({ mediaId: item.serverId }),
             });
             synced.push(copied.media);
+            remember([...synced]);
             items = items.map((photo) =>
               photo.id === item.id
                 ? { ...photo, source: copied.media.url, serverId: copied.media.id }
@@ -1001,6 +1055,7 @@ export function ProductCreationPage({
             body: formData,
           });
           synced.push(uploaded.media);
+          remember([...synced]);
           items = items.map((photo) =>
             photo.id === item.id
               ? { ...photo, source: uploaded.media.url, serverId: uploaded.media.id }
@@ -1017,20 +1072,18 @@ export function ProductCreationPage({
             synced.findIndex((item) => item.id === removed.id),
             1,
           );
+          remember([...synced]);
         }
         const cover = items.find((item) => item.type.startsWith("image/"));
-        if (cover?.serverId && !synced.find((item) => item.id === cover.serverId)?.primary)
-          await api(`${path}/${cover.serverId}/primary`, {
-            method: primaryMethod,
-            ...(primaryMethod === "PATCH" ? { body: "{}" } : {}),
-          });
-        return synced;
+        if (cover?.serverId && !synced.find((item) => item.id === cover.serverId)?.primary) {
+          await api(`${path}/${cover.serverId}/primary`, { method: "PATCH", body: "{}" });
+          remember(synced.map((photo) => ({ ...photo, primary: photo.id === cover.serverId })));
+        }
       };
-      serverMedia.current = await syncGallery(
+      await syncGallery(
         latest.current.media,
         serverMedia.current,
         `/api/v1/admin/products/${targetProduct.id}/media`,
-        "POST",
         (media) => {
           const cover = commonCover(latest.current);
           update({
@@ -1038,23 +1091,27 @@ export function ProductCreationPage({
             cover: cover ? media.find((item) => item.id === cover.id) || cover : null,
           });
         },
+        (media) => {
+          serverMedia.current = media;
+        },
       );
       for (const item of latest.current.variants || []) {
-        if (!item.serverId || !item.mediaInitialized || item.archived || item.removePending)
-          continue;
-        const media = await syncGallery(
+        const variantId = item.serverId;
+        if (!variantId || !item.mediaInitialized || item.archived || item.removePending) continue;
+        await syncGallery(
           variantMediaToPersist(latest.current, item.id),
-          serverVariantMedia.current.get(item.serverId) || [],
-          `/api/v1/admin/variants/${item.serverId}/media`,
-          "PATCH",
+          serverVariantMedia.current.get(variantId) || [],
+          `/api/v1/admin/variants/${variantId}/media`,
           (media) =>
             update({
               variants: latest.current.variants?.map((row) =>
                 row.id === item.id ? { ...row, media } : row,
               ),
             }),
+          (media) => {
+            serverVariantMedia.current.set(variantId, media);
+          },
         );
-        serverVariantMedia.current.set(item.serverId, media);
       }
       const primary = commonCover(latest.current);
       if (original.current && primary?.source) {
@@ -1080,26 +1137,13 @@ export function ProductCreationPage({
           wbPrice: row.wb.price,
           flowwow: row.flowwow || blankFlowwow(),
         }));
-      if (canManage) {
-        const flowwowOnly =
-          !created &&
-          original.current &&
-          planVariants.some((row) => row.flowwow.enabled) &&
-          !planVariants.some((row) =>
-            (["ozon", "wb"] as const).some((channel) => {
-              const setting = row.marketplace[channel];
-              const linked = channelLinks[String(row.variantId)]?.[channel];
-              return (
-                setting.replaceLink || (!linked && (setting.enabled || setting.mode === "link"))
-              );
-            }),
-          );
+      if (created && canManage) {
         const submitted = await api<{
           publications?: Array<{ channel: string; status: string; message: string }>;
         }>(`/api/v1/admin/products/${targetProduct.id}/editor-plan`, {
           method: "PUT",
           body: JSON.stringify({
-            config: { variants: planVariants, ...(flowwowOnly && { flowwowOnly }) },
+            config: { variants: planVariants },
             submit: true,
           }),
         });
@@ -1108,25 +1152,6 @@ export function ProductCreationPage({
             syncWarnings.push(
               `${channelLabels[publication.channel] || publication.channel}: ${publication.message || "требуется проверка обмена"}`,
             );
-        }
-      } else {
-        try {
-          const sync = await api<{ warnings?: string[] }>(
-            `/api/v1/admin/products/${targetProduct.id}/editor-plan/sync-existing`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                flowwowVariantIds: planVariants
-                  .filter((row) => row.flowwow.enabled)
-                  .map((row) => row.variantId),
-              }),
-            },
-          );
-          if (sync.warnings?.length) syncWarnings.push(...sync.warnings);
-        } catch (cause) {
-          throw new Error(
-            `Изменения товара сохранены. Не удалось поставить обновление площадок в очередь: ${(cause as Error).message}. Повторите сохранение.`,
-          );
         }
       }
       setCollectionsRevision((value) => value + 1);
@@ -1150,10 +1175,57 @@ export function ProductCreationPage({
         // Afterwards the next new card needs its own draft and creation identity.
         localStorage.removeItem(draftStorageKey);
       }
-      const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${canManage ? " Запущена подготовка выбранных площадок." : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
-      // Only the completed explicit save may close the editor. Product PATCH,
-      // media uploads and draft autosaves are intermediate steps.
-      onSaved(original.current || targetProduct, message);
+      let sync: EditorSyncSummary | undefined;
+      if (save) {
+        const receipt = save;
+        sync = { productId: targetProduct.id, saveId: receipt.id, updating: true, errors: [] };
+        const flowwowOnly =
+          !Object.keys(body).length &&
+          !receipt.galleryChanged &&
+          !Object.keys(receipt.measurementChanges).length &&
+          !Object.keys(latest.current.collectionMemberships || {}).length &&
+          planVariants.some((row) => row.flowwow.enabled) &&
+          !planVariants.some((row) =>
+            (["ozon", "wb"] as const).some((channel) => {
+              const setting = row.marketplace[channel];
+              const linked = channelLinks[String(row.variantId)]?.[channel];
+              return (
+                setting.replaceLink || (!linked && (setting.enabled || setting.mode === "link"))
+              );
+            }),
+          );
+        const queue = () =>
+          api(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
+            method: "POST",
+            body: JSON.stringify({
+              saveId: receipt.id,
+              ...(canManage &&
+                (planLoaded.current || planVariants.some((row) => row.flowwow.enabled)) && {
+                  config: { variants: planVariants, ...(flowwowOnly && { flowwowOnly }) },
+                }),
+              galleryChanged: receipt.galleryChanged,
+              measurementChanges: receipt.measurementChanges,
+            }),
+          });
+        try {
+          await queue().catch((cause: unknown) => {
+            if (cause instanceof TypeError) return queue();
+            throw cause;
+          });
+        } catch (cause) {
+          sync = {
+            ...sync,
+            updating: false,
+            errors: [
+              { message: `Не удалось передать изменения площадкам. ${(cause as Error).message}` },
+            ],
+            registrationFailed: true,
+          };
+        }
+        syncSave.current = null;
+      }
+      const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
+      onSaved(original.current || targetProduct, message, sync);
     } catch (cause) {
       setRemoteError((cause as Error).message);
     } finally {
@@ -2119,15 +2191,16 @@ export function ProductCreationPage({
           className="admin-primary"
           disabled={loading || !remoteLoaded || saving || mediaBusy || !metadataReady}
           onClick={() => {
-            const missing = canManage
-              ? variants
-                  .filter((row) => !row.removePending && !row.archived)
-                  .flatMap((row) => {
-                    const m = marketplaceOf(row),
-                      links = channelLinks[String(row.serverId)] || {};
-                    return marketplaceMissing(m, links);
-                  })
-              : [];
+            const missing =
+              !product && canManage
+                ? variants
+                    .filter((row) => !row.removePending && !row.archived)
+                    .flatMap((row) => {
+                      const m = marketplaceOf(row),
+                        links = channelLinks[String(row.serverId)] || {};
+                      return marketplaceMissing(m, links);
+                    })
+                : [];
             if (missing.length) {
               setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
               return;
@@ -2142,7 +2215,7 @@ export function ProductCreationPage({
                   ? !/^[1-9]\d*$/.test(row.flowwow.existingId.trim())
                   : !row.flowwow.category.id),
             );
-            if (incompleteFlowwow) {
+            if (!product && incompleteFlowwow) {
               selectTab("channels");
               update({ selectedVariantId: incompleteFlowwow.id });
               setRemoteError(
