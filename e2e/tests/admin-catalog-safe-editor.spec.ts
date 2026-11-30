@@ -395,6 +395,12 @@ test('@desktop @phone Flowwow channel saves site-authoritative publication setti
  await channel.getByLabel('Подкатегория Flowwow').selectOption('101');
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await channel.scrollIntoViewIfNeeded();
+ const tabbar=page.locator('.ws-tabbar');
+ if(await tabbar.isVisible()){
+  const save=await editor.getByRole('button',{name:'Сохранить',exact:true}).boundingBox();
+  expect(save!.y+save!.height).toBeLessThanOrEqual((await tabbar.boundingBox())!.y);
+ }
  await page.screenshot({path:testInfo.outputPath('flowwow-editor.png')});
  await saveEditor(editor);
  const saved=state.mutations.filter(x=>x.path.endsWith('/editor-plan')&&x.method==='PUT').at(-1)?.body;
