@@ -52,24 +52,24 @@ async function setup(
     wholesaleMinQty: 1,
     attributes: {},
     externalIds: [],
-      importantWarnings: [],
-    variantCount: 2,
+    importantWarnings: [],
+    variantCount: 3,
     updatedAt: "2026-11-13T00:00:00Z",
     passport: { faq: [] },
   };
-  const variants = [10, 11].map((id, index) => ({
-    id,
+  const variants = [11, 17, 20].map((diameter, index) => ({
+    id: index + 10,
     productId: 1,
-    sku: String(id),
-    label: index ? "D17" : "D11",
+    sku: String(index + 10),
+    label: `D${diameter}`,
     price: 1490,
     stock: 0,
     wholesaleMinQty: 1,
     active: true,
     archived: false,
-    attributes: { pot_diameter_cm: index ? 17 : 11, height_cm: 40 },
+    attributes: { pot_diameter_cm: diameter, height_cm: 40 },
     externalIds: [
-      { provider: "saby", type: "id", externalId: index ? "1102" : "1101" },
+      { provider: "saby", type: "id", externalId: String(index + 1101) },
     ],
     images: [],
   }));
@@ -100,7 +100,7 @@ async function setup(
         ],
         dashboard: {
           products: 1,
-          variants: 2,
+          variants: variants.length,
           orders: 0,
           customers: 0,
           wholesalePending: 0,
@@ -250,7 +250,7 @@ test("@desktop existing Saby controls wait for variant identity while the rest o
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveCount(0);
   await expect(
-    editor.getByRole("button", { name: "Создать в СБИС", exact: true }),
+    editor.getByLabel("Код товара в СБИС", { exact: true }),
   ).toHaveCount(0);
   await editor
     .getByLabel("Название товара *", { exact: true })
@@ -268,9 +268,6 @@ test("@desktop existing Saby controls wait for variant identity while the rest o
     editor.getByLabel("Код товара в СБИС", { exact: true }),
   ).toHaveValue("X-FIRST");
   await expect(
-    editor.getByRole("button", { name: "Уже создан в СБИС", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveValue("Категория первого варианта");
   await expect(
@@ -283,47 +280,34 @@ test("@desktop @phone Saby metadata resolves per variant and missing mirror neve
   page,
 }) => {
   const { editor, mutations } = await setup(page);
-  await expect(
-    editor.getByRole("button", { name: "Уже создан в СБИС", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(
-    editor.getByLabel("Код товара в СБИС", { exact: true }),
-  ).toHaveValue("X-FIRST");
+  const code = editor.getByLabel("Код товара в СБИС", { exact: true });
+  await expect(code).toHaveValue("X-FIRST");
   await expect(
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveValue("Категория первого варианта");
   await expect(
     editor.getByRole("combobox", { name: "Раздел в СБИС", exact: true }),
   ).toHaveValue("Раздел первого варианта");
-  await expect(
-    editor.getByText("Связь СБИС: X-FIRST", { exact: true }),
-  ).toBeVisible();
   await editor.getByRole("button", { name: /^D17/ }).click();
-  await expect(
-    editor.getByLabel("Код товара в СБИС", { exact: true }),
-  ).toHaveValue("X-SECOND");
+  await expect(code).toHaveValue("X-SECOND");
   await expect(
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveValue("");
   await expect(
     editor.getByRole("combobox", { name: "Раздел в СБИС", exact: true }),
   ).toHaveValue("");
-  await expect(
-    editor.getByText("Связь СБИС: X-SECOND", { exact: true }),
-  ).toBeVisible();
-  await expect(editor.getByText(/Связь СБИС: 110[12]/)).toHaveCount(0);
+  await editor.getByRole("button", { name: /^D20/ }).click();
+  await expect(code).toHaveValue("");
   expect(mutations).toEqual([]);
 });
 
-test("@desktop @phone late Saby metadata preserves explicit create, edited code and cleared code across reload", async ({
+test("@desktop @phone late Saby metadata preserves edited and cleared codes in the local draft", async ({
   page,
 }) => {
   const { editor, release, mutations } = await setup(page, true);
-  await editor.getByLabel("Код товара в СБИС", { exact: true }).fill("X-USER");
-  await editor.getByLabel("Код товара в СБИС", { exact: true }).fill("");
-  await editor
-    .getByRole("button", { name: "Создать в СБИС", exact: true })
-    .click();
+  const code = editor.getByLabel("Код товара в СБИС", { exact: true });
+  await code.fill("X-USER");
+  await code.fill("");
   await editor
     .getByRole("combobox", { name: "Категория в СБИС", exact: true })
     .click();
@@ -332,16 +316,11 @@ test("@desktop @phone late Saby metadata preserves explicit create, edited code 
     .getByRole("button", { name: "Категория из черновика", exact: true })
     .click();
   await editor.getByRole("button", { name: /^D17/ }).click();
-  await editor
-    .getByLabel("Код товара в СБИС", { exact: true })
-    .fill("X-REPLACEMENT");
+  await code.fill("X-REPLACEMENT");
+  const hydrated = page.waitForResponse("**/api/v1/admin/products/1/editor-plan");
   release();
-  await expect(
-    editor.getByText("Связь СБИС: X-SECOND", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    editor.getByLabel("Код товара в СБИС", { exact: true }),
-  ).toHaveValue("X-REPLACEMENT");
+  expect((await hydrated).ok()).toBeTruthy();
+  await expect(code).toHaveValue("X-REPLACEMENT");
   await expect(
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveValue("");
@@ -350,26 +329,20 @@ test("@desktop @phone late Saby metadata preserves explicit create, edited code 
   ).toHaveValue("");
   await editor.getByRole("button", { name: /^D11/ }).click();
   await expect(
-    editor.getByRole("button", { name: "Создать в СБИС", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+    editor.getByRole("combobox", { name: "Раздел в СБИС", exact: true }),
+  ).toHaveValue("Раздел первого варианта");
   await expect(
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveValue("Категория из черновика");
-  await editor
-    .getByRole("button", { name: "Уже создан в СБИС", exact: true })
-    .click();
-  await expect(
-    editor.getByLabel("Код товара в СБИС", { exact: true }),
-  ).toHaveValue("");
+  await expect(code).toHaveValue("");
+  const rehydrated = page.waitForResponse("**/api/v1/admin/products/1/editor-plan");
   await page.reload();
-  await expect(
-    editor.getByText("Связь СБИС: X-FIRST", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    editor.getByLabel("Код товара в СБИС", { exact: true }),
-  ).toHaveValue("");
+  expect((await rehydrated).ok()).toBeTruthy();
+  await expect(code).toHaveValue("");
   await expect(
     editor.getByRole("combobox", { name: "Категория в СБИС", exact: true }),
   ).toHaveValue("Категория из черновика");
+  await editor.getByRole("button", { name: /^D17/ }).click();
+  await expect(code).toHaveValue("X-REPLACEMENT");
   expect(mutations).toEqual([]);
 });
