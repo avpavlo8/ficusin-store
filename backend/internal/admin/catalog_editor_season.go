@@ -63,8 +63,6 @@ func (r *PostgresRepository) prepareSeasonPackaging(ctx context.Context, tx pgx.
 				issue.Message = "Габариты упаковки не обновлены: найдено несколько связей"
 			case v.pack.Length <= 0 || v.pack.Width <= 0 || v.pack.Height <= 0 || v.pack.Weight <= 0:
 				issue.Message = "Габариты упаковки не обновлены: заполните длину, ширину, высоту и вес выбранной упаковки"
-			case channel == "flowwow":
-				issue.Message = "Габариты упаковки не обновлены: в интеграции Flowwow нет полей транспортной упаковки"
 			}
 			if issue.Message != "" {
 				issues = append(issues, issue)

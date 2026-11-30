@@ -143,8 +143,13 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			AND shipping_package_dimension(v.id,'package_length_cm')=$3
 			AND shipping_package_dimension(v.id,'package_width_cm')=$4
 			AND shipping_package_dimension(v.id,'package_height_cm')=$5
-			AND variant_numeric_attribute(v.id,'package_weight_grams')=$6)`,
-			variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width, request.Packaging.Height, request.Packaging.Weight).Scan(&current); e != nil {
+			AND variant_numeric_attribute(v.id,'package_weight_grams')=$6
+			AND NOT EXISTS (
+				SELECT 1 FROM catalog_editor_remote_links l
+				WHERE l.variant_id=v.id AND l.channel=$7 AND l.execution_mode=$8
+				AND (CASE WHEN l.channel='wb' THEN l.remote_id ELSE l.offer_id END)<>$9
+			))`, variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width,
+			request.Packaging.Height, request.Packaging.Weight, channel, mode, request.ExistingID).Scan(&current); e != nil {
 			return e
 		}
 		if !current {
@@ -185,6 +190,9 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if status == "processing" && request.Action == "update" {
 		switch {
+		case request.PackagingOnly && channel == "flowwow" && progress.Stage == "update":
+			progress.Stage = "verify"
+			progress.Ambiguous = true
 		case request.PackagingOnly && progress.Stage == "update" && progress.UpdateRequest != nil:
 			progress.Stage = "packaging-readback"
 			progress.Ambiguous = true

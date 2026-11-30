@@ -17,9 +17,10 @@ func NewMockFlowwowClient() *FlowwowClient {
 }
 
 type flowwowMockTransport struct {
-	mu    sync.Mutex
-	cards map[string]FlowwowProduct
-	next  int64
+	mu     sync.Mutex
+	cards  map[string]FlowwowProduct
+	next   int64
+	postal bool
 }
 
 func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -40,6 +41,18 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		response = map[string]any{"shopId": 1, "data": []any{map[string]any{"name": "Высота", "field": "height", "type": "measure", "required": true, "measure": []any{map[string]any{"id": 3}}}, map[string]any{"name": "Остаток", "field": "stock", "type": "decimal", "required": true, "minValue": 1}}}
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Документ соответствия", "field": "complianceDocuments", "type": "compliance_documents", "maxItems": 50, "values": []any{map[string]any{"id": 4, "name": "Товар не подлежит подтверждению соответствия"}}})
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Цветущее растение", "field": "isFlowering", "type": "bool"})
+		if m.postal {
+			data := response.(map[string]any)["data"].([]any)
+			data = append(data, map[string]any{"name": "Почтовая доставка", "field": "isPostDelivery", "type": "bool"})
+			for _, field := range []string{"postLength", "postWidth", "postHeight", "postWeight"} {
+				unit := 3
+				if field == "postWeight" {
+					unit = 2
+				}
+				data = append(data, map[string]any{"name": field, "field": field, "type": "measure", "measure": []any{map[string]any{"id": unit}}})
+			}
+			response.(map[string]any)["data"] = data
+		}
 	case "/apiseller/products":
 		var offers []string
 		var ids []int64
@@ -81,7 +94,10 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			p.Name, _ = item["name"].(string)
 			p.Description, _ = item["description"].(string)
 			p.Price, _ = item["price"].(string)
-			p.Discount = "0"
+			p.Discount, _ = item["discount"].(string)
+			if postal, ok := item["isPostDelivery"].(bool); ok {
+				p.IsPostDelivery = postal
+			}
 			p.Type = 1
 			p.SubCategoryID = int64(item["subCategoryId"].(float64))
 			p.Properties = item

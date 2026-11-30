@@ -95,7 +95,7 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 		t.Fatalf("season jobs = %d, error %v", jobs, err)
 	}
 	refs, issues, err := repo.prepareSeasonPackaging(ctx, tx, product.ID)
-	if err != nil || len(refs) != 2 || len(issues) != 1 || issues[0].Channel != "flowwow" {
+	if err != nil || len(refs) != 3 || len(issues) != 0 {
 		t.Fatalf("references=%+v issues=%+v err=%v", refs, issues, err)
 	}
 	for _, ref := range refs {
