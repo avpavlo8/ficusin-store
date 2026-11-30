@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 // This is deliberately an unmocked UI + database/API test. The staging runtime
 // must use the isolated database, mock file storage and mock MP publisher.
 test("real staging: route editor draft, photos, seasonal boxes and outbound isolation", async ({ page, context, request }, testInfo) => {
+  test.setTimeout(120_000);
   const health = await request.get("/api/v1/ready");
   expect(health.headers()["x-ficusin-environment"]).toBe("staging");
   const categoryResponse = await context.request.get("/api/v1/admin/categories");
@@ -110,6 +111,69 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await page.reload();
   await expect(page.locator(".editor-page").getByLabel("Название товара *", { exact: true })).toHaveValue(name);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+  // Save an existing draft against the deployed backend. Only seller calls use
+  // the server-side emulator. The browser observes actual persistence and polling.
+  const row = page.locator("table.products tbody tr").filter({
+    has: page.getByRole("link", { name, exact: true }),
+  });
+  const save = async (description: string) => {
+    await editor.getByRole("tab", { name: "Товар", exact: true }).click();
+    await editor.getByRole("textbox", { name: "О растении", exact: true }).fill(description);
+    const accepted = page.waitForResponse(response => {
+      const sent = response.request();
+      return sent.method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/admin/products/${product.id}/editor-sync` &&
+        !sent.postDataJSON().captureGallery;
+    });
+    await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
+    const queued = await accepted;
+    expect(queued.status(), await queued.text()).toBe(202);
+    await expect(editor).toHaveCount(0, { timeout: 2500 });
+    await expect(page.locator(".catalog-action-notice")).toContainText("Изменения товара сохранены");
+    return (await queued.json()).saveId;
+  };
+  const successfulDescription = "Описание сохранено до фонового обмена.";
+  const acceptedSaveID = await save(successfulDescription);
+  await expect(row.getByText("Обновляем", { exact: true })).toBeVisible();
+  const savedRows = await context.request.get("/api/v1/admin/products");
+  expect(savedRows.ok()).toBeTruthy();
+  expect((await savedRows.json()).products.find((item: {id:number}) => item.id === product.id).description)
+    .toBe(successfulDescription);
+  await expect(row.getByText("Обновляем", { exact: true })).toHaveCount(0, { timeout: 25_000 });
+  await expect(row.getByText("Ошибка обмена", { exact: true })).toHaveCount(0);
+  expect((await (await context.request.get(endpoint)).json()).publications).toEqual(
+    expect.arrayContaining([expect.objectContaining({ channel: "saby", status: "simulated" })]),
+  );
+
+  // The seller emulator rejects this unique non-existent article. Exercise the
+  // backend's failed publication, then verify the catalog restores it on reload.
+  const loadedPlan = page.waitForResponse(response =>
+    response.request().method() === "GET" && new URL(response.url()).pathname === endpoint);
+  await row.getByRole("link", { name, exact: true }).click();
+  expect((await loadedPlan).ok()).toBeTruthy();
+  await editor.getByRole("tab", { name: "Маркетплейсы", exact: true }).click();
+  await editor.getByRole("button", { name: "Уже есть на Wildberries", exact: true }).click();
+  await editor.getByRole("textbox", { name: "Артикул Wildberries", exact: true }).fill(`stg-missing-${product.id}-${Date.now()}`);
+  const failedSaveID = await save("Сайт сохранил описание при ошибке Wildberries.");
+  expect(failedSaveID).not.toBe(acceptedSaveID);
+  const error = row.locator(".catalog-sync-error");
+  await expect(error).toContainText("Wildberries", { timeout: 40_000 });
+  await expect(error).toContainText(/не найден/);
+  await page.reload();
+  await expect(error).toContainText("Wildberries");
+  await expect(error).toContainText(/не найден/);
+  const summaries = await context.request.get("/api/v1/admin/products/editor-sync");
+  expect(summaries.ok()).toBeTruthy();
+  expect((await summaries.json()).products).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      productId: product.id,
+      saveId: failedSaveID,
+      errors: expect.arrayContaining([expect.objectContaining({
+        channel: "wb", message: expect.stringMatching(/не найден/),
+      })]),
+    }),
+  ]));
 });
 
 test("staging access stays open across guest 401 responses and reloads", async ({
