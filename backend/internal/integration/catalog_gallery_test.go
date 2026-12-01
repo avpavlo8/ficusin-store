@@ -57,6 +57,15 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 	if err != nil || !slices.Equal(c.apply(before), want) || !slices.Equal(c.Removed, []int{1, 3, 4}) {
 		t.Fatalf("unexpected change: %+v, %v", c, err)
 	}
+	t.Run("an Ozon copy of a newly added URL is not uploaded again", func(t *testing.T) {
+		matcher := newCatalogPhotoMatcher(client)
+		matcher.deduplicateAdditions = true
+		copyOfManual := site + "manual-120.jpg"
+		changes, err := matcher.delta(ctx, before, &ce.SitePhotoBaseline{Before: prior}, append(slices.Clone(prior), copyOfManual), nil)
+		if err != nil || len(changes.Added) != 0 || !slices.Equal(changes.AlreadyPresent, []string{copyOfManual}) || !slices.Equal(changes.apply(before), before) {
+			t.Fatalf("rehosted Ozon photo was duplicated: %+v, %v", changes, err)
+		}
+	})
 	t.Run("ambiguous legacy matches are not deleted", func(t *testing.T) {
 		ambiguous := append(slices.Clone(before), before[1])
 		if _, err := catalogGalleryDelta(ctx, client, ambiguous, &ce.SitePhotoBaseline{Before: prior}, after); err == nil {
@@ -218,5 +227,52 @@ func TestWildberriesReadbackAcceptsProcessedCopyWithoutRelaxingDeletion(t *testi
 	confirmed, err = matcher.confirms(context.Background(), actual, progress)
 	if err != nil || confirmed {
 		t.Fatalf("one gallery entry confirmed two photos: %t, %v", confirmed, err)
+	}
+}
+
+func TestFlowwowReadbackMatchesDistinctCroppedAndReorderedPhotos(t *testing.T) {
+	files := make(map[string][]byte)
+	for i, name := range []string{"cover", "detail"} {
+		img := image.NewRGBA(image.Rect(0, 0, 90, 120))
+		for y := range 120 {
+			for x := range 90 {
+				img.SetRGBA(x, y, color.RGBA{R: uint8(x + i*130), G: uint8(y), B: uint8(110 - i*70), A: 255})
+			}
+		}
+		for path, photo := range map[string]image.Image{
+			"/" + name + ".jpg":        img,
+			"/" + name + "-square.jpg": img.SubImage(image.Rect(0, 15, 90, 105)),
+		} {
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, photo, &jpeg.Options{Quality: 94}); err != nil {
+				t.Fatal(err)
+			}
+			files[path] = buf.Bytes()
+		}
+	}
+	client := &http.Client{Transport: flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+		data, found := files[r.URL.Path]
+		if !found {
+			return nil, fmt.Errorf("unexpected image %s", r.URL)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	want := []string{"https://site.test/cover.jpg", "https://site.test/detail.jpg"}
+	const cover = "https://flowwow.test/cover-square.jpg"
+	const detail = "https://flowwow.test/detail-square.jpg"
+	for name, fixture := range map[string]struct {
+		actual []string
+		match  bool
+	}{
+		"cover returned last":        {[]string{detail, cover}, true},
+		"duplicate instead of cover": {[]string{detail, detail}, false},
+		"missing photo":              {[]string{cover}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := confirmFlowwowGallery(t.Context(), client, want, fixture.actual)
+			if err != nil || got != fixture.match {
+				t.Fatalf("match=%t, want=%t, error=%v", got, fixture.match, err)
+			}
+		})
 	}
 }

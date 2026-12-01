@@ -17,6 +17,7 @@ import (
 type catalogGalleryChanges struct {
 	Removed        []int
 	RemovedSources []string
+	AlreadyPresent []string
 	Added          []string
 }
 
@@ -68,18 +69,22 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 			changes.RemovedSources = append(changes.RemovedSources, source)
 		}
 	}
+	survivingGallery := changes.apply(current)
 	for _, source := range added {
-		if i := slices.Index(current, source); i >= 0 && !slices.Contains(changes.Removed, i) {
-			continue
-		}
-		if slices.Contains(previouslySent, source) {
-			matches, err := matcher.matches(ctx, source, current, false)
+		wasSent := slices.Contains(previouslySent, source)
+		present := slices.Contains(survivingGallery, source)
+		if !present && (matcher.deduplicateAdditions || wasSent) {
+			matches, err := matcher.matches(ctx, source, survivingGallery, false)
 			if err != nil {
 				return changes, err
 			}
-			if slices.ContainsFunc(matches, func(i int) bool { return !slices.Contains(changes.Removed, i) }) {
-				continue
+			present = len(matches) > 0
+		}
+		if present {
+			if !wasSent {
+				changes.AlreadyPresent = append(changes.AlreadyPresent, source)
 			}
+			continue
 		}
 		changes.Added = append(changes.Added, source)
 	}
@@ -91,11 +96,14 @@ const catalogPhotoSampleSize = 24
 type catalogPhotoSample struct {
 	width, height int
 	pixels        *image.RGBA
+	square        *image.RGBA
 }
 type catalogPhotoMatcher struct {
-	client      *http.Client
-	cache       map[string]catalogPhotoSample
-	wildberries bool
+	client               *http.Client
+	cache                map[string]catalogPhotoSample
+	wildberries          bool
+	flowwow              bool
+	deduplicateAdditions bool
 }
 
 func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
@@ -125,7 +133,8 @@ func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candid
 		if err != nil {
 			return nil, err
 		}
-		if want.equivalent(got, m.wildberries) || readback && m.wildberries && matchesWildberriesReadback(want, got) {
+		if want.equivalent(got, m.wildberries) || readback && m.wildberries && matchesWildberriesReadback(want, got) ||
+			m.flowwow && want.square != nil && got.width == got.height && catalogPhotoPixelsEquivalent(want.square, got.pixels, false) {
 			similar = append(similar, i)
 		}
 	}
@@ -157,6 +166,12 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 	}
 	sample := catalogPhotoSample{width: b.Dx(), height: b.Dy(), pixels: image.NewRGBA(image.Rect(0, 0, catalogPhotoSampleSize, catalogPhotoSampleSize))}
 	draw.BiLinear.Scale(sample.pixels, sample.pixels.Bounds(), img, b, draw.Src, nil)
+	if m.flowwow && b.Dx() != b.Dy() {
+		side := min(b.Dx(), b.Dy())
+		x, y := b.Min.X+(b.Dx()-side)/2, b.Min.Y+(b.Dy()-side)/2
+		sample.square = image.NewRGBA(sample.pixels.Bounds())
+		draw.BiLinear.Scale(sample.square, sample.square.Bounds(), img, image.Rect(x, y, x+side, y+side), draw.Src, nil)
+	}
 	m.cache[source] = sample
 	return sample, nil
 }
@@ -172,16 +187,20 @@ func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) b
 	if !a.sameAspect(b) {
 		return false
 	}
+	return catalogPhotoPixelsEquivalent(a.pixels, b.pixels, wildberries)
+}
+
+func catalogPhotoPixelsEquivalent(a, b *image.RGBA, wildberries bool) bool {
 	var total, outliers int
-	for i, x := range a.pixels.Pix {
-		y := b.pixels.Pix[i]
+	for i, x := range a.Pix {
+		y := b.Pix[i]
 		diff := max(int(x), int(y)) - min(int(x), int(y))
 		total += diff
 		if diff > 12 {
 			outliers++
 		}
 	}
-	n := len(a.pixels.Pix)
+	n := len(a.Pix)
 	if wildberries {
 		// WB recompresses to WebP and makes small shifts to the same image.
 		// A size/aspect match and a unique pixel match are still required.

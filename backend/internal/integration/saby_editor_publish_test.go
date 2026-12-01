@@ -370,6 +370,13 @@ func TestSabyEditorVerifiesTheDescriptionFromItsSavedRequestWithoutWritingAgain(
 	if err != nil || sent.Progress.Stage != "verify" || f.updates != 1 {
 		t.Fatalf("send: %+v, %v", sent, err)
 	}
+	setSabyRecordField(f.card, "Description", []any{[]any{"p", "Отстающая версия описания"}})
+	for range 4 {
+		sent, err = p.Advance(t.Context(), "saby", r, sent.Progress)
+		if err != nil || sent.Status != "queued" || sent.Progress.Stage != "verify" || f.updates != 1 {
+			t.Fatalf("description readback escalated early or replayed Update: %+v, %v, writes: %d", sent, err, f.updates)
+		}
+	}
 	setSabyRecordField(f.card, "Description", []any{"body", []any{"p", []any{"strong", written}}, []any{"p", "\u200b"}})
 	verified, err := p.Advance(context.Background(), "saby", r, sent.Progress)
 	if err != nil || verified.Status != "synced" || f.updates != 1 {

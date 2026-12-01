@@ -26,6 +26,10 @@ type sabyEditorUploadedImage struct {
 	Source string          `json:"source"`
 	Result json.RawMessage `json:"result"`
 }
+
+// Do not replay Update while the read model is still catching up.
+const sabyDescriptionReadbackChecks = 15
+
 type sabyEditorPublishState struct {
 	Gallery             *sabyEditorGalleryDelta   `json:"gallery,omitempty"`
 	BasePriceIncluded   bool                      `json:"basePriceIncluded,omitempty"`
@@ -346,7 +350,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		content.BasePriceIncluded = false
 		if err = p.verifySabyEditorFields(card, r, content); err != nil {
 			s.Stage = "verify" // Revoke the price-only exception on content drift.
-			if errors.Is(err, errSabyDescriptionUnconfirmed) && s.Checks < 3 {
+			if errors.Is(err, errSabyDescriptionUnconfirmed) && s.Checks < sabyDescriptionReadbackChecks {
 				s.Checks++
 				return result("queued", "Ожидаем обновления описания в СБИС.")
 			}
