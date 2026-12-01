@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Category struct {
@@ -341,11 +342,13 @@ type Progress struct {
 	CreateAttempted     bool               `json:"createAttempted,omitempty"`
 	Ambiguous           bool               `json:"ambiguous,omitempty"`
 	Checks              int                `json:"checks,omitempty"`
+	FlowwowLockedSince  *time.Time         `json:"flowwowLockedSince,omitempty"`
 }
 type Result struct {
-	Progress Progress
-	Status   string
-	Message  string
+	Progress   Progress
+	Status     string
+	Message    string
+	RetryAfter time.Duration
 }
 type Publisher interface {
 	Advance(ctx context.Context, channel string, request Request, progress Progress) (Result, error)

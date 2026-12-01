@@ -66,13 +66,8 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	if e != nil {
 		return errors.New("Flowwow: ответ не прочитан")
 	}
-	if resp.StatusCode == 429 {
-		delay := time.Minute
-		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds < 86400 {
-			delay = time.Duration(seconds) * time.Second
-		} else if until, e := http.ParseTime(resp.Header.Get("Retry-After")); e == nil {
-			delay = time.Until(until)
-		}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		delay := flowwowRetryAfter(resp.Header.Get("Retry-After"), time.Minute)
 		c.mu.Lock()
 		until := time.Now().Add(delay)
 		if until.After(c.retryAt) {
@@ -82,7 +77,10 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		failure := &FlowwowError{Status: resp.StatusCode}
-		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+		if resp.StatusCode == http.StatusLocked {
+			failure.RetryAfter = flowwowRetryAfter(resp.Header.Get("Retry-After"), 0)
+		}
+		if resp.StatusCode == 400 || resp.StatusCode == 422 || resp.StatusCode == http.StatusLocked {
 			var diagnostic struct {
 				Message string `json:"message"`
 				Fields  []struct {
@@ -110,9 +108,20 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	return nil
 }
 
+func flowwowRetryAfter(header string, fallback time.Duration) time.Duration {
+	if seconds, err := strconv.ParseInt(header, 10, 64); err == nil && seconds >= 0 && seconds < 86400 {
+		return time.Duration(seconds) * time.Second
+	}
+	if until, err := http.ParseTime(header); err == nil {
+		return max(0, time.Until(until))
+	}
+	return fallback
+}
+
 type FlowwowError struct {
-	Status  int
-	Message string
+	Status     int
+	Message    string
+	RetryAfter time.Duration
 }
 
 func (e *FlowwowError) Error() string {
@@ -256,18 +265,63 @@ func (c *FlowwowClient) batch(ctx context.Context, method, path, key string, ite
 // Advance uses the existing durable publication lease. The create boundary is
 // persisted by the worker BEFORE POST; an unknown response is only reconciled.
 func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Request, p ce.Progress) (ce.Result, error) {
-	result := func(stage, status, message string) ce.Result {
-		p.Stage = stage
-		return ce.Result{Progress: p, Status: status, Message: message}
-	}
 	if channel != "flowwow" {
 		return ce.Result{}, errors.New("Flowwow: неверный канал")
 	}
 	if !c.Configured() {
-		return result(p.Stage, "failed", "Flowwow API не подключён"), nil
+		return ce.Result{Progress: p, Status: "failed", Message: "Flowwow API не подключён"}, nil
 	}
 	if r.Action == "price" {
 		return c.advancePrice(ctx, r, p)
+	}
+	now := time.Now()
+	if p.FlowwowLockedSince != nil && !now.Before(p.FlowwowLockedSince.Add(flowwowLockRetryWindow)) {
+		return flowwowLockFailure(p, ""), nil
+	}
+	result, err := c.advanceContent(ctx, r, p)
+	if err == nil {
+		result.Progress.FlowwowLockedSince = nil
+		return result, nil
+	}
+	// Lookup, readback and updates of a known card can resume after an
+	// explicit rejection. The create and mapping write paths keep their safeguards.
+	switch p.Stage {
+	case "", "update", "verify", "reconcile":
+		var locked *FlowwowError
+		if errors.As(err, &locked) && locked.Status == http.StatusLocked {
+			return flowwowLockedResult(p, locked, time.Now()), nil
+		}
+	}
+	return result, err
+}
+
+const flowwowLockRetryWindow = 15 * time.Minute
+
+func flowwowLockedResult(p ce.Progress, locked *FlowwowError, now time.Time) ce.Result {
+	if p.FlowwowLockedSince == nil {
+		p.FlowwowLockedSince = &now
+	}
+	delay := max(time.Minute, locked.RetryAfter)
+	if !now.Add(delay).Before(p.FlowwowLockedSince.Add(flowwowLockRetryWindow)) {
+		return flowwowLockFailure(p, locked.Message)
+	}
+	return ce.Result{Progress: p, Status: "queued", RetryAfter: delay,
+		Message: "Flowwow временно заблокировал обновление карточки. Повторим автоматически."}
+}
+
+func flowwowLockFailure(p ce.Progress, detail string) ce.Result {
+	message := "Flowwow заблокировал обновление карточки (HTTP 423). Проверьте карточку в кабинете Flowwow и повторите обмен."
+	if detail != "" {
+		message += " Ответ Flowwow: " + detail
+	}
+	p.FlowwowLockedSince = nil
+	return ce.Result{Progress: p, Status: "failed", Message: message}
+}
+
+func (c *FlowwowClient) advanceContent(ctx context.Context, r ce.Request, p ce.Progress) (ce.Result, error) {
+	result := func(stage, status, message string) ce.Result {
+		p.Stage = stage
+		return ce.Result{Progress: p, Status: status, Message: message}
 	}
 	if r.Action == "create" && r.Channel.PriceMinor > 0 {
 		r.PriceMinor = r.Channel.PriceMinor

@@ -31,10 +31,11 @@ type EditorSyncIssue struct {
 }
 
 type EditorSyncSummary struct {
-	ProductID int64             `json:"productId"`
-	SaveID    string            `json:"saveId"`
-	Updating  bool              `json:"updating"`
-	Errors    []EditorSyncIssue `json:"errors"`
+	ProductID        int64             `json:"productId"`
+	SaveID           string            `json:"saveId"`
+	Updating         bool              `json:"updating"`
+	UpdatingChannels []string          `json:"updatingChannels"`
+	Errors           []EditorSyncIssue `json:"errors"`
 }
 
 type editorSyncPublication struct {
@@ -139,12 +140,12 @@ func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorS
 		WITH latest AS (
 			SELECT DISTINCT ON(product_id) * FROM catalog_editor_sync_jobs WHERE queued_at IS NOT NULL ORDER BY product_id,queued_at DESC,id DESC
 		)
-		SELECT j.product_id,j.save_id::text,NOT j.prepared OR COALESCE(work.updating,FALSE) OR COALESCE(prices.updating,FALSE),
+		SELECT j.product_id,j.save_id::text,NOT j.prepared OR cardinality(active.channels)>0,active.channels,
 			j.errors || COALESCE(work.errors,'[]'::jsonb) || COALESCE(prices.errors,'[]'::jsonb)
 		FROM latest j
 		CROSS JOIN LATERAL (
-			SELECT bool_or(pub.status IN ('prepared','queued','processing') AND
-				(ref.fingerprint=pub.fingerprint OR ref.fingerprint=pub.pending_fingerprint)) AS updating,
+			SELECT array_agg(DISTINCT ref.channel) FILTER (WHERE pub.status IN ('prepared','queued','processing') AND
+				(ref.fingerprint=pub.fingerprint OR ref.fingerprint=pub.pending_fingerprint)) AS updating_channels,
 				jsonb_agg(jsonb_build_object('channel',ref.channel,'variantId',ref."variantId",'variant',v.label,'message',
 					CASE WHEN pub.variant_id IS NULL OR ref.fingerprint IS DISTINCT FROM pub.fingerprint
 						AND ref.fingerprint IS DISTINCT FROM pub.pending_fingerprint THEN 'Обмен изменился; сохраните карточку ещё раз'
@@ -159,7 +160,7 @@ func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorS
 			LEFT JOIN catalog_editor_publications pub ON pub.variant_id=v.id AND pub.channel=ref.channel AND pub.execution_mode=$1
 		) work
 		CROSS JOIN LATERAL (
-			SELECT bool_or(price.status IN ('queued','processing')) AS updating,
+			SELECT array_agg(DISTINCT price.channel) FILTER (WHERE price.status IN ('queued','processing')) AS updating_channels,
 				jsonb_agg(jsonb_build_object('channel',price.channel,'variantId',v.id,'variant',v.label,
 					'message','Цена. '||COALESCE(NULLIF(price.message,''),'Площадка не подтвердила новую цену'))
 					ORDER BY price.channel,v.id) FILTER (WHERE price.status IN ('failed','needs_attention')) AS errors
@@ -172,7 +173,12 @@ func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorS
 			) price
 			JOIN product_variants v ON v.id=price.variant_id AND v.archived_at IS NULL
 		) prices
-		WHERE NOT j.prepared OR work.updating OR prices.updating OR j.errors <> '[]'::jsonb OR work.errors IS NOT NULL OR prices.errors IS NOT NULL
+		CROSS JOIN LATERAL (
+			SELECT ARRAY(SELECT DISTINCT channel FROM unnest(
+				COALESCE(work.updating_channels,ARRAY[]::text[]) || COALESCE(prices.updating_channels,ARRAY[]::text[])
+			) AS channels(channel) ORDER BY channel) AS channels
+		) active
+		WHERE NOT j.prepared OR cardinality(active.channels)>0 OR j.errors <> '[]'::jsonb OR work.errors IS NOT NULL OR prices.errors IS NOT NULL
 		ORDER BY j.product_id`, r.editorPublicationMode)
 	if err != nil {
 		return nil, err
@@ -181,7 +187,7 @@ func (r *PostgresRepository) EditorSyncSummaries(ctx context.Context) ([]EditorS
 	out := []EditorSyncSummary{}
 	for rows.Next() {
 		var summary EditorSyncSummary
-		if err = rows.Scan(&summary.ProductID, &summary.SaveID, &summary.Updating, &summary.Errors); err != nil {
+		if err = rows.Scan(&summary.ProductID, &summary.SaveID, &summary.Updating, &summary.UpdatingChannels, &summary.Errors); err != nil {
 			return nil, err
 		}
 		out = append(out, summary)

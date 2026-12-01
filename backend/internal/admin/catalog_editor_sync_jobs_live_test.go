@@ -106,14 +106,15 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 	if err := r.QueueEditorSync(ctx, actor, product.ID, EditorSyncJobInput{SaveID: first.SaveID}); !errors.Is(err, ErrEditorSaveIDReused) {
 		t.Fatalf("idempotency key accepted a different input: %v", err)
 	}
-	if got := summary(); got == nil || !got.Updating || got.SaveID != first.SaveID {
+	if got := summary(); got == nil || !got.Updating || got.SaveID != first.SaveID || len(got.UpdatingChannels) != 0 {
 		t.Fatalf("queued save: %+v", got)
 	}
 	if err = r.editorSyncJobStep(ctx); err != nil {
 		t.Fatal(err)
 	}
 	got := summary()
-	if got == nil || !got.Updating || len(got.Errors) != 1 || got.Errors[0].Channel != "wb" {
+	if got == nil || !got.Updating || len(got.Errors) != 1 || got.Errors[0].Channel != "wb" ||
+		!reflect.DeepEqual(got.UpdatingChannels, []string{"flowwow", "ozon", "saby"}) {
 		t.Fatalf("a WB setup failure should leave the other channels running: %+v", got)
 	}
 	for ch, want := range map[string]string{"saby": "saby-" + tag, "ozon": "ozon-" + tag, "flowwow": "flowwow-" + tag} {
@@ -143,7 +144,7 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 	exec(`UPDATE catalog_editor_publications SET status='failed',message='Фотографии не обновлены. Площадка отклонила файл'
 		WHERE variant_id=$1 AND channel='wb'`, variant)
 	got = summary()
-	if got == nil || got.Updating || got.SaveID != second.SaveID || len(got.Errors) != 1 ||
+	if got == nil || got.Updating || got.SaveID != second.SaveID || len(got.Errors) != 1 || len(got.UpdatingChannels) != 0 ||
 		got.Errors[0].Channel != "wb" || got.Errors[0].Message != "Фотографии не обновлены. Площадка отклонила файл" {
 		t.Fatalf("latest failure details: %+v", got)
 	}
@@ -170,7 +171,8 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 		receipt.Stage != "media" || receipt.IDs.ProductID != "keep-receipt" {
 		t.Fatalf("new save overwrote in-flight receipt: %+v / %+v / %+v", active, pending, receipt)
 	}
-	if got = summary(); got == nil || !got.Updating || got.SaveID != third.SaveID || len(got.Errors) != 0 {
+	if got = summary(); got == nil || !got.Updating || got.SaveID != third.SaveID || len(got.Errors) != 0 ||
+		!reflect.DeepEqual(got.UpdatingChannels, []string{"flowwow", "ozon", "saby", "wb"}) {
 		t.Fatalf("pending newer revision: %+v", got)
 	}
 }

@@ -42,22 +42,23 @@ const catalogChannelLogos = {
   flowwow: "flowwow.png",
 };
 
-function connectedCatalogChannels(product: Product) {
-  const connected = new Set(
-    (product.externalIds || []).map(({ provider }) =>
-      provider === "wb" ? "wildberries" : provider,
-    ),
-  );
-  return (Object.keys(catalogChannelLogos) as (keyof typeof catalogChannelLogos)[]).filter(
-    (channel) => connected.has(channel),
-  );
+function catalogChannels(product: Product, sync?: EditorSyncSummary) {
+  const channelKey = (channel: string) => (channel === "wb" ? "wildberries" : channel);
+  const connected = new Set(product.externalIds?.map(({ provider }) => channelKey(provider)));
+  const updating = new Set(sync?.updatingChannels?.map(channelKey));
+  return (Object.keys(catalogChannelLogos) as (keyof typeof catalogChannelLogos)[])
+    .filter((channel) => connected.has(channel) || updating.has(channel))
+    .map((channel) => ({ channel, updating: updating.has(channel) }));
 }
 
-function CatalogChannels({ channels }: { channels: ReturnType<typeof connectedCatalogChannels> }) {
+function CatalogChannels({ channels }: { channels: ReturnType<typeof catalogChannels> }) {
   return channels.length ? (
     <ul className="catalog-channel-list" role="list">
-      {channels.map((channel) => (
-        <li key={channel} title={channelLabels[channel]}>
+      {channels.map(({ channel, updating }) => (
+        <li
+          key={channel}
+          title={updating ? `${channelLabels[channel]} обновляется` : channelLabels[channel]}
+        >
           <img
             src={`/assets/catalog-channels/${catalogChannelLogos[channel]}`}
             alt={channelLabels[channel]}
@@ -65,6 +66,13 @@ function CatalogChannels({ channels }: { channels: ReturnType<typeof connectedCa
             height={18}
             loading="lazy"
           />
+          {updating && (
+            <span
+              className="catalog-channel-spinner"
+              role="img"
+              aria-label={`${channelLabels[channel]} обновляется`}
+            />
+          )}
         </li>
       ))}
     </ul>
@@ -1371,8 +1379,8 @@ export function Products({
                   <tbody>
                     {pageItems.map((product) => {
                       const tasks = readiness.get(product.id)?.tasks || [];
-                      const channels = connectedCatalogChannels(product);
                       const sync = syncStatuses[product.id];
+                      const channels = catalogChannels(product, sync);
                       return (
                         <tr
                           key={product.id}

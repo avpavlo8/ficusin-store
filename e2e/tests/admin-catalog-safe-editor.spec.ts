@@ -733,13 +733,13 @@ test('@desktop referenced card leaves the active list and is available in Archiv
 test('@desktop failed deletion leaves the card and a retryable confirmation',async({page})=>{
  await fixture(page,{failRemove:true});await open(page);await page.getByRole('button',{name:'Удалить Аглаонема Мария',exact:true}).click();const confirm=page.getByRole('alertdialog',{name:'Удалить «Аглаонема Мария» из каталога?',exact:true});await confirm.getByRole('button',{name:'Удалить карточку',exact:true}).click();await expect(confirm.getByRole('alert')).toContainText('Удаление временно недоступно');await expect(page.getByRole('link',{name:'Аглаонема Мария',exact:true})).toBeVisible();await expect(confirm.getByRole('button',{name:'Удалить карточку',exact:true})).toBeEnabled();
 });
-test('@desktop Save closes after site persistence while marketplace work is still pending',async({page})=>{
+test('@desktop @phone Save closes after site persistence while marketplace work is still pending',async({page})=>{
  const f=await fixture(page);
  let updating=true;
  let savedId='';
  await page.route('**/api/v1/admin/products/1/editor-sync',route=>{savedId=route.request().postDataJSON().saveId;return route.fallback();});
  await page.route('**/api/v1/admin/products/editor-sync',route=>route.fulfill({
-   json:{products:savedId&&updating?[{productId:1,saveId:savedId,updating:true,errors:[]}]:[]},
+   json:{products:savedId&&updating?[{productId:1,saveId:savedId,updating:true,updatingChannels:['flowwow'],errors:[]}]:[]},
  }));
  await open(page);
  const e=await edit(page);
@@ -749,9 +749,15 @@ test('@desktop Save closes after site persistence while marketplace work is stil
  await expect(e).toHaveCount(0);
  expect(f.updates.at(-1)?.body.description).toBe('Полное сохранение');
  await expect(page.locator('.catalog-action-notice')).toContainText('Изменения товара сохранены');
- await expect(page.locator('table.products tbody tr').first().getByText('Обновляем',{exact:true})).toBeVisible();
+ const row=page.locator('table.products tbody tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})});
+ await expect(row.getByText('Обновляем',{exact:true})).toBeVisible();
+ const flowwow=row.locator('.catalog-channel-list li').filter({has:page.getByRole('img',{name:'Flowwow',exact:true})});
+ await expect(flowwow.getByRole('img',{name:'Flowwow обновляется',exact:true})).toBeVisible();
+ await expect(row.locator('.catalog-channel-spinner')).toHaveCount(1);
  updating=false;
- await expect(page.getByText('Обновляем',{exact:true})).toHaveCount(0,{timeout:10000});
+ await expect(row.getByText('Обновляем',{exact:true})).toHaveCount(0,{timeout:10000});
+ await expect(row.locator('.catalog-channel-spinner')).toHaveCount(0);
+ await expect(flowwow).toHaveCount(0);
 });
 
 test('@desktop @phone a photo failure names the marketplace in the catalogue after reload',async({page},testInfo)=>{

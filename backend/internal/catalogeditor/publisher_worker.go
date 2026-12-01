@@ -371,6 +371,9 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if waitingForFlowwowStock {
 		delay = time.Minute
 	}
+	if result.Status == "queued" {
+		delay = max(delay, result.RetryAfter)
+	}
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,attempts=CASE WHEN $7 THEN 0 ELSE attempts END,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String(), waitingForFlowwowStock); e != nil {
 		return e
 	}
