@@ -237,17 +237,6 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	if (r.Action == "" || r.PackagingOnly) && len(r.Images) == 0 {
 		r.Images = ids.Gallery.Photos
 	}
-	if ch == "wb" {
-		if _, err := catalogPrice(r.WBPrice); err != nil {
-			prices, err := p.Executor.readWBProductPrices(ctx, ids.ProductID)
-			if err != nil {
-				return r, ids, err
-			}
-			if len(prices) > 0 {
-				r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
-			}
-		}
-	}
 	if ch == "ozon" {
 		if _, err := catalogPrice(r.OzonPrice); err != nil {
 			var prices struct {
@@ -346,7 +335,24 @@ func (e *MarketplaceExecutor) ReadEditorCard(ctx context.Context, channel, ident
 		return ce.RemoteCard{}, errors.New("подключение площадки не настроено")
 	}
 	r, ids, err := (&CatalogPublisher{Executor: e}).hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: identifier})
-	return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
+	if err != nil {
+		return ce.RemoteCard{}, err
+	}
+	result := ce.RemoteCard{Card: r, ExternalIDs: ids}
+	if channel == "wb" {
+		prices, err := e.readWBSizePrices(ctx, ids.ProductID)
+		if err != nil {
+			return ce.RemoteCard{}, err
+		}
+		result.WBPriceMissing = prices != nil && !wbHasAnyPrice(prices)
+		for _, size := range prices {
+			if size.Discounted > 0 {
+				result.Card.WBPrice = strconv.FormatFloat(float64(size.Discounted), 'f', 2, 64)
+				break
+			}
+		}
+	}
+	return result, nil
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.

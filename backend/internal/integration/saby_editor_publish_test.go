@@ -28,6 +28,7 @@ type sabyEditorNativeFixture struct {
 	ignoreBasePrice, ignoreConfiguredPrice bool
 	creates, updates, uploads, reads       int
 	lostCreate, lostUpdate                 bool
+	ignoreEmptyDescriptionParagraph        bool
 }
 
 func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
@@ -154,7 +155,15 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 					}
 					continue
 				}
-				if !setSabyRecordField(f.card, name, sabyRecordField(data, name)) {
+				value := sabyRecordField(data, name)
+				if f.ignoreEmptyDescriptionParagraph && name == "Description" {
+					if description, ok := value.([]any); ok && len(description) == 0 {
+						value = nil
+					} else if serialized, _ := json.Marshal(value); sabyEditorDescriptionMatches(serialized, json.RawMessage("[]")) {
+						continue
+					}
+				}
+				if !setSabyRecordField(f.card, name, value) {
 					t.Errorf("unknown update field %s", name)
 				}
 			}
@@ -218,6 +227,21 @@ func TestSabyEditorNativeExistingUpdateNeverCreatesAndReconcilesLostSaveReply(t 
 		t.Fatalf("lost reply replayed or not reconciled: %+v", result)
 	}
 }
+func TestSabyEditorLinkedCardClearsDescriptionFromSite(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	f.ignoreEmptyDescriptionParagraph = true
+	r := sabyEditorRequestFixture()
+	r.Action, r.SabyID, r.Saby.ExistingCode, r.Saby.Mode = "update", "1101", "Xfixture", "link"
+	r.SavedContent, r.Description = true, " \n "
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "synced" || f.creates != 0 || f.updates != 1 || result.Progress.IDs.OfferID != "Xfixture" {
+		t.Fatalf("linked card was not synchronized: %+v create=%d update=%d", result, f.creates, f.updates)
+	}
+	if got := sabyRecordField(f.card, "Description"); got != nil {
+		t.Fatalf("old description survived the explicit clear: %v", got)
+	}
+}
+
 func TestSabyEditorExistingPreservesNumberAndAllOriginalCodes(t *testing.T) {
 	f := newSabyEditorNativeFixture(t)
 	r := sabyEditorRequestFixture()

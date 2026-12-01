@@ -210,7 +210,7 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e != nil {
 		return nil, e
 	}
-	attrs, e := catalogAttributes("wb", r)
+	content, e := wbCardContent(r)
 	if e != nil {
 		return nil, e
 	}
@@ -218,8 +218,24 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e != nil || category <= 0 {
 		return nil, errors.New("некорректная категория Wildberries")
 	}
+	content["sizes"] = []any{map[string]any{"techSize": "0", "price": int64(math.Ceil(price)), "skus": []string{r.Barcode}}}
+	return []map[string]any{{"subjectID": category, "variants": []any{content}}}, nil
+}
+
+func wbCardContent(r ce.Request) (map[string]any, error) {
+	attrs, err := catalogAttributes("wb", r)
+	if err != nil {
+		return nil, err
+	}
 	name, description := catalogContent(r)
-	return []map[string]any{{"subjectID": category, "variants": []any{map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{map[string]any{"techSize": "0", "price": int64(math.Ceil(price)), "skus": []string{r.Barcode}}}}}}}, nil
+	return map[string]any{
+		"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand,
+		"dimensions": map[string]any{
+			"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)),
+			"height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000,
+		},
+		"characteristics": attrs,
+	}, nil
 }
 func (p *CatalogPublisher) read(ctx context.Context, ch, path string, payload any, target any) error {
 	e := p.Executor
@@ -694,23 +710,28 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.TaskID = out.Result.TaskID
 			s.Stage = "ozon-poll"
 		} else {
-			body, e := BuildWBCard(r, p.Mock)
+			var requestBody []map[string]any
+			var e error
+			endpoint := "/content/v2/cards/upload"
+			if updating {
+				desired, err := wbCardContent(r)
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				requestBody, e = p.wbUpdate(ctx, s.IDs.ProductID, desired, r.PackagingOnly)
+				endpoint = "/content/v2/cards/update"
+			} else {
+				requestBody, e = BuildWBCard(r, p.Mock)
+				if e != nil {
+					return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
+				}
+			}
 			if e != nil {
-				return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
+				return ce.Result{Progress: s}, e
 			}
 			var out struct {
 				Error     bool   `json:"error"`
 				ErrorText string `json:"errorText"`
-			}
-			endpoint := "/content/v2/cards/upload"
-			var requestBody any = body
-			if updating {
-				updated, err := p.wbUpdate(ctx, s.IDs.ProductID, body, r.PackagingOnly)
-				if err != nil {
-					return ce.Result{}, err
-				}
-				requestBody = updated
-				endpoint = "/content/v2/cards/update"
 			}
 			e = p.write(ctx, ch, endpoint, requestBody, &out)
 			if e != nil {
@@ -1065,7 +1086,7 @@ func catalogPackagingMatches(actual, desired ce.Packaging, channel string) bool 
 	return math.Abs(actual.Weight-weight) <= .001
 }
 
-func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []map[string]any, packagingOnly bool) ([]map[string]any, error) {
+func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, desired map[string]any, packagingOnly bool) ([]map[string]any, error) {
 	var out struct {
 		Cards []map[string]any `json:"cards"`
 	}
@@ -1077,11 +1098,19 @@ func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []ma
 		if !ok || strconv.FormatInt(int64(remoteNumber), 10) != id {
 			continue
 		}
-		desired := created[0]["variants"].([]any)[0].(map[string]any)
 		update := map[string]any{}
 		for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
 			if v, ok := card[key]; ok {
 				update[key] = v
+			}
+		}
+		// All sizes came from the existing card. Prices belong to the separate
+		// price operation, including when a legacy response includes a price.
+		if sizes, ok := update["sizes"].([]any); ok {
+			for _, raw := range sizes {
+				if size, ok := raw.(map[string]any); ok {
+					delete(size, "price")
+				}
 			}
 		}
 		if packagingOnly {
@@ -1109,7 +1138,7 @@ func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []ma
 			merged = append(merged, attr)
 		}
 		update["characteristics"] = merged
-		// Existing size IDs, barcodes and documents are carried through verbatim.
+		// Existing size IDs, barcodes and documents are carried through.
 		return []map[string]any{update}, nil
 	}
 	return nil, errors.New("связанная карточка WB не найдена")

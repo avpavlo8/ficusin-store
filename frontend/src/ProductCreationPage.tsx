@@ -208,6 +208,7 @@ export function ProductCreationPage({
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   const loadedMarketplaceCards = useRef(new Set<string>());
+  const unpricedWBLinks = useRef(new Map<number, string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
   const planLoaded = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -596,7 +597,9 @@ export function ProductCreationPage({
     }),
   );
   const variant = variants.find((item) => item.id === draft.selectedVariantId) || variants[0];
-  const marketplaceLinkKey = JSON.stringify(channelLinks[String(variant.serverId)] || {});
+  const marketplaceLinks = channelLinks[String(variant.serverId)];
+  const marketplaceWBLink = marketplaceLinks?.wb;
+  const marketplaceLinkKey = JSON.stringify(marketplaceLinks || {});
   useEffect(() => {
     const variantId = variant.serverId;
     if (!variantId || !productId || !remoteLoaded || marketplaceLinkKey === "{}") {
@@ -628,6 +631,11 @@ export function ProductCreationPage({
           const rows = current.variants || [];
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
+          const wb = data.cards.wb;
+          if (wb && wb.externalIds.productId === marketplaceWBLink) {
+            if (wb.wbPriceMissing) unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
+            else unpricedWBLinks.current.delete(variantId);
+          }
           const value = marketplaceOf(row);
           const merged = mergeMarketplaceCards(value, data.cards, {
             name: current.name,
@@ -667,6 +675,7 @@ export function ProductCreationPage({
     productId,
     remoteLoaded,
     marketplaceLinkKey,
+    marketplaceWBLink,
     marketplaceCardRevision,
     update,
   ]);
@@ -1634,6 +1643,10 @@ export function ProductCreationPage({
       ),
     });
   };
+  const wbNeedsInitialPrice = (variantId: number) => {
+    const link = channelLinks[String(variantId)]?.wb;
+    return Boolean(link && unpricedWBLinks.current.get(variantId) === link);
+  };
   const openPriceConfirmation = async (lines: PriceConfirmationLine[]) => {
     const autoPriced = lines.filter(
       (line) => line.formula && ("wb" in line.amounts || "ozon" in line.amounts),
@@ -1649,6 +1662,7 @@ export function ProductCreationPage({
               id: number;
               variantId: number;
               channel: string;
+              targetId: string;
               status: string;
               priceMinor: number;
             }>;
@@ -1675,11 +1689,14 @@ export function ProductCreationPage({
           const amounts = { ...calculated.amounts };
           for (const channel of ["wb", "ozon", "flowwow"] as const) {
             if (!(channel in amounts)) continue;
+            const initialWBPrice = channel === "wb" && Boolean(line.initialWbTargetId);
             const history = recorded
               .filter(
                 (price) =>
                   price.variantId === line.variantId &&
                   price.channel === channel &&
+                  (!initialWBPrice ||
+                    (price.targetId === line.initialWbTargetId && price.status !== "synced")) &&
                   ["synced", "queued", "processing", "failed", "needs_attention"].includes(
                     price.status,
                   ),
@@ -1692,9 +1709,12 @@ export function ProductCreationPage({
                 : undefined
               : channel === "flowwow"
                 ? baseline?.flowwow
-                : positivePriceMinor(baseline?.[channel]);
+                : initialWBPrice
+                  ? undefined
+                  : positivePriceMinor(baseline?.[channel]);
             const proposed = positivePriceMinor(amounts[channel]);
-            if (proposed && proposed === comparison) delete amounts[channel];
+            if ((proposed && proposed === comparison) || (initialWBPrice && !proposed))
+              delete amounts[channel];
           }
           return { ...calculated, amounts };
         })
@@ -2605,6 +2625,8 @@ export function ProductCreationPage({
               const sitePriceMinor = Math.round(Number(row.price) * 100);
               const siteChanged = sitePriceMinor !== Math.round(old.price * 100);
               const links = channelLinks[String(id)] || {};
+              const initialWbTargetId =
+                wbNeedsInitialPrice(id) && !row.marketplace?.wb.replaceLink ? links.wb : undefined;
               const amounts: PriceConfirmationLine["amounts"] = {};
               const manual = row.marketplacePriceMode === "manual";
               const modeChanged =
@@ -2614,11 +2636,13 @@ export function ProductCreationPage({
               );
               for (const channel of ["wb", "ozon"] as const) {
                 if (!links[channel] || links[channel] === "!ambiguous") continue;
+                if (channel === "wb" && row.marketplace?.wb.replaceLink) continue;
                 if (
-                  manual
+                  (channel === "wb" && initialWbTargetId) ||
+                  (manual
                     ? positivePriceMinor(baseline?.[channel]) !==
                       positivePriceMinor(row[channel].price)
-                    : siteChanged || packagingChanged || modeChanged
+                    : siteChanged || packagingChanged || modeChanged)
                 ) {
                   amounts[channel] = row[channel].price;
                 }
@@ -2641,6 +2665,7 @@ export function ProductCreationPage({
                       name: row.label || row.sku || draft.name,
                       amounts,
                       formula: row.marketplacePriceMode !== "manual",
+                      initialWbTargetId,
                     },
                   ]
                 : [];

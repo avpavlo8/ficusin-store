@@ -868,6 +868,46 @@ test('@desktop @phone editor confirms exact independent prices only for selected
  ]}]}]);
 });
 
+test('@desktop @phone a linked WB card without a price gets an explicit initial price proposal',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+  config:{variants:[]},publications:[],links:{10:{wb:'100',ozon:'OZ-100'}},barcodes:{},publicationMode:'live',
+ }}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?variantId=10',route=>route.fulfill({json:{
+  errors:{},cards:{wb:{externalIds:{productId:'100',offerId:'linked-wb'},wbPriceMissing:true,card:{
+   name:'Карточка WB',description:'Описание WB',wbPrice:'',
+   marketplace:{article:'linked-wb',brand:'Фикусин'},channel:{category:{id:'900003',name:'Растения'},attributes:{}},
+  }}},
+ }}));
+ await page.route('**/api/v1/admin/products/1/editor-prices',route=>route.fulfill({json:{
+  prices:[
+   {id:100,variantId:10,channel:'wb',targetId:'99',status:'queued',priceMinor:249000},
+   {id:99,variantId:10,channel:'wb',targetId:'100',status:'synced',priceMinor:249000},
+  ],
+ }}));
+ const approvals:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-prices/confirm',route=>{
+  approvals.push(route.request().postDataJSON());
+  return route.fulfill({status:202,json:{jobs:[101]}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ await expect(editor.getByLabel('Цена Wildberries, ₽',{exact:true})).toHaveValue('2490');
+ await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Изменилось только описание');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'Подтвердить новые цены'});
+ await expect(confirmation).toBeVisible();
+ await expect(confirmation.getByText(/2\s*490(?:,00)?\s*₽/)).toBeVisible();
+ await expect(confirmation.getByRole('checkbox',{name:'Ozon',exact:true})).toHaveCount(0);
+ expect(f.updates).toHaveLength(0);
+ expect(approvals).toHaveLength(0);
+ await confirmation.getByRole('button',{name:'Сохранить и отправить'}).click();
+ await expect(editor).toHaveCount(0);
+ expect(approvals).toEqual([{variants:[{variantId:10,sitePriceMinor:149000,prices:[
+  {channel:'wb',priceMinor:249000,formula:true,initialWbTargetId:'100'},
+ ]}]}]);
+});
+
 test('@desktop confirmation refreshes calculated prices before saving the new retail price',async({page})=>{
  const f=await fixture(page);
  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{

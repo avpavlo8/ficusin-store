@@ -111,6 +111,15 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		item.CompareAtValue = &v
 	}
 	if s.Stage == "price-send" {
+		if ch == "wb" && r.Price.OnlyIfUnpriced {
+			current, err := p.Marketplaces.readWBSizePrices(ctx, r.Price.TargetID)
+			if err != nil || current == nil {
+				return result("failed", "Не удалось проверить наличие цены Wildberries. Проверьте цену и подтвердите отправку ещё раз.")
+			}
+			if wbHasAnyPrice(current) {
+				return result("failed", "В Wildberries уже есть цена. Проверьте её перед новым изменением.")
+			}
+		}
 		execution, err := p.Marketplaces.Execute(ctx, item)
 		state.OperationID = execution.ExternalOperationID
 		if state.OperationID == "" {

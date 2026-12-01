@@ -86,6 +86,10 @@ export function MarketplacePriceConfirm({
                   channel,
                   priceMinor: positivePriceMinor(amount(line, channel)),
                   ...(channel !== "flowwow" && line.formula && { formula: true }),
+                  ...(channel === "wb" &&
+                    line.initialWbTargetId && {
+                      initialWbTargetId: line.initialWbTargetId,
+                    }),
                 }));
               return prices.length
                 ? [{ variantId: line.variantId, sitePriceMinor: line.sitePriceMinor, prices }]

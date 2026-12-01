@@ -4500,7 +4500,7 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. Optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
+      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. The WB card includes wbPriceMissing=true when Wildberries reports no price on any size. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. Optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer } }
         - {
@@ -7397,6 +7397,7 @@ components:
                     channel: { type: string, enum: [wb, ozon, flowwow] }
                     priceMinor: { type: integer, minimum: 1 }
                     formula: { type: boolean, description: Revalidate a WB or Ozon retail calculation. }
+                    initialWbTargetId: { type: string, description: Exact WB nmID for an initial price when the item has no size prices. }
     EditorPricePublication:
       type: object
       required: [id, variantId, channel, targetId, priceMinor, compareAtMinor, expectedSitePriceMinor, status, message, fingerprint, executionMode, canApprove, canRetry, blockReason, createdAt]

@@ -3,8 +3,10 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,9 +97,17 @@ func TestEditorPriceQueueLocalDatabase(t *testing.T) {
 			target := progress.IDs.ProductID
 			if ch == "ozon" {
 				target = progress.IDs.OfferID
+			} else {
+				_, err = repo.ConfirmMarketplacePrices(ctx, actor, product.ID, 0, []MarketplacePriceVariant{{
+					VariantID: variant, SitePriceMinor: 10000,
+					Prices: []MarketplacePriceChoice{{Channel: "wb", PriceMinor: 150000, InitialWBTargetID: target + "1"}},
+				}})
+				if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "связь Wildberries изменилась") {
+					t.Fatalf("confirmation for a stale WB link was accepted: %v", err)
+				}
 			}
 			compare := int64(200000)
-			command := ce.Request{Action: "price", ProductID: product.ID, VariantID: variant, PriceMinor: 10000, Price: &ce.PriceRequest{TargetID: target, PriceMinor: 150000, CompareAtMinor: &compare}}
+			command := ce.Request{Action: "price", ProductID: product.ID, VariantID: variant, PriceMinor: 10000, Price: &ce.PriceRequest{TargetID: target, PriceMinor: 150000, CompareAtMinor: &compare, AfterContent: ch == "wb"}}
 			raw, err := json.Marshal(command)
 			must(err)
 			var id int64
@@ -116,6 +126,19 @@ func TestEditorPriceQueueLocalDatabase(t *testing.T) {
 			}
 			_, err = repo.ApproveEditorPrice(ctx, actor, product.ID, id, prices[0].Fingerprint)
 			must(err)
+			if ch == "wb" {
+				var saveJob int64
+				must(pool.QueryRow(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,queued_at)
+					VALUES($1,gen_random_uuid(),$2,$3,NOW()) RETURNING id`, product.ID, actorID, actor.Role).Scan(&saveJob))
+				must(ce.PricePublicationStep(ctx, pool, publisher, "mock"))
+				var attempts int
+				must(pool.QueryRow(ctx, "SELECT attempts FROM catalog_editor_price_publications WHERE id=$1", id).Scan(&attempts))
+				if attempts != 0 {
+					t.Fatalf("price ran before save job prepared the content: %d attempts", attempts)
+				}
+				_, err = pool.Exec(ctx, "UPDATE catalog_editor_sync_jobs SET prepared=TRUE WHERE id=$1", saveJob)
+				must(err)
+			}
 			for i := 0; i < 5; i++ {
 				_, err = pool.Exec(ctx, "UPDATE catalog_editor_price_publications SET next_attempt_at=NOW() WHERE id=$1", id)
 				must(err)
@@ -132,6 +155,16 @@ func TestEditorPriceQueueLocalDatabase(t *testing.T) {
 			must(err)
 			if result.Status != "synced" {
 				t.Fatalf("remote tuple not confirmed: %+v", result)
+			}
+			if ch == "wb" {
+				jobs, err := repo.ConfirmMarketplacePrices(ctx, actor, product.ID, 0, []MarketplacePriceVariant{{
+					VariantID: variant, SitePriceMinor: 10000,
+					Prices: []MarketplacePriceChoice{{Channel: "wb", PriceMinor: 150000, InitialWBTargetID: target}},
+				}})
+				must(err)
+				if len(jobs) != 1 || jobs[0] == id {
+					t.Fatalf("outdated price receipt suppressed a new approval: %v", jobs)
+				}
 			}
 			var count int
 			must(pool.QueryRow(ctx, "SELECT count(*) FROM product_external_ids WHERE variant_id=$1", variant).Scan(&count))

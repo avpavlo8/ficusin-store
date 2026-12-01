@@ -14,8 +14,12 @@ func sabyEditorDescription(text string) (json.RawMessage, error) {
 	if sabyEditorDescriptionVersion == "" {
 		return nil, errors.New("Формат описания СБИС ещё не подтверждён; карточка не отправлена")
 	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return json.RawMessage(`[]`), nil
+	}
 	paragraphs := []any{}
-	for _, line := range strings.Split(strings.ReplaceAll(strings.TrimSpace(text), "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		paragraphs = append(paragraphs, []any{"p", map[string]string{"version": sabyEditorDescriptionVersion}, line})
 	}
 	return json.Marshal(paragraphs)

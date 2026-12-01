@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
 
 func cardFixture(ch string) ce.Request {
@@ -61,6 +64,108 @@ func TestCatalogPayloadUsesSharedContentAndFrozenPackaging(t *testing.T) {
 		}
 	}
 }
+func TestWildberriesLinkedContentUpdateDoesNotRequirePrice(t *testing.T) {
+	ctx := t.Context()
+	p := NewMockCatalog()
+	r := cardFixture("wb")
+	var state ce.Progress
+	drive := func(want string) {
+		t.Helper()
+		for range 12 {
+			out, err := p.Advance(ctx, "wb", r, state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state = out.Progress
+			if out.Status == want {
+				return
+			}
+			if out.Status != "queued" {
+				t.Fatalf("unexpected result: %+v", out)
+			}
+		}
+		t.Fatalf("did not reach %s: %+v", want, state)
+	}
+	drive("created")
+	initialID := state.IDs.ProductID
+	remote := p.Executor.client.Transport.(*catalogMockTransport)
+	key := "wb:" + r.SellerArticle("wb")
+	card := remote.cards[key]
+	card.Price, card.BasePrice = 0, 0
+	remote.cards[key] = card
+	priceCalls, priceWrites := 0, 0
+	partial := false
+	baseOnly := false
+	p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v2/list/goods/filter" || req.URL.Path == "/api/v2/upload/task" {
+			priceCalls++
+		}
+		if req.URL.Path == "/api/v2/upload/task" {
+			priceWrites++
+		}
+		if (partial || baseOnly) && req.URL.Path == "/api/v2/list/goods/filter" {
+			sizes := `[{"discountedPrice":0},{"discountedPrice":1400}]`
+			if baseOnly {
+				sizes = `[{"price":1500,"discountedPrice":0}]`
+			}
+			body := fmt.Sprintf(`{"data":{"listGoods":[{"nmID":%s,"sizes":%s}]}}`, initialID, sizes)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		return remote.RoundTrip(req)
+	})
+	r.Action, r.ExistingID, r.WBPrice, r.SavedContent = "update", initialID, "", true
+	r.Marketplace.Name, r.Description = "Новое название", ""
+	state = ce.Progress{SitePhotos: &ce.SitePhotoBaseline{Before: r.Images}}
+	drive("synced")
+	got := remote.cards[key]
+	if priceCalls != 0 || got.Price != 0 || state.IDs.ProductID != initialID ||
+		got.Document["title"] != r.Marketplace.Name || got.Document["description"] != "" {
+		t.Fatalf("linked edit touched prices or missed content: card=%+v prices=%d result=%+v", got, priceCalls, state)
+	}
+	for _, size := range got.Document["sizes"].([]any) {
+		if _, ok := size.(map[string]any)["price"]; ok {
+			t.Fatalf("content update sent a price in an existing size: %v", size)
+		}
+	}
+	publisher := &EditorPricePublisher{Marketplaces: p.Executor}
+	approved := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: initialID, PriceMinor: 249000, OnlyIfUnpriced: true}}
+	partial = true
+	editorCard, err := p.Executor.ReadEditorCard(ctx, "wb", initialID)
+	if err != nil || editorCard.WBPriceMissing || editorCard.Card.WBPrice != "1400.00" {
+		t.Fatalf("partially priced card misclassified: %+v, %v", editorCard, err)
+	}
+	out, err := publisher.Advance(ctx, "wb", approved, ce.Progress{Stage: "price-send"})
+	if err != nil || out.Status != "failed" || priceWrites != 0 {
+		t.Fatalf("initial price overwrote an existing size price: %+v, %v", out, err)
+	}
+	partial, baseOnly = false, true
+	out, err = publisher.Advance(ctx, "wb", approved, ce.Progress{Stage: "price-send"})
+	if err != nil || out.Status != "failed" || priceWrites != 0 {
+		t.Fatalf("initial price overwrote an existing base price: %+v, %v", out, err)
+	}
+	baseOnly = false
+	editorCard, err = p.Executor.ReadEditorCard(ctx, "wb", initialID)
+	if err != nil || !editorCard.WBPriceMissing {
+		t.Fatalf("missing price was not detected: %+v, %v", editorCard, err)
+	}
+	progress := ce.Progress{}
+	for range 3 {
+		result, err := publisher.Advance(ctx, "wb", approved, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress = result.Progress
+	}
+	if progress.Stage != "done" || priceWrites != 1 || remote.cards[key].Price != 2490 {
+		t.Fatalf("initial price was not confirmed on the existing card: %+v", progress)
+	}
+	newCard := cardFixture("wb")
+	newCard.WBPrice = ""
+	if _, err := BuildWBCard(newCard, false); err == nil || !strings.Contains(err.Error(), "положительная цена") {
+		t.Fatalf("creating WB without a price must still be rejected: %v", err)
+	}
+}
+
 func TestOzonTransportWeightPreservesCanonicalGrams(t *testing.T) {
 	for _, grams := range []float64{1, 1000, 1250} {
 		r := cardFixture("ozon")

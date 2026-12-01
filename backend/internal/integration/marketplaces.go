@@ -604,7 +604,29 @@ func (executor *MarketplaceExecutor) verifyWBPrices(ctx context.Context, items [
 	return outcomes
 }
 
+type wbSizePrice struct {
+	Base       marketplaceNumber `json:"price"`
+	Discounted marketplaceNumber `json:"discountedPrice"`
+}
+
 func (executor *MarketplaceExecutor) readWBProductPrices(ctx context.Context, article string) ([]float64, error) {
+	sizes, err := executor.readWBSizePrices(ctx, article)
+	if len(sizes) == 0 {
+		return nil, err
+	}
+	prices := make([]float64, 0, len(sizes))
+	for _, size := range sizes {
+		if size.Discounted <= 0 {
+			return nil, err
+		}
+		prices = append(prices, float64(size.Discounted))
+	}
+	return prices, err
+}
+
+// A nil slice denotes unavailable price data. A non-nil slice may contain
+// zeros, which lets the editor distinguish unpriced cards from partial prices.
+func (executor *MarketplaceExecutor) readWBSizePrices(ctx context.Context, article string) ([]wbSizePrice, error) {
 	nmID, err := strconv.ParseInt(strings.TrimSpace(article), 10, 64)
 	if err != nil || nmID <= 0 {
 		return nil, errors.New("для проверки цены Wildberries нужен числовой nmID")
@@ -615,10 +637,8 @@ func (executor *MarketplaceExecutor) readWBProductPrices(ctx context.Context, ar
 	var response struct {
 		Data struct {
 			ListGoods []struct {
-				NmID  int64 `json:"nmID"`
-				Sizes []struct {
-					DiscountedPrice marketplaceNumber `json:"discountedPrice"`
-				} `json:"sizes"`
+				NmID  int64         `json:"nmID"`
+				Sizes []wbSizePrice `json:"sizes"`
 			} `json:"listGoods"`
 		} `json:"data"`
 	}
@@ -627,19 +647,23 @@ func (executor *MarketplaceExecutor) readWBProductPrices(ctx context.Context, ar
 		return nil, err
 	}
 	for _, product := range response.Data.ListGoods {
-		if product.NmID != nmID {
-			continue
+		if product.NmID == nmID {
+			return product.Sizes, nil
 		}
-		prices := make([]float64, 0, len(product.Sizes))
-		for _, size := range product.Sizes {
-			if size.DiscountedPrice <= 0 {
-				return nil, nil
-			}
-			prices = append(prices, float64(size.DiscountedPrice))
-		}
-		return prices, nil
+	}
+	if response.Data.ListGoods != nil && len(response.Data.ListGoods) == 0 {
+		return []wbSizePrice{}, nil
 	}
 	return nil, nil
+}
+
+func wbHasAnyPrice(sizes []wbSizePrice) bool {
+	for _, size := range sizes {
+		if size.Base > 0 || size.Discounted > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func pendingPriceReadback(item procurement.ActionItem, message string) procurement.ActionOutcome {
