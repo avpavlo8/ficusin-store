@@ -4306,6 +4306,31 @@ paths:
                               message: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/editor-save:
+    put:
+      operationId: put_admin_products_id_editor_save
+      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSiteSaveHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.edit]
+      description: Serialize UI edits of this card. Begin compares baseSaveId, finish records the completed site revision independently from marketplace exchange, and release ends the edit lease.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [saveId, action]
+              properties:
+                saveId: { type: string, format: uuid }
+                action: { type: string, enum: [begin, finish, release] }
+                baseSaveId: { type: string, description: Required for begin. Empty for a card without an editor revision. }
+      responses:
+        "204": { description: The requested site save step succeeded. }
+        "409": { description: Another editor has changed the card or is currently saving. }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/editor-sync:
     post:
       operationId: post_admin_products_id_editor_sync

@@ -65,6 +65,18 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 			return changes, errors.New("Найдено несколько совпадений фотографий. Состав галереи на площадке требует проверки")
 		}
 		if len(matches) == 1 {
+			if matcher.deduplicateAdditions {
+				replacement, err := matcher.firstEquivalent(ctx, current[matches[0]], added)
+				if err != nil {
+					return changes, err
+				}
+				if replacement >= 0 {
+					// The site may store identical content under a new URL.
+					// Keep the existing managed copy and transfer ownership.
+					added = slices.Delete(added, replacement, replacement+1)
+					continue
+				}
+			}
 			changes.Removed = append(changes.Removed, matches[0])
 			changes.RemovedSources = append(changes.RemovedSources, source)
 		}
@@ -89,6 +101,14 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 		changes.Added = append(changes.Added, source)
 	}
 	return changes, nil
+}
+
+func (m *catalogPhotoMatcher) firstEquivalent(ctx context.Context, source string, candidates []string) (int, error) {
+	matches, err := m.matches(ctx, source, candidates, false)
+	if err != nil || len(matches) == 0 {
+		return -1, err
+	}
+	return matches[0], nil
 }
 
 const catalogPhotoSampleSize = 24

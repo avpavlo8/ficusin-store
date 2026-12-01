@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -64,6 +65,15 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 		changes, err := matcher.delta(ctx, before, &ce.SitePhotoBaseline{Before: prior}, append(slices.Clone(prior), copyOfManual), nil)
 		if err != nil || len(changes.Added) != 0 || !slices.Equal(changes.AlreadyPresent, []string{copyOfManual}) || !slices.Equal(changes.apply(before), before) {
 			t.Fatalf("rehosted Ozon photo was duplicated: %+v, %v", changes, err)
+		}
+	})
+	t.Run("a replacement URL with the same pixels keeps the remote file", func(t *testing.T) {
+		matcher := newCatalogPhotoMatcher(client)
+		matcher.deduplicateAdditions = true
+		after := append(slices.Clone(prior[1:]), site+"remove-a-80.jpg")
+		changes, err := matcher.delta(ctx, before, &ce.SitePhotoBaseline{Before: prior}, after, nil)
+		if err != nil || len(changes.Added) != 0 || len(changes.Removed) != 0 || !slices.Equal(changes.apply(before), before) {
+			t.Fatalf("unchanged pixels were removed or resent: %+v, %v", changes, err)
 		}
 	})
 	t.Run("ambiguous legacy matches are not deleted", func(t *testing.T) {
@@ -147,6 +157,45 @@ func TestCatalogExistingCardsApplyOnlySitePhotoChanges(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOzonPhotoLimitReportsActualDeltaWithoutUpdatingRemoteCard(t *testing.T) {
+	pub := NewMockCatalog()
+	r := cardFixture("ozon")
+	r.Images = nil
+	for i := range 13 {
+		r.Images = append(r.Images, fmt.Sprintf("https://example.test/ozon-%d.jpg", i))
+	}
+	var progress ce.Progress
+	for range 15 {
+		out, err := pub.Advance(t.Context(), "ozon", r, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress = out.Progress
+		if out.Status == "created" {
+			break
+		}
+	}
+	if progress.IDs.OfferID == "" {
+		t.Fatal("an existing Ozon card is required")
+	}
+	r.ExistingID, r.Action = progress.IDs.OfferID, "update"
+	r.SavedContent = true
+	prior := slices.Clone(r.Images)
+	r.Images = append(r.Images, "https://example.test/new-a.jpg", "https://example.test/new-b.jpg", "https://example.test/new-c.jpg")
+	out, err := pub.Advance(t.Context(), "ozon", r, ce.Progress{SitePhotos: &ce.SitePhotoBaseline{Before: prior}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = pub.Advance(t.Context(), "ozon", r, out.Progress)
+	if err == nil || !strings.Contains(err.Error(), "13 фото, добавляем 3, удаляем 0. Получится 16 при лимите 15") || out.Progress.TaskID != 0 {
+		t.Fatalf("overflow was not rejected before import: %+v, %v", out, err)
+	}
+	mock := pub.Executor.client.Transport.(*catalogMockTransport)
+	if got := mock.cards["ozon:"+r.ExistingID].Images; !slices.Equal(got, prior) {
+		t.Fatalf("existing remote gallery changed: %v", got)
 	}
 }
 

@@ -19,6 +19,14 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  if(path==='/api/v1/admin/products'&&method==='GET')return send({products});
  const currentProduct=path.match(/\/admin\/products\/(\d+)$/);
  if(currentProduct&&method==='GET')return send({product:products.find(p=>p.id===Number(currentProduct[1]))});
+ const siteSave=path.match(/\/admin\/products\/(\d+)\/editor-save$/);
+ if(siteSave&&method==='PUT'){
+  const p=products.find(p=>p.id===Number(siteSave[1])) as (typeof products[number]&{editorSaveId?:string})|undefined;
+  const {action,saveId,baseSaveId}=req.postDataJSON();
+  if(action==='begin'&&baseSaveId!==(p?.editorSaveId||''))return send({error:'Карточку уже сохранили'},409);
+  if(action==='finish')Object.assign(p||{},{editorSaveId:saveId,editorSavedAt:new Date().toISOString()});
+  return route.fulfill({status:204});
+ }
  if(path==='/api/v1/admin/products'&&method==='POST'){const body=req.postDataJSON();if(body.creationId&&creations.has(body.creationId))return send({product:creations.get(body.creationId)});const p={...product(++nextId),...body,image:'',price:body.priceMinor/100,status:'draft'};products.push(p);variants.set(p.id,[{...size(++nextId,p.id,'Основной'),externalIds:[],price:p.price,attributes:body.variantAttributes}]);if(body.creationId)creations.set(body.creationId,p);if(loseCreateResponse){loseCreateResponse=false;return send({error:'Ответ создания потерян'},503)}return send({product:p});}
  if(path==='/api/v1/admin/catalog-editor/references'&&new URL(req.url()).searchParams.get('kind')==='existing'){
   const q=new URL(req.url()).searchParams,channel=q.get('channel'),offerId=q.get('q'),productId=channel==='ozon'?'221':'331';
@@ -913,6 +921,17 @@ test('@desktop Ozon shows an estimated photo overflow before Save',async({page})
  });
  await expect(editor.getByRole('status').filter({hasText:'В Ozon сейчас 15 фото'})).toContainText('16 из 15');
  await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+});
+
+test('@desktop opens the current site data from a stale catalogue list',async({page})=>{
+ const f=await fixture(page);
+ await open(page);
+ Object.assign(f.products[0],{description:'Актуальный серверный текст',editorSaveId:'latest-edit',editorSavedAt:new Date().toISOString()});
+ const editor=await edit(page);
+ await expect(editor.getByRole('textbox',{name:'О растении',exact:true})).toHaveValue('Актуальный серверный текст');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(editor).toHaveCount(0);
+ expect(f.updates).toHaveLength(0);
 });
 
 test('@desktop an old saved draft is discarded when reopening a changed card',async({page})=>{

@@ -184,6 +184,42 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 		t.Fatalf("pending newer revision: %+v", got)
 	}
 
+	// Seasonal packaging work is background metadata, not a change to the editor draft.
+	exec(`INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,queued_at,packaging_only,prepared)
+		VALUES($1,gen_random_uuid(),0,'owner',clock_timestamp(),true,true)`, product.ID)
+	fresh, err = r.ReadProduct(ctx, product.ID)
+	if err != nil || fresh.EditorSaveID != third.SaveID {
+		t.Fatalf("seasonal queue invalidated the editor revision: %s, %v", fresh.EditorSaveID, err)
+	}
+
+	local := saveID()
+	command := EditorSiteSaveInput{SaveID: local, BaseSaveID: &fresh.EditorSaveID, Action: "begin"}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.QueueEditorSync(ctx, actor, product.ID, EditorSyncJobInput{SaveID: local, CaptureGallery: true}); err != nil {
+		t.Fatal(err)
+	}
+	other := EditorSiteSaveInput{SaveID: saveID(), BaseSaveID: &fresh.EditorSaveID, Action: "begin"}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, other); !errors.Is(err, ErrEditorSiteSaveBusy) {
+		t.Fatalf("two editors acquired the same revision: %v", err)
+	}
+	command.Action = "finish"
+	if err := r.EditorSiteSave(ctx, actor, product.ID, command); err != nil {
+		t.Fatal(err)
+	}
+	command.Action = "release"
+	if err := r.EditorSiteSave(ctx, actor, product.ID, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, other); !errors.Is(err, ErrEditorSiteSaveChanged) {
+		t.Fatalf("obsolete draft was accepted before marketplace registration: %v", err)
+	}
+	fresh, err = r.ReadProduct(ctx, product.ID)
+	if err != nil || fresh.EditorSaveID != local || fresh.EditorSavedAt == nil {
+		t.Fatalf("site revision depended on the marketplace queue: %+v, %v", fresh, err)
+	}
+
 	exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary,sort_order)
 		VALUES($1,$2,'https://example.test/one.jpg',1,0),($1,$2,'https://example.test/two.jpg',0,1)`, product.ID, variant)
 	variantMedia, err := r.ListVariantMedia(ctx, variant)

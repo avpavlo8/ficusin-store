@@ -109,7 +109,7 @@ async function setup(
         },
       });
     if (path === "/api/v1/admin/products") return send({ products: [product] });
-    if (path === "/api/v1/admin/products/1" && req.method() === "GET") return send({ product });
+    if (path === "/api/v1/admin/products/1" && request.method() === "GET") return send({ product });
     if (path === "/api/v1/admin/categories")
       return send({
         categories: [

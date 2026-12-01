@@ -239,6 +239,32 @@ export function ProductCreationPage({
       const current = latest.current;
       original.current = fresh;
       const revision = fresh.editorSaveId ?? "";
+      if (current.baseSaveId === undefined && !initial.draft.updatedAt) {
+        const serverDraft = productToDraft(fresh);
+        const siteFields = [
+          "name",
+          "description",
+          "latinName",
+          "categoryId",
+          "price",
+          "attributes",
+          "care",
+          "warnings",
+          "passport",
+          "faq",
+        ] as const;
+        const untouched = siteFields.filter(
+          (key) => JSON.stringify(current[key]) === JSON.stringify(initial.draft[key]),
+        );
+        const next = {
+          ...current,
+          ...Object.fromEntries(untouched.map((key) => [key, serverDraft[key]])),
+          baseSaveId: revision,
+        };
+        latest.current = next;
+        setDraft(next);
+        return false;
+      }
       const savedAfterDraft =
         initial.draft.updatedAt &&
         fresh.editorSavedAt &&
@@ -266,7 +292,7 @@ export function ProductCreationPage({
       setStaleDraftNotice("Карточку уже сохранили. Показана актуальная версия.");
       return true;
     },
-    [storageKey, initial.draft.updatedAt],
+    [storageKey, initial.draft],
   );
   const update = useCallback(
     (patch: Partial<ProductCreationDraft>) => {
@@ -817,9 +843,7 @@ export function ProductCreationPage({
   const ozonPhotoEstimate =
     ozonPhotos === undefined
       ? undefined
-      : ozonPhotos +
-        [...draftPhotoURLs].filter((photo) => !savedPhotoURLs.has(photo)).length -
-        [...savedPhotoURLs].filter((photo) => !draftPhotoURLs.has(photo)).length;
+      : ozonPhotos + [...draftPhotoURLs].filter((photo) => !savedPhotoURLs.has(photo)).length;
 
   const changeGallery = (media: DraftMedia[]) =>
     update(replaceVariantGallery(latest.current, variant.id, media));
@@ -951,13 +975,35 @@ export function ProductCreationPage({
     setSaving(true);
     setRemoteError("");
     let saveStep = "Сохранение товара на сайте";
+    const save = syncSave.current ?? {
+      id: crypto.randomUUID(),
+      galleryChanged: false,
+      measurementChanges: {},
+    };
+    syncSave.current = save;
+    const siteSave = (action: "begin" | "finish" | "release", baseSaveId?: string) =>
+      api(`/api/v1/admin/products/${targetProduct.id}/editor-save`, {
+        method: "PUT",
+        body: JSON.stringify({ saveId: save.id, action, baseSaveId }),
+        signal: AbortSignal.timeout(10000),
+      });
+    // Stop sending site edits before the server-side save lease can expire.
+    const saveSignal = AbortSignal.timeout(9 * 60_000);
+    const saveRequest = <T,>(path: string, options?: RequestInit) =>
+      api<T>(path, { ...options, signal: saveSignal });
+    let acquired = false;
     try {
       if (productId) {
-        const { product: fresh } = await api<{ product: Product }>(
-          `/api/v1/admin/products/${productId}`,
-          { signal: AbortSignal.timeout(10000) },
-        );
-        if (discardStaleDraft(fresh)) {
+        try {
+          await siteSave("begin", latest.current.baseSaveId ?? "");
+          acquired = true;
+        } catch (error) {
+          const { product: fresh } = await api<{ product: Product }>(
+            `/api/v1/admin/products/${productId}`,
+            { signal: AbortSignal.timeout(10000) },
+          );
+          if (!discardStaleDraft(fresh)) throw error;
+          syncSave.current = null;
           setConfirmPrices(null);
           setRemoteLoaded(false);
           setLoading(true);
@@ -1045,26 +1091,19 @@ export function ProductCreationPage({
             : { id: item.serverId, label: item.label, attributes },
         );
       }
-      let save = syncSave.current;
-      if (!save) {
-        save = { id: crypto.randomUUID(), galleryChanged: false, measurementChanges: {} };
-        syncSave.current = save;
-      }
-      if (save) {
-        for (const edit of edits) {
-          const { id, attributes } = edit;
-          if (!id || id < 0 || !attributes) continue;
-          const changed = ["height_cm", "pot_diameter_cm"].filter((code) => code in attributes);
-          if (changed.length) {
-            save.measurementChanges[id] = [
-              ...new Set([...(save.measurementChanges[id] || []), ...changed]),
-            ];
-          }
+      for (const edit of edits) {
+        const { id, attributes } = edit;
+        if (!id || id < 0 || !attributes) continue;
+        const changed = ["height_cm", "pot_diameter_cm"].filter((code) => code in attributes);
+        if (changed.length) {
+          save.measurementChanges[id] = [
+            ...new Set([...(save.measurementChanges[id] || []), ...changed]),
+          ];
         }
       }
       if (edits.length) body.variants = edits;
       if (Object.keys(body).length) {
-        const result = await api<{ product: Product }>(
+        const result = await saveRequest<{ product: Product }>(
           `/api/v1/admin/products/${targetProduct.id}`,
           {
             method: "PATCH",
@@ -1075,7 +1114,7 @@ export function ProductCreationPage({
       }
       if (edits.length) {
         saveStep = "Проверка сохранённых вариантов";
-        const rows = await api<{ variants: AdminVariant[] }>(
+        const rows = await saveRequest<{ variants: AdminVariant[] }>(
           `/api/v1/admin/products/${targetProduct.id}/variants`,
         );
         serverVariants.current = rows.variants || [];
@@ -1131,7 +1170,7 @@ export function ProductCreationPage({
               ),
           ))
       ) {
-        await api(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
+        await saveRequest(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
           method: "POST",
           body: JSON.stringify({ saveId: save.id, captureGallery: true }),
         });
@@ -1150,7 +1189,7 @@ export function ProductCreationPage({
           if (item.source) {
             if (known.some((row) => row.id === item.serverId)) continue;
             if (!item.serverId) throw new Error("Не удалось определить исходную фотографию.");
-            const copied = await api<{ media: ProductMedia }>(`${path}/copy`, {
+            const copied = await saveRequest<{ media: ProductMedia }>(`${path}/copy`, {
               method: "POST",
               body: JSON.stringify({ mediaId: item.serverId }),
             });
@@ -1198,7 +1237,7 @@ export function ProductCreationPage({
           }
           const formData = new FormData();
           formData.append("file", uploadBlob, item.name);
-          const uploaded = await api<{ media: ProductMedia }>(path, {
+          const uploaded = await saveRequest<{ media: ProductMedia }>(path, {
             method: "POST",
             body: formData,
           });
@@ -1215,7 +1254,7 @@ export function ProductCreationPage({
         for (const removed of [...synced]) {
           if (wantedIds.has(removed.id)) continue;
           if (!canManage) throw new Error("Удаление сохранённых фотографий доступно владельцу.");
-          await api(`${path}/${removed.id}`, { method: "DELETE" });
+          await saveRequest(`${path}/${removed.id}`, { method: "DELETE" });
           synced.splice(
             synced.findIndex((item) => item.id === removed.id),
             1,
@@ -1224,7 +1263,7 @@ export function ProductCreationPage({
         }
         if (mediaChanged(items, synced)) {
           const primaryId = items.find((item) => item.type.startsWith("image/"))?.serverId;
-          await api(`${path}/order`, {
+          await saveRequest(`${path}/order`, {
             method: "PUT",
             body: JSON.stringify({ mediaIds: items.map((item) => item.serverId), primaryId }),
           });
@@ -1278,10 +1317,13 @@ export function ProductCreationPage({
       for (const [collectionId, included] of Object.entries(
         latest.current.collectionMemberships || {},
       )) {
-        await api(`/api/v1/admin/products/${targetProduct.id}/collections/${collectionId}`, {
-          method: "PUT",
-          body: JSON.stringify({ included }),
-        });
+        await saveRequest(
+          `/api/v1/admin/products/${targetProduct.id}/collections/${collectionId}`,
+          {
+            method: "PUT",
+            body: JSON.stringify({ included }),
+          },
+        );
       }
       const syncWarnings: string[] = [];
       const planVariants = (latest.current.variants || [])
@@ -1333,6 +1375,14 @@ export function ProductCreationPage({
         throw new Error(
           "Сервер не обработал удаление вариантов. Для этой функции нужен обновлённый локальный бэкенд.",
         );
+      if (acquired) {
+        saveStep = "Подтверждение сохранения карточки";
+        await siteSave("finish").catch((error: unknown) => {
+          if (error instanceof TypeError || (error as Error).name === "TimeoutError")
+            return siteSave("finish");
+          throw error;
+        });
+      }
       if (created) {
         saveProductDraft(
           { ...latest.current, remoteInitialized: true, editorTab: "product" },
@@ -1347,7 +1397,7 @@ export function ProductCreationPage({
         const receipt = save;
         sync = { productId: targetProduct.id, saveId: receipt.id, updating: true, errors: [] };
         const queue = () =>
-          api(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
+          saveRequest(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
             method: "POST",
             body: JSON.stringify({
               saveId: receipt.id,
@@ -1387,7 +1437,7 @@ export function ProductCreationPage({
       }
       if (prices.length) {
         try {
-          await api(`/api/v1/admin/products/${targetProduct.id}/editor-prices/confirm`, {
+          await saveRequest(`/api/v1/admin/products/${targetProduct.id}/editor-prices/confirm`, {
             method: "POST",
             body: JSON.stringify({ variants: prices }),
           });
@@ -1407,13 +1457,7 @@ export function ProductCreationPage({
       }
       setConfirmPrices(null);
       const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
-      if (productId) {
-        try {
-          localStorage.removeItem(storageKey);
-        } catch {
-          // The accepted server revision still invalidates this draft.
-        }
-      }
+      if (acquired) update({ baseSaveId: save.id });
       onSaved(original.current || targetProduct, message, sync);
     } catch (cause) {
       const message =
@@ -1423,6 +1467,7 @@ export function ProductCreationPage({
       if (confirmPrices) setPriceError(message);
       else setRemoteError(message);
     } finally {
+      if (productId) void siteSave("release").catch(() => undefined);
       setSaving(false);
     }
   };
@@ -2677,9 +2722,8 @@ export function ProductCreationPage({
       <footer className="editor-save-actions">
         {remoteLoaded && ozonPhotoEstimate !== undefined && ozonPhotoEstimate > 15 && (
           <p role="status" id="editor-ozon-photo-limit" className="editor-required-summary">
-            В Ozon сейчас {ozonPhotos} фото. По предварительному расчёту после изменений будет{" "}
-            {ozonPhotoEstimate} из 15. Карточка сохранится на сайте. Превышение лимита остановит
-            отправку в Ozon.
+            В Ozon сейчас {ozonPhotos} фото. После добавления может быть {ozonPhotoEstimate} из 15.
+            Карточка сохранится на сайте. Превышение лимита остановит отправку в Ozon.
           </p>
         )}
         {!metadataReady && !categoryLoadMessage && !schemaError && draft.categoryId && (

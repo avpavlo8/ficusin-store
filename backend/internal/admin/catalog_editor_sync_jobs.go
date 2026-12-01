@@ -119,7 +119,10 @@ func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor
 				WHERE media.product_id=p.id GROUP BY media.variant_id
 			) galleries
 		),'{}'::jsonb)
-		FROM products p WHERE p.id=$1 AND p.status <> 'archived' ON CONFLICT(save_id) DO NOTHING`,
+		FROM products p WHERE p.id=$1 AND p.status <> 'archived'
+		ON CONFLICT(save_id) DO UPDATE SET gallery_before=EXCLUDED.gallery_before
+		WHERE catalog_editor_sync_jobs.product_id=$1 AND catalog_editor_sync_jobs.actor_id=$3
+			AND catalog_editor_sync_jobs.gallery_before IS NULL AND catalog_editor_sync_jobs.queued_at IS NULL`,
 		productID, saveID, actor.CustomerID, actor.Role)
 	if err != nil || command.RowsAffected() > 0 {
 		return err
