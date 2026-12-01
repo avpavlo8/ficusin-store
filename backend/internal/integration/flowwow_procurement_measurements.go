@@ -17,6 +17,7 @@ var errFlowwowPlantMeasurementsUnavailable = errors.New("Flowwow plant measureme
 type flowwowMeasurementReceipt struct {
 	Properties map[string]any    `json:"properties"`
 	Fields     map[string]string `json:"fields"`
+	Images     []string          `json:"images,omitempty"`
 }
 
 func flowwowPlantMeasurement(field FlowwowField, attrs map[string]any) (string, any) {

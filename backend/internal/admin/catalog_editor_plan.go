@@ -541,7 +541,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				if len(target.measurementChanges) > 0 {
 					payload["changedMeasurements"] = target.measurementChanges
 				}
-				if target.galleryChanged {
+				if target.galleryChanged && channel != "flowwow" {
 					payload["galleryBefore"] = target.galleryBefore
 				}
 			}
@@ -566,6 +566,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				payload["name"] = productName
 			}
 			if channel == "flowwow" {
+				flowwowImages, e := editorFlowwowGallery(ctx, tx, productID, v.VariantID)
+				if e != nil {
+					return e
+				}
+				payload["images"] = flowwowImages
 				payload["name"], payload["description"] = productName, description
 				if action == "link" && ch.Content != nil {
 					payload["savedContent"] = true

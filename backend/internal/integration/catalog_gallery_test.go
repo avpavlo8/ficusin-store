@@ -78,7 +78,7 @@ func TestCatalogExistingCardsApplyOnlySitePhotoChanges(t *testing.T) {
 	before := []string{site + "one.jpg", site + "two.jpg", site + "three.jpg"}
 	after := []string{site + "new-one.jpg", site + "new-two.jpg", site + "new-three.jpg", site + "new-four.jpg"}
 	manual := "https://seller.example.com/manual.jpg"
-	for _, channel := range []string{"wb", "ozon", "flowwow"} {
+	for _, channel := range []string{"wb", "ozon"} {
 		t.Run(channel, func(t *testing.T) {
 			req := cardFixture(channel)
 			advance := func(s ce.Progress, advance func(ce.Progress) (ce.Result, error)) ce.Progress {
@@ -100,25 +100,6 @@ func TestCatalogExistingCardsApplyOnlySitePhotoChanges(t *testing.T) {
 				return ce.Progress{}
 			}
 			s := ce.Progress{}
-			if channel == "flowwow" {
-				c := NewMockFlowwowClient()
-				req = flowwowFixtureRequest()
-				run := func(s ce.Progress) (ce.Result, error) { return c.Advance(ctx, channel, req, s) }
-				req.Images = before
-				advance(s, run)
-				m := c.client.Transport.(*flowwowMockTransport)
-				card := m.cards[req.SKU]
-				card.Images = append([]string{manual}, card.Images...)
-				m.cards[req.SKU] = card
-				req.Images, req.Action = after, "update"
-				s.SitePhotos = &ce.SitePhotoBaseline{Before: before}
-				advance(s, run)
-				if !slices.Equal(m.cards[req.SKU].Images, append([]string{manual}, after...)) {
-					t.Fatalf("Flowwow lost seller's photo: %v", m.cards[req.SKU].Images)
-				}
-				return
-			}
-
 			p := NewMockCatalog()
 			req.Images = before
 			run := func(s ce.Progress) (ce.Result, error) { return p.Advance(ctx, channel, req, s) }
@@ -199,5 +180,43 @@ func TestWildberriesMatchesLetterboxedSitePhotoAndDeduplicatesPreviousUpload(t *
 	}
 	if want := []string{live[0], live[2]}; !slices.Equal(changes.apply(live), want) {
 		t.Fatalf("manual image or converted upload was lost")
+	}
+}
+
+func TestWildberriesReadbackAcceptsProcessedCopyWithoutRelaxingDeletion(t *testing.T) {
+	matcher := newCatalogPhotoMatcher(nil)
+	matcher.wildberries = true
+	for index, name := range []string{"sent", "converted", "other", "second"} {
+		pixels := image.NewRGBA(image.Rect(0, 0, catalogPhotoSampleSize, catalogPhotoSampleSize))
+		for y := range catalogPhotoSampleSize {
+			for x := range catalogPhotoSampleSize {
+				tone := 40 + 4*y + 2*x
+				switch index {
+				case 1:
+					tone += 7 + 5*((x+y)%2)
+				case 2:
+					tone = 170 - 2*y
+				case 3:
+					tone++
+				}
+				pixels.SetRGBA(x, y, color.RGBA{R: uint8(tone), G: uint8(tone + 20), B: uint8(tone - 5), A: 255})
+			}
+		}
+		matcher.cache[name] = catalogPhotoSample{width: 900, height: 1200, pixels: pixels}
+	}
+	actual := []string{"converted", "other"}
+	progress := ce.Progress{PhotoCount: new(2), PhotoWrite: []string{"sent"}}
+	confirmed, err := matcher.confirms(context.Background(), actual, progress)
+	if err != nil || !confirmed {
+		t.Fatalf("converted image was not confirmed: %t, %v", confirmed, err)
+	}
+	changes, err := matcher.delta(context.Background(), actual, &ce.SitePhotoBaseline{Before: []string{"sent"}}, nil, nil)
+	if err != nil || len(changes.Removed) != 0 {
+		t.Fatalf("readback tolerance selected a file for removal: %+v, %v", changes, err)
+	}
+	progress.PhotoWrite = append(progress.PhotoWrite, "second")
+	confirmed, err = matcher.confirms(context.Background(), actual, progress)
+	if err != nil || confirmed {
+		t.Fatalf("one gallery entry confirmed two photos: %t, %v", confirmed, err)
 	}
 }

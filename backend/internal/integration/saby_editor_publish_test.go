@@ -319,6 +319,39 @@ func TestSabyEditorPreparedSaveSurvivesCrashAfterPOSTBeforeProgressCommit(t *tes
 		t.Fatalf("crash replayed or lost expected image IDs: %+v/%v writes=%d", verified, err, f.updates)
 	}
 }
+func TestSabyEditorVerifiesTheDescriptionFromItsSavedRequestWithoutWritingAgain(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	p := f.publisher()
+	r := sabyEditorRequestFixture()
+	r.Action, r.SabyID = "update", "1101"
+	progress := prepareSabyEditorFixture(t, p, r)
+	var receipt sabyEditorPublishState
+	if err := json.Unmarshal(progress.Native, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(receipt.PreparedData, &data); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a durable update prepared by a version which built the
+	// visible description differently from the current process.
+	const written = "Текст, фактически отправленный в СБИС."
+	if !setSabyRecordField(data, "Description", []any{[]any{"p", written}}) {
+		t.Fatal("prepared request has no description")
+	}
+	receipt.PreparedData, _ = json.Marshal(data)
+	receipt.PreparedHash = sabyEditorPayloadHash(receipt.PreparedData)
+	progress.Native, _ = json.Marshal(receipt)
+	sent, err := p.Advance(context.Background(), "saby", r, progress)
+	if err != nil || sent.Progress.Stage != "verify" || f.updates != 1 {
+		t.Fatalf("send: %+v, %v", sent, err)
+	}
+	setSabyRecordField(f.card, "Description", []any{"body", []any{"p", []any{"strong", written}}, []any{"p", "\u200b"}})
+	verified, err := p.Advance(context.Background(), "saby", r, sent.Progress)
+	if err != nil || verified.Status != "synced" || f.updates != 1 {
+		t.Fatalf("verify: %+v, %v, writes: %d", verified, err, f.updates)
+	}
+}
 func TestSabyEditorPreparedSaveIgnoresRotatingURLsButRejectsRealEdits(t *testing.T) {
 	for _, realEdit := range []bool{false, true} {
 		t.Run(fmt.Sprint(realEdit), func(t *testing.T) {

@@ -264,7 +264,11 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 	m := c.client.Transport.(*flowwowMockTransport)
 	card := m.cards[r.SKU]
 	card.VAT = "0"
+	card.Images = append([]string{"https://seller.example.com/manual.jpg"}, card.Images...)
 	m.cards[r.SKU] = card
+	previous := &ce.SitePhotoBaseline{Before: append([]string(nil), r.Images...)}
+	r.Images[0] = "https://images.example.test/new-cover.jpg"
+	r.Images[1] = "https://images.example.test/new-side.jpg"
 	base := c.client.Transport
 	c.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/update") {
@@ -290,7 +294,17 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 		return base.RoundTrip(req)
 	})
 	r.Action = "update"
-	advance()
+	r.SavedContent = true
+	p := ce.Progress{SitePhotos: previous}
+	// All seller photos are replaced even if the previous baseline was
+	// captured before the site's change and the remote gallery is over limit.
+	for i := 0; i < 3; i++ {
+		out, err := c.Advance(context.Background(), "flowwow", r, p)
+		if err != nil || i == 2 && out.Status != "synced" {
+			t.Fatalf("replacement failed at %s: %+v, %v", p.Stage, out, err)
+		}
+		p = out.Progress
+	}
 	remote, err := c.find(context.Background(), r.SKU, "")
 	if err != nil {
 		t.Fatal(err)
@@ -302,6 +316,11 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 		if url != r.Images[i] {
 			t.Fatal("photo order changed")
 		}
+	}
+	remote.Images[0], remote.Images[1] = remote.Images[1], remote.Images[0]
+	confirmed, err := confirmFlowwowGallery(context.Background(), r.Images[:6], remote.Images)
+	if err != nil || confirmed {
+		t.Fatalf("a misplaced cover passed readback: %t, %v", confirmed, err)
 	}
 }
 

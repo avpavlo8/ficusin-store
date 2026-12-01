@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,35 +398,21 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{Progress: p}, e
 			}
 		} else {
-			after := r.Images
-			if p.SitePhotos == nil {
-				after = flowwowImages(after)
-			}
-			changes, err := catalogGalleryDelta(ctx, nil, remote.Images, p.SitePhotos, after)
-			if err != nil {
-				return ce.Result{Progress: p}, err
-			}
-			r.Images = changes.apply(remote.Images)
-			if len(r.Images) > 6 {
-				return result("update", "needs_attention", "Flowwow допускает до 6 фото. Изменения не отправлены, чтобы сохранить фотографии площадки"), nil
-			}
-			count := len(r.Images)
-			p.PhotoCount, p.PhotoWrite = &count, changes.Added
-			if r.SavedContent {
-				p.PhotoRemoved = changes.RemovedSources
-			}
 			fields := map[string]string{}
 			item, e = c.productPayloadWithMeasurements(ctx, r, offer, remote, fields)
 			if e != nil {
 				return ce.Result{Progress: p}, e
 			}
-			if r.SavedContent {
-				properties := map[string]any{}
-				for field := range fields {
-					properties[field] = item[field]
-				}
-				p.Native, _ = json.Marshal(flowwowMeasurementReceipt{Properties: properties, Fields: fields})
+			// A regular Flowwow update replaces the gallery with the site's
+			// ordered photos. Keep the full set for exact readback.
+			images := flowwowImages(r.Images)
+			count := len(images)
+			p.PhotoCount, p.PhotoWrite, p.PhotoRemoved = &count, nil, nil
+			properties := map[string]any{}
+			for field := range fields {
+				properties[field] = item[field]
 			}
+			p.Native, _ = json.Marshal(flowwowMeasurementReceipt{Properties: properties, Fields: fields, Images: images})
 		}
 		path := "products/" + p.Stage
 		b, e := c.batch(ctx, "POST", path, "products", item)
@@ -480,10 +467,21 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		if r.ProcurementMeasurements {
 			return flowwowMeasurementReadback(r, p, remote), nil
 		}
+		var receipt flowwowMeasurementReceipt
+		receiptErr := json.Unmarshal(p.Native, &receipt)
 		photosVerified := false
-		if remote != nil {
+		if remote != nil && fmt.Sprint(remote.ProductID) == p.IDs.ProductID {
 			photosVerified = len(remote.Images) == len(flowwowImages(r.Images))
-			if p.PhotoCount != nil {
+			if len(receipt.Images) != 0 {
+				photosVerified, e = confirmFlowwowGallery(ctx, receipt.Images, remote.Images)
+				if e != nil {
+					if p.Checks >= 100 {
+						return result("verify", "needs_attention", "Не удалось прочитать фотографии из галереи Flowwow для сверки"), nil
+					}
+					return result("verify", "queued", "Ожидаем доступности фотографий Flowwow для сверки"), nil
+				}
+			} else if p.PhotoCount != nil {
+				// Old durable updates recorded only additions and removals.
 				photosVerified, e = catalogPhotoWriteConfirmed(ctx, nil, remote.Images, p)
 				if e != nil {
 					return ce.Result{Progress: p}, e
@@ -498,8 +496,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			return result("verify", "queued", "Ожидаем обновления данных и обработки фото Flowwow (до 30 минут)"), nil
 		}
 		if r.SavedContent {
-			var receipt flowwowMeasurementReceipt
-			if err := json.Unmarshal(p.Native, &receipt); err != nil {
+			if receiptErr != nil {
 				return result("verify", "needs_attention", "Не удалось проверить отправленные характеристики Flowwow"), nil
 			}
 			available := map[string]bool{}
@@ -662,6 +659,23 @@ func flowwowImages(images []string) []string {
 		return images[:6]
 	}
 	return images
+}
+
+func confirmFlowwowGallery(ctx context.Context, expected, actual []string) (bool, error) {
+	if len(expected) != len(actual) {
+		return false, nil
+	}
+	matcher := newCatalogPhotoMatcher(nil)
+	for i, source := range expected {
+		if source != actual[i] && slices.Contains(actual, source) {
+			return false, nil
+		}
+		matches, err := matcher.matches(ctx, source, actual[i:i+1], false)
+		if err != nil || len(matches) == 0 {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 type FlowwowField struct {

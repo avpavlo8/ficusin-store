@@ -52,7 +52,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  if(path==='/api/v1/admin/catalog-filters')return send({filters:[]});if(path.endsWith('/reviews'))return send({reviews:[]});
  if(path.endsWith('/products/publish'))return send({published:[1],blocked:[{productId:2,name:'Хлорофитум',reason:'Нет активного размера'}]});
  const update=path.match(/\/products\/(\d+)$/);if(update&&method==='DELETE'){const id=Number(update[1]);if(failRemove)return send({error:'Удаление временно недоступно'},503);if(removeAction==='deleted')products=products.filter(p=>p.id!==id);else products=products.map(p=>p.id===id?{...p,status:'archived'}:p);return send({productId:id,action:removeAction})}if(update&&method==='PATCH'){const id=Number(update[1]),body=req.postDataJSON();updates.push({id,body});if(failSave)return send({error:'Ошибка сохранения'},500);for(const v of body.variants||[]){const current=variants.get(id)||[];const old=current.find(x=>x.id===v.id);if(v.remove){if(old?.sabyId||old?.externalIds?.length){Object.assign(old,{active:false,archived:true})}else if(old)current.splice(current.indexOf(old),1);continue;}if(old)Object.assign(old,v,{price:typeof v.priceMinor==='number'?v.priceMinor/100:old.price,attributes:{...old.attributes,...v.attributes}});else current.push({...size(++nextId,id,v.label),...v,id:nextId,price:v.priceMinor/100});variants.set(id,current)}const i=products.findIndex(p=>p.id===id);const {variants:_,...patch}=body;products[i]={...products[i],...patch};return send({product:products[i]})}
- return send({});});return{updates,calls,variants,plans,mutations,creations,media};
+ return send({});});return{updates,calls,variants,plans,mutations,creations,media,products};
 }
 async function open(page:Page){await page.goto('/admin?section=products');await expect(page.locator('table.products tbody tr').first()).toBeVisible()}
 async function edit(page:Page){await page.getByRole('link',{name:'Аглаонема Мария',exact:true}).click();const editor=page.locator('.editor-page');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();return editor}
@@ -755,7 +755,8 @@ test('@desktop Save closes after site persistence while marketplace work is stil
 });
 
 test('@desktop @phone a photo failure names the marketplace in the catalogue after reload',async({page},testInfo)=>{
- await fixture(page,{variantTasks:['Заполните: Освещение','Заполните: Влажность']});
+ const catalog=await fixture(page,{variantTasks:['Заполните: Освещение','Заполните: Влажность']});
+ Object.assign(catalog.products[0],{externalIds:['ozon','saby','wb','wildberries','flowwow'].map(provider=>({provider,type:'id',externalId:'demo'}))});
  let savedId='';
  await page.route('**/api/v1/admin/products/1/editor-sync',route=>{savedId=route.request().postDataJSON().saveId;return route.fallback();});
  await page.route('**/api/v1/admin/products/editor-sync',route=>route.fulfill({
@@ -772,13 +773,28 @@ test('@desktop @phone a photo failure names the marketplace in the catalogue aft
  await page.reload();
  const error=page.locator('.catalog-sync-error');
  await expect(error).toBeHidden();
- const row=page.locator('table.products tbody tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})});
+ const name=page.getByRole('link',{name:'Аглаонема Мария',exact:true});
+ const row=page.locator('table.products tbody tr').filter({has:name});
  const recommendations=row.getByRole('button',{name:'Рекомендации по заполнению',exact:true});
+ const failure=row.getByRole('button',{name:'Ошибка обмена',exact:true});
+ const nameBox=await name.boundingBox();
+ for(const notice of [recommendations,failure]){
+   const buttonBox=await notice.boundingBox();
+   expect(buttonBox!.x).toBeGreaterThanOrEqual(nameBox!.x+nameBox!.width);
+   expect(Math.abs(buttonBox!.y-nameBox!.y)).toBeLessThanOrEqual(1);
+ }
+ const logos=row.locator('.catalog-channel-list').getByRole('img');
+ await expect(logos).toHaveCount(4);
+ for(const channel of ['Ozon','СБИС','Wildberries','Flowwow']){
+   const logo=row.getByRole('img',{name:channel,exact:true});
+   await expect.poll(()=>logo.evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+   expect((await logo.boundingBox())!.width).toBeLessThanOrEqual(18);
+ }
  await expect(row.getByText('Заполните: Освещение',{exact:true})).toBeHidden();
  if(testInfo.project.name==='desktop')await recommendations.hover();else await recommendations.click();
  await expect(row.getByText('Заполните: Освещение',{exact:true})).toBeVisible();
  await expect(row.getByText('Заполните: Влажность',{exact:true})).toBeVisible();
- await row.getByRole('button',{name:'Ошибка обмена',exact:true}).click();
+ await failure.click();
  await expect(error).toBeVisible();
  await expect(row.getByText('Заполните: Освещение',{exact:true})).toBeHidden();
  const messageBox=await error.boundingBox();

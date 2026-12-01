@@ -3,15 +3,17 @@ package admin
 import (
 	"context"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	fw "github.com/avpavlo8/ficusin-store/backend/internal/flowwow"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"os"
-	"strings"
-	"testing"
-	"time"
 )
 
 func TestFlowwowPublicationLocalDatabase(t *testing.T) {
@@ -56,7 +58,10 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	id := variants[0].ID
-	if _, e = pool.Exec(ctx, `INSERT INTO product_media(product_id,object_key,is_primary) VALUES($1,'https://images.example.test/flowwow.jpg',1)`, p.ID); e != nil {
+	const oldCover, newCover = "https://images.example.test/old-cover.jpg", "https://images.example.test/new-cover.jpg"
+	const variantPhoto = "https://images.example.test/variant-photo.jpg"
+	if _, e = pool.Exec(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,sort_order,is_primary) VALUES
+		($1,NULL,$3,0,1),($1,NULL,'https://images.example.test/shared-extra.jpg',0,0),($1,$2,$4,1,1)`, p.ID, id, oldCover, variantPhoto); e != nil {
 		t.Fatal(e)
 	}
 	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", PriceMinor: 167890, Category: EditorCategory{ID: "101"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
@@ -121,7 +126,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e := client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" || items[0].Stock != 5 || items[0].Price != "1678.90" {
+	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" || items[0].Stock != 5 || items[0].Price != "1678.90" ||
+		!slices.Equal(items[0].Images, []string{oldCover, variantPhoto}) {
 		t.Fatalf("site content, stock and independent initial price %+v %v", items, e)
 	}
 	// Unchecked saves keep the link without publishing content.
@@ -159,6 +165,9 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = pool.Exec(ctx, `UPDATE products SET description='Administrator saved content' WHERE id=$1`, p.ID); e != nil {
 		t.Fatal(e)
 	}
+	if _, e = pool.Exec(ctx, `UPDATE product_media SET object_key=$3 WHERE product_id=$1 AND object_key=$2`, p.ID, oldCover, newCover); e != nil {
+		t.Fatal(e)
+	}
 	syncResult, e := repo.SyncExistingEditorPlan(ctx, Actor{CustomerID: customer, Role: RoleAdministrator}, p.ID, id)
 	if e != nil || syncResult.Queued < 1 {
 		t.Fatalf("stored Flowwow sync %+v %v", syncResult, e)
@@ -169,7 +178,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		}
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Description != "Administrator saved content" || fmt.Sprint(items[0].ProductID) != remote {
+	if e != nil || len(items) != 1 || items[0].Description != "Administrator saved content" || fmt.Sprint(items[0].ProductID) != remote ||
+		!slices.Equal(items[0].Images, []string{newCover, variantPhoto}) {
 		t.Fatalf("stored content sync %+v %v", items, e)
 	}
 	// Confirm only Flowwow while a Flowwow content publication is pending.

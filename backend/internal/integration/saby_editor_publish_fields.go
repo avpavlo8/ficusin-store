@@ -226,9 +226,15 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	if json.Unmarshal(card.value("IsDraft"), &draft) != nil || draft {
 		return errors.New("СБИС ещё не подтвердил окончательное сохранение карточки")
 	}
-	expected, err := sabyEditorDescription(sabyEditorContentDescription(r))
+	// Verify the exact description that was in the durable Update request.
+	// A later deployment can change how a description is built.
+	sent, err := parseSabyEditorNativeRecord(state.PreparedData)
 	if err != nil {
 		return err
+	}
+	expected := sent.value("Description")
+	if len(expected) == 0 || !json.Valid(expected) {
+		return errors.New("В сохранённом запросе СБИС отсутствует описание для сверки")
 	}
 	if !sabyEditorDescriptionMatches(card.value("Description"), expected) {
 		return errSabyDescriptionUnconfirmed
