@@ -242,15 +242,19 @@ func queueConfirmedMarketplacePrice(ctx context.Context, tx pgx.Tx, actor Actor,
 	if err != pgx.ErrNoRows {
 		return 0, err
 	}
-	var lastAmount int64
-	err = tx.QueryRow(ctx, `SELECT id,price_minor FROM catalog_editor_price_publications
-		WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND status='synced'
-		ORDER BY approved_at DESC NULLS LAST,id DESC LIMIT 1`, mode, channel, target, req.VariantID).Scan(&id, &lastAmount)
-	if err == nil && lastAmount == req.Price.PriceMinor {
-		return id, nil
-	}
-	if err != nil && err != pgx.ErrNoRows {
-		return 0, err
+	// The initial-price path checks Wildberries again before writing. A
+	// historical receipt cannot prove that the price still exists there.
+	if !req.Price.OnlyIfUnpriced {
+		var lastAmount int64
+		err = tx.QueryRow(ctx, `SELECT id,price_minor FROM catalog_editor_price_publications
+			WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND status='synced'
+			ORDER BY approved_at DESC NULLS LAST,id DESC LIMIT 1`, mode, channel, target, req.VariantID).Scan(&id, &lastAmount)
+		if err == nil && lastAmount == req.Price.PriceMinor {
+			return id, nil
+		}
+		if err != nil && err != pgx.ErrNoRows {
+			return 0, err
+		}
 	}
 	if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',message='Заменено подтверждённой ценой',updated_at=NOW()
 		WHERE variant_id=$1 AND channel=$2 AND target_id=$3 AND status='draft'`, req.VariantID, channel, target); err != nil {

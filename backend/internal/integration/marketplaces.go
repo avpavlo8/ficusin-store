@@ -651,7 +651,7 @@ func (executor *MarketplaceExecutor) readWBSizePrices(ctx context.Context, artic
 			return product.Sizes, nil
 		}
 	}
-	if response.Data.ListGoods != nil {
+	if response.Data.ListGoods != nil && len(response.Data.ListGoods) == 0 {
 		return []wbSizePrice{}, nil
 	}
 	return nil, nil

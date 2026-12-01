@@ -1695,7 +1695,8 @@ export function ProductCreationPage({
                 (price) =>
                   price.variantId === line.variantId &&
                   price.channel === channel &&
-                  (!initialWBPrice || price.targetId === line.initialWbTargetId) &&
+                  (!initialWBPrice ||
+                    (price.targetId === line.initialWbTargetId && price.status !== "synced")) &&
                   ["synced", "queued", "processing", "failed", "needs_attention"].includes(
                     price.status,
                   ),

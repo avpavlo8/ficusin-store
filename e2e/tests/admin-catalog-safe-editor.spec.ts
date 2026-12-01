@@ -880,7 +880,10 @@ test('@desktop @phone a linked WB card without a price gets an explicit initial 
   }}},
  }}));
  await page.route('**/api/v1/admin/products/1/editor-prices',route=>route.fulfill({json:{
-  prices:[{id:100,variantId:10,channel:'wb',targetId:'99',status:'synced',priceMinor:249000}],
+  prices:[
+   {id:100,variantId:10,channel:'wb',targetId:'99',status:'queued',priceMinor:249000},
+   {id:99,variantId:10,channel:'wb',targetId:'100',status:'synced',priceMinor:249000},
+  ],
  }}));
  const approvals:unknown[]=[];
  await page.route('**/api/v1/admin/products/1/editor-prices/confirm',route=>{

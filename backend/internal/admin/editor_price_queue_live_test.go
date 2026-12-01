@@ -156,6 +156,16 @@ func TestEditorPriceQueueLocalDatabase(t *testing.T) {
 			if result.Status != "synced" {
 				t.Fatalf("remote tuple not confirmed: %+v", result)
 			}
+			if ch == "wb" {
+				jobs, err := repo.ConfirmMarketplacePrices(ctx, actor, product.ID, 0, []MarketplacePriceVariant{{
+					VariantID: variant, SitePriceMinor: 10000,
+					Prices: []MarketplacePriceChoice{{Channel: "wb", PriceMinor: 150000, InitialWBTargetID: target}},
+				}})
+				must(err)
+				if len(jobs) != 1 || jobs[0] == id {
+					t.Fatalf("outdated price receipt suppressed a new approval: %v", jobs)
+				}
+			}
 			var count int
 			must(pool.QueryRow(ctx, "SELECT count(*) FROM product_external_ids WHERE variant_id=$1", variant).Scan(&count))
 			if count != 0 {
