@@ -517,6 +517,17 @@ func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Produ
 	return repository.listProducts(ctx, nil)
 }
 
+func (repository *PostgresRepository) ReadProduct(ctx context.Context, id int64) (Product, error) {
+	products, err := repository.listProducts(ctx, &id)
+	if err != nil {
+		return Product{}, err
+	}
+	if len(products) == 0 {
+		return Product{}, pgx.ErrNoRows
+	}
+	return products[0], nil
+}
+
 func (repository *PostgresRepository) listProducts(ctx context.Context, productID *int64) ([]Product, error) {
 	rows, err := repository.pool.Query(ctx, `
 		SELECT p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
@@ -572,6 +583,7 @@ func (repository *PostgresRepository) listProducts(ctx context.Context, productI
             (SELECT COUNT(*) FROM product_variants v WHERE v.product_id=p.id AND v.archived_at IS NULL),
             (SELECT CASE WHEN COUNT(*)=COUNT(i.synced_at) AND MIN(i.synced_at)>TIMESTAMPTZ '1970-01-02' THEN MIN(i.synced_at) END FROM product_variants v LEFT JOIN order_sale_inventory i ON i.variant_id=v.id WHERE v.product_id=p.id AND v.is_active<>0),
             p.updated_at,
+			COALESCE(editor_save.save_id::text,''), editor_save.queued_at,
             COALESCE((SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0)) FROM product_variants v JOIN order_sale_inventory i ON i.variant_id=v.id WHERE v.product_id=p.id AND v.is_active<>0 AND v.archived_at IS NULL),0)::int,
             COALESCE((SELECT MIN(base_price_minor)::double precision/100 FROM product_variants WHERE product_id=p.id AND is_active<>0 AND archived_at IS NULL),0),
             COALESCE((SELECT MAX(base_price_minor)::double precision/100 FROM product_variants WHERE product_id=p.id AND is_active<>0 AND archived_at IS NULL),0),
@@ -632,6 +644,11 @@ func (repository *PostgresRepository) listProducts(ctx context.Context, productI
 				FILTER(WHERE variant_id IS NOT NULL),'[]'::jsonb) variant_tasks
 			FROM invalid
 		) invalid_enums
+		LEFT JOIN LATERAL (
+			SELECT save_id,queued_at FROM catalog_editor_sync_jobs
+			WHERE $1::bigint IS NOT NULL AND product_id=p.id AND queued_at IS NOT NULL
+			ORDER BY queued_at DESC,id DESC LIMIT 1
+		) editor_save ON true
 		WHERE ($1::bigint IS NULL OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
 	`, productID, repository.editorPublicationMode)
@@ -655,7 +672,7 @@ func (repository *PostgresRepository) listProducts(ctx context.Context, productI
 			&item.PackageHeightCM, &item.PackageWeightGrams, &item.WholesaleMinQty,
 			&item.SabyCode,
 			&item.CategoryID, &item.Passport, &item.ImportantWarnings,
-			&externalIDs, &attributes, &item.VariantStage1Missing, &item.UnknownEnumValues, &variantEnumTasks, &item.VariantCount, &item.StockUpdatedAt, &item.UpdatedAt, &item.TotalStock, &item.MinPrice, &item.MaxPrice, &item.VariantsReady, &variantTasks); err != nil {
+			&externalIDs, &attributes, &item.VariantStage1Missing, &item.UnknownEnumValues, &variantEnumTasks, &item.VariantCount, &item.StockUpdatedAt, &item.UpdatedAt, &item.EditorSaveID, &item.EditorSavedAt, &item.TotalStock, &item.MinPrice, &item.MaxPrice, &item.VariantsReady, &variantTasks); err != nil {
 			return nil, fmt.Errorf("scan admin product: %w", err)
 		}
 		if err := json.Unmarshal(externalIDs, &item.ExternalIDs); err != nil {

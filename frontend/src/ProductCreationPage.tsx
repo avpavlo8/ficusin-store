@@ -181,6 +181,8 @@ export function ProductCreationPage({
   const [catalogError, setCatalogError] = useState("");
   const [schemaError, setSchemaError] = useState("");
   const [remoteError, setRemoteError] = useState("");
+  const [staleDraftNotice, setStaleDraftNotice] = useState("");
+  const [ozonPhotoCounts, setOzonPhotoCounts] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(Boolean(product));
   const [remoteLoaded, setRemoteLoaded] = useState(!product);
   useEffect(() => {
@@ -232,6 +234,40 @@ export function ProductCreationPage({
   const serverVariants = useRef<AdminVariant[]>([]);
   const serverMedia = useRef<ProductMedia[]>([]);
   const serverVariantMedia = useRef(new Map<number, ProductMedia[]>());
+  const discardStaleDraft = useCallback(
+    (fresh: Product) => {
+      const current = latest.current;
+      original.current = fresh;
+      const revision = fresh.editorSaveId ?? "";
+      const savedAfterDraft =
+        initial.draft.updatedAt &&
+        fresh.editorSavedAt &&
+        Date.parse(fresh.editorSavedAt) > Date.parse(initial.draft.updatedAt);
+      const stale =
+        current.baseSaveId !== undefined
+          ? current.baseSaveId !== revision
+          : Boolean(savedAfterDraft);
+      if (!stale) return false;
+
+      try {
+        localStorage.removeItem(storageKey);
+      } catch {
+        // The visible draft can still be reset if browser storage is unavailable.
+      }
+      for (const photo of [
+        ...current.media,
+        ...(current.variants || []).flatMap((row) => row.media || []),
+      ]) {
+        if (!photo.source) void deleteDraftMedia(photo.id).catch(() => undefined);
+      }
+      const next = { ...productToDraft(fresh), baseSaveId: revision };
+      latest.current = next;
+      setDraft(next);
+      setStaleDraftNotice("Карточку уже сохранили. Показана актуальная версия.");
+      return true;
+    },
+    [storageKey, initial.draft.updatedAt],
+  );
   const update = useCallback(
     (patch: Partial<ProductCreationDraft>) => {
       if (writeBlocked.current) return false;
@@ -251,7 +287,15 @@ export function ProductCreationPage({
   );
   useEffect(() => {
     const receive = (event: StorageEvent) => {
-      if (event.key !== storageKey || !event.newValue) return;
+      if (event.key !== storageKey) return;
+      if (!event.newValue) {
+        if (productId) {
+          setLoading(true);
+          setRemoteLoaded(false);
+          setRemoteRevision((value) => value + 1);
+        }
+        return;
+      }
       const data = loadProductDraft(storageKey);
       if (data.error) {
         writeBlocked.current = true;
@@ -259,12 +303,13 @@ export function ProductCreationPage({
         setSaveError(data.error);
         return;
       }
+      if (productId && latest.current.baseSaveId !== data.draft.baseSaveId) return;
       latest.current = data.draft;
       setDraft(data.draft);
     };
     window.addEventListener("storage", receive);
     return () => window.removeEventListener("storage", receive);
-  }, [storageKey]);
+  }, [productId, storageKey]);
   useEffect(() => {
     let active = true;
     api<{ categories: Category[] }>("/api/v1/admin/categories", {
@@ -291,6 +336,9 @@ export function ProductCreationPage({
     let active = true;
     const controller = new AbortController();
     Promise.all([
+      api<{ product: Product }>(`/api/v1/admin/products/${productId}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      }),
       api<{ variants: AdminVariant[] }>(`/api/v1/admin/products/${productId}/variants`, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       }),
@@ -298,7 +346,7 @@ export function ProductCreationPage({
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       }),
     ])
-      .then(async ([rows, media]) => {
+      .then(async ([fresh, rows, media]) => {
         const mediaEntries: Array<[number, ProductMedia[]]> = [];
         for (let offset = 0; offset < (rows.variants || []).length; offset += 2) {
           if (!active) return;
@@ -315,6 +363,7 @@ export function ProductCreationPage({
         }
 
         if (!active) return;
+        if (!writeBlocked.current) discardStaleDraft(fresh.product);
         serverVariants.current = rows.variants || [];
         serverVariantMedia.current = new Map(mediaEntries);
         const ownedIds = new Set(mediaEntries.flatMap(([, items]) => items.map((item) => item.id)));
@@ -387,6 +436,7 @@ export function ProductCreationPage({
           });
         }
         update({
+          baseSaveId: fresh.product.editorSaveId ?? "",
           media: latest.current.media.filter(
             (item) => !item.serverId || !ownedIds.has(item.serverId),
           ),
@@ -422,7 +472,7 @@ export function ProductCreationPage({
       active = false;
       controller.abort();
     };
-  }, [productId, initial.draft.updatedAt, update, remoteRevision]);
+  }, [productId, initial.draft.updatedAt, update, remoteRevision, discardStaleDraft]);
   useEffect(() => {
     if (!draft.categoryId) return;
     let active = true;
@@ -631,6 +681,9 @@ export function ProductCreationPage({
           const rows = current.variants || [];
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
+          const images = data.cards.ozon?.card.images;
+          if (Array.isArray(images))
+            setOzonPhotoCounts((counts) => ({ ...counts, [variantId]: images.length }));
           const wb = data.cards.wb;
           if (wb && wb.externalIds.productId === marketplaceWBLink) {
             if (wb.wbPriceMissing) unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
@@ -747,6 +800,27 @@ export function ProductCreationPage({
   );
   const ownGallery = Boolean(variant.mediaCustomized || variant.media?.length);
   const gallery = variantGallery(draft, variant.id);
+  const ozonPhotos =
+    variant.serverId && !variant.marketplace?.ozon.replaceLink
+      ? ozonPhotoCounts[variant.serverId]
+      : undefined;
+  const savedPhotoURLs = new Set(
+    [...serverMedia.current, ...(serverVariantMedia.current.get(variant.serverId ?? 0) || [])].map(
+      (photo) => photo.url,
+    ),
+  );
+  const draftPhotoURLs = new Set(
+    [...draft.media, ...variantMediaToPersist(draft, variant.id)]
+      .filter((photo) => photo.type.startsWith("image/"))
+      .map((photo) => photo.source || photo.id),
+  );
+  const ozonPhotoEstimate =
+    ozonPhotos === undefined
+      ? undefined
+      : ozonPhotos +
+        [...draftPhotoURLs].filter((photo) => !savedPhotoURLs.has(photo)).length -
+        [...savedPhotoURLs].filter((photo) => !draftPhotoURLs.has(photo)).length;
+
   const changeGallery = (media: DraftMedia[]) =>
     update(replaceVariantGallery(latest.current, variant.id, media));
   const heading = useRef<HTMLElement>(null);
@@ -878,6 +952,19 @@ export function ProductCreationPage({
     setRemoteError("");
     let saveStep = "Сохранение товара на сайте";
     try {
+      if (productId) {
+        const { product: fresh } = await api<{ product: Product }>(
+          `/api/v1/admin/products/${productId}`,
+          { signal: AbortSignal.timeout(10000) },
+        );
+        if (discardStaleDraft(fresh)) {
+          setConfirmPrices(null);
+          setRemoteLoaded(false);
+          setLoading(true);
+          setRemoteRevision((value) => value + 1);
+          return;
+        }
+      }
       const base = original.current!;
       const body: Record<string, unknown> = {};
       if (draft.name !== base.name) body.name = draft.name.trim();
@@ -1024,7 +1111,7 @@ export function ProductCreationPage({
       }
       const mediaChanged = (items: DraftMedia[], known: ProductMedia[]) =>
         items.length !== known.length ||
-        items.some((item) => !known.some((photo) => photo.id === item.serverId)) ||
+        items.some((item, index) => known[index]?.id !== item.serverId) ||
         items.find((item) => item.type.startsWith("image/"))?.serverId !==
           known.find((photo) => photo.primary)?.id;
       saveStep = "Сохранение фотографий";
@@ -1135,10 +1222,19 @@ export function ProductCreationPage({
           );
           remember([...synced]);
         }
-        const cover = items.find((item) => item.type.startsWith("image/"));
-        if (cover?.serverId && !synced.find((item) => item.id === cover.serverId)?.primary) {
-          await api(`${path}/${cover.serverId}/primary`, { method: "PATCH", body: "{}" });
-          remember(synced.map((photo) => ({ ...photo, primary: photo.id === cover.serverId })));
+        if (mediaChanged(items, synced)) {
+          const primaryId = items.find((item) => item.type.startsWith("image/"))?.serverId;
+          await api(`${path}/order`, {
+            method: "PUT",
+            body: JSON.stringify({ mediaIds: items.map((item) => item.serverId), primaryId }),
+          });
+          remember(
+            items.map((item, index) => ({
+              ...synced.find((photo) => photo.id === item.serverId)!,
+              sortOrder: index,
+              primary: item.serverId === primaryId,
+            })),
+          );
         }
       };
       await syncGallery(
@@ -1311,6 +1407,13 @@ export function ProductCreationPage({
       }
       setConfirmPrices(null);
       const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
+      if (productId) {
+        try {
+          localStorage.removeItem(storageKey);
+        } catch {
+          // The accepted server revision still invalidates this draft.
+        }
+      }
       onSaved(original.current || targetProduct, message, sync);
     } catch (cause) {
       const message =
@@ -1847,9 +1950,8 @@ export function ProductCreationPage({
               ? "Не сохранено"
               : mediaBusy
                 ? "Сохраняем файлы…"
-                : draft.updatedAt
-                  ? "Черновик сохранён"
-                  : "Автосохранение включено"}
+                : staleDraftNotice ||
+                  (draft.updatedAt ? "Черновик сохранён" : "Автосохранение включено")}
           </span>
           <button
             type="button"
@@ -2055,7 +2157,7 @@ export function ProductCreationPage({
         )}
         <div
           className="editor-information"
-          key={tab}
+          key={`${tab}:${draft.baseSaveId ?? ""}`}
           role="tabpanel"
           aria-label={
             tab === "product" ? "Товар" : tab === "faq" ? "Вопросы и ответы" : "Маркетплейсы"
@@ -2573,6 +2675,13 @@ export function ProductCreationPage({
         </div>
       </div>
       <footer className="editor-save-actions">
+        {remoteLoaded && ozonPhotoEstimate !== undefined && ozonPhotoEstimate > 15 && (
+          <p role="status" id="editor-ozon-photo-limit" className="editor-required-summary">
+            В Ozon сейчас {ozonPhotos} фото. По предварительному расчёту после изменений будет{" "}
+            {ozonPhotoEstimate} из 15. Карточка сохранится на сайте. Превышение лимита остановит
+            отправку в Ozon.
+          </p>
+        )}
         {!metadataReady && !categoryLoadMessage && !schemaError && draft.categoryId && (
           <span className="editor-secondary" role="status">
             Готовим поля выбранной категории…
@@ -2598,7 +2707,17 @@ export function ProductCreationPage({
         <button
           type="button"
           className="admin-primary"
-          aria-describedby={missingFields.length ? "editor-required-summary" : undefined}
+          aria-describedby={
+            [
+              missingFields.length && "editor-required-summary",
+              remoteLoaded &&
+                ozonPhotoEstimate !== undefined &&
+                ozonPhotoEstimate > 15 &&
+                "editor-ozon-photo-limit",
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           disabled={
             loading ||
             !remoteLoaded ||

@@ -46,6 +46,7 @@ export type DraftVariant = {
   wb: ChannelDraft;
 };
 export type ProductCreationDraft = {
+  baseSaveId?: string;
   creationId?: string;
   remoteCreatedProductId?: number;
   sabyDefaults?: { category?: ChannelCategory; folder?: ChannelCategory };

@@ -126,6 +126,9 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 		return ProductDetail{}, fmt.Errorf("read product media: %w", err)
 	}
 	mediaRows.Close()
+	if len(detail.Images) > 0 {
+		detail.CoverImage = detail.Images[0]
+	}
 	// During the transition existing photos can still be attached without a
 	// variant marker. If the common gallery is empty, include all product media.
 	if len(detail.Images) == 0 {

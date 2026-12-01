@@ -98,11 +98,19 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 	if got := summary(); got != nil {
 		t.Fatalf("incomplete site save appeared in the queue: %+v", got)
 	}
+	fresh, err := r.ReadProduct(ctx, product.ID)
+	if err != nil || fresh.EditorSaveID != "" || fresh.EditorSavedAt != nil {
+		t.Fatalf("mere gallery capture advanced the editor revision: %+v, %v", fresh, err)
+	}
 	exec(`DELETE FROM product_media WHERE product_id=$1 AND object_key=$2`, product.ID, oldPhoto)
 	exec(`INSERT INTO product_media(product_id,object_key,sort_order) VALUES($1,$2,2)`, product.ID, addedPhoto)
 	exec(`UPDATE products SET description='Committed on site' WHERE id=$1`, product.ID)
 	queue(first)
 	queue(first)
+	fresh, err = r.ReadProduct(ctx, product.ID)
+	if err != nil || fresh.EditorSaveID != first.SaveID || fresh.EditorSavedAt == nil || fresh.Description != "Committed on site" {
+		t.Fatalf("accepted save is missing from the current product: %+v, %v", fresh, err)
+	}
 	if err := r.QueueEditorSync(ctx, actor, product.ID, EditorSyncJobInput{SaveID: first.SaveID}); !errors.Is(err, ErrEditorSaveIDReused) {
 		t.Fatalf("idempotency key accepted a different input: %v", err)
 	}
@@ -174,5 +182,24 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 	if got = summary(); got == nil || !got.Updating || got.SaveID != third.SaveID || len(got.Errors) != 0 ||
 		!reflect.DeepEqual(got.UpdatingChannels, []string{"flowwow", "ozon", "saby", "wb"}) {
 		t.Fatalf("pending newer revision: %+v", got)
+	}
+
+	exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary,sort_order)
+		VALUES($1,$2,'https://example.test/one.jpg',1,0),($1,$2,'https://example.test/two.jpg',0,1)`, product.ID, variant)
+	variantMedia, err := r.ListVariantMedia(ctx, variant)
+	if err != nil || len(variantMedia) != 2 {
+		t.Fatalf("variant media: %+v, %v", variantMedia, err)
+	}
+	firstPhoto, secondPhoto := variantMedia[0].ID, variantMedia[1].ID
+	if err := r.SetMediaOrder(ctx, actor, variant, true, MediaOrder{MediaIDs: []int64{secondPhoto}, PrimaryID: &secondPhoto}); !errors.Is(err, ErrMediaOrderChanged) {
+		t.Fatalf("changed media set should give a conflict: %v", err)
+	}
+	if err := r.SetMediaOrder(ctx, actor, variant, true, MediaOrder{MediaIDs: []int64{secondPhoto, firstPhoto}, PrimaryID: &secondPhoto}); err != nil {
+		t.Fatal(err)
+	}
+	variantMedia, err = r.ListVariantMedia(ctx, variant)
+	if err != nil || len(variantMedia) != 2 || variantMedia[0].ID != secondPhoto || !variantMedia[0].Primary ||
+		variantMedia[1].ID != firstPhoto || variantMedia[1].Primary || variantMedia[1].SortOrder != 1 {
+		t.Fatalf("gallery order and cover were not saved: %+v, %v", variantMedia, err)
 	}
 }

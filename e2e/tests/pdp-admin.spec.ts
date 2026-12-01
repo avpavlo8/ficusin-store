@@ -48,6 +48,7 @@ test("@desktop владелец открывает из PDP общий реда�
     const send=(json:unknown)=>route.fulfill({json});
     if(path.endsWith('/dashboard'))return send({role:'owner',user:adminOwner.user,permissions:['products.read','products.edit','products.manage'],dashboard:{products:1,variants:1,orders:0,customers:1,wholesalePending:0,recentOrders:[]}});
     if(path==='/api/v1/admin/products')return send({products:[saved]});
+    if(path==='/api/v1/admin/products/1'&&req.method()==='GET')return send({product:saved});
     if(path.endsWith('/categories'))return send({categories:[{id:1,parentId:null,name:'Растения',slug:'plants',sortOrder:1,productsCount:1}]});
     if(path.endsWith('/attributes'))return send({attributes:[]});
     if(path.endsWith('/variants'))return send({variants:[variant]});
