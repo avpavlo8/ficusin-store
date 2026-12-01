@@ -182,6 +182,9 @@ func main() {
 	authService := auth.NewService(pool, cfg.Auth.SessionDays, callChecker).WithFileStorage(privateStorage)
 	orderRepository := order.NewPostgresRepository(pool)
 	cdekClient := integration.NewCDEKClient(cfg.CDEK.ClientID, cfg.CDEK.ClientSecret)
+	if cfg.Environment == "staging" {
+		cdekClient = integration.NewStagingCDEKClient()
+	}
 	telegramClient, err := newTelegramNotifications(cfg)
 	if err != nil {
 		logger.Error("Telegram configuration failed", "error", err)

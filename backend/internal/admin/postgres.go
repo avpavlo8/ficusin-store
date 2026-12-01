@@ -22,6 +22,7 @@ type ShipmentQuoteService interface {
 	Configured() bool
 	GetOffices(context.Context, int) ([]integration.CDEKOffice, error)
 	CalculatePVZPackages(context.Context, int, []integration.Parcel) ([]integration.CDEKQuote, error)
+	CalculateCourierPackages(context.Context, int, string, []integration.Parcel) ([]integration.CDEKQuote, error)
 }
 
 type PostgresRepository struct {

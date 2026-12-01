@@ -140,6 +140,14 @@ func shipmentParcels(boxes []ShipmentBoxInput) []integration.Parcel {
 	return result
 }
 
+func (repository *PostgresRepository) quoteShipmentDestination(ctx context.Context, cityCode int, shipmentPoint string, boxes []ShipmentBoxInput) ([]integration.CDEKQuote, error) {
+	parcels := shipmentParcels(boxes)
+	if shipmentPoint != "" {
+		return repository.shipmentQuotes.CalculateCourierPackages(ctx, cityCode, shipmentPoint, parcels)
+	}
+	return repository.shipmentQuotes.CalculatePVZPackages(ctx, cityCode, parcels)
+}
+
 func (repository *PostgresRepository) QuoteShipmentOffer(ctx context.Context, actor Actor, orderID int64, input ShipmentOfferInput) (ShipmentOfferQuote, error) {
 	if !Can(actor.Role, PermissionOrdersEdit) {
 		return ShipmentOfferQuote{}, ErrForbidden
@@ -155,7 +163,8 @@ func (repository *PostgresRepository) QuoteShipmentOffer(ctx context.Context, ac
 	}
 	var delivery, status string
 	var cityCode int
-	if err := repository.pool.QueryRow(ctx, `SELECT delivery_method,COALESCE(cdek_city_code,0),status FROM orders WHERE id=$1`, orderID).Scan(&delivery, &cityCode, &status); err != nil {
+	var shipmentPoint string
+	if err := repository.pool.QueryRow(ctx, `SELECT delivery_method,COALESCE(cdek_city_code,0),status,cdek_shipment_point FROM orders WHERE id=$1`, orderID).Scan(&delivery, &cityCode, &status, &shipmentPoint); err != nil {
 		return ShipmentOfferQuote{}, err
 	}
 	if delivery != "cdek" {
@@ -179,7 +188,7 @@ func (repository *PostgresRepository) QuoteShipmentOffer(ctx context.Context, ac
 		}
 		declaredMinor += money.Kopecks(price) * int64(item.Quantity)
 	}
-	quotes, err := repository.shipmentQuotes.CalculatePVZPackages(ctx, cityCode, shipmentParcels(input.Boxes))
+	quotes, err := repository.quoteShipmentDestination(ctx, cityCode, shipmentPoint, input.Boxes)
 	quotes = integration.CDEKWithDeclaredValue(quotes, declaredMinor)
 	if err != nil {
 		return ShipmentOfferQuote{}, fmt.Errorf("не удалось пересчитать доставку СДЭК: %w", err)
@@ -215,7 +224,8 @@ func (repository *PostgresRepository) CreateShipmentOffer(ctx context.Context, a
 	var status, delivery, address, email string
 	var customerID *int64
 	var cdekCityCode int
-	if err := tx.QueryRow(ctx, `SELECT shipment_revision,status,delivery_method,address,COALESCE(email,''),customer_id,COALESCE(cdek_city_code,0) FROM orders WHERE id=$1 FOR UPDATE`, orderID).Scan(&revision, &status, &delivery, &address, &email, &customerID, &cdekCityCode); err != nil {
+	var shipmentPoint string
+	if err := tx.QueryRow(ctx, `SELECT shipment_revision,status,delivery_method,address,COALESCE(email,''),customer_id,COALESCE(cdek_city_code,0),cdek_shipment_point FROM orders WHERE id=$1 FOR UPDATE`, orderID).Scan(&revision, &status, &delivery, &address, &email, &customerID, &cdekCityCode, &shipmentPoint); err != nil {
 		return ShipmentOffer{}, err
 	}
 	var packingActive bool
@@ -316,7 +326,7 @@ func (repository *PostgresRepository) CreateShipmentOffer(ctx context.Context, a
 		if repository.shipmentQuotes == nil || !repository.shipmentQuotes.Configured() {
 			return ShipmentOffer{}, errors.New("СДЭК не настроен")
 		}
-		quotes, quoteErr := repository.shipmentQuotes.CalculatePVZPackages(ctx, cdekCityCode, shipmentParcels(input.Boxes))
+		quotes, quoteErr := repository.quoteShipmentDestination(ctx, cdekCityCode, shipmentPoint, input.Boxes)
 		if quoteErr != nil {
 			return ShipmentOffer{}, fmt.Errorf("не удалось подтвердить тариф СДЭК: %w", quoteErr)
 		}

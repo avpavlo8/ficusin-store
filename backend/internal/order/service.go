@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/avpavlo8/ficusin-store/backend/internal/consent"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
@@ -25,16 +27,22 @@ import (
 type CDEK interface {
 	GetOffices(context.Context, int) ([]integration.CDEKOffice, error)
 	CalculatePVZ(context.Context, int, integration.Parcel) ([]integration.CDEKQuote, error)
+	CalculateCourierPackages(context.Context, int, string, []integration.Parcel) ([]integration.CDEKQuote, error)
 }
 
 type Notifier interface {
 	SendOrder(context.Context, integration.TelegramOrder) error
 }
 
+type checkoutSettings interface {
+	settingsReader
+	Value(key string) string
+}
+
 type Service struct {
 	pool         *pgxpool.Pool
 	cdek         CDEK
-	settings     settingsReader
+	settings     checkoutSettings
 	logger       *slog.Logger
 	shipmentWake func()
 }
@@ -74,9 +82,11 @@ type ItemInput struct {
 }
 
 type CDEKInput struct {
-	CityCode   int
-	CityName   string
-	OfficeCode string
+	CityCode       int
+	CityName       string
+	OfficeCode     string
+	Mode           string
+	CourierAddress string
 	// TariffCode is the option the customer picked at the checkout. The
 	// price is still taken from CDEK's own answer, never from the browser;
 	// this only says which of the offered tariffs to charge for. Zero means
@@ -85,11 +95,12 @@ type CDEKInput struct {
 }
 
 type Created struct {
-	GuestPaymentToken string  `json:"guestPaymentToken,omitempty"`
-	OrderNumber       string  `json:"orderNumber"`
-	PaymentStatus     string  `json:"paymentStatus"`
-	HasPreorder       bool    `json:"hasPreorder"`
-	Total             float64 `json:"-"`
+	GuestPaymentToken  string  `json:"guestPaymentToken,omitempty"`
+	OrderNumber        string  `json:"orderNumber"`
+	PaymentStatus      string  `json:"paymentStatus"`
+	HasPreorder        bool    `json:"hasPreorder"`
+	DeliveryFeePending bool    `json:"deliveryFeePending,omitempty"`
+	Total              float64 `json:"-"`
 }
 
 type ValidationError struct {
@@ -166,7 +177,7 @@ func mergeItems(requested []ItemInput) []ItemInput {
 func NewService(
 	pool *pgxpool.Pool,
 	cdek CDEK,
-	shopSettings settingsReader,
+	shopSettings checkoutSettings,
 	logger *slog.Logger,
 ) *Service {
 	return &Service{
@@ -184,6 +195,34 @@ func (service *Service) WithShipmentWake(wake func()) *Service {
 	return service
 }
 
+func (service *Service) pickupPointAddress(ctx context.Context, destination CDEKInput) (string, string, error) {
+	address := "Пункт выдачи СДЭК " + destination.OfficeCode
+	city := strings.TrimSpace(destination.CityName)
+	if service.cdek == nil {
+		return address, city, nil
+	}
+	offices, err := service.cdek.GetOffices(ctx, destination.CityCode)
+	if err != nil {
+		service.logger.Error("cdek offices failed at checkout", "error", err)
+		return address, city, nil
+	}
+	for _, office := range offices {
+		if office.Code != destination.OfficeCode {
+			continue
+		}
+		if office.Location.AddressFull != "" {
+			address = office.Location.AddressFull
+		} else if office.Location.Address != "" {
+			address = office.Location.Address
+		}
+		if office.Location.City != "" {
+			city = office.Location.City
+		}
+		return address, city, nil
+	}
+	return "", "", invalid("Выбранный пункт СДЭК больше недоступен")
+}
+
 func (service *Service) Create(ctx context.Context, input CreateInput) (Created, error) {
 	if !input.Consent {
 		return Created{}, invalid("Подтвердите согласие на обработку персональных данных")
@@ -195,7 +234,37 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		return Created{}, invalid("Выберите доступный способ получения")
 	}
 
-	// Read the package before carrier GETs, without holding a database transaction.
+	var courierAddress, shipmentPoint string
+	if input.Delivery == "cdek" {
+		switch input.CDEK.Mode {
+		case "courier":
+			if service.settings != nil {
+				shipmentPoint = strings.TrimSpace(service.settings.Value(settings.CDEKSenderOffice))
+			}
+			if shipmentPoint == "" || service.cdek == nil {
+				return Created{}, invalid("Курьерская доставка СДЭК временно недоступна")
+			}
+			courierAddress = strings.TrimSpace(input.CDEK.CourierAddress)
+			city := strings.TrimSpace(input.CDEK.CityName)
+			if length := utf8.RuneCountInString(city); input.CDEK.CityCode <= 0 || length == 0 || length > 250 || strings.ContainsFunc(city, unicode.IsControl) {
+				return Created{}, invalid("Выберите город доставки СДЭК")
+			}
+			if length := utf8.RuneCountInString(courierAddress); length < 5 || length > 250 || strings.ContainsFunc(courierAddress, unicode.IsControl) {
+				return Created{}, invalid("Укажите улицу и дом для курьера СДЭК")
+			}
+			if strings.TrimSpace(input.CDEK.OfficeCode) != "" {
+				return Created{}, invalid("Выберите один способ доставки СДЭК")
+			}
+		case "", "pvz":
+			if input.CDEK.CityCode <= 0 || strings.TrimSpace(input.CDEK.OfficeCode) == "" {
+				return Created{}, invalid("Выберите город и пункт выдачи СДЭК")
+			}
+		default:
+			return Created{}, invalid("Выберите способ доставки СДЭК")
+		}
+	}
+
+	// Read the package before carrier requests, without holding a database transaction.
 	requestedItems := mergeItems(input.Items)
 	items, err := loadCheckoutItems(ctx, service.pool, requestedItems, 0)
 	if err != nil {
@@ -206,7 +275,6 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	var subtotalMinor int64
 	var deliveryMinor int64
 	var selectedQuote *integration.CDEKQuote
-	regularDelivery := input.Delivery == "pickup"
 	deliveryAddress := input.Customer.Address
 	var cityCode, tariffCode *int
 	var cityName, officeCode *string
@@ -215,22 +283,23 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	// problem, and losing the sale over it would be the worse outcome.
 	feePending := false
 	if input.Delivery == "cdek" {
-		if input.CDEK.CityCode <= 0 || strings.TrimSpace(input.CDEK.OfficeCode) == "" {
-			return Created{}, invalid("Выберите город и пункт выдачи СДЭК")
-		}
 		cityCode = &input.CDEK.CityCode
-		officeCode = &input.CDEK.OfficeCode
 		resolvedCityName := strings.TrimSpace(input.CDEK.CityName)
 
-		if !quotedMeasured {
-			feePending = true
-		} else if quotes, err := service.cdek.CalculatePVZ(ctx, input.CDEK.CityCode, quotedBox); err != nil {
-			service.logger.Error("cdek quote failed at checkout", "error", err)
-			feePending = true
-		} else if len(quotes) == 0 {
-			service.logger.Error("cdek returned no tariffs at checkout")
-			feePending = true
-		} else {
+		var quotes []integration.CDEKQuote
+		var quoteErr error
+		if quotedMeasured && service.cdek != nil {
+			if courierAddress != "" {
+				quotes, quoteErr = service.cdek.CalculateCourierPackages(ctx, *cityCode, shipmentPoint, []integration.Parcel{quotedBox})
+			} else {
+				quotes, quoteErr = service.cdek.CalculatePVZ(ctx, *cityCode, quotedBox)
+			}
+		}
+		if quoteErr != nil {
+			service.logger.Error("cdek quote failed at checkout", "error", quoteErr)
+		}
+		feePending = quoteErr != nil || len(quotes) == 0
+		if !feePending {
 			// The cheapest tariff comes first, and that is what the checkout
 			// preselects. A customer who chose a faster one is charged for it.
 			quote := quotes[0]
@@ -240,42 +309,29 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 					break
 				}
 			}
-			selectedQuote = &quote
-			tariffCode = &quote.TariffCode
+			if courierAddress != "" && input.CDEK.TariffCode != 0 && quote.TariffCode != input.CDEK.TariffCode {
+				feePending = true
+			} else {
+				selectedQuote = &quote
+				tariffCode = &quote.TariffCode
+			}
 		}
 
-		// The address of the pick-up point is a convenience for the manager,
-		// not a condition of the order. If CDEK will not tell us right now,
-		// the code of the point is enough to look it up later.
-		deliveryAddress = "Пункт выдачи СДЭК " + input.CDEK.OfficeCode
-		if offices, err := service.cdek.GetOffices(ctx, input.CDEK.CityCode); err != nil {
-			service.logger.Error("cdek offices failed at checkout", "error", err)
+		if courierAddress != "" {
+			deliveryAddress = resolvedCityName + ", " + courierAddress
 		} else {
-			var selected *integration.CDEKOffice
-			for index := range offices {
-				if offices[index].Code == input.CDEK.OfficeCode {
-					selected = &offices[index]
-					break
-				}
+			officeCode = &input.CDEK.OfficeCode
+			address, name, err := service.pickupPointAddress(ctx, input.CDEK)
+			if err != nil {
+				return Created{}, err
 			}
-			if selected == nil {
-				return Created{}, invalid("Выбранный пункт СДЭК больше недоступен")
-			}
-			if address := selected.Location.AddressFull; address != "" {
-				deliveryAddress = address
-			} else if selected.Location.Address != "" {
-				deliveryAddress = selected.Location.Address
-			}
-			if selected.Location.City != "" {
-				resolvedCityName = selected.Location.City
-			}
+			deliveryAddress, resolvedCityName = address, name
 		}
 		cityName = &resolvedCityName
-	} else if !regularDelivery {
-		return Created{}, invalid("Выберите способ получения")
 	}
 
 	transaction, err := service.pool.BeginTx(ctx, pgx.TxOptions{})
+
 	if err != nil {
 		return Created{}, fmt.Errorf("begin order: %w", err)
 	}
@@ -383,11 +439,11 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 			delivery_method, delivery_fee, delivery_fee_pending,
 			cdek_city_code, cdek_city_name,
 			cdek_office_code, cdek_tariff_code, subtotal, total,
-			payment_method, payment_status, has_preorder, status, delivery_payee, cdek_checkout_requested, guest_payment_token_hash
+			payment_method, payment_status, has_preorder, status, delivery_payee, cdek_checkout_requested, guest_payment_token_hash, cdek_courier_address, cdek_shipment_point
 		)
 		VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'new', 'shop', $20, $21
+			$8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'new', 'shop', $20, $21, $22, $23
 		)
 		RETURNING id
 	`,
@@ -395,7 +451,7 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		input.Customer.Email, deliveryAddress, input.Customer.Comment, input.Delivery,
 		deliveryFee, boolToInt(feePending),
 		cityCode, cityName, officeCode, tariffCode, subtotal, total,
-		paymentMethod, payment.InitialStatus(paymentMethod), boolToInt(hasPreorder), boolToInt(checkoutShipment), guestTokenHash,
+		paymentMethod, payment.InitialStatus(paymentMethod), boolToInt(hasPreorder), boolToInt(checkoutShipment), guestTokenHash, courierAddress, shipmentPoint,
 	).Scan(&orderID)
 	if err != nil {
 		return Created{}, fmt.Errorf("insert order: %w", err)
@@ -475,7 +531,10 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	// The committed order is the durable Telegram job. The notification worker
 	// retries it without delaying the customer response.
 
-	return Created{GuestPaymentToken: guestToken, OrderNumber: orderNumber, PaymentStatus: payment.InitialStatus(paymentMethod), HasPreorder: hasPreorder, Total: total}, nil
+	return Created{
+		GuestPaymentToken: guestToken, OrderNumber: orderNumber, PaymentStatus: payment.InitialStatus(paymentMethod),
+		HasPreorder: hasPreorder, DeliveryFeePending: feePending, Total: total,
+	}, nil
 }
 
 func needsPreorder(ctx context.Context, transaction pgx.Tx, item purchasableItem) (bool, error) {

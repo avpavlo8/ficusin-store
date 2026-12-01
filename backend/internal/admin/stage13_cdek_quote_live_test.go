@@ -21,6 +21,15 @@ func (*stage13ShipmentQuoter) GetOffices(context.Context, int) ([]integration.CD
 	panic("shipment offer quote fixture must not look up packing destination")
 }
 
+func (quoter *stage13ShipmentQuoter) CalculateCourierPackages(ctx context.Context, cityCode int, _ string, boxes []integration.Parcel) ([]integration.CDEKQuote, error) {
+	quotes, err := quoter.CalculatePVZPackages(ctx, cityCode, boxes)
+	if err == nil {
+		quotes[0].TariffCode = 137
+		quotes[0].TariffName = "Посылка склад-дверь"
+	}
+	return quotes, err
+}
+
 func (quoter *stage13ShipmentQuoter) CalculatePVZPackages(_ context.Context, cityCode int, boxes []integration.Parcel) ([]integration.CDEKQuote, error) {
 	if cityCode != 44 {
 		return nil, fmt.Errorf("unexpected city %d", cityCode)

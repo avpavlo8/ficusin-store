@@ -92,7 +92,7 @@ worker и затем публикует готовый router. Применён�
 | Уценённые растения | `DiscountPlantsPage`, API возвратов/витрины | Сохранённые фото/причины уценки, текущая доступность; storefront return tests |
 | Избранное | `FavoritesPage`, `lib/favorites` | Локальный список, повторная сверка доступных товаров; не источник корзины |
 | Корзина/оформление | `/cart`, `/checkout`, `CartCheckout`, `useCheckout`, `order` | Гостевая/авторизованная сессия, цена/наличие на сервере, доставка, отдельные согласие и оферта |
-| Доставка | Адрес/ПВЗ, `integration/cdek`, `order/shipping` | Свежие котировки, упаковка, отправитель и настройки СДЭК. В карточке заказа доступны ошибки регистрации, повтор и отслеживание по введённому вручную треку |
+| Доставка | ПВЗ или курьер СДЭК до двери, `integration/cdek`, `order/shipping` | Свежие котировки, упаковка, отправитель и настройки СДЭК. В карточке заказа доступны ошибки регистрации, повтор и отслеживание по введённому вручную треку |
 | Оплата и возврат | `PaymentResultPage`, `payment` | Идемпотентность, сверка провайдера, частичные суммы, чек отдельно от денег; payment tests |
 | Вход/регистрация | `AuthPages`, `auth`, SMS.ru | Звонок, browser-bound challenge, сессия; auth/origin/rate-limit tests |
 | Личный кабинет | `AccountPage`, `AccountOrderPage`, `auth/order` | Профиль и аватар, только собственные заказы/предложения отправки, история оплаты |
@@ -249,7 +249,7 @@ CatalogWorker/SalesWorker используют claim/finish из PostgreSQL; о�
 |---|---|
 | Runtime и БД | `DATABASE_URL`, `DATABASE_SSL_CA`, `DATABASE_SSL_VERIFY`, `PORT`, `HTTP_ADDRESS`, `STATIC_DIR`, `MIGRATIONS_DIR`, `SITE_URL`, `APP_ENV` |
 | Сессии/идентификация | `AUTH_COOKIE_SECURE`, `AUTH_SESSION_DAYS`, `SMSRU_API_KEY`, bootstrap `ADMIN_EMAILS` |
-| Доставка | `CDEK_CLIENT_ID`, `CDEK_CLIENT_SECRET`; `cdek.orders_enabled`, `cdek.packaging_season`, sender settings |
+| Доставка | `CDEK_CLIENT_ID`, `CDEK_CLIENT_SECRET`; `cdek.orders_enabled`, `cdek.packaging_season`, sender settings including `cdek.sender_office` |
 | Оплата | `YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY`, налоговые параметры; `payments.enabled` |
 | Коммуникации | `SMTP_*`, `MAIL_FROM*`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ORDER_CHAT_ID`, `VAPID_*` |
 | Адрес/организации | `YANDEX_SUGGEST_API_KEY`, `DADATA_API_KEY`; отсутствие ключа не должно создавать ложное подтверждение адреса |

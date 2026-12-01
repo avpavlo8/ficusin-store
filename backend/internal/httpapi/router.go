@@ -86,6 +86,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		logger:   logger,
 		service:  dependencies.CDEK,
 		packages: dependencies.Packages,
+		settings: dependencies.Settings,
 	}
 	adminAPI := newAdminHandlers(
 		logger,
@@ -211,7 +212,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	)
 	mux.HandleFunc("GET /api/v1/address/suggest", suggestLimiter.guard(
 		"Слишком много запросов. Введите адрес вручную",
-		addressSuggestHandler(logger, dependencies.YandexSuggestKey).ServeHTTP,
+		addressSuggestHandler(logger, dependencies.YandexSuggestKey, dependencies.Environment).ServeHTTP,
 	))
 	mux.HandleFunc("GET /api/v1/organizations/suggest", organizationLimiter.guard(
 		"Слишком много запросов. Попробуйте позже",

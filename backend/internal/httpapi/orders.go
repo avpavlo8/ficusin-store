@@ -30,11 +30,13 @@ type createOrderBody struct {
 		Quantity int    `json:"quantity"`
 	} `json:"items"`
 	CDEK struct {
-		CityCode     int    `json:"cityCode"`
-		CityName     string `json:"cityName"`
-		OfficeCode   string `json:"officeCode"`
-		TariffCode   int    `json:"tariffCode"`
-		LegacyRepack bool   `json:"repack"` // Checkout pages opened before this release still send it.
+		CityCode       int    `json:"cityCode"`
+		CityName       string `json:"cityName"`
+		OfficeCode     string `json:"officeCode"`
+		Mode           string `json:"mode"`
+		CourierAddress string `json:"courierAddress"`
+		TariffCode     int    `json:"tariffCode"`
+		LegacyRepack   bool   `json:"repack"` // Checkout pages opened before this release still send it.
 	} `json:"cdek"`
 	// Consent mirrors the checkbox under the checkout form. The browser
 	// marks it required, but the server has to see it too — that flag is
@@ -140,6 +142,7 @@ func createOrderHandler(
 				CityCode: body.CDEK.CityCode, CityName: strings.TrimSpace(body.CDEK.CityName),
 				OfficeCode: strings.TrimSpace(body.CDEK.OfficeCode),
 				TariffCode: body.CDEK.TariffCode,
+				Mode:       body.CDEK.Mode, CourierAddress: body.CDEK.CourierAddress,
 			},
 			CustomerID:    customerID,
 			PaymentMethod: strings.TrimSpace(body.PaymentMethod),

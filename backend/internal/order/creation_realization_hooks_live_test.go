@@ -20,6 +20,8 @@ import (
 
 type creationRealizationSettings struct{}
 
+func (creationRealizationSettings) Value(string) string { return "" }
+
 func (creationRealizationSettings) Number(key string) int {
 	if key == settings.AutoCancelHours {
 		return 24
@@ -85,6 +87,7 @@ func TestCreationRealizationHooksPostgres(t *testing.T) {
  CREATE TABLE orders(id BIGSERIAL PRIMARY KEY,order_number TEXT UNIQUE,customer_id BIGINT,customer_name TEXT,phone TEXT,email TEXT,address TEXT,comment TEXT,
  delivery_method TEXT,delivery_fee NUMERIC,delivery_fee_pending INTEGER DEFAULT 0,delivery_repack_requested INTEGER DEFAULT 0,cdek_city_code INTEGER,cdek_city_name TEXT,cdek_office_code TEXT,cdek_tariff_code INTEGER,subtotal NUMERIC,total NUMERIC,
  payment_method TEXT,payment_status TEXT,has_preorder INTEGER DEFAULT 0,status TEXT,delivery_payee TEXT,cdek_checkout_requested INTEGER,guest_payment_token_hash TEXT,cdek_status TEXT DEFAULT '',cdek_uuid TEXT DEFAULT '',cdek_create_state TEXT DEFAULT 'new',cdek_cancel_state TEXT DEFAULT '',created_at TIMESTAMPTZ DEFAULT now(),stock_released_at TIMESTAMPTZ,cancellation_reason TEXT);
+ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE order_items(id BIGSERIAL PRIMARY KEY,order_id BIGINT,product_id BIGINT,variant_id BIGINT,sku TEXT,product_name TEXT,variant_label TEXT,variant_snapshot JSONB,unit_price NUMERIC(12,2),quantity INTEGER,is_preorder INTEGER,reserved_qty INTEGER);
  CREATE TABLE shipment_offers(id BIGINT PRIMARY KEY,order_id BIGINT,status TEXT,delivery_method TEXT,cdek_status TEXT,cdek_uuid TEXT DEFAULT '',cdek_create_state TEXT DEFAULT 'new',created_at TIMESTAMPTZ DEFAULT now(),checkout_locked_until TIMESTAMPTZ,updated_at TIMESTAMPTZ);
  CREATE TABLE shipment_offer_items(order_item_id BIGINT,shipment_offer_id BIGINT,variant_id BIGINT,product_name TEXT,sku TEXT,quantity INTEGER,unit_price NUMERIC(12,2));
@@ -102,6 +105,10 @@ func TestCreationRealizationHooksPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	sort.Strings(migrations)
+	migrations = append(migrations,
+		"../../../timeweb/migrations/20261115_cashier_stock_reservations.sql",
+		"../../../timeweb/migrations/20261201_z_cdek_courier_address.sql",
+	)
 	for _, path := range migrations {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -109,11 +116,6 @@ func TestCreationRealizationHooksPostgres(t *testing.T) {
 		}
 		exec(string(raw))
 	}
-	cashierMigration, err := os.ReadFile("../../../timeweb/migrations/20261115_cashier_stock_reservations.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	exec(string(cashierMigration))
 	service := NewService(pool, nil, creationRealizationSettings{}, quietLogger())
 	checkout := func(method string) int64 {
 		t.Helper()

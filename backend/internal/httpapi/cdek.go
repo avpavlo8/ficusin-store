@@ -11,6 +11,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/catalog"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/money"
+	"github.com/avpavlo8/ficusin-store/backend/internal/settings"
 )
 
 type cdekService interface {
@@ -18,6 +19,7 @@ type cdekService interface {
 	FindCities(context.Context, string) ([]integration.CDEKCity, error)
 	GetOffices(context.Context, int) ([]integration.CDEKOffice, error)
 	CalculatePVZ(context.Context, int, integration.Parcel) ([]integration.CDEKQuote, error)
+	CalculateCourierPackages(context.Context, int, string, []integration.Parcel) ([]integration.CDEKQuote, error)
 }
 
 // packageRepository supplies the box each product travels in, so the price
@@ -31,14 +33,17 @@ type cdekHandlers struct {
 	logger   *slog.Logger
 	service  cdekService
 	packages packageRepository
+	settings settingsService
 }
 
 func (handlers cdekHandlers) get(response http.ResponseWriter, request *http.Request) {
 	action := request.URL.Query().Get("action")
-	// The checkout asks this first, so it can drop the pick-up option
-	// instead of letting a customer pick a method that cannot be completed.
+	// The checkout checks whether it can offer CDEK delivery.
 	if action == "status" {
-		writeJSON(response, http.StatusOK, map[string]bool{"available": handlers.available()})
+		available := handlers.available()
+		writeJSON(response, http.StatusOK, map[string]bool{
+			"available": available, "courierAvailable": available && handlers.courierShipmentPoint() != "",
+		})
 		return
 	}
 	if !handlers.available() {
@@ -86,7 +91,8 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 		return
 	}
 	var body struct {
-		CityCode int `json:"cityCode"`
+		CityCode int    `json:"cityCode"`
+		Mode     string `json:"mode"`
 		Items    []struct {
 			ID       string `json:"id"`
 			Quantity int    `json:"quantity"`
@@ -95,6 +101,20 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 	if err := decodeJSON(request, &body); err != nil || body.CityCode <= 0 {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Выберите город"})
 		return
+	}
+
+	if body.Mode != "" && body.Mode != "pvz" && body.Mode != "courier" {
+		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Выберите способ доставки СДЭК"})
+		return
+	}
+
+	var shipmentPoint string
+	if body.Mode == "courier" {
+		shipmentPoint = handlers.courierShipmentPoint()
+		if shipmentPoint == "" {
+			writeJSON(response, http.StatusServiceUnavailable, errorResponse{Error: "Курьерская доставка СДЭК временно недоступна"})
+			return
+		}
 	}
 
 	slugs := make([]string, 0, len(body.Items))
@@ -158,7 +178,13 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 		writeJSON(response, http.StatusOK, quoteUnavailable)
 		return
 	}
-	quotes, err := handlers.service.CalculatePVZ(request.Context(), body.CityCode, box)
+	var quotes []integration.CDEKQuote
+	var err error
+	if body.Mode == "courier" {
+		quotes, err = handlers.service.CalculateCourierPackages(request.Context(), body.CityCode, shipmentPoint, []integration.Parcel{box})
+	} else {
+		quotes, err = handlers.service.CalculatePVZ(request.Context(), body.CityCode, box)
+	}
 	if err != nil {
 		// CDEK being down is our problem, not the customer's. Losing the
 		// order over it would be the worse outcome.
@@ -192,6 +218,13 @@ var quoteUnavailable = map[string]any{
 // rather than as a crash.
 func (handlers cdekHandlers) available() bool {
 	return handlers.service != nil && handlers.service.Configured()
+}
+
+func (handlers cdekHandlers) courierShipmentPoint() string {
+	if handlers.settings == nil {
+		return ""
+	}
+	return strings.TrimSpace(handlers.settings.All()[settings.CDEKSenderOffice])
 }
 
 func (handlers cdekHandlers) externalError(response http.ResponseWriter, err error) {
