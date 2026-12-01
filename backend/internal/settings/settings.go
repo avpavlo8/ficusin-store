@@ -29,6 +29,7 @@ const (
 	CDEKSenderName      = "cdek.sender_name"
 	CDEKSenderPhone     = "cdek.sender_phone"
 	CDEKSenderAddress   = "cdek.sender_address"
+	CDEKSenderOffice    = "cdek.sender_office"
 	PaymentsEnabled     = "payments.enabled"
 	AutoCancelHours     = "orders.auto_cancel_hours"
 	MetrikaID           = "analytics.metrika_id"
@@ -92,6 +93,12 @@ var Definitions = []Definition{
 		Kind:  "text",
 	},
 	{
+		Key:   CDEKSenderOffice,
+		Title: "СДЭК: код пункта сдачи для доставки до двери",
+		Note:  "Код ПВЗ в Рязани, куда магазин сдаёт посылки. Пока поле пустое, курьерская доставка недоступна на сайте.",
+		Kind:  "text",
+	},
+	{
 		Key:   MetrikaID,
 		Title: "Номер счётчика Яндекс.Метрики",
 		Note:  "Только цифры из адреса счётчика. Пусто — счётчик не подключается и на страницы ничего не добавляется.",
@@ -120,6 +127,7 @@ var defaults = map[string]string{
 	CDEKSenderName:      "",
 	CDEKSenderPhone:     "",
 	CDEKSenderAddress:   "",
+	CDEKSenderOffice:    "",
 	// Пусто по умолчанию: пока владелец не завёл счётчик, магазин не должен
 	// грузить чужой скрипт на каждой странице.
 	MetrikaID:          "",

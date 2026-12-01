@@ -415,6 +415,11 @@ paths:
           name: q
           schema:
             type: string
+        - in: query
+          name: city
+          schema:
+            type: string
+          description: Limit suggestions to houses in this locality and return street and house only.
   /admin/analytics:
     get:
       operationId: get_admin_analytics
@@ -6613,6 +6618,7 @@ paths:
           schema:
             type: string
             enum:
+              - status
               - cities
               - offices
         - in: query
@@ -6625,7 +6631,7 @@ paths:
             type: integer
       responses:
         "200":
-          description: Matching CDEK locations
+          description: CDEK availability (available and courierAvailable for status) or matching locations
       x-source: backend/internal/httpapi/cdek.go#get
       tags:
         - Storefront
@@ -6648,13 +6654,18 @@ paths:
               properties:
                 cityCode:
                   type: integer
+                mode:
+                  type: string
+                  enum: [pvz, courier]
+                  default: pvz
+                  description: Courier quotes cover warehouse-to-door delivery.
                 items:
                   type: array
                   items:
                     $ref: "#/components/schemas/OrderItemInput"
       responses:
         "200":
-          description: Delivery quote
+          description: Delivery quotes or pending confirmation if a price is unavailable
       x-source: backend/internal/httpapi/cdek.go#calculate
       tags:
         - Storefront
@@ -6848,6 +6859,16 @@ paths:
                       type: string
                     officeCode:
                       type: string
+                      description: Required for pickup point delivery.
+                    mode:
+                      type: string
+                      enum: [pvz, courier]
+                      default: pvz
+                    courierAddress:
+                      type: string
+                      minLength: 5
+                      maxLength: 250
+                      description: Street, house and optional unit. Required with cityCode and cityName for courier delivery.
                     tariffCode:
                       type: integer
                   type: object
@@ -9347,6 +9368,9 @@ components:
           type: string
         hasPreorder:
           type: boolean
+        deliveryFeePending:
+          type: boolean
+          description: The shop must confirm delivery cost before payment.
         guestPaymentToken:
           type: string
           minLength: 64

@@ -53,6 +53,8 @@ test("@desktop покупателю доступны только самовыв
   await expect(methods).toHaveCount(2);
   await expect(methods.nth(0)).toHaveValue("pickup");
   await expect(methods.nth(1)).toHaveValue("cdek");
+  await methods.nth(1).check();
+  await expect(page.getByLabel("Курьером до двери")).toHaveCount(0);
   await expect(page.getByLabel("Курьер по Рязани")).toHaveCount(0);
   await expect(page.getByLabel("Почта России")).toHaveCount(0);
 });
@@ -117,6 +119,88 @@ test("@desktop @phone СДЭК рассчитывает тариф для нес
   await expect(summary).toContainText("Выберите город");
   await expect(summary).not.toContainText("Уточнит менеджер");
   await expect(submit).toBeDisabled();
+});
+
+test("@desktop @phone СДЭК курьером требует адрес и отправляет тариф до двери", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/v1/delivery/cdek?action=status", (route) =>
+    route.fulfill({ json: { available: true, courierAvailable: true } }));
+  await page.route("**/api/v1/delivery/cdek?action=cities&city=*", (route) =>
+    route.fulfill({ json: { cities: [{ code: 44, city: "Москва" }] } }));
+  await page.route("**/api/v1/address/suggest?*", (route) => {
+    const { searchParams } = new URL(route.request().url());
+    expect(searchParams.get("city")).toBe("Москва");
+    expect(searchParams.get("q")).not.toContain("кв.");
+    const suggestions = searchParams.get("q") === "Тверская" ? ["Тверская улица, 3"] : [];
+    return route.fulfill({ json: { suggestions } });
+  });
+  let officeRequests = 0;
+  await page.route("**/api/v1/delivery/cdek?action=offices&cityCode=*", (route) => {
+    officeRequests++;
+    return route.fulfill({ json: { offices: [{ code: "MSK1", name: "ПВЗ", location: { city: "Москва", address: "Тверская, 1" } }] } });
+  });
+  await page.route("**/api/v1/delivery/cdek", (route) => {
+    const { cityCode, mode } = route.request().postDataJSON();
+    expect(cityCode).toBe(44);
+    const quotes = mode === "courier" ? [
+      { tariffCode: 137, tariffName: "Посылка до двери", price: 860, daysMin: 2, daysMax: 3 },
+      { tariffCode: 122, tariffName: "Экспресс до двери", price: 1240, daysMin: 1, daysMax: 2 },
+    ] : [
+      { tariffCode: 136, tariffName: "Посылка до ПВЗ", price: 590, daysMin: 3, daysMax: 5 },
+    ];
+    return route.fulfill({ json: { quotes } });
+  });
+  await page.route("**/api/v1/orders", (route) =>
+    route.fulfill({ status: 201, json: {
+      orderNumber: "COURIER-TEST", paymentStatus: "pending", deliveryFeePending: true,
+    } }));
+  let paymentAttempts = 0;
+  await page.route("**/api/v1/payments/orders/**", (route) => {
+    paymentAttempts++;
+    return route.fulfill({ status: 409, json: {} });
+  });
+  await openDeliveryStep(page);
+  await page.locator('input[name="delivery"][value="cdek"]').check();
+  await page.getByRole("radio", { name: "Курьером до двери" }).check();
+  await page.getByLabel("Город получения").fill("Моск");
+  await page.getByRole("button", { name: /Москва/ }).click();
+  const address = page.getByLabel("Адрес доставки");
+  const submit = page.locator(".checkout-navigation button.primary-button");
+  const summary = page.locator(".checkout-order-summary");
+
+  await expect(page.getByText("Посылка до двери")).toBeVisible();
+  expect(officeRequests).toBe(0);
+  await page.locator('input[name="offerAccepted"]').check();
+  await page.locator('input[name="consent"]').check();
+  await address.fill("   ");
+  await expect(submit).toBeDisabled();
+  await address.fill("Тверская");
+  await page.getByRole("button", { name: "Тверская улица, 3" }).click();
+  await page.getByLabel(/Квартира или офис/).fill("7");
+  await expect(summary).toContainText(/Доставка\s*860/);
+  await expect(page.getByLabel("Пункт выдачи", { exact: true })).toHaveCount(0);
+
+  await page.getByRole("radio", { name: "В пункте выдачи" }).check();
+  await page.getByLabel("Пункт выдачи", { exact: true }).click();
+  await page.getByRole("button", { name: /Тверская, 1/ }).click();
+  await expect(summary).toContainText(/Доставка\s*590/);
+  await page.getByRole("radio", { name: "Курьером до двери" }).check();
+  await expect(address).toHaveValue("Тверская улица, 3");
+  await expect(page.getByLabel(/Квартира или офис/)).toHaveValue("7");
+  await page.getByRole("radio", { name: /Экспресс до двери/ }).check();
+  await expect(summary).toContainText(/Доставка\s*1.?240/);
+  await expect(submit).toBeEnabled();
+
+  const orderRequest = page.waitForRequest((request) =>
+    request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/orders");
+  await submit.click();
+  const payload = (await orderRequest).postDataJSON();
+  expect(payload.delivery).toBe("cdek");
+  expect(payload.cdek).toEqual({
+    mode: "courier", cityCode: 44, cityName: "Москва", courierAddress: "Тверская улица, 3, кв. 7", tariffCode: 122,
+  });
+  await expect(page.getByText(/Менеджер уточнит стоимость доставки/)).toBeVisible();
+  expect(paymentAttempts).toBe(0);
 });
 
 test("@desktop растение под заказ оформляется без выбора оплаты", async ({ page }) => {

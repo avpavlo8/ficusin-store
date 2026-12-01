@@ -13,14 +13,16 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/auth"
 	"github.com/avpavlo8/ficusin-store/backend/internal/catalog"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
+	"github.com/avpavlo8/ficusin-store/backend/internal/settings"
 )
 
 type cdekStub struct {
-	configured bool
-	price      int
-	called     bool
-	box        integration.Parcel
-	err        error
+	configured    bool
+	price         int
+	called        bool
+	box           integration.Parcel
+	shipmentPoint string
+	err           error
 }
 
 func (stub *cdekStub) Configured() bool { return stub.configured }
@@ -69,6 +71,13 @@ func (stub *cdekStub) CalculatePVZ(
 	return []integration.CDEKQuote{{TariffCode: 136, Price: price}}, nil
 }
 
+func (stub *cdekStub) CalculateCourierPackages(ctx context.Context, cityCode int, shipmentPoint string, boxes []integration.Parcel) ([]integration.CDEKQuote, error) {
+	stub.shipmentPoint = shipmentPoint
+	quotes, err := stub.CalculatePVZ(ctx, cityCode, boxes[0])
+	quotes[0].TariffCode = 137
+	return quotes, err
+}
+
 // The checkout asks this before drawing the delivery options, so it can hide
 // pick-up points instead of letting someone choose a method that cannot be
 // completed — which is exactly what happened when the keys went missing.
@@ -93,6 +102,58 @@ func TestCDEKStatusReportsWhetherKeysAreConfigured(t *testing.T) {
 		if !strings.Contains(response.Body.String(), want) {
 			t.Fatalf("body = %s, want %s", response.Body, want)
 		}
+	}
+}
+
+type courierSettingsStub struct {
+	seasonalSettingsStub
+	shipmentPoint string
+}
+
+func (stub courierSettingsStub) All() map[string]string {
+	return map[string]string{settings.CDEKSenderOffice: stub.shipmentPoint}
+}
+
+func TestCDEKCourierQuoteChecksSenderOffice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, shipmentPoint string
+		wantStatus          int
+		wantAvailable       bool
+	}{
+		{name: "disabled", wantStatus: http.StatusServiceUnavailable},
+		{name: "enabled", shipmentPoint: "RZN26", wantStatus: http.StatusOK, wantAvailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &cdekStub{configured: true}
+			deps := testDependencies(catalogStub{}, authStub{})
+			deps.CDEK = stub
+			deps.Settings = &courierSettingsStub{shipmentPoint: tc.shipmentPoint}
+			deps.Packages = packageStub{"plant": {LengthCM: 40, WidthCM: 20, HeightCM: 20, WeightGrams: 800, PriceMinor: 100000}}
+			router := NewRouter(discardLogger(), deps)
+
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/delivery/cdek?action=status", nil))
+			var availability map[string]bool
+			if err := json.Unmarshal(response.Body.Bytes(), &availability); err != nil {
+				t.Fatal(err)
+			}
+			if !availability["available"] || availability["courierAvailable"] != tc.wantAvailable {
+				t.Fatalf("unexpected CDEK availability: %v", availability)
+			}
+
+			response = httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/delivery/cdek",
+				strings.NewReader(`{"cityCode":44,"mode":"courier","items":[{"id":"plant","quantity":1}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(response, req)
+			if response.Code != tc.wantStatus || stub.called != tc.wantAvailable || stub.shipmentPoint != tc.shipmentPoint {
+				t.Fatalf("courier quote status=%d point=%q called=%v: %s", response.Code, stub.shipmentPoint, stub.called, response.Body)
+			}
+			if tc.wantAvailable && !strings.Contains(response.Body.String(), `"tariffCode":137`) {
+				t.Fatalf("courier tariff missing: %s", response.Body)
+			}
+		})
 	}
 }
 

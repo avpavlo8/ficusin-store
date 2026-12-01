@@ -47,6 +47,7 @@ export type OrderPackingState = {
   deliveryPayee: string;
   officeCode: string;
   cityCode: number;
+  courier?: boolean;
   state: string;
   cdekState: string;
   trackNumber: string;
@@ -255,7 +256,9 @@ export function AdminOrderPacking({
 
   const editable = packing?.state === "draft";
   const destinationNeeded =
-    !!packing && (!packing.cityCode || !packing.officeCode || editingDestination);
+    !!packing &&
+    !packing.courier &&
+    (!packing.cityCode || !packing.officeCode || editingDestination);
   const destinationOverride = !!city && !!officeCode;
   const blockers = (packing?.blockers ?? []).filter(
     (blocker) =>
@@ -349,7 +352,7 @@ export function AdminOrderPacking({
       setTariffCode(result.quotes?.[0]?.tariffCode ?? 0);
       if (!result.quotes?.length)
         setError(
-          "СДЭК не вернул доступных тарифов. Проверьте коробку и пункт выдачи, затем повторите расчёт.",
+          "СДЭК не вернул доступных тарифов. Проверьте упаковку и адрес, затем повторите расчёт.",
         );
       if (result.revision !== undefined)
         setPacking((current) => (current ? { ...current, revision: result.revision! } : current));
@@ -527,10 +530,10 @@ export function AdminOrderPacking({
             <>
               <div className="order-packing-destination">
                 <div>
-                  <strong>Пункт выдачи</strong>
+                  <strong>{packing.courier ? "Адрес доставки курьером" : "Пункт выдачи"}</strong>
                   <p>{address || "Адрес не указан"}</p>
                 </div>
-                {!destinationNeeded && (
+                {!packing.courier && !destinationNeeded && (
                   <button
                     type="button"
                     className="admin-action"

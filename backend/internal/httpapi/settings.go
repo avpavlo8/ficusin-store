@@ -5,11 +5,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 	"github.com/avpavlo8/ficusin-store/backend/internal/auth"
 	"github.com/avpavlo8/ficusin-store/backend/internal/settings"
 )
+
+var cdekOfficeCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,31}$`)
 
 type settingsService interface {
 	All() map[string]string
@@ -47,6 +51,10 @@ func (handlers settingsHandlers) update(response http.ResponseWriter, request *h
 	}
 	if season, changed := body.Values[settings.CDEKPackagingSeason]; changed && season != "summer" && season != "winter" {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Выберите летнюю или зимнюю упаковку"})
+		return
+	}
+	if code := strings.TrimSpace(body.Values[settings.CDEKSenderOffice]); code != "" && !cdekOfficeCodePattern.MatchString(code) {
+		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Укажите код пункта сдачи СДЭК латинскими буквами и цифрами"})
 		return
 	}
 	if err := handlers.settings.Save(request.Context(), body.Values); err != nil {

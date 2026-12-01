@@ -143,7 +143,7 @@ type Querier interface {
 
 const factsSQL = `
  SELECT o.id,o.status,o.payment_status,o.payment_method,o.delivery_method,(o.delivery_fee_pending=1 OR o.delivery_repack_requested=1),
-  o.cdek_create_state,(COALESCE(o.cdek_tariff_code,0)>0 AND COALESCE(o.cdek_office_code,'')<>''),
+  o.cdek_create_state,(COALESCE(o.cdek_tariff_code,0)>0 AND (COALESCE(o.cdek_office_code,'')<>'' OR o.cdek_courier_address<>'')),
   EXISTS(SELECT 1 FROM payments pay WHERE pay.order_id=o.id AND (pay.status='waiting_for_capture' OR (pay.status='pending' AND pay.provider_payment_id=''))),
   COALESCE((SELECT jsonb_agg(jsonb_build_object('orderItemIds',lines.order_item_ids,'name',lines.name,'wanted',lines.wanted,'available',COALESCE(stock.available,0),'stockKnown',COALESCE(stock.known,false),'dimensions',lines.dimensions))
    FROM (SELECT oi.variant_id,array_agg(oi.id ORDER BY oi.id) order_item_ids,MIN(oi.product_name) name,SUM(oi.quantity)::int wanted,

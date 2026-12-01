@@ -66,6 +66,7 @@ func TestPendingRevisionShippingPostgres(t *testing.T) {
  delivery_method TEXT DEFAULT 'cdek',delivery_payee TEXT DEFAULT 'shop',cdek_uuid TEXT DEFAULT '',cdek_track_number TEXT NOT NULL DEFAULT '',cdek_create_state TEXT DEFAULT 'pending',
  cdek_last_error TEXT DEFAULT '',cdek_next_attempt_at TIMESTAMPTZ,cdek_attempts INTEGER DEFAULT 0,cdek_order_number TEXT DEFAULT '',
  cdek_office_code TEXT DEFAULT 'test',cdek_tariff_code INTEGER DEFAULT 136,cdek_city_code INTEGER DEFAULT 1,
+ cdek_courier_address TEXT NOT NULL DEFAULT '',cdek_shipment_point TEXT NOT NULL DEFAULT '',
  delivery_fee_pending INTEGER DEFAULT 0,has_preorder INTEGER DEFAULT 0,status TEXT DEFAULT 'ready',payment_status TEXT DEFAULT 'paid',
  cdek_checkout_requested INTEGER DEFAULT 0,total NUMERIC DEFAULT 100,delivery_fee NUMERIC DEFAULT 0);
  CREATE TABLE order_items(order_id BIGINT,variant_id BIGINT,quantity INTEGER);
