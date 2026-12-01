@@ -635,7 +635,19 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					resetProgress, _ = json.Marshal(progress)
 				}
 			}
-			if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,fingerprint,payload,status,message,execution_mode) VALUES($1,$2,$3,$4,'prepared','Подготовлено к созданию',$5) ON CONFLICT(variant_id,channel) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,payload=EXCLUDED.payload,execution_mode=EXCLUDED.execution_mode,pending_payload=NULL,pending_fingerprint=NULL,progress=CASE WHEN catalog_editor_publications.fingerprint=EXCLUDED.fingerprint AND catalog_editor_publications.execution_mode=EXCLUDED.execution_mode THEN catalog_editor_publications.progress ELSE $6::jsonb END,next_attempt_at=NOW(),status=CASE WHEN catalog_editor_publications.fingerprint=EXCLUDED.fingerprint AND catalog_editor_publications.execution_mode=EXCLUDED.execution_mode AND catalog_editor_publications.status<>'cancelled' THEN catalog_editor_publications.status ELSE 'prepared' END,message=CASE WHEN catalog_editor_publications.fingerprint=EXCLUDED.fingerprint AND catalog_editor_publications.execution_mode=EXCLUDED.execution_mode THEN catalog_editor_publications.message ELSE EXCLUDED.message END,updated_at=NOW()`, v.VariantID, channel, hash, raw, mode, resetProgress); err != nil {
+			keepRetrySchedule := channel == "flowwow" && priorHash == hash && priorMode == mode &&
+				priorStatus == "queued" && priorProgress.FlowwowLockedSince != nil
+			if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_publications AS current
+				(variant_id,channel,fingerprint,payload,status,message,execution_mode)
+				VALUES($1,$2,$3,$4,'prepared','Подготовлено к созданию',$5)
+				ON CONFLICT(variant_id,channel) DO UPDATE SET
+					fingerprint=EXCLUDED.fingerprint,payload=EXCLUDED.payload,execution_mode=EXCLUDED.execution_mode,
+					pending_payload=NULL,pending_fingerprint=NULL,
+					progress=CASE WHEN current.fingerprint=EXCLUDED.fingerprint AND current.execution_mode=EXCLUDED.execution_mode THEN current.progress ELSE $6::jsonb END,
+					next_attempt_at=CASE WHEN $7 THEN current.next_attempt_at ELSE NOW() END,
+					status=CASE WHEN current.fingerprint=EXCLUDED.fingerprint AND current.execution_mode=EXCLUDED.execution_mode AND current.status<>'cancelled' THEN current.status ELSE 'prepared' END,
+					message=CASE WHEN current.fingerprint=EXCLUDED.fingerprint AND current.execution_mode=EXCLUDED.execution_mode THEN current.message ELSE EXCLUDED.message END,
+					updated_at=NOW()`, v.VariantID, channel, hash, raw, mode, resetProgress, keepRetrySchedule); err != nil {
 				return err
 			}
 		}

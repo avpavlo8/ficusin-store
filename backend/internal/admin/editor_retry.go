@@ -53,6 +53,7 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 		}
 	}
 	progress.Checks = 0
+	progress.FlowwowLockedSince = nil
 	raw, _ := json.Marshal(progress)
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='queued',progress=$3,attempts=0,next_attempt_at=NOW(),lease_until=NULL,message='Запрошена повторная проверка',updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variantID, channel, raw); e != nil {
 		return e

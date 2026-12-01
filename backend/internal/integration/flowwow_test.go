@@ -146,6 +146,13 @@ func TestFlowwowRetriesLockedUpdateOfSameCard(t *testing.T) {
 	}
 
 	locked = false
+	expiredAt := time.Now().Add(-16 * time.Minute)
+	expired := waiting.Progress
+	expired.FlowwowLockedSince = &expiredAt
+	result, err := client.Advance(ctx, "flowwow", request, expired)
+	if err != nil || result.Status != "failed" || result.Progress.FlowwowLockedSince != nil || updates != 2 {
+		t.Fatalf("expired retry contacted the card: %+v, %v, %d writes", result, err, updates)
+	}
 	sent, err := client.Advance(ctx, "flowwow", request, waiting.Progress)
 	if err != nil || sent.Status != "queued" || sent.Progress.Stage != "verify" ||
 		sent.Progress.FlowwowLockedSince != nil || sent.Progress.IDs != ids {

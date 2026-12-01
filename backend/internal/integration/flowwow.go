@@ -274,6 +274,10 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	if r.Action == "price" {
 		return c.advancePrice(ctx, r, p)
 	}
+	now := time.Now()
+	if p.FlowwowLockedSince != nil && !now.Before(p.FlowwowLockedSince.Add(flowwowLockRetryWindow)) {
+		return flowwowLockFailure(p, ""), nil
+	}
 	result, err := c.advanceContent(ctx, r, p)
 	if err == nil {
 		result.Progress.FlowwowLockedSince = nil
@@ -291,22 +295,27 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	return result, err
 }
 
+const flowwowLockRetryWindow = 15 * time.Minute
+
 func flowwowLockedResult(p ce.Progress, locked *FlowwowError, now time.Time) ce.Result {
-	const retryWindow = 15 * time.Minute
 	if p.FlowwowLockedSince == nil {
 		p.FlowwowLockedSince = &now
 	}
 	delay := max(time.Minute, locked.RetryAfter)
-	if !now.Add(delay).Before(p.FlowwowLockedSince.Add(retryWindow)) {
-		message := "Flowwow блокирует обновление карточки (HTTP 423). Проверьте карточку в кабинете Flowwow и повторите обмен."
-		if locked.Message != "" {
-			message += " Ответ Flowwow: " + locked.Message
-		}
-		p.FlowwowLockedSince = nil
-		return ce.Result{Progress: p, Status: "failed", Message: message}
+	if !now.Add(delay).Before(p.FlowwowLockedSince.Add(flowwowLockRetryWindow)) {
+		return flowwowLockFailure(p, locked.Message)
 	}
 	return ce.Result{Progress: p, Status: "queued", RetryAfter: delay,
 		Message: "Flowwow временно заблокировал обновление карточки. Повторим автоматически."}
+}
+
+func flowwowLockFailure(p ce.Progress, detail string) ce.Result {
+	message := "Flowwow заблокировал обновление карточки (HTTP 423). Проверьте карточку в кабинете Flowwow и повторите обмен."
+	if detail != "" {
+		message += " Ответ Flowwow: " + detail
+	}
+	p.FlowwowLockedSince = nil
+	return ce.Result{Progress: p, Status: "failed", Message: message}
 }
 
 func (c *FlowwowClient) advanceContent(ctx context.Context, r ce.Request, p ce.Progress) (ce.Result, error) {
