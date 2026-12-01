@@ -44,7 +44,9 @@ const catalogChannelLogos = {
 
 function connectedCatalogChannels(product: Product) {
   const connected = new Set(
-    (product.externalIds || []).map(({ provider }) => (provider === "wb" ? "wildberries" : provider)),
+    (product.externalIds || []).map(({ provider }) =>
+      provider === "wb" ? "wildberries" : provider,
+    ),
   );
   return (Object.keys(catalogChannelLogos) as (keyof typeof catalogChannelLogos)[]).filter(
     (channel) => connected.has(channel),
