@@ -239,7 +239,7 @@ export function ProductCreationPage({
       const current = latest.current;
       original.current = fresh;
       const revision = fresh.editorSaveId ?? "";
-      if (current.baseSaveId === undefined && !initial.draft.updatedAt) {
+      if (current.baseSaveId === undefined && !initial.stored) {
         const serverDraft = productToDraft(fresh);
         const siteFields = [
           "name",
@@ -256,9 +256,15 @@ export function ProductCreationPage({
         const untouched = siteFields.filter(
           (key) => JSON.stringify(current[key]) === JSON.stringify(initial.draft[key]),
         );
+        const initialPlaceholder = initial.draft.variants?.find((row) => row.id === "first");
         const next = {
           ...current,
           ...Object.fromEntries(untouched.map((key) => [key, serverDraft[key]])),
+          variants: current.variants?.map((row) =>
+            row.id === "first" && row.price === initialPlaceholder?.price
+              ? { ...row, price: serverDraft.price }
+              : row,
+          ),
           baseSaveId: revision,
         };
         latest.current = next;
@@ -292,7 +298,7 @@ export function ProductCreationPage({
       setStaleDraftNotice("Карточку уже сохранили. Показана актуальная версия.");
       return true;
     },
-    [storageKey, initial.draft],
+    [storageKey, initial],
   );
   const update = useCallback(
     (patch: Partial<ProductCreationDraft>) => {
@@ -985,7 +991,7 @@ export function ProductCreationPage({
       api(`/api/v1/admin/products/${targetProduct.id}/editor-save`, {
         method: "PUT",
         body: JSON.stringify({ saveId: save.id, action, baseSaveId }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(action === "release" ? 3000 : 10000),
       });
     // Stop sending site edits before the server-side save lease can expire.
     const saveSignal = AbortSignal.timeout(9 * 60_000);
@@ -1467,7 +1473,7 @@ export function ProductCreationPage({
       if (confirmPrices) setPriceError(message);
       else setRemoteError(message);
     } finally {
-      if (productId) void siteSave("release").catch(() => undefined);
+      if (productId) await siteSave("release").catch(() => undefined);
       setSaving(false);
     }
   };
@@ -1780,7 +1786,11 @@ export function ProductCreationPage({
         row.id === variant.id
           ? {
               ...row,
-              sabyEditor: value,
+              sabyEditor: {
+                ...sabyOf(row),
+                [field]: value[field],
+                ...(field === "existingCode" && { mode: value.mode }),
+              },
               sabyEditorTouched: {
                 ...row.sabyEditorTouched,
                 [field]: true,

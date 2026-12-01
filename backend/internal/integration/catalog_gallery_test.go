@@ -76,6 +76,21 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 			t.Fatalf("unchanged pixels were removed or resent: %+v, %v", changes, err)
 		}
 	})
+	t.Run("two new aliases upload once and the remaining alias keeps ownership", func(t *testing.T) {
+		matcher := newCatalogPhotoMatcher(client)
+		matcher.deduplicateAdditions = true
+		photo, alias := site+"remove-a-120.jpg", site+"remove-a-80.jpg"
+		saved := []string{photo, alias}
+		changes, err := matcher.delta(ctx, before[:1], &ce.SitePhotoBaseline{}, saved, nil)
+		if err != nil || !slices.Equal(changes.Added, []string{photo}) || !slices.Equal(changes.AlreadyPresent, []string{alias}) {
+			t.Fatalf("same-save aliases were both scheduled: %+v, %v", changes, err)
+		}
+		now := before[:2]
+		changes, err = matcher.delta(ctx, now, &ce.SitePhotoBaseline{Before: saved, Unmanaged: []string{alias}}, []string{alias}, nil)
+		if err != nil || !slices.Equal(changes.AdoptedAliases, []string{alias}) || !slices.Equal(changes.apply(now), now) {
+			t.Fatalf("only remote copy was lost before the last alias was removed: %+v, %v", changes, err)
+		}
+	})
 	t.Run("ambiguous legacy matches are not deleted", func(t *testing.T) {
 		ambiguous := append(slices.Clone(before), before[1])
 		if _, err := catalogGalleryDelta(ctx, client, ambiguous, &ce.SitePhotoBaseline{Before: prior}, after); err == nil {

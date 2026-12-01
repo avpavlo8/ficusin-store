@@ -646,7 +646,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 							"Ozon: на площадке %d фото, добавляем %d, удаляем %d. Получится %d при лимите %d. Изменения в Ozon не отправлены",
 							len(live.Gallery.Photos), len(changes.Added), len(changes.Removed), len(r.Images), ozonCatalogPhotoLimit)
 					}
-					if s.SitePhotos != nil && len(changes.AlreadyPresent) > 0 {
+					if s.SitePhotos != nil {
+						s.SitePhotos.Unmanaged = slices.DeleteFunc(s.SitePhotos.Unmanaged, func(source string) bool {
+							return slices.Contains(changes.AdoptedAliases, source)
+						})
 						s.SitePhotos.Unmanaged = append(s.SitePhotos.Unmanaged, changes.AlreadyPresent...)
 					}
 					if len(changes.Added)+len(changes.Removed) > 0 {

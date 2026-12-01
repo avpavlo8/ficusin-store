@@ -18,6 +18,7 @@ type catalogGalleryChanges struct {
 	Removed        []int
 	RemovedSources []string
 	AlreadyPresent []string
+	AdoptedAliases []string
 	Added          []string
 }
 
@@ -56,6 +57,14 @@ func catalogGalleryDelta(ctx context.Context, client *http.Client, current []str
 func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string, baseline *ce.SitePhotoBaseline, after, previouslySent []string) (catalogGalleryChanges, error) {
 	removed, added := catalogSitePhotoDelta(baseline, after)
 	changes := catalogGalleryChanges{}
+	var retainedAliases []string
+	if matcher.deduplicateAdditions && baseline != nil {
+		for _, candidate := range baseline.Unmanaged {
+			if slices.Contains(after, candidate) {
+				retainedAliases = append(retainedAliases, candidate)
+			}
+		}
+	}
 	for _, source := range removed {
 		matches, err := matcher.matches(ctx, source, current, false)
 		if err != nil {
@@ -66,14 +75,22 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 		}
 		if len(matches) == 1 {
 			if matcher.deduplicateAdditions {
-				replacement, err := matcher.firstEquivalent(ctx, current[matches[0]], added)
+				replacements, err := matcher.matches(ctx, current[matches[0]], added, false)
 				if err != nil {
 					return changes, err
 				}
-				if replacement >= 0 {
-					// The site may store identical content under a new URL.
-					// Keep the existing managed copy and transfer ownership.
+				if len(replacements) > 0 {
+					// An identical replacement URL keeps the managed copy.
+					replacement := replacements[0]
 					added = slices.Delete(added, replacement, replacement+1)
+					continue
+				}
+				aliases, err := matcher.matches(ctx, current[matches[0]], retainedAliases, false)
+				if err != nil {
+					return changes, err
+				}
+				if len(aliases) > 0 {
+					changes.AdoptedAliases = append(changes.AdoptedAliases, retainedAliases[aliases[0]])
 					continue
 				}
 			}
@@ -99,16 +116,11 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 			continue
 		}
 		changes.Added = append(changes.Added, source)
+		if matcher.deduplicateAdditions {
+			survivingGallery = append(survivingGallery, source)
+		}
 	}
 	return changes, nil
-}
-
-func (m *catalogPhotoMatcher) firstEquivalent(ctx context.Context, source string, candidates []string) (int, error) {
-	matches, err := m.matches(ctx, source, candidates, false)
-	if err != nil || len(matches) == 0 {
-		return -1, err
-	}
-	return matches[0], nil
 }
 
 const catalogPhotoSampleSize = 24

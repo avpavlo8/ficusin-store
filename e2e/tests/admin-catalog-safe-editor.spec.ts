@@ -74,6 +74,7 @@ async function edit(page:Page){await page.getByRole('link',{name:'Аглаоне
 async function sabyFields(editor:ReturnType<Page['locator']>){
  for(const [label,name] of [['Категория в СБИС','Тестовая категория СБИС'],['Раздел в СБИС','Тестовый раздел СБИС']]){
   await editor.getByRole('combobox',{name:label,exact:true}).click();await editor.locator('.editor-reference-options').getByRole('button',{name,exact:true}).click();
+  await expect(editor.getByRole('combobox',{name:label,exact:true})).toHaveValue(name);
  }
 }
 async function fillPackaging(editor:ReturnType<Page['locator']>){
@@ -404,7 +405,8 @@ test('@desktop @phone Saby code chooses link intent and stays local before Save'
 });
 
 test('@desktop Saby edits stay local until unified Save',async({page})=>{
- const f=await fixture(page);await open(page);const e=await edit(page);await sabyFields(e);expect(f.plans.size).toBe(0);expect(f.mutations).toHaveLength(0);await page.reload();await expect(e.getByRole('combobox',{name:'Категория в СБИС',exact:true})).toHaveValue('Тестовая категория СБИС');await saveEditor(e);expect(f.plans.get(1).variants[0].saby.category.id).toBe('fixture-category');expect(f.mutations.map(({path,method})=>({path,method}))).toEqual([{path:'/api/v1/admin/products/1/editor-sync',method:'POST'}]);
+ const f=await fixture(page);await open(page);const e=await edit(page);await sabyFields(e);expect(f.plans.size).toBe(0);expect(f.mutations).toHaveLength(0);await page.reload();await expect(e.getByRole('combobox',{name:'Категория в СБИС',exact:true})).toHaveValue('Тестовая категория СБИС');await saveEditor(e);expect(f.plans.get(1).variants[0].saby.category.id).toBe('fixture-category');expect(f.mutations.filter(({path})=>!path.endsWith('/editor-save')).map(({path,method})=>({path,method}))).toEqual([{path:'/api/v1/admin/products/1/editor-sync',method:'POST'}]);
+ await expect.poll(()=>f.mutations.filter(({path})=>path.endsWith('/editor-save')).map(x=>x.body.action)).toEqual(['begin','finish','release']);
 });
 
 test('@desktop @phone late catalog snapshot cannot discard a route editor draft',async({page})=>{
@@ -926,9 +928,11 @@ test('@desktop Ozon shows an estimated photo overflow before Save',async({page})
 test('@desktop opens the current site data from a stale catalogue list',async({page})=>{
  const f=await fixture(page);
  await open(page);
- Object.assign(f.products[0],{description:'Актуальный серверный текст',editorSaveId:'latest-edit',editorSavedAt:new Date().toISOString()});
+ Object.assign(f.products[0],{description:'Актуальный серверный текст',price:1670,editorSaveId:'latest-edit',editorSavedAt:new Date().toISOString()});
+ f.variants.get(1)![0].price=1670;
  const editor=await edit(page);
  await expect(editor.getByRole('textbox',{name:'О растении',exact:true})).toHaveValue('Актуальный серверный текст');
+ await expect(editor.getByLabel('Цена на сайте, ₽ *',{exact:true})).toHaveValue('1670');
  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
  await expect(editor).toHaveCount(0);
  expect(f.updates).toHaveLength(0);
