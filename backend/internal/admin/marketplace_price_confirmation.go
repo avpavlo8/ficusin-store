@@ -13,9 +13,10 @@ import (
 )
 
 type MarketplacePriceChoice struct {
-	Channel    string `json:"channel"`
-	PriceMinor int64  `json:"priceMinor"`
-	Formula    bool   `json:"formula"`
+	Channel           string `json:"channel"`
+	PriceMinor        int64  `json:"priceMinor"`
+	Formula           bool   `json:"formula"`
+	InitialWBTargetID string `json:"initialWbTargetId,omitempty"`
 }
 
 type MarketplacePriceVariant struct {
@@ -158,6 +159,12 @@ func (r *PostgresRepository) ConfirmMarketplacePrices(ctx context.Context, actor
 			}
 			req := ce.Request{Action: "price", ProductID: pid, VariantID: v.VariantID, PriceMinor: current,
 				Price: &ce.PriceRequest{TargetID: links[channel], PriceMinor: choice.PriceMinor, AfterContent: true}}
+			if choice.InitialWBTargetID != "" {
+				if channel != "wb" || choice.InitialWBTargetID != links[channel] {
+					return nil, fmt.Errorf("%w: связь Wildberries изменилась. Проверьте карточку и цену", ErrInvalidInput)
+				}
+				req.Price.OnlyIfUnpriced = true
+			}
 			origin := "explicit"
 			switch channel {
 			case "flowwow":

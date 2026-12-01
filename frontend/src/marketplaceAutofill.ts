@@ -13,6 +13,7 @@ export type RemoteMarketplaceCard = {
     ozonPrice?: string;
   };
   externalIds: { productId: string; offerId: string };
+  wbPriceMissing?: boolean;
 };
 export function mergeMarketplaceCards(
   current: MarketplaceCommon,

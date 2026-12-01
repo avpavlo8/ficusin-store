@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
 
 func cardFixture(ch string) ce.Request {
@@ -90,10 +93,23 @@ func TestWildberriesLinkedContentUpdateDoesNotRequirePrice(t *testing.T) {
 	card := remote.cards[key]
 	card.Price, card.BasePrice = 0, 0
 	remote.cards[key] = card
-	priceCalls := 0
+	priceCalls, priceWrites := 0, 0
+	partial := false
+	baseOnly := false
 	p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/api/v2/list/goods/filter" || req.URL.Path == "/api/v2/upload/task" {
 			priceCalls++
+		}
+		if req.URL.Path == "/api/v2/upload/task" {
+			priceWrites++
+		}
+		if (partial || baseOnly) && req.URL.Path == "/api/v2/list/goods/filter" {
+			sizes := `[{"discountedPrice":0},{"discountedPrice":1400}]`
+			if baseOnly {
+				sizes = `[{"price":1500,"discountedPrice":0}]`
+			}
+			body := fmt.Sprintf(`{"data":{"listGoods":[{"nmID":%s,"sizes":%s}]}}`, initialID, sizes)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
 		return remote.RoundTrip(req)
 	})
@@ -112,7 +128,26 @@ func TestWildberriesLinkedContentUpdateDoesNotRequirePrice(t *testing.T) {
 		}
 	}
 	publisher := &EditorPricePublisher{Marketplaces: p.Executor}
-	approved := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: initialID, PriceMinor: 249000}}
+	approved := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: initialID, PriceMinor: 249000, OnlyIfUnpriced: true}}
+	partial = true
+	editorCard, err := p.Executor.ReadEditorCard(ctx, "wb", initialID)
+	if err != nil || editorCard.WBPriceMissing || editorCard.Card.WBPrice != "1400.00" {
+		t.Fatalf("partially priced card misclassified: %+v, %v", editorCard, err)
+	}
+	out, err := publisher.Advance(ctx, "wb", approved, ce.Progress{Stage: "price-send"})
+	if err != nil || out.Status != "failed" || priceWrites != 0 {
+		t.Fatalf("initial price overwrote an existing size price: %+v, %v", out, err)
+	}
+	partial, baseOnly = false, true
+	out, err = publisher.Advance(ctx, "wb", approved, ce.Progress{Stage: "price-send"})
+	if err != nil || out.Status != "failed" || priceWrites != 0 {
+		t.Fatalf("initial price overwrote an existing base price: %+v, %v", out, err)
+	}
+	baseOnly = false
+	editorCard, err = p.Executor.ReadEditorCard(ctx, "wb", initialID)
+	if err != nil || !editorCard.WBPriceMissing {
+		t.Fatalf("missing price was not detected: %+v, %v", editorCard, err)
+	}
 	progress := ce.Progress{}
 	for range 3 {
 		result, err := publisher.Advance(ctx, "wb", approved, progress)
@@ -121,7 +156,7 @@ func TestWildberriesLinkedContentUpdateDoesNotRequirePrice(t *testing.T) {
 		}
 		progress = result.Progress
 	}
-	if progress.Stage != "done" || remote.cards[key].Price != 2490 {
+	if progress.Stage != "done" || priceWrites != 1 || remote.cards[key].Price != 2490 {
 		t.Fatalf("initial price was not confirmed on the existing card: %+v", progress)
 	}
 	newCard := cardFixture("wb")

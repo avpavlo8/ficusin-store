@@ -874,10 +874,13 @@ test('@desktop @phone a linked WB card without a price gets an explicit initial 
   config:{variants:[]},publications:[],links:{10:{wb:'100',ozon:'OZ-100'}},barcodes:{},publicationMode:'live',
  }}));
  await page.route('**/api/v1/admin/products/1/marketplace-cards?variantId=10',route=>route.fulfill({json:{
-  errors:{},cards:{wb:{externalIds:{productId:'100',offerId:'linked-wb'},card:{
+  errors:{},cards:{wb:{externalIds:{productId:'100',offerId:'linked-wb'},wbPriceMissing:true,card:{
    name:'Карточка WB',description:'Описание WB',wbPrice:'',
    marketplace:{article:'linked-wb',brand:'Фикусин'},channel:{category:{id:'900003',name:'Растения'},attributes:{}},
   }}},
+ }}));
+ await page.route('**/api/v1/admin/products/1/editor-prices',route=>route.fulfill({json:{
+  prices:[{id:100,variantId:10,channel:'wb',targetId:'99',status:'synced',priceMinor:249000}],
  }}));
  const approvals:unknown[]=[];
  await page.route('**/api/v1/admin/products/1/editor-prices/confirm',route=>{
@@ -898,7 +901,7 @@ test('@desktop @phone a linked WB card without a price gets an explicit initial 
  await confirmation.getByRole('button',{name:'Сохранить и отправить'}).click();
  await expect(editor).toHaveCount(0);
  expect(approvals).toEqual([{variants:[{variantId:10,sitePriceMinor:149000,prices:[
-  {channel:'wb',priceMinor:249000,formula:true},
+  {channel:'wb',priceMinor:249000,formula:true,initialWbTargetId:'100'},
  ]}]}]);
 });
 

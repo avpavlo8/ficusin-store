@@ -81,6 +81,15 @@ func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 		if err != nil {
 			return err
 		}
+		if !busy && req.Price.AfterContent {
+			err = tx.QueryRow(ctx, `SELECT COALESCE((
+				SELECT NOT prepared FROM catalog_editor_sync_jobs WHERE product_id=$1 AND queued_at IS NOT NULL
+				ORDER BY queued_at DESC,id DESC LIMIT 1
+			),FALSE)`, product).Scan(&busy)
+			if err != nil {
+				return err
+			}
+		}
 		if busy {
 			_, err = tx.Exec(ctx, "UPDATE catalog_editor_price_publications SET next_attempt_at=NOW()+INTERVAL '10 seconds' WHERE id=$1", id)
 			if err != nil {

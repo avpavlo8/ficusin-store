@@ -12,12 +12,18 @@ export type PriceConfirmationLine = {
   name: string;
   amounts: Partial<Record<PriceChannel, string>>;
   formula?: boolean;
+  initialWbTargetId?: string;
 };
 
 export type MarketplacePriceSelection = {
   variantId: number;
   sitePriceMinor: number;
-  prices: Array<{ channel: PriceChannel; priceMinor: number; formula?: boolean }>;
+  prices: Array<{
+    channel: PriceChannel;
+    priceMinor: number;
+    formula?: boolean;
+    initialWbTargetId?: string;
+  }>;
 };
 
 export function positivePriceMinor(value: string | undefined) {

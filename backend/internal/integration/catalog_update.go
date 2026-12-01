@@ -338,16 +338,21 @@ func (e *MarketplaceExecutor) ReadEditorCard(ctx context.Context, channel, ident
 	if err != nil {
 		return ce.RemoteCard{}, err
 	}
+	result := ce.RemoteCard{Card: r, ExternalIDs: ids}
 	if channel == "wb" {
-		prices, err := e.readWBProductPrices(ctx, ids.ProductID)
+		prices, err := e.readWBSizePrices(ctx, ids.ProductID)
 		if err != nil {
 			return ce.RemoteCard{}, err
 		}
-		if len(prices) > 0 {
-			r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
+		result.WBPriceMissing = prices != nil && !wbHasAnyPrice(prices)
+		for _, size := range prices {
+			if size.Discounted > 0 {
+				result.Card.WBPrice = strconv.FormatFloat(float64(size.Discounted), 'f', 2, 64)
+				break
+			}
 		}
 	}
-	return ce.RemoteCard{Card: r, ExternalIDs: ids}, nil
+	return result, nil
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.

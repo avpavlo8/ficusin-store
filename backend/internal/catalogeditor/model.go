@@ -268,6 +268,7 @@ type Packaging struct {
 }
 type PriceRequest struct {
 	AfterContent   bool   `json:"afterContent,omitempty"`
+	OnlyIfUnpriced bool   `json:"onlyIfUnpriced,omitempty"`
 	TargetID       string `json:"targetId"`
 	PriceMinor     int64  `json:"priceMinor"`
 	CompareAtMinor *int64 `json:"compareAtMinor,omitempty"`
@@ -400,6 +401,7 @@ func SiteAttributeCode(a Attribute) string {
 }
 
 type RemoteCard struct {
-	Card        Request   `json:"card"`
-	ExternalIDs RemoteIDs `json:"externalIds"`
+	Card           Request   `json:"card"`
+	ExternalIDs    RemoteIDs `json:"externalIds"`
+	WBPriceMissing bool      `json:"wbPriceMissing,omitempty"`
 }

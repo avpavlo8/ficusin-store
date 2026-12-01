@@ -633,8 +633,7 @@ export function ProductCreationPage({
           if (!row) return;
           const wb = data.cards.wb;
           if (wb && wb.externalIds.productId === marketplaceWBLink) {
-            if (wb.card.wbPrice === "")
-              unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
+            if (wb.wbPriceMissing) unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
             else unpricedWBLinks.current.delete(variantId);
           }
           const value = marketplaceOf(row);
@@ -1663,6 +1662,7 @@ export function ProductCreationPage({
               id: number;
               variantId: number;
               channel: string;
+              targetId: string;
               status: string;
               priceMinor: number;
             }>;
@@ -1689,18 +1689,19 @@ export function ProductCreationPage({
           const amounts = { ...calculated.amounts };
           for (const channel of ["wb", "ozon", "flowwow"] as const) {
             if (!(channel in amounts)) continue;
+            const initialWBPrice = channel === "wb" && Boolean(line.initialWbTargetId);
             const history = recorded
               .filter(
                 (price) =>
                   price.variantId === line.variantId &&
                   price.channel === channel &&
+                  (!initialWBPrice || price.targetId === line.initialWbTargetId) &&
                   ["synced", "queued", "processing", "failed", "needs_attention"].includes(
                     price.status,
                   ),
               )
               .sort((a, b) => b.id - a.id)[0];
             const baseline = savedPrices.current.get(line.variantId);
-            const initialWBPrice = channel === "wb" && wbNeedsInitialPrice(line.variantId);
             const comparison = history
               ? ["synced", "queued", "processing"].includes(history.status)
                 ? history.priceMinor
@@ -2623,6 +2624,8 @@ export function ProductCreationPage({
               const sitePriceMinor = Math.round(Number(row.price) * 100);
               const siteChanged = sitePriceMinor !== Math.round(old.price * 100);
               const links = channelLinks[String(id)] || {};
+              const initialWbTargetId =
+                wbNeedsInitialPrice(id) && !row.marketplace?.wb.replaceLink ? links.wb : undefined;
               const amounts: PriceConfirmationLine["amounts"] = {};
               const manual = row.marketplacePriceMode === "manual";
               const modeChanged =
@@ -2634,7 +2637,7 @@ export function ProductCreationPage({
                 if (!links[channel] || links[channel] === "!ambiguous") continue;
                 if (channel === "wb" && row.marketplace?.wb.replaceLink) continue;
                 if (
-                  (channel === "wb" && wbNeedsInitialPrice(id)) ||
+                  (channel === "wb" && initialWbTargetId) ||
                   (manual
                     ? positivePriceMinor(baseline?.[channel]) !==
                       positivePriceMinor(row[channel].price)
@@ -2661,6 +2664,7 @@ export function ProductCreationPage({
                       name: row.label || row.sku || draft.name,
                       amounts,
                       formula: row.marketplacePriceMode !== "manual",
+                      initialWbTargetId,
                     },
                   ]
                 : [];
