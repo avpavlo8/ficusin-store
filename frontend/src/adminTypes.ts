@@ -211,6 +211,7 @@ export type EditorSyncSummary = {
   productId: number;
   saveId: string;
   updating: boolean;
+  updatingChannels?: string[];
   errors: Array<{ channel?: string; variantId?: number; variant?: string; message: string }>;
   registrationFailed?: boolean;
 };

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type flowwowRoundTrip func(*http.Request) (*http.Response, error)
@@ -93,6 +94,69 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		t.Fatalf("inventory or approved price %+v", remote)
 	}
 }
+func TestFlowwowRetriesLockedUpdateOfSameCard(t *testing.T) {
+	ctx := t.Context()
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	var progress ce.Progress
+	for range 3 {
+		result, err := client.Advance(ctx, "flowwow", request, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress = result.Progress
+	}
+	ids := progress.IDs
+	request.Action = "update"
+	request.Images = []string{"https://images.example.test/new-cover.jpg"}
+	transport := client.client.Transport
+	locked := true
+	updates := 0
+	client.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/apiseller/products/create":
+			t.Fatal("retry attempted to create a new Flowwow card")
+		case "/apiseller/products/update":
+			updates++
+			if locked {
+				return &http.Response{StatusCode: http.StatusLocked, Header: http.Header{"Retry-After": {"120"}},
+					Body: io.NopCloser(strings.NewReader(`{"message":"Editing locked"}`))}, nil
+			}
+		}
+		return transport.RoundTrip(r)
+	})
+
+	prepared, err := client.Advance(ctx, "flowwow", request, ce.Progress{})
+	if err != nil || prepared.Progress.Stage != "update" || prepared.Progress.IDs != ids {
+		t.Fatalf("prepare linked card: %+v, %v", prepared, err)
+	}
+	waiting, err := client.Advance(ctx, "flowwow", request, prepared.Progress)
+	if err != nil || waiting.Status != "queued" || waiting.RetryAfter != 2*time.Minute ||
+		waiting.Progress.Stage != "update" || waiting.Progress.IDs != ids || waiting.Progress.FlowwowLockedSince == nil {
+		t.Fatalf("first lock: %+v, %v", waiting, err)
+	}
+
+	since := time.Now().Add(-14 * time.Minute)
+	expiring := waiting.Progress
+	expiring.FlowwowLockedSince = &since
+	failure, err := client.Advance(ctx, "flowwow", request, expiring)
+	if err != nil || failure.Status != "failed" || failure.RetryAfter != 0 ||
+		!strings.Contains(failure.Message, "HTTP 423") || !strings.Contains(failure.Message, "Editing locked") {
+		t.Fatalf("persistent lock: %+v, %v", failure, err)
+	}
+
+	locked = false
+	sent, err := client.Advance(ctx, "flowwow", request, waiting.Progress)
+	if err != nil || sent.Status != "queued" || sent.Progress.Stage != "verify" ||
+		sent.Progress.FlowwowLockedSince != nil || sent.Progress.IDs != ids {
+		t.Fatalf("resume linked update: %+v, %v", sent, err)
+	}
+	verified, err := client.Advance(ctx, "flowwow", request, sent.Progress)
+	if err != nil || verified.Status != "synced" || verified.Progress.IDs != ids || updates != 3 {
+		t.Fatalf("verify linked update: %+v, %v, %d writes", verified, err, updates)
+	}
+}
+
 func TestFlowwowExistingLookupAppliesMarketplaceContentAndPreservesPrice(t *testing.T) {
 	ctx := t.Context()
 	client := NewMockFlowwowClient()

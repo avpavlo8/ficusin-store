@@ -172,7 +172,31 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if e != nil || syncResult.Queued < 1 {
 		t.Fatalf("stored Flowwow sync %+v %v", syncResult, e)
 	}
-	for i := 0; i < 3; i++ {
+	lockedAttempts := 0
+	withLock := ce.ChannelPublishers{"flowwow": editorPublisherFunc(func(ctx context.Context, channel string, request ce.Request, progress ce.Progress) (ce.Result, error) {
+		if progress.Stage != "update" {
+			return mockService.Advance(ctx, channel, request, progress)
+		}
+		lockedAttempts++
+		return ce.Result{Progress: progress, Status: "queued", RetryAfter: 2 * time.Minute}, nil
+	})}
+	for range 2 {
+		if e = ce.PublicationStep(ctx, pool, withLock, "mock"); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var retryScheduled bool
+	if e = pool.QueryRow(ctx, `SELECT status='queued' AND next_attempt_at > NOW()+INTERVAL '1 minute'
+		FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&retryScheduled); e != nil || !retryScheduled {
+		t.Fatalf("Flowwow retry was not scheduled with a delay: %v", e)
+	}
+	if lockedAttempts != 1 {
+		t.Fatalf("expected one rejected write before the retry delay, got %d", lockedAttempts)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_publications SET next_attempt_at=NOW() WHERE variant_id=$1 AND channel='flowwow'`, id); e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 2; i++ {
 		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
 			t.Fatal(e)
 		}

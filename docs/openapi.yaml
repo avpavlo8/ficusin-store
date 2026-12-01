@@ -4279,11 +4279,16 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [productId, saveId, updating, errors]
+                      required: [productId, saveId, updating, updatingChannels, errors]
                       properties:
                         productId: { type: integer }
                         saveId: { type: string, format: uuid }
                         updating: { type: boolean }
+                        updatingChannels:
+                          type: array
+                          uniqueItems: true
+                          description: Channels with pending content or price work for the latest save.
+                          items: { type: string, enum: [saby, ozon, wb, flowwow] }
                         errors:
                           type: array
                           items:
