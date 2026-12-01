@@ -44,7 +44,14 @@ func sabyEditorDescriptionMatches(actual, expected json.RawMessage) bool {
 		if !appendSabyDescriptionText(&text, value) {
 			return "", false
 		}
-		return strings.Join(strings.Fields(text.String()), " "), true
+		rendered := strings.Map(func(r rune) rune {
+			switch r {
+			case '\u00ad', '\u200b', '\ufeff':
+				return -1 // Rich-editor formatting and empty-line markers.
+			}
+			return r
+		}, text.String())
+		return strings.Join(strings.Fields(rendered), " "), true
 	}
 	got, ok := read(actual)
 	want, valid := read(expected)
@@ -65,10 +72,10 @@ func appendSabyDescriptionText(text *strings.Builder, value any) bool {
 		var block bool
 		if tag, ok := node[0].(string); ok {
 			switch strings.ToLower(tag) {
-			case "p", "div", "br", "li", "ul", "ol":
+			case "p", "div", "br", "li", "ul", "ol", "body", "html", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6":
 				block = true
 				text.WriteByte(' ')
-			case "span", "strong", "b", "em", "i", "u", "a":
+			case "span", "strong", "b", "em", "i", "u", "a", "s", "strike", "sub", "sup":
 			default:
 				return false
 			}

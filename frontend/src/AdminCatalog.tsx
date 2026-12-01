@@ -35,25 +35,36 @@ const CatalogProductRemoval = lazy(() =>
   import("./CatalogProductRemoval").then((module) => ({ default: module.CatalogProductRemoval })),
 );
 
-const catalogChannelLetters: Record<string, string> = {
-  ozon: "О",
-  saby: "С",
-  wildberries: "В",
-  flowwow: "Ф",
+const catalogChannelLogos = {
+  ozon: "ozon.png",
+  saby: "saby.svg",
+  wildberries: "wildberries.png",
+  flowwow: "flowwow.png",
 };
 
-function CatalogChannels({ product }: { product: Product }) {
+function connectedCatalogChannels(product: Product) {
   const connected = new Set(
     (product.externalIds || []).map(({ provider }) =>
       provider === "wb" ? "wildberries" : provider,
     ),
   );
-  const channels = Object.keys(catalogChannelLetters).filter((channel) => connected.has(channel));
+  return (Object.keys(catalogChannelLogos) as (keyof typeof catalogChannelLogos)[]).filter(
+    (channel) => connected.has(channel),
+  );
+}
+
+function CatalogChannels({ channels }: { channels: ReturnType<typeof connectedCatalogChannels> }) {
   return channels.length ? (
     <ul className="catalog-channel-list" role="list">
       {channels.map((channel) => (
-        <li key={channel} aria-label={channelLabels[channel]} title={channelLabels[channel]}>
-          <span aria-hidden="true">{catalogChannelLetters[channel]}</span>
+        <li key={channel} title={channelLabels[channel]}>
+          <img
+            src={`/assets/catalog-channels/${catalogChannelLogos[channel]}`}
+            alt={channelLabels[channel]}
+            width={18}
+            height={18}
+            loading="lazy"
+          />
         </li>
       ))}
     </ul>
@@ -118,7 +129,7 @@ function CatalogNotice({
           )
         }
       >
-        {error ? "!" : "?"}
+        <span aria-hidden="true">{error ? "!" : "?"}</span>
       </button>
       <div id={id} className="catalog-notice-content" hidden={!visible}>
         {children}
@@ -127,7 +138,7 @@ function CatalogNotice({
   );
 }
 
-function CatalogSyncStatus({
+function CatalogSyncError({
   sync,
   onOpen,
   noticeKey,
@@ -138,34 +149,27 @@ function CatalogSyncStatus({
   noticeKey: string;
   interaction: CatalogNoticeInteraction;
 }) {
-  if (!sync?.updating && !sync?.errors.length) return null;
+  if (!sync?.errors.length) return null;
   return (
-    <div className="catalog-sync-status">
-      {sync.updating && <span className="admin-pill">Обновляем</span>}
-      {sync.errors.length > 0 && (
-        <CatalogNotice label="Ошибка обмена" error noticeKey={noticeKey} interaction={interaction}>
-          <div className="catalog-sync-error">
-            <strong>Ошибка обмена</strong>
-            <ul>
-              {sync.errors.map((error, index) => (
-                <li key={`${error.channel}-${error.variantId}-${index}`}>
-                  {error.channel && (
-                    <strong>{channelLabels[error.channel] || error.channel}</strong>
-                  )}
-                  {error.variant && <span> · {error.variant}</span>}
-                  <div>{error.message}</div>
-                </li>
-              ))}
-            </ul>
-            {onOpen && (
-              <button type="button" className="catalog-sync-open" onClick={onOpen}>
-                Открыть обмен
-              </button>
-            )}
-          </div>
-        </CatalogNotice>
-      )}
-    </div>
+    <CatalogNotice label="Ошибка обмена" error noticeKey={noticeKey} interaction={interaction}>
+      <div className="catalog-sync-error">
+        <strong>Ошибка обмена</strong>
+        <ul>
+          {sync.errors.map((error, index) => (
+            <li key={`${error.channel}-${error.variantId}-${index}`}>
+              {error.channel && <strong>{channelLabels[error.channel] || error.channel}</strong>}
+              {error.variant && <span> · {error.variant}</span>}
+              <div>{error.message}</div>
+            </li>
+          ))}
+        </ul>
+        {onOpen && (
+          <button type="button" className="catalog-sync-open" onClick={onOpen}>
+            Открыть обмен
+          </button>
+        )}
+      </div>
+    </CatalogNotice>
   );
 }
 
@@ -1367,6 +1371,8 @@ export function Products({
                   <tbody>
                     {pageItems.map((product) => {
                       const tasks = readiness.get(product.id)?.tasks || [];
+                      const channels = connectedCatalogChannels(product);
+                      const sync = syncStatuses[product.id];
                       return (
                         <tr
                           key={product.id}
@@ -1395,27 +1401,21 @@ export function Products({
                             )}
                           </td>
                           <td className="catalog-product-cell">
-                            {can("products.edit") ? (
-                              <a
-                                className="catalog-product-name"
-                                href={catalogURL({ product: String(product.id), tab: "main" })}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  open(product.id);
-                                }}
-                              >
-                                {product.name}
-                              </a>
-                            ) : (
-                              <strong className="catalog-product-name">{product.name}</strong>
-                            )}
-                            <small>
-                              Артикул {product.sku} ·{" "}
-                              {product.variantCount && product.variantCount > 1
-                                ? `${product.variantCount} размеров`
-                                : product.variantLabel}
-                            </small>
-                            <div className="catalog-product-notices">
+                            <div className="catalog-product-heading">
+                              {can("products.edit") ? (
+                                <a
+                                  className="catalog-product-name"
+                                  href={catalogURL({ product: String(product.id), tab: "main" })}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    open(product.id);
+                                  }}
+                                >
+                                  {product.name}
+                                </a>
+                              ) : (
+                                <strong className="catalog-product-name">{product.name}</strong>
+                              )}
                               {tasks.length > 0 && (
                                 <CatalogNotice
                                   label="Рекомендации по заполнению"
@@ -1442,8 +1442,8 @@ export function Products({
                                   </ul>
                                 </CatalogNotice>
                               )}
-                              <CatalogSyncStatus
-                                sync={syncStatuses[product.id]}
+                              <CatalogSyncError
+                                sync={sync}
                                 noticeKey={`sync:${product.id}`}
                                 interaction={noticeInteraction}
                                 onOpen={
@@ -1453,6 +1453,15 @@ export function Products({
                                 }
                               />
                             </div>
+                            <small>
+                              Артикул {product.sku} ·{" "}
+                              {product.variantCount && product.variantCount > 1
+                                ? `${product.variantCount} размеров`
+                                : product.variantLabel}
+                            </small>
+                            {sync?.updating && (
+                              <span className="admin-pill catalog-product-updating">Обновляем</span>
+                            )}
                           </td>
                           <td data-label="Статус">
                             <span className={`admin-pill ${product.status}`}>
@@ -1477,13 +1486,9 @@ export function Products({
                           <td
                             data-label="Каналы"
                             className="catalog-channels-cell"
-                            data-empty={
-                              !product.externalIds.some(({ provider }) =>
-                                ["ozon", "saby", "wb", "wildberries", "flowwow"].includes(provider),
-                              ) || undefined
-                            }
+                            data-empty={!channels.length || undefined}
                           >
-                            <CatalogChannels product={product} />
+                            <CatalogChannels channels={channels} />
                           </td>
                           <td className="catalog-actions-cell">
                             {can("products.edit") && (

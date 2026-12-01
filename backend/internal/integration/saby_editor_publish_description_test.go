@@ -16,6 +16,7 @@ func TestSabyDescriptionReadbackRichText(t *testing.T) {
 	}{
 		{"formatted", `[["p",{"version":"3"},["strong","Листья"]," зелёные."],["p",""],["div","Полив умеренный."]]`, true},
 		{"space", `[["p","Листья зелёные."],["p","Полив умеренный."]]`, true},
+		{"wrapped rich text", `["body",["p","Листья​ зелёные."],["blockquote",["p","Полив уме­ренный."]],["p","\ufeff"]]`, true},
 		{"different", `[["p","Листья зелёные."],["p","Полив обильный."]]`, false},
 		{"incomplete", `[["p","Листья зелёные."]]`, false},
 		{"unknown", `[["image","Листья зелёные. Полив умеренный."]]`, false},

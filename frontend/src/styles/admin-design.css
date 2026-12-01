@@ -2450,7 +2450,7 @@
   font-size: 14px;
   font-weight: 600;
 }
-.admin-page .ws-main .catalog-product-cell > :is(a, strong, small) {
+.admin-page .ws-main .catalog-product-cell > small {
   display: block;
 }
 .admin-page .ws-main .catalog-product-cell small {

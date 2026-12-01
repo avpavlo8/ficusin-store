@@ -122,9 +122,15 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 			t.Fatalf("%s: %v", ch, err)
 		}
 		if request.Action != "update" || request.ExistingID != want || request.Description != "Committed on site" ||
-			request.GalleryBefore == nil || !reflect.DeepEqual(request.GalleryBefore.Before, []string{oldPhoto, keptPhoto}) ||
 			!reflect.DeepEqual(request.Images, []string{keptPhoto, addedPhoto}) {
 			t.Fatalf("%s has the wrong update: %+v", ch, request)
+		}
+		if ch == "flowwow" {
+			if request.GalleryBefore != nil {
+				t.Fatalf("Flowwow replaces the gallery and should not receive a photo baseline: %+v", request.GalleryBefore)
+			}
+		} else if request.GalleryBefore == nil || !reflect.DeepEqual(request.GalleryBefore.Before, []string{oldPhoto, keptPhoto}) {
+			t.Fatalf("%s should still reconcile against the original photos: %+v", ch, request.GalleryBefore)
 		}
 	}
 

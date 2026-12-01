@@ -228,6 +228,13 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		return nil, err
 	}
 	payload["images"] = images
+	if channel == "flowwow" {
+		flowwowImages, err := editorFlowwowGallery(ctx, tx, productID, variant)
+		if err != nil {
+			return nil, err
+		}
+		payload["images"] = flowwowImages
+	}
 	if channel != "saby" {
 		var season string
 		var length, width, height, weight float64

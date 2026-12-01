@@ -56,7 +56,7 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 	removed, added := catalogSitePhotoDelta(baseline, after)
 	changes := catalogGalleryChanges{}
 	for _, source := range removed {
-		matches, err := matcher.matches(ctx, source, current)
+		matches, err := matcher.matches(ctx, source, current, false)
 		if err != nil {
 			return changes, err
 		}
@@ -73,7 +73,7 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 			continue
 		}
 		if slices.Contains(previouslySent, source) {
-			matches, err := matcher.matches(ctx, source, current)
+			matches, err := matcher.matches(ctx, source, current, false)
 			if err != nil {
 				return changes, err
 			}
@@ -105,7 +105,7 @@ func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
 	return &catalogPhotoMatcher{client: client, cache: map[string]catalogPhotoSample{}}
 }
 
-func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candidates []string) ([]int, error) {
+func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candidates []string, readback bool) ([]int, error) {
 	var exact []int
 	for i, candidate := range candidates {
 		if candidate == source {
@@ -125,7 +125,7 @@ func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candid
 		if err != nil {
 			return nil, err
 		}
-		if want.equivalent(got, m.wildberries) {
+		if want.equivalent(got, m.wildberries) || readback && m.wildberries && matchesWildberriesReadback(want, got) {
 			similar = append(similar, i)
 		}
 	}
@@ -161,11 +161,15 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 	return sample, nil
 }
 
-func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) bool {
-	// Accept normal resize and recompression, with conservative tolerances
-	// for colour and aspect ratio. Cropped/edited photos are distinct.
+func (a catalogPhotoSample) sameAspect(b catalogPhotoSample) bool {
 	crossA, crossB := int64(a.width)*int64(b.height), int64(b.width)*int64(a.height)
-	if (max(crossA, crossB)-min(crossA, crossB))*100 > 2*max(crossA, crossB) {
+	return (max(crossA, crossB)-min(crossA, crossB))*100 <= 2*max(crossA, crossB)
+}
+
+func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) bool {
+	// Accept normal resize and recompression, with conservative tolerances.
+	// Cropped or edited photos are distinct.
+	if !a.sameAspect(b) {
 		return false
 	}
 	var total, outliers int
@@ -198,19 +202,46 @@ func (matcher *catalogPhotoMatcher) confirms(ctx context.Context, actual []strin
 		return false, nil
 	}
 	for _, photo := range progress.PhotoRemoved {
-		matches, err := matcher.matches(ctx, photo, actual)
+		matches, err := matcher.matches(ctx, photo, actual, false)
 		if err != nil || len(matches) != 0 {
 			return false, err
 		}
 	}
 
+	candidates := make([][]int, 0, len(progress.PhotoWrite))
 	for _, source := range progress.PhotoWrite {
-		matches, err := matcher.matches(ctx, source, actual)
+		matches, err := matcher.matches(ctx, source, actual, true)
 		if err != nil || len(matches) == 0 {
 			return false, err
 		}
+		candidates = append(candidates, matches)
 	}
-	return true, nil
+	return distinctCatalogPhotoMatches(candidates, len(actual)), nil
+}
+
+// Each submitted photo must have its own entry in the read-back gallery.
+func distinctCatalogPhotoMatches(candidates [][]int, total int) bool {
+	matched := make([]int, total)
+	var assign func(int, []bool) bool
+	assign = func(source int, seen []bool) bool {
+		for _, target := range candidates[source] {
+			if seen[target] {
+				continue
+			}
+			seen[target] = true
+			if matched[target] == 0 || assign(matched[target]-1, seen) {
+				matched[target] = source + 1
+				return true
+			}
+		}
+		return false
+	}
+	for source := range candidates {
+		if !assign(source, make([]bool, total)) {
+			return false
+		}
+	}
+	return true
 }
 
 func catalogPhotoURLs(raw any) ([]string, bool) {
