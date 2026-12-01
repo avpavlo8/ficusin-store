@@ -415,6 +415,11 @@ paths:
           name: q
           schema:
             type: string
+        - in: query
+          name: city
+          schema:
+            type: string
+          description: Limit suggestions to houses in this locality and return street and house only.
   /admin/analytics:
     get:
       operationId: get_admin_analytics

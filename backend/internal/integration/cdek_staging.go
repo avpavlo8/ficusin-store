@@ -58,6 +58,7 @@ func (stagingCDEKTransport) RoundTrip(request *http.Request) (*http.Response, er
 		body = map[string]any{"tariff_codes": []map[string]any{
 			{"tariff_code": 136, "tariff_name": "Посылка до пункта выдачи", "delivery_mode": 4, "delivery_sum": 590, "period_min": 2, "period_max": 4},
 			{"tariff_code": 137, "tariff_name": "Посылка до двери", "delivery_mode": 3, "delivery_sum": 860, "period_min": 2, "period_max": 3},
+			{"tariff_code": 122, "tariff_name": "Экспресс до двери", "delivery_mode": 3, "delivery_sum": 1240, "period_min": 1, "period_max": 2},
 		}}
 	default:
 		return nil, errors.New("стейджинг СДЭК поддерживает только справочники и расчёт")

@@ -1,3 +1,4 @@
+import { CourierAddressField } from "./CourierAddressField";
 import type { CdekCity, CdekMode, CdekOffice, CdekQuote } from "./useCheckout";
 import { GuestLoyaltyNotice } from "./GuestLoyaltyNotice";
 import type { Dispatch, FormEventHandler, SetStateAction } from "react";
@@ -340,6 +341,8 @@ type CheckoutPanelProps = {
   changeCdekMode: (mode: CdekMode) => void;
   courierAddress: string;
   setCourierAddress: Dispatch<SetStateAction<string>>;
+  courierUnit: string;
+  setCourierUnit: Dispatch<SetStateAction<string>>;
   cdekOfficeCode: string;
   setCdekOfficeCode: Dispatch<SetStateAction<string>>;
   cdekOfficeQuery: string;
@@ -396,6 +399,8 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     changeCdekMode,
     courierAddress,
     setCourierAddress,
+    courierUnit,
+    setCourierUnit,
     cdekOfficeCode,
     setCdekOfficeCode,
     cdekOfficeQuery,
@@ -981,28 +986,29 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     {cdekLoading && <p className="cdek-status">Получаем данные СДЭК…</p>}
                     {cdekError && <p className="cdek-status error">{cdekError}</p>}
                     {isCourier && cdekCity && (
-                      <label>
-                        Адрес доставки
-                        <input
-                          name="cdekCourierAddress"
-                          autoComplete="address-line1"
-                          placeholder="Улица, дом, квартира или офис"
-                          required
-                          maxLength={250}
+                      <>
+                        <CourierAddressField
+                          key={cdekCity.code}
+                          city={cdekCity.city}
                           value={courierAddress}
-                          aria-invalid={!!courierAddressError}
-                          aria-describedby={courierAddressError ? "cdek-address-error" : undefined}
-                          onChange={(event) => {
+                          error={courierAddressError}
+                          onChange={(address) => {
                             setDeliveryError("");
-                            setCourierAddress(event.target.value);
+                            setCourierAddress(address);
                           }}
                         />
-                        {courierAddressError && (
-                          <small className="field-error" id="cdek-address-error" role="status">
-                            {courierAddressError}
-                          </small>
-                        )}
-                      </label>
+                        <label>
+                          Квартира или офис (необязательно)
+                          <input
+                            name="cdekCourierUnit"
+                            autoComplete="address-line2"
+                            placeholder="Например, кв. 8"
+                            maxLength={40}
+                            value={courierUnit}
+                            onChange={(event) => setCourierUnit(event.currentTarget.value)}
+                          />
+                        </label>
+                      </>
                     )}
                     {!!cdekOffices.length && (
                       <label>

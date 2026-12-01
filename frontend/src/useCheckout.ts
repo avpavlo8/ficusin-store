@@ -62,6 +62,7 @@ export function useCheckout({
   const [cdekCity, setCdekCity] = useState<CdekCity | null>(null);
   const [cdekMode, setCdekMode] = useState<CdekMode>("pvz");
   const [courierAddress, setCourierAddress] = useState("");
+  const [courierUnit, setCourierUnit] = useState("");
   const [cdekResult, setCdekResult] = useState<CdekResult | null>(null);
   const [cdekOfficeCode, setCdekOfficeCode] = useState("");
   const [cdekOfficeQuery, setCdekOfficeQuery] = useState("");
@@ -253,6 +254,7 @@ export function useCheckout({
     setCdekOfficeListOpen(false);
     setCdekTariffCode(0);
     setCourierAddress("");
+    setCourierUnit("");
     setCityLoading(false);
     setCityError("");
   }
@@ -285,6 +287,11 @@ export function useCheckout({
     }
     phoneInput.setCustomValidity("");
     phoneInput.value = phone;
+    const address = courierAddress.trim();
+    const unit = courierUnit.trim();
+    const fullCourierAddress = unit
+      ? `${address}, ${/^\d/.test(unit) ? "кв. " : ""}${unit}`
+      : address;
     const payload = {
       customer: {
         name: String(form.get("name") ?? ""),
@@ -301,7 +308,7 @@ export function useCheckout({
               cityName: cdekCity?.city,
               mode: cdekMode,
               ...(cdekMode === "courier"
-                ? { courierAddress: courierAddress.trim() }
+                ? { courierAddress: fullCourierAddress }
                 : { officeCode: cdekOfficeCode }),
               tariffCode: cdekQuote?.tariffCode ?? 0,
             }
@@ -434,6 +441,8 @@ export function useCheckout({
       changeCdekMode,
       courierAddress,
       setCourierAddress,
+      courierUnit,
+      setCourierUnit,
       cdekOfficeCode,
       setCdekOfficeCode,
       cdekOfficeQuery,

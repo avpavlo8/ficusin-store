@@ -127,6 +127,13 @@ test("@desktop @phone СДЭК курьером требует адрес и о�
     route.fulfill({ json: { available: true, courierAvailable: true } }));
   await page.route("**/api/v1/delivery/cdek?action=cities&city=*", (route) =>
     route.fulfill({ json: { cities: [{ code: 44, city: "Москва" }] } }));
+  await page.route("**/api/v1/address/suggest?*", (route) => {
+    const { searchParams } = new URL(route.request().url());
+    expect(searchParams.get("city")).toBe("Москва");
+    expect(searchParams.get("q")).not.toContain("кв.");
+    const suggestions = searchParams.get("q") === "Тверская" ? ["Тверская улица, 3"] : [];
+    return route.fulfill({ json: { suggestions } });
+  });
   let officeRequests = 0;
   await page.route("**/api/v1/delivery/cdek?action=offices&cityCode=*", (route) => {
     officeRequests++;
@@ -135,10 +142,13 @@ test("@desktop @phone СДЭК курьером требует адрес и о�
   await page.route("**/api/v1/delivery/cdek", (route) => {
     const { cityCode, mode } = route.request().postDataJSON();
     expect(cityCode).toBe(44);
-    const quote = mode === "courier"
-      ? { tariffCode: 137, tariffName: "Посылка до двери", price: 860, daysMin: 2, daysMax: 3 }
-      : { tariffCode: 136, tariffName: "Посылка до ПВЗ", price: 590, daysMin: 3, daysMax: 5 };
-    return route.fulfill({ json: { quotes: [quote] } });
+    const quotes = mode === "courier" ? [
+      { tariffCode: 137, tariffName: "Посылка до двери", price: 860, daysMin: 2, daysMax: 3 },
+      { tariffCode: 122, tariffName: "Экспресс до двери", price: 1240, daysMin: 1, daysMax: 2 },
+    ] : [
+      { tariffCode: 136, tariffName: "Посылка до ПВЗ", price: 590, daysMin: 3, daysMax: 5 },
+    ];
+    return route.fulfill({ json: { quotes } });
   });
   await page.route("**/api/v1/orders", (route) =>
     route.fulfill({ status: 201, json: {
@@ -164,7 +174,9 @@ test("@desktop @phone СДЭК курьером требует адрес и о�
   await page.locator('input[name="consent"]').check();
   await address.fill("   ");
   await expect(submit).toBeDisabled();
-  await address.fill("Тверская, 3, кв. 7");
+  await address.fill("Тверская");
+  await page.getByRole("button", { name: "Тверская улица, 3" }).click();
+  await page.getByLabel(/Квартира или офис/).fill("7");
   await expect(summary).toContainText(/Доставка\s*860/);
   await expect(page.getByLabel("Пункт выдачи", { exact: true })).toHaveCount(0);
 
@@ -173,8 +185,10 @@ test("@desktop @phone СДЭК курьером требует адрес и о�
   await page.getByRole("button", { name: /Тверская, 1/ }).click();
   await expect(summary).toContainText(/Доставка\s*590/);
   await page.getByRole("radio", { name: "Курьером до двери" }).check();
-  await expect(address).toHaveValue("Тверская, 3, кв. 7");
-  await expect(summary).toContainText(/Доставка\s*860/);
+  await expect(address).toHaveValue("Тверская улица, 3");
+  await expect(page.getByLabel(/Квартира или офис/)).toHaveValue("7");
+  await page.getByRole("radio", { name: /Экспресс до двери/ }).check();
+  await expect(summary).toContainText(/Доставка\s*1.?240/);
   await expect(submit).toBeEnabled();
 
   const orderRequest = page.waitForRequest((request) =>
@@ -183,7 +197,7 @@ test("@desktop @phone СДЭК курьером требует адрес и о�
   const payload = (await orderRequest).postDataJSON();
   expect(payload.delivery).toBe("cdek");
   expect(payload.cdek).toEqual({
-    mode: "courier", cityCode: 44, cityName: "Москва", courierAddress: "Тверская, 3, кв. 7", tariffCode: 137,
+    mode: "courier", cityCode: 44, cityName: "Москва", courierAddress: "Тверская улица, 3, кв. 7", tariffCode: 122,
   });
   await expect(page.getByText(/Менеджер уточнит стоимость доставки/)).toBeVisible();
   expect(paymentAttempts).toBe(0);

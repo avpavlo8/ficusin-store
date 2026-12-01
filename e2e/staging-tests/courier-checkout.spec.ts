@@ -37,9 +37,11 @@ test("staging checkout offers CDEK delivery to the door", async ({ page, context
     await page.getByRole("radio", { name: "Курьером до двери" }).check();
     await page.getByLabel("Город получения").fill("Моск");
     await page.getByRole("button", { name: /Москва/ }).click();
-    await page.getByLabel("Адрес доставки").fill("Тверская, 1");
+    await page.getByLabel("Адрес доставки").fill("Тверская");
+    await page.getByRole("button", { name: "Тверская улица, 1", exact: true }).click();
 
     await expect(page.getByText("Посылка до двери", { exact: true })).toBeVisible();
+    await page.getByRole("radio", { name: /Экспресс до двери/ }).check();
     await expect(page.locator(".checkout-order-summary")).toContainText(/Доставка\s*\d/);
     await page.locator(".checkout-delivery-section").screenshot({
       path: testInfo.outputPath("courier-checkout.png"),

@@ -287,9 +287,8 @@ func (client *CDEKClient) calculatePackages(ctx context.Context, cityCode int, b
 		}
 		return nil, errors.New("СДЭК не нашёл доставку до пункта выдачи")
 	}
-	// A dozen near-identical tariffs is a decision, not a choice. Four is
-	// enough to cover "cheapest" through "fastest".
-	if len(quotes) > 4 {
+	// Keep the existing pickup shortlist. Door delivery also exposes expedited tariffs.
+	if !courier && len(quotes) > 4 {
 		quotes = quotes[:4]
 	}
 	return quotes, nil
