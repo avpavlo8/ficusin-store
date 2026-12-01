@@ -23,6 +23,15 @@ func (stub *packingQuoteStub) CalculatePVZPackages(_ context.Context, _ int, box
 	}
 	return []integration.CDEKQuote{{TariffCode: 136, TariffName: "До пункта", Price: stub.price}}, nil
 }
+func (stub *packingQuoteStub) CalculateCourierPackages(ctx context.Context, city int, _ string, boxes []integration.Parcel) ([]integration.CDEKQuote, error) {
+	quotes, err := stub.CalculatePVZPackages(ctx, city, boxes)
+	if err == nil {
+		quotes[0].TariffCode = 137
+		quotes[0].TariffName = "До двери"
+	}
+	return quotes, err
+}
+
 func (*packingQuoteStub) GetOffices(context.Context, int) ([]integration.CDEKOffice, error) {
 	return []integration.CDEKOffice{{Code: "PACKING-PVZ", Location: integration.CDEKLocation{City: "Тест", AddressFull: "Проверенный адрес"}}}, nil
 }
@@ -106,6 +115,20 @@ func TestOrderPackingFinalizeOnLiveDatabase(t *testing.T) {
 		}
 		if _, err = repo.FinalizeOrderPacking(ctx, actor, id, input); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("courier packing uses the order address and a door tariff", func(t *testing.T) {
+		id, input := create("courier")
+		if _, err := pool.Exec(ctx, `UPDATE orders SET cdek_office_code=NULL,cdek_courier_address='Тверская, 1',cdek_shipment_point='RYA1',cdek_city_name='Москва',address='Москва, Тверская, 1' WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		input.TariffCode = 137
+		state, err := repository.FinalizeOrderPacking(ctx, actor, id, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.Courier || state.TariffCode != 137 || state.OfficeCode != "" || state.address != "Москва, Тверская, 1" {
+			t.Fatalf("courier destination changed during packing: %+v", state)
 		}
 	})
 	t.Run("a changed composition requires a new tariff", func(t *testing.T) {

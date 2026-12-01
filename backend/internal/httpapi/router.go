@@ -86,6 +86,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		logger:   logger,
 		service:  dependencies.CDEK,
 		packages: dependencies.Packages,
+		settings: dependencies.Settings,
 	}
 	adminAPI := newAdminHandlers(
 		logger,

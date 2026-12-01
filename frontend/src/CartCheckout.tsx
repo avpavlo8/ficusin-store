@@ -1,3 +1,4 @@
+import type { CdekCity, CdekMode, CdekOffice, CdekQuote } from "./useCheckout";
 import { GuestLoyaltyNotice } from "./GuestLoyaltyNotice";
 import type { Dispatch, FormEventHandler, SetStateAction } from "react";
 import { useState } from "react";
@@ -316,21 +317,6 @@ export function CartPanel({
 type CheckoutProfile = { name: string; phone: string; email: string; address: string };
 type PaymentMethod = { id: string; title: string; note: string };
 type DeliveryOption = { id: string; title: string; detail: string; fee: number | null };
-type CdekCity = { code: number; city: string; region?: string };
-type CdekOffice = {
-  code: string;
-  name: string;
-  location: { city: string; address: string; address_full?: string };
-  work_time?: string;
-};
-type CdekQuote = {
-  tariffCode: number;
-  tariffName: string;
-  price: number;
-  daysMin: number;
-  daysMax: number;
-};
-
 type CheckoutPanelProps = {
   orderNumber: string;
   orderConfirmationPending: boolean;
@@ -348,18 +334,19 @@ type CheckoutPanelProps = {
   cdekQuote: CdekQuote | null;
   cdekCity: CdekCity | null;
   cdekCityQuery: string;
-  setCdekCityQuery: Dispatch<SetStateAction<string>>;
-  setCdekCity: Dispatch<SetStateAction<CdekCity | null>>;
-  setCdekCities: Dispatch<SetStateAction<CdekCity[]>>;
-  setCdekOffices: Dispatch<SetStateAction<CdekOffice[]>>;
+  changeCdekCity: (query: string) => void;
+  cdekMode: CdekMode;
+  cdekCourierAvailable: boolean;
+  changeCdekMode: (mode: CdekMode) => void;
+  courierAddress: string;
+  setCourierAddress: Dispatch<SetStateAction<string>>;
   cdekOfficeCode: string;
   setCdekOfficeCode: Dispatch<SetStateAction<string>>;
   cdekOfficeQuery: string;
   setCdekOfficeQuery: Dispatch<SetStateAction<string>>;
-  setCdekQuotes: Dispatch<SetStateAction<CdekQuote[]>>;
   setCdekTariffCode: Dispatch<SetStateAction<number>>;
   cdekCities: CdekCity[];
-  chooseCdekCity: (city: CdekCity) => void | Promise<void>;
+  chooseCdekCity: (city: CdekCity) => void;
   cdekLoading: boolean;
   cdekError: string;
   cdekOffices: CdekOffice[];
@@ -403,15 +390,16 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     cdekQuote,
     cdekCity,
     cdekCityQuery,
-    setCdekCityQuery,
-    setCdekCity,
-    setCdekCities,
-    setCdekOffices,
+    changeCdekCity,
+    cdekMode,
+    cdekCourierAvailable,
+    changeCdekMode,
+    courierAddress,
+    setCourierAddress,
     cdekOfficeCode,
     setCdekOfficeCode,
     cdekOfficeQuery,
     setCdekOfficeQuery,
-    setCdekQuotes,
     setCdekTariffCode,
     cdekCities,
     chooseCdekCity,
@@ -476,11 +464,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     );
     setContactErrors(errors);
     setDeliveryError(
-      !deliveryChosen
-        ? "Выберите способ получения"
-        : deliveryBlocked
-          ? "Выберите город и пункт выдачи СДЭК"
-          : "",
+      !deliveryChosen ? "Выберите способ получения" : deliveryBlocked ? destinationHint : "",
     );
     const invalidContact = fields.find(
       (field) => ["name", "phone", "email"].includes(field.name) && !field.checkValidity(),
@@ -500,7 +484,11 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     if (deliveryBlocked) {
       form
         .querySelector<HTMLInputElement>(
-          cdekCity ? 'input[name="cdekOffice"]' : 'input[name="cdekCity"]',
+          cdekCity
+            ? isCourier
+              ? 'input[name="cdekCourierAddress"]'
+              : 'input[name="cdekOffice"]'
+            : 'input[name="cdekCity"]',
         )
         ?.focus();
       return;
@@ -516,7 +504,15 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   };
   const selectedDelivery = availableDelivery.find((item) => item.id === delivery);
   const selectedPayment = paymentMethods.find((item) => item.id === paymentMethod);
-  const deliveryBlocked = delivery === "cdek" && (!cdekCity || !selectedOffice);
+  const isCourier = cdekMode === "courier";
+  const validCourierAddress = Array.from(courierAddress.trim()).length >= 5;
+  const destinationReady = !!cdekCity && (isCourier ? validCourierAddress : !!selectedOffice);
+  const deliveryBlocked = delivery === "cdek" && !destinationReady;
+  const destinationHint = !cdekCity
+    ? "Выберите город из списка"
+    : isCourier
+      ? "Укажите улицу и дом"
+      : "Выберите пункт выдачи СДЭК";
   const deliveryNotChosen = !deliveryChosen;
   const deliveryCalculating = deliveryChosen && delivery === "cdek" && cdekLoading;
   const deliveryNeedsManager =
@@ -527,7 +523,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     ? "Выберите способ получения"
     : deliveryBlocked
       ? cdekCity
-        ? "Выберите пункт выдачи"
+        ? isCourier
+          ? "Укажите адрес"
+          : "Выберите пункт выдачи"
         : "Выберите город"
       : deliveryCalculating
         ? "Рассчитываем…"
@@ -545,9 +543,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         : deliveryNotChosen
           ? "Выберите способ получения"
           : deliveryBlocked
-            ? cdekCity
-              ? "Выберите пункт выдачи СДЭК"
-              : "Выберите город из списка"
+            ? destinationHint
             : deliveryCalculating
               ? "Дождитесь расчёта доставки"
               : !offerAccepted
@@ -589,11 +585,16 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     deliveryChosen &&
     delivery === "cdek" &&
     cdekCity &&
+    !isCourier &&
     !selectedOffice &&
     deliveryFocus !== "cdekOffice" &&
     !cdekOfficeListOpen &&
     (touched.cdekOffice || submitted)
       ? "Выберите пункт выдачи СДЭК"
+      : "";
+  const courierAddressError =
+    isCourier && !validCourierAddress && (touched.cdekCourierAddress || submitted)
+      ? "Укажите улицу и дом"
       : "";
   const deliveryChoiceError = !deliveryChosen && submitted ? deliveryError : "";
   // Readiness is neutral guidance; an untouched field is never an error.
@@ -902,6 +903,34 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
               {deliveryChosen &&
                 (delivery === "cdek" ? (
                   <div className="cdek-picker">
+                    {cdekCourierAvailable && (
+                      <div
+                        className="cdek-receipt-options"
+                        role="radiogroup"
+                        aria-label="Как получить заказ СДЭК"
+                      >
+                        <label>
+                          <input
+                            type="radio"
+                            name="cdekMode"
+                            value="pvz"
+                            checked={!isCourier}
+                            onChange={() => changeCdekMode("pvz")}
+                          />
+                          В пункте выдачи
+                        </label>
+                        <label>
+                          <input
+                            type="radio"
+                            name="cdekMode"
+                            value="courier"
+                            checked={isCourier}
+                            onChange={() => changeCdekMode("courier")}
+                          />
+                          Курьером до двери
+                        </label>
+                      </div>
+                    )}
                     <label>
                       Город получения
                       <input
@@ -913,14 +942,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                         value={cdekCityQuery}
                         onChange={(event) => {
                           setDeliveryError("");
-                          setCdekCityQuery(event.target.value);
-                          setCdekCity(null);
-                          setCdekCities([]);
-                          setCdekOffices([]);
-                          setCdekOfficeCode("");
-                          setCdekOfficeQuery("");
-                          setCdekQuotes([]);
-                          setCdekTariffCode(0);
+                          changeCdekCity(event.target.value);
                         }}
                         autoComplete="off"
                         placeholder="Начните вводить город"
@@ -958,6 +980,30 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     )}
                     {cdekLoading && <p className="cdek-status">Получаем данные СДЭК…</p>}
                     {cdekError && <p className="cdek-status error">{cdekError}</p>}
+                    {isCourier && cdekCity && (
+                      <label>
+                        Адрес доставки
+                        <input
+                          name="cdekCourierAddress"
+                          autoComplete="address-line1"
+                          placeholder="Улица, дом, квартира или офис"
+                          required
+                          maxLength={250}
+                          value={courierAddress}
+                          aria-invalid={!!courierAddressError}
+                          aria-describedby={courierAddressError ? "cdek-address-error" : undefined}
+                          onChange={(event) => {
+                            setDeliveryError("");
+                            setCourierAddress(event.target.value);
+                          }}
+                        />
+                        {courierAddressError && (
+                          <small className="field-error" id="cdek-address-error" role="status">
+                            {courierAddressError}
+                          </small>
+                        )}
+                      </label>
+                    )}
                     {!!cdekOffices.length && (
                       <label>
                         Пункт выдачи
@@ -1014,12 +1060,12 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     {selectedOffice && (
                       <p className="cdek-status">Пункт выбран: {selectedOffice.location.address}</p>
                     )}
-                    {cdekFeePending && selectedOffice && (
+                    {cdekFeePending && destinationReady && !cdekLoading && (
                       <p className="cdek-quote pending" role="status">
                         Доставку рассчитает менеджер после оформления.
                       </p>
                     )}
-                    {cdekQuotes.length > 1 && (
+                    {(cdekQuotes.length > 1 || (isCourier && cdekQuotes.length === 1)) && (
                       <div className="cdek-tariffs" role="radiogroup" aria-label="Тарифы СДЭК">
                         {cdekQuotes.map((option) => (
                           <label key={option.tariffCode} className="cdek-tariff">

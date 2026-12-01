@@ -200,6 +200,18 @@ func (client *CDEKClient) CalculatePVZPackages(
 	cityCode int,
 	boxes []Parcel,
 ) ([]CDEKQuote, error) {
+	return client.calculatePackages(ctx, cityCode, boxes, "")
+}
+
+// CalculateCourierPackages quotes delivery from the shop's usual drop-off to the recipient's door.
+func (client *CDEKClient) CalculateCourierPackages(ctx context.Context, cityCode int, shipmentPoint string, boxes []Parcel) ([]CDEKQuote, error) {
+	if strings.TrimSpace(shipmentPoint) == "" {
+		return nil, errors.New("не указан пункт сдачи СДЭК")
+	}
+	return client.calculatePackages(ctx, cityCode, boxes, shipmentPoint)
+}
+
+func (client *CDEKClient) calculatePackages(ctx context.Context, cityCode int, boxes []Parcel, shipmentPoint string) ([]CDEKQuote, error) {
 	if cityCode <= 0 {
 		return nil, errors.New("не указан город СДЭК")
 	}
@@ -233,6 +245,10 @@ func (client *CDEKClient) CalculatePVZPackages(
 		"to_location":   map[string]int{"code": cityCode},
 		"packages":      packages,
 	}
+	courier := shipmentPoint != ""
+	if courier {
+		body["shipment_point"] = shipmentPoint
+	}
 	var result struct {
 		Tariffs []tariff `json:"tariff_codes"`
 	}
@@ -244,9 +260,12 @@ func (client *CDEKClient) CalculatePVZPackages(
 	})
 	quotes := make([]CDEKQuote, 0, len(result.Tariffs))
 	for _, option := range result.Tariffs {
-		// Modes 2 and 4 end at a pick-up point; the rest go to the door and
-		// would quote a price for something we did not offer.
-		if option.DeliverySum <= 0 || (option.DeliveryMode != 2 && option.DeliveryMode != 4) {
+		// Mode 3 is warehouse-to-door. Mode 1 also dispatches a pickup courier, which the shop does not request.
+		matches := option.DeliveryMode == 3
+		if !courier {
+			matches = option.DeliveryMode == 2 || option.DeliveryMode == 4
+		}
+		if option.Code <= 0 || option.DeliverySum <= 0 || !matches {
 			continue
 		}
 		transportMinor, err := money.Minor(option.DeliverySum)
@@ -263,6 +282,9 @@ func (client *CDEKClient) CalculatePVZPackages(
 		})
 	}
 	if len(quotes) == 0 {
+		if courier {
+			return nil, errors.New("СДЭК не нашёл доставку до двери")
+		}
 		return nil, errors.New("СДЭК не нашёл доставку до пункта выдачи")
 	}
 	// A dozen near-identical tariffs is a decision, not a choice. Four is
@@ -374,11 +396,14 @@ type Shipment struct {
 
 // ShipmentRequest is everything CDEK needs to accept a parcel.
 type ShipmentRequest struct {
-	OrderNumber string
-	TariffCode  int
-	OfficeCode  string
-	Box         Parcel
-	Items       []ShipmentItem
+	OrderNumber    string
+	TariffCode     int
+	OfficeCode     string
+	CityCode       int
+	CourierAddress string
+	ShipmentPoint  string
+	Box            Parcel
+	Items          []ShipmentItem
 	// Packages is the measured packing accepted by the customer. When it is
 	// present, CDEK receives these exact places. Box and Items remain as the
 	// backwards-compatible path for ordinary orders.
@@ -419,7 +444,16 @@ func (client *CDEKClient) CreateOrder(
 	if !client.Configured() {
 		return Shipment{}, errors.New("СДЭК не настроен")
 	}
-	if request.OfficeCode == "" {
+	courierAddress := strings.TrimSpace(request.CourierAddress)
+	if courierAddress != "" {
+		if request.CityCode <= 0 || request.OfficeCode != "" {
+			return Shipment{}, errors.New("Проверьте город и адрес доставки курьером СДЭК")
+		}
+		if request.ShipmentPoint == "" {
+			return Shipment{}, errors.New("Укажите пункт сдачи для курьерской доставки СДЭК")
+		}
+	}
+	if courierAddress == "" && request.OfficeCode == "" {
 		return Shipment{}, errors.New("Выберите пункт выдачи СДЭК")
 	}
 	if request.TariffCode <= 0 {
@@ -444,15 +478,20 @@ func (client *CDEKClient) CreateOrder(
 		})
 	}
 	body := map[string]any{
-		"type":           1,
-		"number":         request.OrderNumber,
-		"tariff_code":    request.TariffCode,
-		"from_location":  map[string]any{"code": cdekFromCityCode, "address": request.SenderAddress},
-		"delivery_point": request.OfficeCode,
-		"packages":       packages,
-		"sender":         map[string]any{"name": request.SenderName, "phones": phones(request.SenderPhone)},
-		"recipient":      map[string]any{"name": request.RecipientName, "phones": phones(request.RecipientPhone)},
-		"comment":        "Заказ " + request.OrderNumber + " с сайта ficusin.ru",
+		"type":        1,
+		"number":      request.OrderNumber,
+		"tariff_code": request.TariffCode,
+		"packages":    packages,
+		"sender":      map[string]any{"name": request.SenderName, "phones": phones(request.SenderPhone)},
+		"recipient":   map[string]any{"name": request.RecipientName, "phones": phones(request.RecipientPhone)},
+		"comment":     "Заказ " + request.OrderNumber + " с сайта ficusin.ru",
+	}
+	if courierAddress != "" {
+		body["shipment_point"] = request.ShipmentPoint
+		body["to_location"] = map[string]any{"code": request.CityCode, "address": courierAddress}
+	} else {
+		body["from_location"] = map[string]any{"code": cdekFromCityCode, "address": request.SenderAddress}
+		body["delivery_point"] = request.OfficeCode
 	}
 	if request.PaymentOnDelivery > 0 {
 		// Additional shop collection; do not use for the carrier tariff.

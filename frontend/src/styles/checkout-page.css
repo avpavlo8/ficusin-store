@@ -509,6 +509,33 @@
   border-radius: 12px;
   background: #f5efe5;
 }
+.checkout-page-panel .cdek-receipt-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.checkout-page-panel .cdek-picker .cdek-receipt-options > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.checkout-page-panel .cdek-receipt-options input {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--co-green);
+  box-shadow: none;
+}
+.checkout-page-panel .cdek-receipt-options input:focus-visible {
+  outline: 2px solid var(--co-green);
+  outline-offset: 3px;
+}
 .checkout-page-panel .cdek-status {
   margin: 12px 0;
   color: #71665b;

@@ -251,21 +251,21 @@ func (worker *ShippingWorker) createOfferShipments(ctx context.Context) {
 			FROM candidates c WHERE so.id=c.id RETURNING so.*
 		)
 		SELECT so.id,o.id,o.order_number,o.customer_name,o.phone,COALESCE(o.cdek_office_code,''),
-			COALESCE(so.cdek_tariff_code,0),so.cdek_attempts
+			COALESCE(so.cdek_tariff_code,0),so.cdek_attempts,COALESCE(o.cdek_city_code,0),o.cdek_courier_address,o.cdek_shipment_point
 		FROM claimed so JOIN orders o ON o.id=so.order_id ORDER BY so.id`)
 	if err != nil {
 		worker.logger.Error("find shipment offers to ship failed", "error", err)
 		return
 	}
 	type pending struct {
-		offerID, orderID            int64
-		number, name, phone, office string
-		tariff, attempts            int
+		offerID, orderID                                    int64
+		number, name, phone, office, address, shipmentPoint string
+		tariff, attempts, city                              int
 	}
 	waiting := make([]pending, 0)
 	for rows.Next() {
 		var item pending
-		if err := rows.Scan(&item.offerID, &item.orderID, &item.number, &item.name, &item.phone, &item.office, &item.tariff, &item.attempts); err != nil {
+		if err := rows.Scan(&item.offerID, &item.orderID, &item.number, &item.name, &item.phone, &item.office, &item.tariff, &item.attempts, &item.city, &item.address, &item.shipmentPoint); err != nil {
 			worker.logger.Error("scan shipment offer failed", "error", err)
 			break
 		}
@@ -306,6 +306,9 @@ func (worker *ShippingWorker) createOfferShipments(ctx context.Context) {
 			OrderNumber:    fmt.Sprintf("%s-%d", item.number, item.offerID),
 			TariffCode:     item.tariff,
 			OfficeCode:     item.office,
+			CityCode:       item.city,
+			CourierAddress: item.address,
+			ShipmentPoint:  item.shipmentPoint,
 			Packages:       packages,
 			SenderName:     worker.settings.Value(settings.CDEKSenderName),
 			SenderPhone:    worker.settings.Value(settings.CDEKSenderPhone),
@@ -691,7 +694,7 @@ func (worker *ShippingWorker) createShipments(ctx context.Context) {
 		)
 		SELECT o.id, COALESCE(NULLIF(o.cdek_order_number,''),o.order_number), o.customer_name, o.phone,
 			COALESCE(o.cdek_office_code, ''), COALESCE(o.cdek_tariff_code, 0),
-			o.cdek_attempts
+			o.cdek_attempts, COALESCE(o.cdek_city_code,0), o.cdek_courier_address, o.cdek_shipment_point
 		FROM claimed o
 		ORDER BY o.id
 	`)
@@ -700,10 +703,9 @@ func (worker *ShippingWorker) createShipments(ctx context.Context) {
 		return
 	}
 	type pending struct {
-		id                          int64
-		number, name, phone, office string
-		tariff                      int
-		attempts                    int
+		id                                                  int64
+		number, name, phone, office, address, shipmentPoint string
+		tariff, attempts, city                              int
 	}
 	waiting := make([]pending, 0)
 	for rows.Next() {
@@ -711,7 +713,7 @@ func (worker *ShippingWorker) createShipments(ctx context.Context) {
 		if err := rows.Scan(
 			&item.id, &item.number, &item.name, &item.phone, &item.office,
 			&item.tariff,
-			&item.attempts,
+			&item.attempts, &item.city, &item.address, &item.shipmentPoint,
 		); err != nil {
 			worker.logger.Error("scan order to ship failed", "error", err)
 			break
@@ -761,6 +763,9 @@ func (worker *ShippingWorker) createShipments(ctx context.Context) {
 			OrderNumber:       item.number,
 			TariffCode:        item.tariff,
 			OfficeCode:        item.office,
+			CityCode:          item.city,
+			CourierAddress:    item.address,
+			ShipmentPoint:     item.shipmentPoint,
 			Box:               box,
 			Packages:          packages,
 			Items:             items,

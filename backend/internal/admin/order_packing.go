@@ -53,6 +53,7 @@ type OrderPackingState struct {
 	DeliveryPayee      string              `json:"deliveryPayee"`
 	OfficeCode         string              `json:"officeCode"`
 	CityCode           int                 `json:"cityCode"`
+	Courier            bool                `json:"courier,omitempty"`
 	State              string              `json:"state"`
 	CDEKState          string              `json:"cdekState"`
 	TrackNumber        string              `json:"trackNumber"`
@@ -62,6 +63,9 @@ type OrderPackingState struct {
 	Blockers           []string            `json:"blockers"`
 	QuoteBlockers      []string            `json:"quoteBlockers"`
 	Push               PackingNotification `json:"push"`
+	address            string
+	cityName           string
+	shipmentPoint      string
 }
 
 func (repository *PostgresRepository) WithOrderPacking(shop packingSettings, mailConfigured, paymentConfigured bool, wake func()) *PostgresRepository {
@@ -77,14 +81,16 @@ func (repository *PostgresRepository) OrderPacking(ctx context.Context, id int64
 	var delivery, status, method, email, uuid, lastError string
 	var preorder, activeOffers bool
 	err := repository.pool.QueryRow(ctx, `SELECT shipment_revision,delivery_fee_pending=1,COALESCE(cdek_tariff_code,0),delivery_fee::double precision,delivery_payee,COALESCE(cdek_office_code,''),COALESCE(cdek_city_code,0),cdek_create_state,COALESCE(cdek_track_number,''),delivery_method,status,payment_method,COALESCE(email,''),cdek_uuid,cdek_last_error,has_preorder=1,order_sale_revision_pending(id),
- EXISTS(SELECT 1 FROM shipment_offers WHERE order_id=orders.id AND status NOT IN ('draft','packaging_required','cancelled','expired','stale')) FROM orders WHERE id=$1`, id).Scan(&state.Revision, &state.DeliveryFeePending, &state.TariffCode, &state.DeliveryFee, &state.DeliveryPayee, &state.OfficeCode, &state.CityCode, &state.CDEKState, &state.TrackNumber, &delivery, &status, &method, &email, &uuid, &lastError, &preorder, &state.RevisionPending, &activeOffers)
+ cdek_shipment_point,address,COALESCE(cdek_city_name,''),
+ EXISTS(SELECT 1 FROM shipment_offers WHERE order_id=orders.id AND status NOT IN ('draft','packaging_required','cancelled','expired','stale')) FROM orders WHERE id=$1`, id).Scan(&state.Revision, &state.DeliveryFeePending, &state.TariffCode, &state.DeliveryFee, &state.DeliveryPayee, &state.OfficeCode, &state.CityCode, &state.CDEKState, &state.TrackNumber, &delivery, &status, &method, &email, &uuid, &lastError, &preorder, &state.RevisionPending, &state.shipmentPoint, &state.address, &state.cityName, &activeOffers)
 	if err != nil {
 		return state, err
 	}
+	state.Courier = state.shipmentPoint != ""
 	if delivery != "cdek" {
 		state.Blockers = append(state.Blockers, "Для этого заказа выбрана не доставка СДЭК")
 	}
-	if state.OfficeCode == "" {
+	if !state.Courier && state.OfficeCode == "" {
 		state.Blockers = append(state.Blockers, "В заказе не указан пункт выдачи СДЭК")
 	}
 	if state.CityCode <= 0 {
@@ -243,6 +249,12 @@ func (repository *PostgresRepository) packingItems(ctx context.Context, id int64
 }
 
 func (repository *PostgresRepository) packingDestination(ctx context.Context, state OrderPackingState, input OrderPackingInput) (int, string, string, string, error) {
+	if state.Courier {
+		if input.CityCode != 0 || input.OfficeCode != "" {
+			return 0, "", "", "", errors.New("для курьерской доставки используется адрес из заказа")
+		}
+		return state.CityCode, "", state.address, state.cityName, nil
+	}
 	city, office := state.CityCode, state.OfficeCode
 	if input.CityCode != 0 || input.OfficeCode != "" {
 		city = input.CityCode
@@ -314,7 +326,7 @@ func (repository *PostgresRepository) QuoteOrderPacking(ctx context.Context, act
 	if err := repository.pool.QueryRow(ctx, `SELECT COALESCE(SUM(unit_price*quantity),0)::double precision FROM order_items WHERE order_id=$1`, id).Scan(&declared); err != nil {
 		return ShipmentOfferQuote{}, err
 	}
-	quotes, err := repository.shipmentQuotes.CalculatePVZPackages(ctx, city, shipmentParcels(input.Boxes))
+	quotes, err := repository.quoteShipmentDestination(ctx, city, state.shipmentPoint, input.Boxes)
 	quotes = integration.CDEKWithDeclaredValue(quotes, money.Kopecks(declared))
 	return ShipmentOfferQuote{Quotes: quotes}, err
 }

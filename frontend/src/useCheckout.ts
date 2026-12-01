@@ -14,20 +14,22 @@ export type CheckoutProfile = {
   address: string;
 };
 type PaymentMethod = { id: string; title: string; note: string };
-type CdekCity = { code: number; city: string; region?: string };
-type CdekOffice = {
+export type CdekCity = { code: number; city: string; region?: string };
+export type CdekOffice = {
   code: string;
   name: string;
   location: { city: string; address: string; address_full?: string };
   work_time?: string;
 };
-type CdekQuote = {
+export type CdekQuote = {
   tariffCode: number;
   tariffName: string;
   price: number;
   daysMin: number;
   daysMax: number;
 };
+export type CdekMode = "pvz" | "courier";
+type CdekResult = { key: string; offices: CdekOffice[]; quotes: CdekQuote[]; error: string };
 const baseDeliveryOptions = [
   { id: "pickup", title: "Самовывоз в Рязани", detail: "Бесплатно", fee: 0 },
   { id: "cdek", title: "СДЭК по России", detail: "Рассчитаем по адресу", fee: null },
@@ -58,11 +60,12 @@ export function useCheckout({
   const [cdekCityQuery, setCdekCityQuery] = useState("");
   const [cdekCities, setCdekCities] = useState<CdekCity[]>([]);
   const [cdekCity, setCdekCity] = useState<CdekCity | null>(null);
-  const [cdekOffices, setCdekOffices] = useState<CdekOffice[]>([]);
+  const [cdekMode, setCdekMode] = useState<CdekMode>("pvz");
+  const [courierAddress, setCourierAddress] = useState("");
+  const [cdekResult, setCdekResult] = useState<CdekResult | null>(null);
   const [cdekOfficeCode, setCdekOfficeCode] = useState("");
   const [cdekOfficeQuery, setCdekOfficeQuery] = useState("");
   const [cdekOfficeListOpen, setCdekOfficeListOpen] = useState(false);
-  const [cdekQuotes, setCdekQuotes] = useState<CdekQuote[]>([]);
   const [cdekTariffCode, setCdekTariffCode] = useState(0);
   const [paymentOptions, setPaymentOptions] = useState<{
     delivery: string;
@@ -70,9 +73,10 @@ export function useCheckout({
   }>({ delivery: "", methods: [] });
   const paymentMethods = paymentOptions.delivery === delivery ? paymentOptions.methods : [];
   const [paymentMethod, setPaymentMethod] = useState("online");
-  const [cdekLoading, setCdekLoading] = useState(false);
-  const [cdekError, setCdekError] = useState("");
+  const [cityLoading, setCityLoading] = useState(false);
+  const [cityError, setCityError] = useState("");
   const [cdekAvailable, setCdekAvailable] = useState(true);
+  const [cdekCourierAvailable, setCdekCourierAvailable] = useState(false);
   const [checkoutProfile, setCheckoutProfile] = useState<CheckoutProfile>({
     name: "",
     phone: "",
@@ -106,7 +110,10 @@ export function useCheckout({
   useEffect(() => {
     fetch("/api/v1/delivery/cdek?action=status", { cache: "no-store" })
       .then((response) => response.json())
-      .then((data: { available?: boolean }) => setCdekAvailable(Boolean(data.available)))
+      .then((data: { available?: boolean; courierAvailable?: boolean }) => {
+        setCdekAvailable(Boolean(data.available));
+        setCdekCourierAvailable(data.courierAvailable === true);
+      })
       .catch(() => setCdekAvailable(false));
   }, []);
 
@@ -121,21 +128,21 @@ export function useCheckout({
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        setCdekLoading(true);
-        setCdekError("");
+        setCityLoading(true);
+        setCityError("");
         const response = await fetch(
           `/api/v1/delivery/cdek?action=cities&city=${encodeURIComponent(cdekCityQuery.trim())}`,
           { signal: controller.signal },
         );
         const data = (await response.json()) as { cities?: CdekCity[]; error?: string };
         if (!response.ok) throw new Error(data.error || "Не удалось найти город");
-        setCdekCities(data.cities ?? []);
+        if (!controller.signal.aborted) setCdekCities(data.cities ?? []);
       } catch (error) {
         if ((error as Error).name !== "AbortError") {
-          setCdekError(error instanceof Error ? error.message : "Не удалось найти город");
+          setCityError(error instanceof Error ? error.message : "Не удалось найти город");
         }
       } finally {
-        setCdekLoading(false);
+        if (!controller.signal.aborted) setCityLoading(false);
       }
     }, 350);
     return () => {
@@ -144,6 +151,60 @@ export function useCheckout({
     };
   }, [delivery, cdekCityQuery, cdekCity]);
 
+  const quoteRequest =
+    delivery === "cdek" && cdekCity
+      ? JSON.stringify({
+          cityCode: cdekCity.code,
+          mode: cdekMode,
+          items: cartLines.map(({ id, quantity }) => ({ id, quantity })),
+        })
+      : "";
+  const cityCode = cdekCity?.code;
+  useEffect(() => {
+    if (!quoteRequest || !cityCode) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function loadOffices(): Promise<CdekOffice[]> {
+      if (cdekMode === "courier") return [];
+      const response = await fetch(`/api/v1/delivery/cdek?action=offices&cityCode=${cityCode}`, {
+        signal,
+      });
+      const data = (await response.json()) as { offices?: CdekOffice[]; error?: string };
+      if (!response.ok) throw new Error(data.error || "Не удалось загрузить пункты выдачи");
+      if (!data.offices?.length) throw new Error("В этом городе нет доступных пунктов выдачи");
+      return data.offices;
+    }
+
+    async function loadQuotes(): Promise<CdekQuote[]> {
+      const response = await fetch("/api/v1/delivery/cdek", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: quoteRequest,
+        signal,
+      });
+      if (!response.ok) return [];
+      const data = (await response.json()) as { quotes?: CdekQuote[] };
+      return data.quotes ?? [];
+    }
+
+    void Promise.allSettled([loadOffices(), loadQuotes()]).then(([offices, quotes]) => {
+      if (signal.aborted) return;
+      setCdekResult({
+        key: quoteRequest,
+        offices: offices.status === "fulfilled" ? offices.value : [],
+        quotes: quotes.status === "fulfilled" ? quotes.value : [],
+        error: offices.status === "rejected" ? (offices.reason as Error).message : "",
+      });
+    });
+    return () => controller.abort();
+  }, [quoteRequest, cityCode, cdekMode]);
+
+  const result = cdekResult?.key === quoteRequest ? cdekResult : null;
+  const cdekLoading = (cityLoading && !cdekCity) || (!!quoteRequest && !result);
+  const cdekError = cdekCity ? (result?.error ?? "") : cityError;
+  const cdekOffices = result?.offices ?? [];
+  const cdekQuotes = result?.quotes ?? [];
   const deliveryOptions = useMemo(
     () => baseDeliveryOptions.filter((item) => item.id !== "cdek" || cdekAvailable),
     [cdekAvailable],
@@ -182,53 +243,29 @@ export function useCheckout({
   const selectedOffice = cdekOffices.find((office) => office.code === cdekOfficeCode) ?? null;
   const total = addMoney(subtotal, deliveryFee);
 
-  async function chooseCdekCity(city: CdekCity) {
-    setCdekCity(city);
-    setCdekCityQuery(city.city);
+  function changeCdekCity(query: string) {
+    setCdekCityQuery(query);
+    setCdekCity(null);
     setCdekCities([]);
-    setCdekOffices([]);
+    setCdekResult(null);
     setCdekOfficeCode("");
     setCdekOfficeQuery("");
-    setCdekQuotes([]);
+    setCdekOfficeListOpen(false);
     setCdekTariffCode(0);
-    setCdekLoading(true);
-    setCdekError("");
-    try {
-      const [officesResponse, quoteResponse] = await Promise.all([
-        fetch(`/api/v1/delivery/cdek?action=offices&cityCode=${city.code}`),
-        fetch("/api/v1/delivery/cdek", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            cityCode: city.code,
-            items: cartLines.map((line) => ({ id: line.id, quantity: line.quantity })),
-          }),
-        }),
-      ]);
-      const officesData = (await officesResponse.json()) as {
-        offices?: CdekOffice[];
-        error?: string;
-      };
-      const quoteData = (await quoteResponse.json()) as { quotes?: CdekQuote[]; error?: string };
-      if (!officesResponse.ok) {
-        throw new Error(officesData.error || "Не удалось загрузить пункты выдачи");
-      }
-      if (!officesData.offices?.length) {
-        throw new Error("В этом городе нет доступных пунктов выдачи");
-      }
-      setCdekOffices(officesData.offices);
-      if (quoteData.quotes?.length) {
-        setCdekQuotes(quoteData.quotes);
-        setCdekTariffCode(quoteData.quotes[0].tariffCode);
-      } else {
-        setCdekQuotes([]);
-        setCdekTariffCode(0);
-      }
-    } catch (error) {
-      setCdekError(error instanceof Error ? error.message : "Не удалось рассчитать доставку");
-    } finally {
-      setCdekLoading(false);
-    }
+    setCourierAddress("");
+    setCityLoading(false);
+    setCityError("");
+  }
+
+  function chooseCdekCity(city: CdekCity) {
+    changeCdekCity(city.city);
+    setCdekCity(city);
+  }
+
+  function changeCdekMode(mode: CdekMode) {
+    setCdekMode(mode);
+    setCdekTariffCode(0);
+    setCdekOfficeListOpen(false);
   }
 
   async function submitOrder(event: FormEvent<HTMLFormElement>) {
@@ -262,7 +299,10 @@ export function useCheckout({
           ? {
               cityCode: cdekCity?.code,
               cityName: cdekCity?.city,
-              officeCode: cdekOfficeCode,
+              mode: cdekMode,
+              ...(cdekMode === "courier"
+                ? { courierAddress: courierAddress.trim() }
+                : { officeCode: cdekOfficeCode }),
               tariffCode: cdekQuote?.tariffCode ?? 0,
             }
           : undefined,
@@ -293,6 +333,7 @@ export function useCheckout({
         guestPaymentToken?: string;
         paymentStatus?: string;
         hasPreorder?: boolean;
+        deliveryFeePending?: boolean;
         error?: string;
       };
       if (!response.ok || !data.orderNumber) {
@@ -301,7 +342,7 @@ export function useCheckout({
       track("add_shipping_info", {
         value: subtotal,
         quantity: cartCount,
-        properties: { delivery },
+        properties: { delivery, ...(delivery === "cdek" ? { cdekMode } : {}) },
       });
       if (!hasPreorder)
         track("add_payment_info", {
@@ -309,10 +350,11 @@ export function useCheckout({
           quantity: cartCount,
           properties: { paymentMethod },
         });
+      const deliveryRequiresConfirmation = deliveryFeePending || data.deliveryFeePending === true;
       setOrderConfirmationReason(
         needsManagerConfirmation || data.hasPreorder === true
           ? "preorder"
-          : deliveryFeePending
+          : deliveryRequiresConfirmation
             ? "delivery"
             : data.paymentStatus === "manager_confirmation"
               ? "manager"
@@ -326,7 +368,7 @@ export function useCheckout({
         paymentMethod === "online" &&
         data.paymentStatus === "pending" &&
         !data.hasPreorder &&
-        !deliveryFeePending
+        !deliveryRequiresConfirmation
       ) {
         try {
           const payment = await fetch(
@@ -386,15 +428,16 @@ export function useCheckout({
       cdekQuote,
       cdekCity,
       cdekCityQuery,
-      setCdekCityQuery,
-      setCdekCity,
-      setCdekCities,
-      setCdekOffices,
+      changeCdekCity,
+      cdekMode,
+      cdekCourierAvailable,
+      changeCdekMode,
+      courierAddress,
+      setCourierAddress,
       cdekOfficeCode,
       setCdekOfficeCode,
       cdekOfficeQuery,
       setCdekOfficeQuery,
-      setCdekQuotes,
       setCdekTariffCode,
       cdekCities,
       chooseCdekCity,

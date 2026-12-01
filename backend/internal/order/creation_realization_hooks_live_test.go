@@ -20,6 +20,8 @@ import (
 
 type creationRealizationSettings struct{}
 
+func (creationRealizationSettings) Value(string) string { return "" }
+
 func (creationRealizationSettings) Number(key string) int {
 	if key == settings.AutoCancelHours {
 		return 24

@@ -15,7 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type checkoutShippingSettings struct{ enabled bool }
+type checkoutShippingSettings struct {
+	enabled       bool
+	shipmentPoint string
+}
 
 func (s *checkoutShippingSettings) Number(key string) int {
 	if key == settings.CDEKOrdersEnabled && s.enabled {
@@ -26,7 +29,12 @@ func (s *checkoutShippingSettings) Number(key string) int {
 func (s *checkoutShippingSettings) Enabled(key string) bool {
 	return key == settings.CDEKOrdersEnabled && s.enabled
 }
-func (*checkoutShippingSettings) Value(string) string { return "Checkout sender" }
+func (s *checkoutShippingSettings) Value(key string) string {
+	if key == settings.CDEKSenderOffice {
+		return s.shipmentPoint
+	}
+	return "Checkout sender"
+}
 
 type checkoutCDEK struct {
 	requestMu sync.Mutex
@@ -49,6 +57,14 @@ func (c *checkoutCDEK) CalculatePVZ(ctx context.Context, _ int, _ integration.Pa
 	}
 	return []integration.CDEKQuote{{TariffCode: 136, Price: 450}}, nil
 }
+func (c *checkoutCDEK) CalculateCourierPackages(ctx context.Context, city int, _ string, boxes []integration.Parcel) ([]integration.CDEKQuote, error) {
+	quotes, err := c.CalculatePVZ(ctx, city, boxes[0])
+	if len(quotes) != 0 {
+		quotes[0].TariffCode = 137
+	}
+	return quotes, err
+}
+
 func (c *checkoutCDEK) CreateOrder(ctx context.Context, r integration.ShipmentRequest) (integration.Shipment, error) {
 	c.requestMu.Lock()
 	c.requests = append(c.requests, r)
@@ -116,9 +132,9 @@ func TestCheckoutCDEKBeforePaymentOnLiveDatabase(t *testing.T) {
 	worker := NewShippingWorker(pool, client, shop, nil, quietLogger())
 	wakes := 0
 	service := NewService(pool, client, shop, quietLogger()).WithShipmentWake(func() { wakes++; worker.Wake() })
-	makeOrder := func() int64 {
+	createOrder := func(destination CDEKInput) int64 {
 		t.Helper()
-		result, err := service.Create(ctx, CreateInput{CustomerID: &customerID, Customer: CustomerInput{Name: "Павловский Александр", Phone: "+70000000000", Email: email}, Delivery: "cdek", Items: []ItemInput{{ID: sku, Quantity: 1}}, CDEK: CDEKInput{CityCode: 44, OfficeCode: "CHECKOUT-PVZ", TariffCode: 136}, PaymentMethod: "online", OnlinePaymentReady: true, Consent: true, OfferAccepted: true, ClientIP: "127.0.0.1"})
+		result, err := service.Create(ctx, CreateInput{CustomerID: &customerID, Customer: CustomerInput{Name: "Павловский Александр", Phone: "+70000000000", Email: email}, Delivery: "cdek", Items: []ItemInput{{ID: sku, Quantity: 1}}, CDEK: destination, PaymentMethod: "online", OnlinePaymentReady: true, Consent: true, OfferAccepted: true, ClientIP: "127.0.0.1"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,6 +150,9 @@ func TestCheckoutCDEKBeforePaymentOnLiveDatabase(t *testing.T) {
 			t.Fatal("confirmation uses contact surname instead of structured given name")
 		}
 		return id
+	}
+	makeOrder := func() int64 {
+		return createOrder(CDEKInput{CityCode: 44, OfficeCode: "CHECKOUT-PVZ", TariffCode: 136})
 	}
 	// With one connection, even a SELECT during the carrier callback would
 	// time out if checkout still owned a transaction. Also change the package
@@ -270,13 +289,46 @@ func TestCheckoutCDEKBeforePaymentOnLiveDatabase(t *testing.T) {
 	if len(client.requests) != 3 {
 		t.Fatalf("concurrent claims duplicated checkout %d: creates=%d", concurrentID, len(client.requests))
 	}
+	t.Run("courier checkout stores and registers the door destination", func(t *testing.T) {
+		const address = "Тверская, 1, кв. 8"
+		destination := CDEKInput{CityCode: 44, CityName: "Москва", Mode: "courier", CourierAddress: address, TariffCode: 137}
+		shop.shipmentPoint = "RYA1"
+		id := createOrder(destination)
+		var savedAddress, office string
+		var fee float64
+		if err := pool.QueryRow(ctx, `SELECT address,COALESCE(cdek_office_code,''),delivery_fee FROM orders WHERE id=$1`, id).Scan(&savedAddress, &office, &fee); err != nil {
+			t.Fatal(err)
+		}
+		if savedAddress != "Москва, "+address || office != "" || fee != 462 {
+			t.Fatalf("saved destination = %q, office = %q, delivery fee = %v", savedAddress, office, fee)
+		}
+		shop.shipmentPoint = "RYA2"
+		worker.sync(ctx)
+		if len(client.requests) != 4 {
+			t.Fatalf("expected one courier registration, got %d total requests", len(client.requests))
+		}
+		request := client.requests[3]
+		if request.TariffCode != 137 || request.CityCode != 44 || request.CourierAddress != address || request.OfficeCode != "" || request.ShipmentPoint != "RYA1" || request.PaymentOnDelivery != 0 {
+			t.Fatalf("wrong courier shipment: %+v", request)
+		}
+		client.noQuotes = true
+		pendingID := createOrder(destination)
+		client.noQuotes = false
+		worker.sync(ctx)
+		if err := pool.QueryRow(ctx, `SELECT delivery_fee_pending FROM orders WHERE id=$1`, pendingID).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending != 1 || len(client.requests) != 4 {
+			t.Fatalf("courier checkout with no quote should await the manager: pending=%d, requests=%d", pending, len(client.requests))
+		}
+	})
 	// A real checkout with unavailable stock becomes a preorder and waits.
 	if _, err := pool.Exec(ctx, `UPDATE inventory SET available_qty=0 WHERE variant_id=$1`, variantID); err != nil {
 		t.Fatal(err)
 	}
 	preorderID := makeOrder()
 	worker.sync(ctx)
-	if len(client.requests) != 3 {
+	if len(client.requests) != 4 {
 		t.Fatalf("preorder unexpectedly registered: %d", preorderID)
 	}
 	// The callback never runs for a failed checkout transaction.
@@ -284,7 +336,7 @@ func TestCheckoutCDEKBeforePaymentOnLiveDatabase(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected checkout validation error")
 	}
-	if wakes != 6 {
+	if wakes != 8 {
 		t.Fatalf("unexpected checkout wake count: %d", wakes)
 	}
 	t.Run("seasonal packing quotes and immutable checkout snapshot", func(t *testing.T) {
