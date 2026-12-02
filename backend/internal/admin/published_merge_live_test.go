@@ -410,4 +410,38 @@ func TestManagerTransfersExistingSize(t *testing.T) {
 	if err = r.MergePublishedProducts(ctx, actor, req); err == nil {
 		t.Fatal("stale request accepted")
 	}
+	// Now attach the last visible size from the source with a historical sibling.
+	archived := makeSize(b, "D11", "5")
+	exec("UPDATE product_variants SET archived_at=NOW(),is_active=0,saby_id=NULL WHERE id=$1", archived)
+	exec("UPDATE products SET latin_name='Buxus harlandii',name='Самшит Харланда',description='Исходное описание' WHERE id=$1", b)
+	exec("UPDATE products SET description='Основное описание' WHERE id=$1", a)
+	req.SourceVariantID, req.ReplaceVariantID = kept, 0
+	req.ExpectedSKUs = []string{tag + "1", tag + "2", tag + "3"}
+	revision := func(product int64) string {
+		var rev string
+		if e := pool.QueryRow(ctx, "SELECT save_id::text FROM ("+latestEditorSiteSave+") saved", product).Scan(&rev); e != nil {
+			t.Fatal(e)
+		}
+		return rev
+	}
+	req.TargetRevision, req.SourceRevision = revision(a), revision(b)
+	preview, err = r.PreviewPublishedMerge(ctx, actor, req)
+	if err != nil || preview.IdentityWarning == "" || preview.Ready {
+		t.Fatalf("missing warning: %+v %v", preview, err)
+	}
+	if err = r.MergePublishedProducts(ctx, actor, req); err == nil {
+		t.Fatal("merged without confirmation")
+	}
+	req.IdentityConfirmation = preview.IdentityWarning
+	preview, err = r.PreviewPublishedMerge(ctx, actor, req)
+	if err != nil || !preview.Ready {
+		t.Fatalf("last active size preview %+v: %v", preview, err)
+	}
+	if err = r.MergePublishedProducts(ctx, actor, req); err != nil {
+		t.Fatal(err)
+	}
+	if id("SELECT count(*) FROM products WHERE id=$1", b) != 0 || id("SELECT product_id FROM product_variants WHERE id=$1 AND archived_at IS NOT NULL", archived) != a || id("SELECT product_id FROM product_variants WHERE id=$1 AND archived_at IS NULL", kept) != a || id("SELECT product_id FROM product_url_aliases WHERE alias=$1", "attach-"+tag+"b") != a {
+		t.Fatal("last size, archive or redirect lost")
+	}
+
 }
