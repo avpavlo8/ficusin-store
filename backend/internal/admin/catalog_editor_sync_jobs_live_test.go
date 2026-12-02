@@ -114,9 +114,16 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 	exec(`DELETE FROM product_media WHERE product_id=$1 AND object_key=$2`, product.ID, oldPhoto)
 	exec(`INSERT INTO product_media(product_id,object_key,sort_order) VALUES($1,$2,2)`, product.ID, addedPhoto)
 	exec(`UPDATE products SET description='Committed on site' WHERE id=$1`, product.ID)
-	// After a reload, a new UUID from the same site revision must still use
-	// the gallery from before the first attempt, even if it captures again.
-	resumed := EditorSiteSaveInput{SaveID: first.SaveID, BaseSaveID: &baseSaveID, Action: "begin"}
+	// A reload can follow both an uncompleted site save and a completed save
+	// whose queue request failed. The original gallery must survive both.
+	interrupted := EditorSiteSaveInput{SaveID: saveID(), BaseSaveID: &baseSaveID}
+	for _, action := range []string{"begin", "finish", "release"} {
+		interrupted.Action = action
+		if err := r.EditorSiteSave(ctx, actor, product.ID, interrupted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumed := EditorSiteSaveInput{SaveID: first.SaveID, BaseSaveID: &interrupted.SaveID, Action: "begin"}
 	if err := r.EditorSiteSave(ctx, actor, product.ID, resumed); err != nil {
 		t.Fatal(err)
 	}

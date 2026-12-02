@@ -460,6 +460,14 @@ test('@desktop preserves a cover taken from the second photo of a deleted varian
  const remove=f.mutations.findIndex(row=>row.path==='/api/v1/admin/products/1'&&row.method==='PATCH'&&row.body.variants?.some((variant:{remove?:boolean})=>variant.remove));
  expect(copy).toBeGreaterThan(-1);
  expect(remove).toBeGreaterThan(copy);
+ const retained=f.media.find(row=>row.id===100001);
+ expect(retained?.variantId).toBeUndefined();
+ expect(retained).toBeTruthy();
+ await page.reload();
+ const reopened=await edit(page);
+ await saveEditor(reopened);
+ expect(f.media.some(row=>row.id===100001)).toBe(true);
+ expect(f.media.filter(row=>row.productId===1&&!row.variantId&&row.primary).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=new-cover']);
 });
 
 test('@desktop @phone seasonal packaging stays separate and survives reload',async({page})=>{

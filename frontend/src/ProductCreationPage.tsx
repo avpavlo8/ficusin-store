@@ -1355,7 +1355,6 @@ export function ProductCreationPage({
         );
       }
       for (const finish of finishGalleries) await finish();
-      refreshGalleryOnSave.current = false;
       if (removed.length) {
         saveStep = "Удаление вариантов";
         const path = `/api/v1/admin/products/${targetProduct.id}`;
@@ -1374,7 +1373,25 @@ export function ProductCreationPage({
           original.current = result.product;
         }
         serverVariants.current = toRemove.length ? (await readVariants()).variants : current;
+        const variantMediaIds = new Set(
+          serverVariants.current.flatMap((row) =>
+            (serverVariantMedia.current.get(row.id) || []).map((photo) => photo.id),
+          ),
+        );
+        const { media } = await saveRequest<{ media: ProductMedia[] }>(`${path}/media`);
+        serverMedia.current = media.filter((photo) => !variantMediaIds.has(photo.id));
+        const draftMedia = new Map(latest.current.media.map((photo) => [photo.serverId, photo]));
         update({
+          media: serverMedia.current.map(
+            (photo) =>
+              draftMedia.get(photo.id) ?? {
+                id: `server-${photo.id}`,
+                name: "Фото товара",
+                type: "image/jpeg",
+                source: photo.url,
+                serverId: photo.id,
+              },
+          ),
           variants: latest.current.variants?.flatMap((item) => {
             if (!item.removePending) return [item];
             const row = serverVariants.current.find((entry) => entry.id === item.serverId);
@@ -1382,6 +1399,7 @@ export function ProductCreationPage({
           }),
         });
       }
+      refreshGalleryOnSave.current = false;
       const primary = commonCover(latest.current);
       if (original.current && primary?.source) {
         original.current = { ...original.current, image: primary.source };

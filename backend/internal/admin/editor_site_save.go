@@ -61,8 +61,15 @@ func (r *PostgresRepository) EditorSiteSave(ctx context.Context, actor Actor, pr
 		if busy {
 			return ErrEditorSiteSaveBusy
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,site_save_started_at,site_save_base_id)
-			VALUES($1,$2,$3,$4,NOW(),$5)
+		tag, err := tx.Exec(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,
+			site_save_started_at,site_save_base_id,gallery_before,gallery_captured_at)
+			SELECT $1,$2,$3,$4,NOW(),$5,snapshot.gallery_before,snapshot.gallery_captured_at
+			FROM (VALUES (1)) seed LEFT JOIN (
+				SELECT gallery_before,gallery_captured_at FROM catalog_editor_sync_jobs
+				WHERE product_id=$1 AND queued_at IS NULL AND NOT prepared AND gallery_before IS NOT NULL
+				AND (site_save_base_id=$5 OR (site_saved_at IS NOT NULL AND save_id::text=$5))
+				ORDER BY gallery_captured_at,id LIMIT 1
+			) snapshot ON TRUE
 			ON CONFLICT(save_id) DO UPDATE SET site_save_started_at=NOW()
 			WHERE catalog_editor_sync_jobs.product_id=$1 AND catalog_editor_sync_jobs.actor_id=$3
 			AND catalog_editor_sync_jobs.site_saved_at IS NULL AND catalog_editor_sync_jobs.queued_at IS NULL`,
