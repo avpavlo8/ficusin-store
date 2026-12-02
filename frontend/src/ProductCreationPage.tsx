@@ -67,6 +67,15 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
+const packageDimensionCodes = [
+  "package_length_cm",
+  "package_width_cm",
+  "package_height_cm",
+  "package_winter_length_cm",
+  "package_winter_width_cm",
+  "package_winter_height_cm",
+];
+
 // Native controls inherit disabled; inert also covers custom focus, pointer and
 // drag controls. Saving may update the draft internally without admitting edits.
 function EditorSaveLock({
@@ -699,14 +708,7 @@ export function ProductCreationPage({
     id: variant.id,
     price: variant.price,
     attributes: Object.fromEntries(
-      [
-        "package_length_cm",
-        "package_width_cm",
-        "package_height_cm",
-        "package_winter_length_cm",
-        "package_winter_width_cm",
-        "package_winter_height_cm",
-      ].map((code) => [code, variant.attributes[code] ?? null]),
+      packageDimensionCodes.map((code) => [code, variant.attributes[code] ?? null]),
     ),
   });
   const applyCalculatedPrices = useCallback(
@@ -1051,7 +1053,18 @@ export function ProductCreationPage({
             sitePriceMinor === Math.round(old.price * 100)
           )
             return [];
-          return [{ variantId: old.id, sitePriceMinor }];
+          const attributes = Object.fromEntries(
+            packageDimensionCodes
+              .filter((code) => (item.attributes[code] ?? null) !== (old.attributes[code] ?? null))
+              .map((code) => [code, item.attributes[code] ?? null]),
+          );
+          return [
+            {
+              variantId: old.id,
+              sitePriceMinor,
+              ...(Object.keys(attributes).length && { attributes }),
+            },
+          ];
         });
         if (changed.length) {
           let preview: EditorPricePreview;
@@ -1153,7 +1166,9 @@ export function ProductCreationPage({
                 id: item.serverId,
                 ...(contentChanged && { contentOverrides: item.contentOverrides || {} }),
                 label: item.label,
-                priceMinor: Math.round(Number(item.price) * 100),
+                ...(Number(item.price) !== old.price && {
+                  priceMinor: Math.round(Number(item.price) * 100),
+                }),
                 wholesaleMinQty: Number(item.wholesaleMinQty),
                 active: item.active,
                 archived: item.archived,
