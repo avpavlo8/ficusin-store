@@ -486,7 +486,18 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if ids.ProductID != s.IDs.ProductID {
+		if ids.ProductID == "" && s.IDs.ProductID != "" {
+			// A text search may return no card. Verify the frozen nmID and the
+			// seller article together before continuing with gallery readback.
+			ids, err = p.lookup(ctx, ch, s.IDs.ProductID, false)
+			if err != nil {
+				return ce.Result{Progress: s}, err
+			}
+			if ids.ProductID == "" {
+				return result("needs_attention", fmt.Sprintf("WB не вернул карточку при проверке фотографий (nmID %s, артикул %q). Цена не отправлялась", s.IDs.ProductID, r.SellerArticle(ch)))
+			}
+		}
+		if s.IDs.ProductID == "" || ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 			return result("needs_attention", "Связь WB изменилась. Цена не отправлялась")
 		}
 		matcher := newCatalogPhotoMatcher(nil)
@@ -611,7 +622,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
+			if s.IDs.ProductID == "" || ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 				return ce.Result{}, errors.New("связанный товар изменился; артикул созданной карточки менять нельзя")
 			}
 			if s.ReapplyPayload && (r.Barcode == "" || ids.Barcode != r.Barcode) {

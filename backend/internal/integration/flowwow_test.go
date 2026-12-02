@@ -526,3 +526,19 @@ func TestFlowwowSeasonalPackagingPreservesExistingCard(t *testing.T) {
 		t.Fatalf("postal delivery off = %+v", result)
 	}
 }
+
+func TestFlowwowHeightUsesDocumentedCentimetreIDWithoutLabel(t *testing.T) {
+	var field FlowwowField
+	if err := json.Unmarshal([]byte(`{"name":"Высота","field":"height","type":"measure","measure":[{"id":6},{"id":3}]}`), &field); err != nil {
+		t.Fatal(err)
+	}
+	code, value := flowwowPlantMeasurement(field, map[string]any{"height_cm": 30})
+	wire, _ := json.Marshal(value)
+	if code != "height_cm" || string(wire) != `{"measure":3,"val":30}` {
+		t.Fatalf("height %s: %s", code, wire)
+	}
+	field.Measure = field.Measure[:1]
+	if code, _ := flowwowPlantMeasurement(field, map[string]any{"height_cm": 30}); code != "" {
+		t.Fatal("centimetres sent as inches")
+	}
+}

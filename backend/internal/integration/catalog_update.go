@@ -19,7 +19,10 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		return r, ids, e
 	}
 	if ids.ProductID == "" || ids.ProductID == "0" {
-		return r, ids, errors.New("связанная карточка не найдена на площадке")
+		if ch == "ozon" && r.Channel.Article != nil && *r.Channel.Article != r.ExistingID && strings.EqualFold(*r.Channel.Article, r.ExistingID) {
+			return r, ids, fmt.Errorf("Ozon не нашёл карточку по сохранённой связи %q. В редакторе указан артикул %q. Проверьте регистр и привязку", r.ExistingID, *r.Channel.Article)
+		}
+		return r, ids, fmt.Errorf("по сохранённой связи %q площадка %s не вернула карточку", r.ExistingID, ch)
 	}
 	var card map[string]any
 	if ch == "wb" {

@@ -37,6 +37,10 @@ func flowwowPlantMeasurement(field FlowwowField, attrs map[string]any) (string, 
 	}
 	if field.Type == "measure" {
 		for _, unit := range field.Measure {
+			// Seller API may omit the localized unit name. Its measure ID 3 is centimetres.
+			if unit.ID == 3 && strings.TrimSpace(unit.Name) == "" {
+				return code, map[string]any{"val": value, "measure": unit.ID}
+			}
 			switch strings.ToLower(strings.TrimSpace(unit.Name)) {
 			case "см", "см.", "cm", "сантиметр", "сантиметры":
 				return code, map[string]any{"val": value, "measure": unit.ID}
