@@ -15,7 +15,7 @@ type editorArticleCardSource interface {
 	ReadEditorCardByArticle(context.Context, string, string) (*ce.RemoteCard, error)
 }
 type editorCardSource interface {
-	ReadEditorCard(context.Context, string, string) (ce.RemoteCard, error)
+	ReadLinkedEditorCard(context.Context, string, string, string) (ce.RemoteCard, error)
 }
 
 func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource, flowwow flowwowService) http.HandlerFunc {
@@ -89,7 +89,7 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 			}
 			count++
 			go func(ch, code string) {
-				card, err := reader.ReadEditorCard(ctx, ch, code)
+				card, err := reader.ReadLinkedEditorCard(ctx, ch, code, view.Articles[variant][ch])
 				pending <- answer{ch, card, err}
 			}(channel, identifier)
 		}

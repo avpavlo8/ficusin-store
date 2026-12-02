@@ -373,17 +373,38 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		}
 		return ids, nil
 	}
+	match := wbArticleOrID
+	if byArticle {
+		match = wbExactArticle
+	}
+	card, err := p.findWBCard(ctx, identifier, match)
+	if err != nil || card == nil {
+		return ce.RemoteIDs{}, err
+	}
+	return card.ids, nil
+}
+
+type wbCatalogCard struct {
+	ids ce.RemoteIDs
+	raw json.RawMessage
+}
+
+type wbMatch int
+
+const (
+	wbArticleOrID wbMatch = iota
+	wbExactArticle
+	wbExactID
+)
+
+func (m wbMatch) accepts(identifier, article, id string) bool {
+	return m != wbExactID && article == identifier || m != wbExactArticle && id == identifier
+}
+
+func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, match wbMatch) (*wbCatalogCard, error) {
 	// WB search is partial; accept an exact nmID or vendorCode only.
 	var out struct {
-		Cards []struct {
-			ID      int64  `json:"nmID"`
-			Article string `json:"vendorCode"`
-			Photos  any    `json:"photos"`
-			Video   string `json:"video"`
-			Sizes   []struct {
-				SKUs []string `json:"skus"`
-			} `json:"sizes"`
-		} `json:"cards"`
+		Cards  []json.RawMessage `json:"cards"`
 		Cursor struct {
 			UpdatedAt string `json:"updatedAt"`
 			NmID      int64  `json:"nmID"`
@@ -391,24 +412,36 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		} `json:"cursor"`
 	}
 	cursor := map[string]any{"limit": 100}
-	var found []ce.RemoteIDs
+	var found *wbCatalogCard
 	for page := 0; page < 100; page++ {
 		out.Cards = nil
 		out.Cursor.Total = nil
 		out.Cursor.UpdatedAt = ""
 		out.Cursor.NmID = 0
-		if e := p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
-			return ce.RemoteIDs{}, e
+		if e := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
+			return nil, e
 		}
 		if out.Cards == nil {
-			return ce.RemoteIDs{}, errors.New("WB вернул неполный ответ поиска")
+			return nil, errors.New("WB вернул неполный ответ поиска")
 		}
-		for _, v := range out.Cards {
-			if v.Article != identifier && (byArticle || strconv.FormatInt(v.ID, 10) != identifier) {
+		for _, raw := range out.Cards {
+			var v struct {
+				ID      int64  `json:"nmID"`
+				Article string `json:"vendorCode"`
+				Photos  any    `json:"photos"`
+				Video   string `json:"video"`
+				Sizes   []struct {
+					SKUs []string `json:"skus"`
+				} `json:"sizes"`
+			}
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return nil, err
+			}
+			if !match.accepts(identifier, v.Article, strconv.FormatInt(v.ID, 10)) {
 				continue
 			}
 			if v.ID <= 0 {
-				return ce.RemoteIDs{}, errors.New("WB не вернул идентификатор карточки")
+				return nil, errors.New("WB не вернул идентификатор карточки")
 			}
 			photos, ok := catalogPhotoURLs(v.Photos)
 			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,
@@ -416,29 +449,26 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 			if len(v.Sizes) > 0 && len(v.Sizes[0].SKUs) > 0 {
 				ids.Barcode = v.Sizes[0].SKUs[0]
 			}
-			found = append(found, ids)
+			if found != nil {
+				return nil, errors.New("найдено несколько товаров WB; укажите точный артикул WB")
+			}
+			found = &wbCatalogCard{ids: ids, raw: raw}
 		}
 		if (out.Cursor.Total != nil && *out.Cursor.Total > len(out.Cards)) || (len(out.Cards) == 100 && (out.Cursor.Total == nil || *out.Cursor.Total != 100)) {
-			return ce.RemoteIDs{}, errors.New("WB вернул неполную страницу поиска")
+			return nil, errors.New("WB вернул неполную страницу поиска")
 		}
 		if len(out.Cards) < 100 {
 			break
 		}
 		if out.Cursor.UpdatedAt == "" {
-			return ce.RemoteIDs{}, errors.New("WB не вернул курсор поиска")
+			return nil, errors.New("WB не вернул курсор поиска")
 		}
 		cursor = map[string]any{"limit": 100, "updatedAt": out.Cursor.UpdatedAt, "nmID": out.Cursor.NmID}
 		if page == 99 {
-			return ce.RemoteIDs{}, errors.New("слишком много совпадений WB; уточните артикул")
+			return nil, errors.New("слишком много совпадений WB; уточните артикул")
 		}
 	}
-	if len(found) > 1 {
-		return ce.RemoteIDs{}, errors.New("найдено несколько товаров WB; укажите точный артикул WB")
-	}
-	if len(found) == 1 {
-		return found[0], nil
-	}
-	return ce.RemoteIDs{}, nil
+	return found, nil
 }
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
 	if ch != "wb" && ch != "ozon" {

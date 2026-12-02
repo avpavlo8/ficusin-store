@@ -52,6 +52,10 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	if card == nil {
 		return r, ids, errors.New("не удалось получить характеристики связанной карточки")
 	}
+	return p.hydrateSnapshot(ctx, ch, r, ids, card)
+}
+
+func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.Request, ids ce.RemoteIDs, card map[string]any) (ce.Request, ce.RemoteIDs, error) {
 	if r.ProcurementMeasurements {
 		// Use the card's current content and transport dimensions. The only
 		// overrides below are the checked physical attributes from procurement.
@@ -318,14 +322,57 @@ func numericID(raw any) string {
 	return strconv.FormatInt(numberID(raw), 10)
 }
 
+func (p *CatalogPublisher) wbEditorCard(ctx context.Context, card *wbCatalogCard) (ce.RemoteCard, error) {
+	var fields map[string]any
+	if err := json.Unmarshal(card.raw, &fields); err != nil {
+		return ce.RemoteCard{}, err
+	}
+	r, ids, err := p.hydrateSnapshot(ctx, "wb", ce.Request{ExistingID: card.ids.ProductID}, card.ids, fields)
+	return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
+}
+
 // ReadEditorCard hydrates the editor using catalogue reads only. It has no
 // publication side effect and does not change site-owned photos or stock.
 func (e *MarketplaceExecutor) ReadEditorCard(ctx context.Context, channel, identifier string) (ce.RemoteCard, error) {
+	return e.readEditorCard(ctx, channel, identifier, "", wbArticleOrID)
+}
+
+// The catalogue associates a WB variant with a specific nmID. Its seller
+// article may locate the same card if WB omits the nmID from its search index.
+func (e *MarketplaceExecutor) ReadLinkedEditorCard(ctx context.Context, channel, identifier, article string) (ce.RemoteCard, error) {
+	match := wbArticleOrID
+	if _, err := strconv.ParseUint(identifier, 10, 64); err == nil {
+		match = wbExactID
+	}
+	return e.readEditorCard(ctx, channel, identifier, article, match)
+}
+
+func (e *MarketplaceExecutor) readEditorCard(ctx context.Context, channel, identifier, article string, match wbMatch) (ce.RemoteCard, error) {
 	if !e.Configured(channel) {
 		return ce.RemoteCard{}, errors.New("подключение площадки не настроено")
 	}
-	r, ids, err := (&CatalogPublisher{Executor: e}).hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: identifier})
-	return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
+	p := &CatalogPublisher{Executor: e}
+	if channel != "wb" {
+		r, ids, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: identifier})
+		return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
+	}
+	card, err := p.findWBCard(ctx, identifier, match)
+	if err != nil {
+		return ce.RemoteCard{}, err
+	}
+	if card == nil && match == wbExactID && article != "" && article != identifier {
+		card, err = p.findWBCard(ctx, article, wbExactArticle)
+		if err != nil {
+			return ce.RemoteCard{}, err
+		}
+		if card != nil && card.ids.ProductID != identifier {
+			return ce.RemoteCard{}, errors.New("карточка Wildberries по артикулу имеет другой nmID; проверьте связь")
+		}
+	}
+	if card == nil {
+		return ce.RemoteCard{}, errors.New("связанная карточка не найдена на площадке")
+	}
+	return p.wbEditorCard(ctx, card)
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.
@@ -334,6 +381,17 @@ func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, chann
 		return nil, errors.New("Подключение площадки не настроено")
 	}
 	p := &CatalogPublisher{Executor: e}
+	if channel == "wb" {
+		found, err := p.findWBCard(ctx, article, wbExactArticle)
+		if err != nil || found == nil {
+			return nil, err
+		}
+		card, err := p.wbEditorCard(ctx, found)
+		if err != nil {
+			return nil, err
+		}
+		return &card, nil
+	}
 	ids, err := p.lookup(ctx, channel, article, true)
 	if err != nil {
 		return nil, err
@@ -341,11 +399,7 @@ func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, chann
 	if ids.ProductID == "" || ids.ProductID == "0" {
 		return nil, nil
 	}
-	identifier := ids.OfferID
-	if channel == "wb" {
-		identifier = ids.ProductID
-	}
-	card, err := e.ReadEditorCard(ctx, channel, identifier)
+	card, err := e.ReadEditorCard(ctx, channel, ids.OfferID)
 	if err != nil {
 		return nil, err
 	}
