@@ -98,10 +98,13 @@ export function EditorPricePublications({
       setReload((current) => current + 1);
     }
   };
-  const selected = prices.filter((price) => price.variantId === variantId);
+  const selected = prices.filter(
+    (price) => price.variantId === variantId && price.status !== "synced",
+  );
+  if (!selected.length && !error && !actionError) return null;
   return (
     <section className="editor-section" aria-label="Подтверждение цен площадок">
-      <h3>Цены площадок</h3>
+      <h3>Согласование цен</h3>
       <p className="editor-secondary">
         Здесь видны цены, ожидающие подтверждения, и результаты отправки по площадкам.
       </p>
@@ -128,9 +131,6 @@ export function EditorPricePublications({
             Обновить цены
           </button>
         </p>
-      )}
-      {!selected.length && (
-        <p className="editor-secondary">Для этого варианта нет предложений цен.</p>
       )}
       {selected.map((price) => {
         const wbPrice =

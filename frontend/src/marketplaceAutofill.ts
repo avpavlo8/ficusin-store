@@ -43,7 +43,7 @@ export function mergeMarketplaceCards(
     if (switching) continue;
     merged[channel] = {
       ...local,
-      article: local.replaceLink ? remoteArticle : (local.article ?? remoteArticle),
+      article: remoteArticle || local.article,
       linkedArticle: remoteArticle,
       replaceLink: false,
       mode: "create",

@@ -4,6 +4,20 @@ The editor stores a separate seller article and editable fields per marketplace.
 
 Creation and editing of site variants use the same category-scoped attribute validation, including summer and winter packaging. `GET/PUT /api/v1/admin/products/{id}/editor-plan` persists channel settings. Incomplete drafts use `submit:false`. `submit:true` freezes category schemas, current prices, the active packaging season/dimensions/weight, resolved image URLs and stable generated EAN-13 into a durable fingerprinted publication request. Uploaded/mirrored photos resolve through `media_mirror`; videos are not sent as images. Live publication rejects local/private/non-HTTPS photo URLs.
 
+## Сохранение существующего товара
+
+Редактор фиксирует версию сайта и регистрирует фоновый обмен одним запросом
+`editor-sync` с `finishSiteSave: true`. Запись версии и регистрация задания
+проходят в одной транзакции. Предшествующие операции с вариантами, подборками
+и медиа выполняются отдельно. Действие `editor-save/finish` доступно ранее
+открытым клиентам до завершения их сессий.
+
+Новые браузерные черновики привязаны к аккаунту. При конфликте редактор сначала
+сохраняет копию локальных полей и ссылки на файлы IndexedDB, затем загружает
+актуальную версию. Предыдущий текст доступен для переноса в форму, файлы можно
+скачать. Черновики без автора из старой версии переносятся по выбору менеджера.
+Артикул связанной карточки берётся из подтверждённых данных соответствующей площадки.
+
 ## Modes and local testing
 
 `CATALOG_PUBLICATION_MODE` defaults to `disabled`. Saving creates preparation records but does not call seller write APIs.

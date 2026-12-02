@@ -181,6 +181,7 @@ test("remote identity migrates legacy drafts without making their shared article
   const { mergeMarketplaceCards } = await import("../src/marketplaceAutofill.ts");
   const m = common();
   m.article = "old-user-shared-value";
+  m.wb.article = "2";
   const card = {
     card: { name: "", description: "", marketplace: common(), channel: m.wb },
     externalIds: { productId: "77", offerId: "actual-wb" },

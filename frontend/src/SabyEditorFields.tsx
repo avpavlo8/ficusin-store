@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { api } from "./adminShared";
 import { ChannelReferencePicker } from "./ChannelReferencePicker";
 import type {
@@ -11,9 +11,15 @@ export function SabyEditorFields({
   value,
   onChange,
   linked,
+  productId,
+  variantId,
+  onMatch,
 }: {
   value: SabyEditorConfig;
   onChange: (v: SabyEditorConfig, field: SabyEditorField) => void;
+  productId?: number;
+  variantId?: number;
+  onMatch: (code: string, category?: ChannelCategory, folder?: ChannelCategory) => void;
   linked?: Pick<SabyReadLink, "id" | "code">;
 }) {
   const [refs, setRefs] = useState<{ categories: ChannelCategory[]; folders: ChannelCategory[] }>({
@@ -31,6 +37,68 @@ export function SabyEditorFields({
       active = false;
     };
   }, []);
+  const code = value.existingCode.trim();
+  const [lookup, setLookup] = useState({ code: "", message: "" });
+  const matched = useEffectEvent(onMatch);
+  useEffect(() => {
+    if (code.length < 2 || code === linked?.code) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const { candidates } = await api<{
+          candidates: {
+            code: string;
+            name: string;
+            missing: boolean;
+            linkedVariantId?: number;
+            linkedProductId?: number;
+            mappedProductId?: number;
+            category?: ChannelCategory;
+            folder?: ChannelCategory;
+            channels?: string[];
+          }[];
+        }>("/api/v1/admin/saby/link-candidates?q=" + encodeURIComponent(code), {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const matches = candidates.filter(
+          (item) => !item.missing && item.code.toLowerCase() === code.toLowerCase(),
+        );
+        const item = matches[0];
+        let message = "Код не найден в справочнике СБИС.";
+        if (matches.length > 1) message = "Найдено несколько записей с этим кодом.";
+        else if (item) {
+          if (
+            (item.linkedVariantId && item.linkedVariantId !== variantId) ||
+            (item.linkedProductId && item.linkedProductId !== productId) ||
+            (item.mappedProductId && item.mappedProductId !== productId)
+          )
+            message = "Код уже связан с другим товаром или вариантом.";
+          else {
+            matched(code, item.category, item.folder);
+            const names: Record<string, string> = {
+              wb: "Wildberries",
+              ozon: "Ozon",
+              flowwow: "Flowwow",
+            };
+            message = [
+              item.name,
+              ...(item.channels || []).map((c) => names[c] || c),
+              "Связь применится при сохранении.",
+            ].join(" · ");
+          }
+        }
+        setLookup({ code, message });
+      } catch {
+        if (!controller.signal.aborted)
+          setLookup({ code, message: "Не удалось проверить код СБИС." });
+      }
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [code, linked?.code, variantId, productId]);
   return (
     <div className="editor-saby-fields">
       <label>
@@ -59,6 +127,9 @@ export function SabyEditorFields({
           }}
         />
       </label>
+      {code.length >= 2 && code !== linked?.code && (
+        <p role="status">{lookup.code === code ? lookup.message : "Проверяем код СБИС…"}</p>
+      )}
       <ChannelReferencePicker
         label="Категория в СБИС"
         channel="saby"

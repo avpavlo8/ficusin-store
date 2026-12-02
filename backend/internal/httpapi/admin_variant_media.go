@@ -67,6 +67,12 @@ func uploadVariantMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			adminAPI.failed(response, "variant media unavailable", errors.New("variant media unavailable"))
 			return
 		}
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
+		}
 		request.Body = http.MaxBytesReader(response, request.Body, maxProductPhotoBytes+1<<20)
 		if err := request.ParseMultipartForm(maxProductPhotoBytes); err != nil {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Файл слишком большой или повреждён"})
@@ -88,14 +94,9 @@ func uploadVariantMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Поддерживаются JPEG, PNG и GIF"})
 			return
 		}
-		large, err := photos.Prepare(raw, photos.SizeLarge.MaxSide)
+		card, large, err := photos.ProductCopies(raw)
 		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию"})
-			return
-		}
-		card, err := photos.Prepare(raw, photos.SizeCard.MaxSide)
-		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось подготовить фотографию"})
+			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
 			return
 		}
 		tokenBytes := make([]byte, 16)

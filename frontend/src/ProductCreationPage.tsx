@@ -1,3 +1,4 @@
+import { EditorDraftRecovery } from "./EditorDraftRecovery";
 import { ProductFlowwow } from "./ProductFlowwow";
 import { blankFlowwow, type FlowwowChannel, type FlowwowField } from "./flowwowTypes";
 import {
@@ -141,20 +142,30 @@ function sharedPhotoToDraft(photo: ProductMedia): DraftMedia {
 
 export function ProductCreationPage({
   onClose,
+  accountId,
   product,
   onSaved,
   canManage,
 }: {
   onClose: () => void;
   product?: Product;
+  accountId: number;
   onSaved: (product: Product, message: string, sync?: EditorSyncSummary) => void;
   canManage: boolean;
 }) {
   const productId = product?.id;
-  const storageKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
+  const legacyKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
+  const storageKey = accountId ? legacyKey + ":account:" + accountId : legacyKey;
   const [initial] = useState(() =>
     loadProductDraft(storageKey, product ? productToDraft(product) : emptyProductDraft()),
   );
+  const [legacyAvailable, setLegacyAvailable] = useState(() => {
+    try {
+      return storageKey !== legacyKey && localStorage.getItem(legacyKey) !== null;
+    } catch {
+      return false;
+    }
+  });
   const [draft, setDraft] = useState<ProductCreationDraft>(() => {
     const recovered = initial.draft;
     return {
@@ -293,15 +304,16 @@ export function ProductCreationPage({
       if (!stale) return false;
 
       try {
-        localStorage.removeItem(storageKey);
+        const key =
+          storageKey + ":conflict:" + (current.updatedAt || current.baseSaveId || "initial");
+        saveProductDraft(current, key);
       } catch {
-        // The visible draft can still be reset if browser storage is unavailable.
-      }
-      for (const photo of [
-        ...current.media,
-        ...(current.variants || []).flatMap((row) => row.media || []),
-      ]) {
-        if (!photo.source) void deleteDraftMedia(photo.id).catch(() => undefined);
+        writeBlocked.current = true;
+        setMigrationBlocked(true);
+        setSaveError(
+          "Не удалось создать копию черновика. Освободите место в браузере и откройте карточку повторно.",
+        );
+        return true;
       }
       const next = { ...productToDraft(fresh), baseSaveId: revision };
       latest.current = next;
@@ -729,7 +741,7 @@ export function ProductCreationPage({
             if (wb.wbPriceMissing) unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
             else unpricedWBLinks.current.delete(variantId);
           }
-          const value = marketplaceOf(row);
+          const value = row.marketplace;
           const merged = mergeMarketplaceCards(value, data.cards, {
             name: current.name,
             description: current.description,
@@ -1480,22 +1492,14 @@ export function ProductCreationPage({
         throw new Error(
           "Сервер не обработал удаление вариантов. Для этой функции нужен обновлённый локальный бэкенд.",
         );
-      if (acquired) {
-        saveStep = "Подтверждение сохранения карточки";
-        await siteSave("finish").catch((error: unknown) => {
-          if (error instanceof TypeError || (error as Error).name === "TimeoutError")
-            return siteSave("finish");
-          throw error;
-        });
-      }
       if (created) {
         saveProductDraft(
           { ...latest.current, remoteInitialized: true, editorTab: "product" },
-          `ficusin:product-edit-draft:v1:${targetProduct.id}`,
+          `ficusin:product-edit-draft:v1:${targetProduct.id}${accountId ? ":account:" + accountId : ""}`,
         );
         // The receipt remains recoverable until every creation step succeeds.
         // Afterwards the next new card needs its own draft and creation identity.
-        localStorage.removeItem(draftStorageKey);
+        localStorage.removeItem(storageKey);
       }
       let sync: EditorSyncSummary | undefined;
       if (save) {
@@ -1506,6 +1510,7 @@ export function ProductCreationPage({
             method: "POST",
             body: JSON.stringify({
               saveId: receipt.id,
+              ...(acquired && { finishSiteSave: true }),
               ...(canManage &&
                 (created ||
                   planLoaded.current ||
@@ -1523,12 +1528,14 @@ export function ProductCreationPage({
               measurementChanges: receipt.measurementChanges,
             }),
           });
+        saveStep = "Подтверждение сохранения и регистрации обмена";
         try {
           await queue().catch((cause: unknown) => {
             if (cause instanceof TypeError) return queue();
             throw cause;
           });
         } catch (cause) {
+          if (acquired) throw cause;
           sync = {
             ...sync,
             updating: false,
@@ -2129,6 +2136,42 @@ export function ProductCreationPage({
           </button>
         </div>
       </header>
+      {legacyAvailable && (
+        <details>
+          <summary>Черновик из предыдущей версии редактора</summary>
+          <p>У него не указан автор. Перенести его в историю черновиков этого аккаунта?</p>
+          <button
+            type="button"
+            onClick={() => {
+              const recovered = loadProductDraft(legacyKey);
+              if (recovered.error) {
+                setSaveError(recovered.error);
+                return;
+              }
+              if (!recovered.stored) {
+                setLegacyAvailable(false);
+                return;
+              }
+              try {
+                saveProductDraft(recovered.draft, storageKey + ":conflict:legacy");
+                localStorage.removeItem(legacyKey);
+                setLegacyAvailable(false);
+              } catch {
+                setSaveError("Не удалось перенести старый черновик.");
+              }
+            }}
+          >
+            Перенести черновик
+          </button>
+        </details>
+      )}
+      {(product || accountId) && (
+        <EditorDraftRecovery
+          storageKey={storageKey}
+          key={storageKey + (draft.baseSaveId || "") + staleDraftNotice + legacyAvailable}
+          restore={update}
+        />
+      )}
       {(saveError || remoteError) && (
         <p role="alert" className="editor-alert">
           {saveError || remoteError}
@@ -2406,6 +2449,28 @@ export function ProductCreationPage({
                         aria-label="СБИС"
                       >
                         <SabyEditorFields
+                          productId={productId}
+                          variantId={variant.serverId}
+                          onMatch={(code, category, folder) => {
+                            const rows = latest.current.variants || [];
+                            const row = rows.find((item) => item.id === variant.id);
+                            if (!row || sabyOf(row).existingCode.trim() !== code) return;
+                            update({
+                              variants: rows.map((item) =>
+                                item === row
+                                  ? {
+                                      ...row,
+                                      sabyEditor: {
+                                        ...sabyOf(row),
+                                        ...(category &&
+                                          !row.sabyEditorTouched?.category && { category }),
+                                        ...(folder && !row.sabyEditorTouched?.folder && { folder }),
+                                      },
+                                    }
+                                  : item,
+                              ),
+                            });
+                          }}
                           value={sabyEditor}
                           onChange={changeSaby}
                           linked={
@@ -2738,7 +2803,7 @@ export function ProductCreationPage({
                     const rows = current.variants || [];
                     const row = rows.find((item) => item.id === variant.id);
                     if (!row) return;
-                    const value = marketplaceOf(row);
+                    const value = row.marketplace;
                     const replacement = replaceMarketplaceCard(value, channel, remote);
                     if (replacement === value) return;
                     update({
@@ -2781,7 +2846,11 @@ export function ProductCreationPage({
               )}
 
               {channelStatuses
-                .filter((status) => status.variantId === variant.serverId)
+                .filter(
+                  (status) =>
+                    status.variantId === variant.serverId &&
+                    !["linked", "synced", "created", "simulated"].includes(status.status),
+                )
                 .map((status) => (
                   <p className="editor-secondary" role="status" key={status.channel}>
                     {status.channel === "wb"

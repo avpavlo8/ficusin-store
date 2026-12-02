@@ -490,8 +490,12 @@ test('@desktop @phone seasonal packaging stays separate and survives reload',asy
 
 test('@desktop @phone Saby code chooses link intent and stays local before Save',async({page})=>{
  const f=await fixture(page);await open(page);const e=await edit(page);
+ await page.route('**/admin/saby/link-candidates?q=X1042',route=>route.fulfill({json:{candidates:[{code:'X1042',name:'Аглаонема из СБИС',missing:false,category:{id:'fixture-category',name:'Тестовая категория СБИС'},folder:{id:'fixture-folder',name:'Тестовый раздел СБИС'},channels:['wb']}]}}));
  const code=e.getByLabel('Код товара в СБИС',{exact:true});await expect(code).toBeVisible();
  await code.fill('Х1042');
+ await expect(e.getByText('Аглаонема из СБИС · Wildberries · Связь применится при сохранении.')).toBeVisible();
+ await expect(e.getByRole('combobox',{name:'Категория в СБИС',exact:true})).toHaveValue('Тестовая категория СБИС');
+ await expect(e.getByRole('combobox',{name:'Раздел в СБИС',exact:true})).toHaveValue('Тестовый раздел СБИС');
  await e.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  await e.getByRole('tab',{name:'Товар',exact:true}).click();await expect(code).toHaveValue('X1042');
  await expect(e.getByText(/^Штрихкод/)).toHaveCount(0);
@@ -500,7 +504,8 @@ test('@desktop @phone Saby code chooses link intent and stays local before Save'
 
 test('@desktop Saby edits stay local until unified Save',async({page})=>{
  const f=await fixture(page);await open(page);const e=await edit(page);await sabyFields(e);expect(f.plans.size).toBe(0);expect(f.mutations).toHaveLength(0);await page.reload();await expect(e.getByRole('combobox',{name:'Категория в СБИС',exact:true})).toHaveValue('Тестовая категория СБИС');await saveEditor(e);expect(f.plans.get(1).variants[0].saby.category.id).toBe('fixture-category');expect(f.mutations.filter(({path})=>!path.endsWith('/editor-save')).map(({path,method})=>({path,method}))).toEqual([{path:'/api/v1/admin/products/1/editor-sync',method:'POST'}]);
- await expect.poll(()=>f.mutations.filter(({path})=>path.endsWith('/editor-save')).map(x=>x.body.action)).toEqual(['begin','finish','release']);
+ await expect.poll(()=>f.mutations.filter(({path})=>path.endsWith('/editor-save')).map(x=>x.body.action)).toEqual(['begin','release']);
+ expect(f.mutations.find(x=>x.path.endsWith('/editor-sync'))?.body.finishSiteSave).toBe(true);
 });
 
 test('@desktop @phone late catalog snapshot cannot discard a route editor draft',async({page})=>{
@@ -978,6 +983,23 @@ test('@desktop @phone editor confirms exact independent prices only for selected
  ]}]}]);
 });
 
+test('@desktop drafts belong to the signed-in manager on a shared browser',async({page})=>{
+ await fixture(page);
+ let accountId=151;
+ await page.route('**/api/v1/admin/dashboard',async route=>{
+   await route.fulfill({json:{user:{id:accountId,fullName:'Менеджер'},role:'manager',permissions:['dashboard.read','products.read','products.edit'],dashboard:{products:2,variants:4,orders:0,customers:0,wholesalePending:0,lastSync:null,recentOrders:[]}}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ const text=editor.getByRole('textbox',{name:'О растении',exact:true});
+ await text.fill('Личный черновик первого менеджера');
+ accountId=152;await page.reload();
+ await expect(text).toHaveValue('Описание растения');
+ await text.fill('Личный черновик второго менеджера');
+ accountId=151;await page.reload();
+ await expect(text).toHaveValue('Личный черновик первого менеджера');
+});
+
 test('@desktop a different saved revision replaces an older local draft and its gallery',async({page})=>{
  const f=await fixture(page,{variantGalleryPhoto:true});
  await open(page);
@@ -994,6 +1016,10 @@ test('@desktop a different saved revision replaces an older local draft and its 
  await page.reload();
  await expect(editor.getByRole('textbox',{name:'О растении',exact:true})).toHaveValue('Текст от менеджера');
  await expect(editor.getByText('Карточку уже сохранили. Показана актуальная версия.')).toHaveCount(0);
+ await editor.getByText('Мои предыдущие черновики (1)').click();
+ await editor.getByRole('button',{name:'Перенести описание в форму'}).click();
+ await expect(editor.getByRole('textbox',{name:'О растении',exact:true})).toHaveValue('Старый локальный текст');
+ expect(f.updates).toHaveLength(0);
 });
 
 test('@desktop Ozon shows an estimated photo overflow before Save',async({page})=>{

@@ -16,18 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func prepareProductCopies(raw []byte) (card, large []byte, err error) {
-	large, err = photos.Prepare(raw, photos.SizeLarge.MaxSide)
-	if err != nil {
-		return nil, nil, err
-	}
-	card, err = photos.Prepare(raw, photos.SizeCard.MaxSide)
-	if err != nil {
-		return nil, nil, err
-	}
-	return card, large, nil
-}
-
 // productPhotoStorage is deliberately the tiny slice the HTTP layer needs.
 // S3 credentials remain server-side; the browser only sends an image file.
 type productPhotoStorage interface {
@@ -127,6 +115,8 @@ func listProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 	}
 }
 
+var productUploadSlots = make(chan struct{}, 2)
+
 const maxProductPhotoBytes = 12 << 20
 
 func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStorage) http.HandlerFunc {
@@ -149,6 +139,12 @@ func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			return
 		}
 
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
+		}
 		request.Body = http.MaxBytesReader(response, request.Body, maxProductPhotoBytes+1<<20)
 		if err := request.ParseMultipartForm(maxProductPhotoBytes); err != nil {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Файл слишком большой или повреждён"})
@@ -171,9 +167,9 @@ func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			return
 		}
 
-		card, large, err := prepareProductCopies(raw)
+		card, large, err := photos.ProductCopies(raw)
 		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию"})
+			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
 			return
 		}
 		tokenBytes := make([]byte, 16)

@@ -12,10 +12,12 @@ import (
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type EditorSyncJobInput struct {
+	FinishSiteSave     bool               `json:"finishSiteSave,omitempty"`
 	SaveID             string             `json:"saveId"`
 	Config             *EditorPlan        `json:"config,omitempty"`
 	GalleryChanged     bool               `json:"galleryChanged,omitempty"`
@@ -68,7 +70,7 @@ func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, p
 		}
 	}
 	if input.CaptureGallery {
-		if input.Config != nil || input.GalleryChanged || len(input.MeasurementChanges) != 0 {
+		if input.FinishSiteSave || input.Config != nil || input.GalleryChanged || len(input.MeasurementChanges) != 0 {
 			return ErrInvalidInput
 		}
 		return r.captureEditorSyncGallery(ctx, actor, productID, saveID)
@@ -88,7 +90,34 @@ func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, p
 	if measurements == nil {
 		measurements = map[int64][]string{}
 	}
-	command, err := r.pool.Exec(ctx, `
+	var db interface {
+		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+		QueryRow(context.Context, string, ...any) pgx.Row
+	} = r.pool
+	var tx pgx.Tx
+	if input.FinishSiteSave {
+		var err error
+		tx, err = r.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		var lockedID int64
+		if err = tx.QueryRow(ctx, "SELECT id FROM products WHERE id=$1 AND status<>'archived' FOR UPDATE", productID).Scan(&lockedID); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE catalog_editor_sync_jobs SET site_saved_at=COALESCE(site_saved_at,clock_timestamp()),site_save_started_at=NULL
+			WHERE product_id=$1 AND save_id=$2 AND actor_id=$3 AND
+			((site_saved_at IS NOT NULL AND queued_at IS NOT NULL) OR site_save_started_at>NOW()-INTERVAL '10 minutes')`, productID, saveID, actor.CustomerID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrEditorSiteSaveChanged
+		}
+		db = tx
+	}
+	command, err := db.Exec(ctx, `
 		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, config, gallery_changed, queued_at, measurement_changes)
 		SELECT id, $2, $3, $4, $5, $6, clock_timestamp(), $7 FROM products WHERE id=$1 AND status <> 'archived'
 		ON CONFLICT(save_id) DO UPDATE
@@ -96,16 +125,24 @@ func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, p
 				measurement_changes=EXCLUDED.measurement_changes
 			WHERE catalog_editor_sync_jobs.queued_at IS NULL AND catalog_editor_sync_jobs.product_id=EXCLUDED.product_id
 				AND catalog_editor_sync_jobs.actor_id=EXCLUDED.actor_id`, productID, saveID, actor.CustomerID, actor.Role, config, input.GalleryChanged, measurements)
-	if err != nil || command.RowsAffected() > 0 {
+	if err != nil {
 		return err
 	}
-	var same bool
-	err = r.pool.QueryRow(ctx, `SELECT product_id=$1 AND actor_id=$3 AND config IS NOT DISTINCT FROM $4::jsonb AND gallery_changed=$5 AND measurement_changes=$6::jsonb
+	if command.RowsAffected() == 0 {
+		var same bool
+		err = db.QueryRow(ctx, `SELECT product_id=$1 AND actor_id=$3 AND config IS NOT DISTINCT FROM $4::jsonb AND gallery_changed=$5 AND measurement_changes=$6::jsonb
 		FROM catalog_editor_sync_jobs WHERE save_id=$2`, productID, saveID, actor.CustomerID, config, input.GalleryChanged, measurements).Scan(&same)
-	if err == nil && !same {
-		return ErrEditorSaveIDReused
+		if err == nil && !same {
+			return ErrEditorSaveIDReused
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	if tx != nil {
+		return tx.Commit(ctx)
+	}
+	return nil
 }
 
 func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor Actor, productID int64, saveID pgtype.UUID) error {

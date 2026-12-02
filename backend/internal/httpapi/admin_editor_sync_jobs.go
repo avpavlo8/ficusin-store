@@ -50,6 +50,8 @@ func editorSyncJobHandler(h adminHandlers) http.HandlerFunc {
 		switch err := repo.QueueEditorSync(r.Context(), actor, id, input); {
 		case err == nil:
 			writeJSON(w, http.StatusAccepted, map[string]string{"saveId": input.SaveID})
+		case errors.Is(err, admin.ErrEditorSiteSaveChanged):
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Версия карточки изменилась или время сохранения истекло"})
 		case errors.Is(err, admin.ErrEditorSaveIDReused):
 			writeJSON(w, http.StatusConflict, errorResponse{Error: "Параметры сохранения изменились. Повторите сохранение"})
 		case errors.Is(err, pgx.ErrNoRows):

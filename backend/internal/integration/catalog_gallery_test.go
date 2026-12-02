@@ -58,6 +58,20 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 	if err != nil || !slices.Equal(c.apply(before), want) || !slices.Equal(c.Removed, []int{1, 3, 4}) {
 		t.Fatalf("unexpected change: %+v, %v", c, err)
 	}
+	t.Run("two additions keep all remote photos", func(t *testing.T) {
+		change, err := catalogGalleryDelta(ctx, client, before, &ce.SitePhotoBaseline{Before: prior}, append(slices.Clone(prior), added[:2]...))
+		if err != nil || len(change.Removed) != 0 || !slices.Equal(change.Added, added[:2]) || !slices.Equal(change.apply(before), append(slices.Clone(before), added[:2]...)) {
+			t.Fatalf("two added photos: %+v %v", change, err)
+		}
+	})
+	t.Run("one removal and one addition keep the manual cover", func(t *testing.T) {
+		change, err := catalogGalleryDelta(ctx, client, before, &ce.SitePhotoBaseline{Before: prior}, append(slices.Clone(prior[1:]), added[0]))
+		want := append([]string{before[0]}, before[2:]...)
+		want = append(want, added[0])
+		if err != nil || !slices.Equal(change.Removed, []int{1}) || !slices.Equal(change.Added, added[:1]) || !slices.Equal(change.apply(before), want) {
+			t.Fatalf("replacement: %+v %v", change, err)
+		}
+	})
 	t.Run("an Ozon copy of a newly added URL is not uploaded again", func(t *testing.T) {
 		matcher := newCatalogPhotoMatcher(client)
 		matcher.deduplicateAdditions = true

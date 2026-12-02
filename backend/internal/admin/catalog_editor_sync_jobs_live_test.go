@@ -247,6 +247,25 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 		t.Fatalf("site revision depended on the marketplace queue: %+v, %v", fresh, err)
 	}
 
+	next := EditorSiteSaveInput{SaveID: saveID(), BaseSaveID: &local, Action: "begin"}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, next); err != nil {
+		t.Fatal(err)
+	}
+	job := EditorSyncJobInput{SaveID: next.SaveID, FinishSiteSave: true, GalleryChanged: true}
+	for range 2 {
+		if err := r.QueueEditorSync(ctx, actor, product.ID, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var queued bool
+	if err := pool.QueryRow(ctx, `SELECT site_saved_at IS NOT NULL AND queued_at IS NOT NULL AND site_save_started_at IS NULL FROM catalog_editor_sync_jobs WHERE save_id=$1`, next.SaveID).Scan(&queued); err != nil || !queued {
+		t.Fatalf("atomic site finish and queue: %v %v", queued, err)
+	}
+	job.GalleryChanged = false
+	if err := r.QueueEditorSync(ctx, actor, product.ID, job); !errors.Is(err, ErrEditorSaveIDReused) {
+		t.Fatalf("changed replay: %v", err)
+	}
+
 	exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary,sort_order)
 		VALUES($1,$2,'https://example.test/one.jpg',1,0),($1,$2,'https://example.test/two.jpg',0,1)`, product.ID, variant)
 	variantMedia, err := r.ListVariantMedia(ctx, variant)

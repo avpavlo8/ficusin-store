@@ -32,15 +32,19 @@ export function MarketplaceSellerArticle({
     found?: boolean;
   }>({ article: "", message: "", error: false });
   const generation = useRef(0);
-  const previousArticle = useRef(article);
+  const [typedArticle, setTypedArticle] = useState<string>();
   const resolved = useRef(onResolved);
   useEffect(() => {
     resolved.current = onResolved;
   });
   useEffect(() => {
-    const edited = previousArticle.current.trim() !== "" && previousArticle.current !== article;
-    previousArticle.current = article;
-    if (!linked || (!value.replaceLink && !edited) || !article.trim() || !productId || !variantId)
+    if (
+      !linked ||
+      (!value.replaceLink && typedArticle !== article) ||
+      !article.trim() ||
+      !productId ||
+      !variantId
+    )
       return;
     let active = true;
     const requestGeneration = ++generation.current;
@@ -70,7 +74,7 @@ export function MarketplaceSellerArticle({
       active = false;
       clearTimeout(timer);
     };
-  }, [article, value.replaceLink, productId, variantId, channel, linked]);
+  }, [article, typedArticle, value.replaceLink, productId, variantId, channel, linked]);
   const found =
     !value.replaceLink && linked ? true : status.article === article ? status.found : undefined;
   const fresh = (!linked && !value.replaceLink) || found === false;
@@ -84,6 +88,7 @@ export function MarketplaceSellerArticle({
             value={article}
             onChange={(e) => {
               generation.current++;
+              setTypedArticle(e.target.value);
               onChange({
                 ...value,
                 article: e.target.value,
