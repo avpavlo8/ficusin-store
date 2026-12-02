@@ -854,9 +854,7 @@ export function Products({
           key={fresh.id}
           accountId={accountId}
           product={fresh}
-          mergeCandidates={
-            can("products.manage") ? activeItems : undefined
-          }
+          mergeCandidates={can("products.manage") ? activeItems : undefined}
           onMerged={() => {
             setNotice("Карточки объединены.");
             close();
@@ -1145,7 +1143,7 @@ export function Products({
                 )}
                 {selectedProducts.length === 2 &&
                   selectedProducts.every((row) => row.status !== "archived") &&
-                  (can("products.manage")) && (
+                  can("products.manage") && (
                     <button
                       onClick={() => setPairMerge([selectedProducts[0], selectedProducts[1]])}
                     >

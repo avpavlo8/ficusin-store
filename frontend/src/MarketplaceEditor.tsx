@@ -188,7 +188,8 @@ export function MarketplaceEditor({
                 <td key={channel}>
                   {linked[channel] === "!ambiguous" && (
                     <p className="editor-secondary">
-                      У этого размера несколько связей {title}. Откройте «Связи с каналами» в каталоге.
+                      У этого размера несколько связей {title}. Откройте «Связи с каналами» в
+                      каталоге.
                     </p>
                   )}
                   {!linked[channel] && (

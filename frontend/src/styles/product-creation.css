@@ -1386,20 +1386,32 @@
   border-radius: 1rem;
   color: #233d2e;
 }
-.editor-price-confirmation::backdrop { background: rgb(25 39 30 / 48%); }
-.editor-price-confirmation h2 { margin: 0 0 1rem; }
-.editor-price-confirmation table { width: 100%; border-collapse: collapse; }
-.editor-price-confirmation th, .editor-price-confirmation td {
+.editor-price-confirmation::backdrop {
+  background: rgb(25 39 30 / 48%);
+}
+.editor-price-confirmation h2 {
+  margin: 0 0 1rem;
+}
+.editor-price-confirmation table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.editor-price-confirmation th,
+.editor-price-confirmation td {
   text-align: left;
-  padding: .5rem .3rem;
+  padding: 0.5rem 0.3rem;
   border-bottom: 1px solid #d5ded6;
 }
 .editor-price-confirmation .dialog-actions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: .5rem;
+  gap: 0.5rem;
   margin-top: 1rem;
 }
-.admin-dialog.editor-merge-cards { width: min(32rem, calc(100vw - 2rem)); }
-.editor-archived-sizes { margin: .6rem 0 1rem; }
+.admin-dialog.editor-merge-cards {
+  width: min(32rem, calc(100vw - 2rem));
+}
+.editor-archived-sizes {
+  margin: 0.6rem 0 1rem;
+}
