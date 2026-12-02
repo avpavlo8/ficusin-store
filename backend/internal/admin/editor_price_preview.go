@@ -49,16 +49,23 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 	rows := []frozenSellerPrice{}
 	seen := map[int64]bool{}
 	for _, v := range changes {
-		if v.VariantID <= 0 || v.SitePriceMinor < 0 || v.SitePriceMinor > 100000000000 || seen[v.VariantID] {
+		if v.VariantID <= 0 {
 			return nil, ErrInvalidInput
 		}
-		seen[v.VariantID] = true
+		var archived bool
 		var site int64
 		var scope string
-		err := tx.QueryRow(ctx, "SELECT base_price_minor,marketplace_scope FROM product_variants WHERE product_id=$1 AND id=$2 AND archived_at IS NULL", pid, v.VariantID).Scan(&site, &scope)
+		err := tx.QueryRow(ctx, "SELECT base_price_minor,marketplace_scope,archived_at IS NOT NULL FROM product_variants WHERE product_id=$1 AND id=$2", pid, v.VariantID).Scan(&site, &scope, &archived)
 		if err != nil {
 			return nil, err
 		}
+		if archived {
+			continue
+		}
+		if v.SitePriceMinor < 0 || v.SitePriceMinor > 100000000000 || seen[v.VariantID] {
+			return nil, ErrInvalidInput
+		}
+		seen[v.VariantID] = true
 		if site == v.SitePriceMinor {
 			continue
 		}

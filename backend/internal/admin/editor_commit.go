@@ -76,9 +76,6 @@ func (r *PostgresRepository) ReadEditorReceipt(ctx context.Context, actor Actor,
 
 func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id int64, in EditorCommit) (EditorCommitResult, error) {
 	var result EditorCommitResult
-	if err := ValidateProductUpdate(actor, in.Product); err != nil {
-		return result, err
-	}
 	if in.Config != nil && !Can(actor.Role, PermissionProductsManage) {
 		return result, ErrForbidden
 	}
@@ -119,6 +116,13 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	}
 	if revision != *in.Base {
 		return result, ErrEditorConflict
+	}
+	in, err = workingEditorCommit(ctx, tx, id, in)
+	if err != nil {
+		return result, err
+	}
+	if err = ValidateProductUpdate(actor, in.Product); err != nil {
+		return result, err
 	}
 	confirmedPrices, err := r.confirmedEditorPrices(ctx, tx, actor, id, revision, in)
 	if err != nil {
