@@ -5,6 +5,9 @@ import { expect, test } from "@playwright/test";
 // must use the isolated database, mock file storage and mock MP publisher.
 test("real staging: route editor draft, photos, seasonal boxes and outbound isolation", async ({ page, context, request }, testInfo) => {
   test.setTimeout(testInfo.project.name === "staging-desktop" ? 480_000 : 240_000);
+  // The worker readbacks have separate time budgets. A missing form control or
+  // an unsent request should surface while its trace can still be uploaded.
+  page.setDefaultTimeout(30_000);
   const health = await request.get("/api/v1/ready");
   expect(health.headers()["x-ficusin-environment"]).toBe("staging");
   const categoryResponse = await context.request.get("/api/v1/admin/categories");
