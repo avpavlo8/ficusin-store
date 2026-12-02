@@ -2356,6 +2356,8 @@ export function ProductCreationPage({
                   key={variant.id}
                   productId={productId || undefined}
                   variantId={variant.serverId}
+                  siteName={content.name}
+                  siteDescription={content.description}
                   value={variant.flowwow || blankFlowwow()}
                   linked={linkedMarketplaces.flowwow}
                   price={variant.price}

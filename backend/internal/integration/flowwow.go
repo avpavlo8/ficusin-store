@@ -244,6 +244,14 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	if !c.Configured() {
 		return result(p.Stage, "failed", "Flowwow API не подключён"), nil
 	}
+	if !r.PackagingOnly && !r.ProcurementMeasurements {
+		if r.Channel.Name != nil {
+			r.Name = *r.Channel.Name
+		}
+		if r.Channel.Description != nil {
+			r.Description = *r.Channel.Description
+		}
+	}
 	offer := strings.TrimSpace(r.SKU)
 	if r.PackagingOnly {
 		offer = r.ExistingID
@@ -559,6 +567,19 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	item["name"], item["description"], item["price"], item["discount"], item["images"] = r.Name, r.Description, fmt.Sprintf("%d.%02d", r.PriceMinor/100, r.PriceMinor%100), "0", r.Images
 	if remote != nil {
 		item["price"], item["discount"] = remote.Price, remote.Discount
+	}
+	if remote != nil {
+		for field, previous := range remote.Properties {
+			if _, sent := item[field]; sent || previous == nil || allowed[field] {
+				continue
+			}
+			// These are returned product metadata, not writable properties.
+			switch field {
+			case "productId", "isArchived", "isActive", "currencyCode", "categoryId", "isDeliveryPost", "type", "minOrder":
+				continue
+			}
+			return nil, fmt.Errorf("Flowwow: в карточке есть характеристика %q, которой нет в текущей схеме подкатегории. Обновление остановлено для сохранения её значения", field)
+		}
 	}
 	if r.ProcurementMeasurements && len(measurements) == 0 {
 		return nil, errFlowwowPlantMeasurementsUnavailable

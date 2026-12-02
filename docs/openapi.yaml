@@ -8007,6 +8007,9 @@ components:
         mode: { type: string, enum: [create, link] }
         existingId: { type: string, description: Numeric Flowwow product ID for initial binding. }
         article: { type: string, maxLength: 50 }
+        publicationPaused: { type: boolean }
+        name: { type: string }
+        description: { type: string }
         category:
           type: object
           properties:
@@ -8546,6 +8549,11 @@ components:
           anyOf:
             - type: string
             - type: "null"
+        publicationPaused:
+          type: boolean
+        updateLinkedContent:
+          type: boolean
+          description: The manager edited content after selecting an exact existing card.
         replaceLink:
           type: boolean
       type: object

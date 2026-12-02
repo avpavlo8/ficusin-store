@@ -513,7 +513,7 @@ for (const role of ['administrator', 'manager'] as const) {
     await saveEditor(editor);
     const plan = f.plans.get(1).variants.find((variant: {variantId: number}) => variant.variantId === 10);
     expect(plan.saby).toMatchObject({mode: 'link', existingCode: 'X100'});
-    for(const c of ['ozon','wb']) expect(plan.marketplace[c].attributes).toMatchObject({'71':'Дополнено','888':'Прежнее значение'});
+    for(const c of ['ozon','wb']) expect(plan.marketplace[c]).toMatchObject({updateLinkedContent:true,attributes:{'71':'Дополнено','888':'Прежнее значение'}});
     expect(plan.marketplace.ozon).toMatchObject({mode: 'link', existingId: 'id:610', article:'ozon-card'});
     expect(plan.marketplace.wb).toMatchObject({mode: 'link', existingId: '510', article:'wb-card'});
   });
@@ -1176,4 +1176,21 @@ test('@desktop карточка только с архивными размер�
  await expect(editor.getByRole('button',{name:/^D17/})).toHaveCount(0);
  await expect(editor.locator('img[src*="archive-only"]')).toHaveCount(0);
  expect(f.mutations).toHaveLength(0);
+});
+
+test('@desktop found Flowwow article restores its texts and category fields',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(q.get('channel')!=='flowwow') return route.fallback();
+   return route.fulfill({json:{found:true,card:{externalIds:{offerId:'fw-linked',productId:'702'},card:{name:'Самшит для Flowwow',description:'Собственное описание',channel:{category:{id:'101',name:''},attributes:{extra:{id:99}}}}}}});
+ });
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:[{field:'height',name:'Высота',type:'measure',required:true,measure:[{id:3}]}]}}));
+ await open(page);const e=await edit(page);await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const fw=e.getByRole('region',{name:'Flowwow',exact:true});await fw.getByLabel('Артикул Flowwow',{exact:true}).fill('fw-linked');
+ await expect(fw.getByLabel('Название Flowwow',{exact:true})).toHaveValue('Самшит для Flowwow');
+ await expect(fw.getByLabel('Описание Flowwow',{exact:true})).toHaveValue('Собственное описание');
+ await fw.getByRole('spinbutton',{name:'Высота: значение',exact:true}).fill('45');
+ await saveEditor(e);const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
+ expect(v.flowwow).toMatchObject({name:'Самшит для Flowwow',description:'Собственное описание',existingId:'702',attributes:{height:{val:45,measure:3},extra:{id:99}}});
 });

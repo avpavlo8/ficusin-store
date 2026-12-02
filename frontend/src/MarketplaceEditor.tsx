@@ -167,6 +167,20 @@ export function MarketplaceEditor({
   prices: { ozon: string; wb: string };
 }) {
   const patch = (p: Partial<MarketplaceCommon>) => onChange({ ...value, ...p });
+  const editContent = (change: Partial<MarketplaceCommon>) => {
+    const next = { ...value, ...change };
+    const shared = !change.wb && !change.ozon;
+    for (const channel of ["wb", "ozon"] as const) {
+      if (
+        (change[channel] || shared) &&
+        next[channel].mode === "link" &&
+        next[channel].articleCheck === "found"
+      ) {
+        next[channel] = { ...next[channel], updateLinkedContent: true };
+      }
+    }
+    onChange(next);
+  };
   const showFields = (channel: "wb" | "ozon") =>
     !value[channel].publicationPaused &&
     value[channel].articleCheck !== "pending" &&
@@ -207,6 +221,7 @@ export function MarketplaceEditor({
                   existingId: "",
                   replaceLink: Boolean(linked[channel]) && !same && Boolean(article.trim()),
                   articleCheck: article.trim() ? "pending" : undefined,
+                  updateLinkedContent: undefined,
                 });
               };
               return (
@@ -296,7 +311,9 @@ export function MarketplaceEditor({
                             (value.contentFromMarketplace ? value.name : value.name || name)
                           }
                           onChange={(event) =>
-                            patch({ [channel]: { ...value[channel], name: event.target.value } })
+                            editContent({
+                              [channel]: { ...value[channel], name: event.target.value },
+                            })
                           }
                         />
                       </label>
@@ -317,7 +334,9 @@ export function MarketplaceEditor({
                         ariaLabel={`Категория ${channel === "wb" ? "Wildberries" : "Ozon"} *`}
                         value={value[channel].category}
                         onChange={(category) =>
-                          patch({ [channel]: { ...value[channel], category, attributes: {} } })
+                          editContent({
+                            [channel]: { ...value[channel], category, attributes: {} },
+                          })
                         }
                       />
                     )}
@@ -361,7 +380,7 @@ export function MarketplaceEditor({
                               : value.description || description)
                           }
                           onChange={(event) =>
-                            patch({
+                            editContent({
                               [channel]: { ...value[channel], description: event.target.value },
                             })
                           }
@@ -384,7 +403,7 @@ export function MarketplaceEditor({
                       value={value.brand}
                       id={value.brandId}
                       marketplace={value}
-                      onChange={(brand, brandId) => patch({ brand, brandId })}
+                      onChange={(brand, brandId) => editContent({ brand, brandId })}
                     />
                     <DictionaryField
                       key={`tnved:${value.ozon.category.id}:${value.ozon.category.typeId}:${value.ozon.mode}`}
@@ -393,7 +412,7 @@ export function MarketplaceEditor({
                       value={value.tnved}
                       id={value.tnvedId}
                       marketplace={value}
-                      onChange={(tnved, tnvedId) => patch({ tnved, tnvedId })}
+                      onChange={(tnved, tnvedId) => editContent({ tnved, tnvedId })}
                     />
                     <label>
                       НДС
@@ -408,7 +427,7 @@ export function MarketplaceEditor({
               <tr>
                 {(["wb", "ozon"] as const).map((channel) => {
                   const ch = value[channel];
-                  const change = (v: MarketplaceChannel) => patch({ [channel]: v });
+                  const change = (v: MarketplaceChannel) => editContent({ [channel]: v });
                   return (
                     <td
                       key={channel}
@@ -422,7 +441,7 @@ export function MarketplaceEditor({
                                 Название модели *
                                 <input
                                   value={value.model}
-                                  onChange={(e) => patch({ model: e.target.value })}
+                                  onChange={(e) => editContent({ model: e.target.value })}
                                 />
                               </label>
                               <label>
@@ -431,7 +450,7 @@ export function MarketplaceEditor({
                                   min="1"
                                   step="1"
                                   value={value.units || ""}
-                                  onChange={(e) => patch({ units: Number(e.target.value) })}
+                                  onChange={(e) => editContent({ units: Number(e.target.value) })}
                                 />
                               </label>
                             </>

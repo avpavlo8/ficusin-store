@@ -187,7 +187,7 @@ func BuildOzonCard(r ce.Request, allowLocal bool) (map[string]any, error) {
 		return nil, errors.New("некорректная категория Ozon")
 	}
 	name, _ := catalogContent(r)
-	plain := []map[string]any{}
+	plain := append([]map[string]any{}, r.OzonUnlistedAttributes...)
 	groups := map[int64][]map[string]any{}
 	complex := []map[string]any{}
 	for _, a := range attrs {
@@ -197,10 +197,64 @@ func BuildOzonCard(r ce.Request, allowLocal bool) (map[string]any, error) {
 			plain = append(plain, a)
 		}
 	}
+	if len(r.OzonOriginalGroups) > 0 {
+		kept, err := mergeExistingOzonGroups(r.OzonOriginalGroups, groups)
+		if err != nil {
+			return nil, err
+		}
+		complex = append(complex, kept...)
+	}
 	for _, group := range groups {
-		complex = append(complex, map[string]any{"attributes": group})
+		if len(group) > 0 {
+			complex = append(complex, map[string]any{"attributes": group})
+		}
 	}
 	return map[string]any{"items": []any{map[string]any{"offer_id": r.SellerArticle("ozon"), "name": name, "description_category_id": category, "type_id": r.Channel.Category.TypeID, "attributes": plain, "complex_attributes": complex, "barcode": r.Barcode, "price": strconv.FormatFloat(price, 'f', 2, 64), "currency_code": "RUB", "vat": "0", "depth": int64(math.Ceil(r.Packaging.Length * 10)), "width": int64(math.Ceil(r.Packaging.Width * 10)), "height": int64(math.Ceil(r.Packaging.Height * 10)), "dimension_unit": "mm", "weight": int64(math.Ceil(r.Packaging.Weight)), "weight_unit": "g", "primary_image": r.Images[0], "images": r.Images[1:]}}}, nil
+}
+
+// Keep each remote complex row intact when the category schema omits a
+// characteristic. A flat editor value may replace a field in one row only.
+func mergeExistingOzonGroups(original []ce.OzonAttributeGroup, groups map[int64][]map[string]any) ([]map[string]any, error) {
+	existing := map[int64][]map[string]any{}
+	for _, group := range original {
+		for _, attr := range group.Attributes {
+			id := numberID(attr["id"])
+			existing[id] = append(existing[id], attr)
+		}
+	}
+	replacements := map[int64]map[string]any{}
+	for gid, attrs := range groups {
+		added := []map[string]any{}
+		for _, attr := range attrs {
+			id := numberID(attr["id"])
+			switch values := existing[id]; len(values) {
+			case 0:
+				added = append(added, attr)
+			case 1:
+				replacements[id] = attr
+			default:
+				desired, _ := json.Marshal(attr["values"])
+				if !slices.ContainsFunc(values, func(old map[string]any) bool {
+					raw, _ := json.Marshal(old["values"])
+					return string(raw) == string(desired)
+				}) {
+					return nil, errors.New("для изменения повторяющейся группы характеристик Ozon требуется выбрать строку в кабинете продавца")
+				}
+			}
+		}
+		groups[gid] = added
+	}
+	result := make([]map[string]any, 0, len(original))
+	for _, group := range original {
+		attrs := append([]map[string]any(nil), group.Attributes...)
+		for i, attr := range attrs {
+			if replacement := replacements[numberID(attr["id"])]; replacement != nil {
+				attrs[i] = replacement
+			}
+		}
+		result = append(result, map[string]any{"attributes": attrs})
+	}
+	return result, nil
 }
 func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e := validateCatalogRequest("wb", r, allowLocal); e != nil {
@@ -463,7 +517,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		s.Stage = "check"
 		return ce.Result{Progress: s, Status: "queued", Message: "Артикул свободен. Подготовлено создание новой карточки."}, nil
 	}
-	if r.Action == "resolve" && s.UpdateRequest != nil {
+	if (r.Action == "resolve" || r.Action == "link" && r.Channel.UpdateLinkedContent) && s.UpdateRequest != nil {
 		r = *s.UpdateRequest
 	}
 	if r.Action == "update" {
@@ -519,6 +573,19 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 		}
 		s.IDs = ids
+		if r.Action == "link" && r.Channel.Article != nil && r.Channel.UpdateLinkedContent {
+			r.ExistingID = r.Channel.ExistingID
+			hydrated, checked, err := p.hydrateCatalogUpdate(ctx, ch, r)
+			if err != nil {
+				return ce.Result{}, err
+			}
+			if checked.ProductID != ids.ProductID || checked.OfferID != ids.OfferID {
+				return ce.Result{}, errors.New("карточка изменилась во время проверки связи")
+			}
+			s.UpdateRequest, s.Stage, s.CreateAttempted = &hydrated, "update", true
+			s.SitePhotos = &ce.SitePhotoBaseline{Before: r.Images, Unmanaged: r.Images}
+			return result("queued", "Связь проверена. Подготовлено обновление заполненных полей.")
+		}
 		return result("linked", "Товар найден и связан. Данные площадки не изменялись.")
 	}
 	if s.Stage == "" {

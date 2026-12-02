@@ -4,6 +4,8 @@ export type FlowwowChannel = {
   mode: "create" | "link";
   existingId: string;
   article?: string;
+  name?: string;
+  description?: string;
   articleCheck?: ArticleCheck;
   publicationPaused?: boolean;
   replaceLink?: boolean;

@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -77,5 +79,60 @@ func TestEditorArticleRechecksBeforeLinkAndCreate(t *testing.T) {
 				t.Fatalf("raced create overwrote existing card: %+v writes=%d err=%v", raced, writes, err)
 			}
 		})
+	}
+}
+
+func TestFieldsEditedAfterSelectingExistingArticleUseAnUpdate(t *testing.T) {
+	for _, ch := range []string{"ozon", "wb"} {
+		t.Run(ch, func(t *testing.T) {
+			p := NewMockCatalog()
+			m := p.Executor.client.Transport.(*catalogMockTransport)
+			r := cardFixture(ch)
+			offer := r.Marketplace.Article
+			unknown := map[string]any{"id": 999666, "values": []any{map[string]any{"value": "old", "dictionary_value_id": 232}}}
+			doc := map[string]any{"description_category_id": 900001, "type_id": 900002, "attributes": []any{unknown}, "complex_attributes": []any{map[string]any{"attributes": []any{unknown}}}, "subjectID": 900003, "characteristics": []any{map[string]any{"id": 999666, "value": []string{"old"}}}, "sizes": []any{map[string]any{"skus": []string{r.Barcode}}}}
+			m.cards[ch+":"+offer] = mockCard{ID: 701, Offer: offer, Barcode: r.Barcode, Images: r.Images, Price: 775, Document: doc}
+			r.Channel.Mode, r.Action = "link", "link"
+			r.Channel.ExistingID = "701"
+			if ch == "ozon" {
+				r.Channel.ExistingID = "id:701"
+			}
+			r.Channel.Article = &offer
+			r.Channel.UpdateLinkedContent = true
+			name := "Изменённое название"
+			r.Channel.Name = &name
+			res, err := p.Advance(t.Context(), ch, r, ce.Progress{})
+			if err != nil || res.Progress.Stage != "update" || res.Progress.UpdateRequest == nil || res.Progress.IDs.ProductID != "701" {
+				t.Fatalf("first stage must establish identity: %+v %v", res, err)
+			}
+			res, err = p.Advance(t.Context(), ch, r, res.Progress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := m.cards[ch+":"+offer]
+			raw, _ := json.Marshal(stored.Document)
+			if !strings.Contains(string(raw), name) || !strings.Contains(string(raw), "999666") || stored.Price != 775 {
+				t.Fatalf("specific edit lost data: %s, price %v, progress %+v", raw, stored.Price, res)
+			}
+			if ch == "ozon" && !strings.Contains(string(raw), "complex_attributes") {
+				t.Fatalf("complex attribute group lost: %s", raw)
+			}
+		})
+	}
+}
+
+func TestOzonUpdateKeepsUnknownAttributesInsideTheirOriginalGroup(t *testing.T) {
+	value := func(id int64, text string) map[string]any {
+		return map[string]any{"id": id, "values": []any{map[string]any{"value": text}}}
+	}
+	native := []ce.OzonAttributeGroup{{Attributes: []map[string]any{value(1, "before"), value(2, "retired")}}}
+	got, err := mergeExistingOzonGroups(native, map[int64][]map[string]any{4: {value(1, "after")}})
+	raw, _ := json.Marshal(got)
+	if err != nil || len(got) != 1 || !strings.Contains(string(raw), "after") || !strings.Contains(string(raw), "retired") {
+		t.Fatal(string(raw), err)
+	}
+	native = append(native, ce.OzonAttributeGroup{Attributes: []map[string]any{value(1, "second")}})
+	if _, err = mergeExistingOzonGroups(native, map[int64][]map[string]any{4: {value(1, "new outside group")}}); err == nil {
+		t.Fatal("ambiguous multi-row change was accepted")
 	}
 }

@@ -1,3 +1,4 @@
+import { AutoTextarea } from "./AutoTextarea";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { CatalogChannel } from "./CatalogChannel";
 import { useEffect, useState } from "react";
@@ -33,6 +34,8 @@ export function ProductFlowwow({
   linked,
   productId,
   variantId,
+  siteName,
+  siteDescription,
   price,
   stock,
   onChange,
@@ -41,6 +44,8 @@ export function ProductFlowwow({
   linked?: string;
   productId?: number;
   variantId?: number;
+  siteName: string;
+  siteDescription: string;
   price: string;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
@@ -274,6 +279,8 @@ export function ProductFlowwow({
                   enabled: true,
                   mode: "link",
                   existingId: card.externalIds.productId,
+                  name: card.card.name,
+                  description: card.card.description,
                   category: card.card.channel.category,
                   attributes: card.card.channel.attributes,
                   articleCheck: "found",
@@ -285,12 +292,32 @@ export function ProductFlowwow({
                   category: { id: "", name: "" },
                   attributes: {},
                   articleCheck: "absent",
+                  name: undefined,
+                  description: undefined,
                 },
           )
         }
       />
       {showFields && (
         <>
+          <label>
+            Название Flowwow
+            <AutoTextarea
+              aria-label="Название Flowwow"
+              rows={1}
+              value={value.name ?? siteName}
+              onChange={(e) => change({ name: e.target.value })}
+            />
+          </label>
+          <label>
+            Описание Flowwow
+            <AutoTextarea
+              aria-label="Описание Flowwow"
+              rows={3}
+              value={value.description ?? siteDescription}
+              onChange={(e) => change({ description: e.target.value })}
+            />
+          </label>
           <p className="editor-secondary">
             На Flowwow отправляются первые 6 фотографий сайта. Цена на сайте {price || "—"} ₽ ·
             Остаток {stock} шт.

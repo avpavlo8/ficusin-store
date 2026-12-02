@@ -12,6 +12,7 @@ export type MarketplaceChannel = {
   linkedArticle?: string;
   articleCheck?: ArticleCheck;
   publicationPaused?: boolean;
+  updateLinkedContent?: boolean;
   replaceLink?: boolean;
   enabled: boolean;
   mode: "create" | "link";
