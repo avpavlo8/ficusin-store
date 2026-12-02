@@ -1,8 +1,10 @@
+import { verifyFlowwowPrice } from "./flowwow-price";
 import { expect, test } from "@playwright/test";
 
 // This is deliberately an unmocked UI + database/API test. The staging runtime
 // must use the isolated database, mock file storage and mock MP publisher.
 test("real staging: route editor draft, photos, seasonal boxes and outbound isolation", async ({ page, context, request }, testInfo) => {
+  test.setTimeout(240_000);
   const health = await request.get("/api/v1/ready");
   expect(health.headers()["x-ficusin-environment"]).toBe("staging");
   const categoryResponse = await context.request.get("/api/v1/admin/categories");
@@ -110,6 +112,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await page.reload();
   await expect(page.locator(".editor-page").getByLabel("Название товара *", { exact: true })).toHaveValue(name);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  await verifyFlowwowPrice(page,context,product.id,variants[0].id);
 });
 
 test("staging access stays open across guest 401 responses and reloads", async ({

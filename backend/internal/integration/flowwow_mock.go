@@ -11,7 +11,7 @@ import (
 
 // Isolated HTTP emulator: the transport never delegates to a network transport.
 func NewMockFlowwowClient() *FlowwowClient {
-	c := NewFlowwowClient("mock-flowwow", "1")
+	c := NewFlowwowClient("mock-flowwow", "255831")
 	c.client.Transport = &flowwowMockTransport{cards: map[string]FlowwowProduct{}}
 	return c
 }
@@ -35,9 +35,9 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 	status := 200
 	switch r.URL.Path {
 	case "/apiseller/categories/tree":
-		response = map[string]any{"shopId": 1, "data": []any{map[string]any{"categoryId": 1, "name": "Тест Flowwow: Растения", "subCategories": []any{map[string]any{"subCategoryId": 101, "name": "Горшечные"}}}}}
+		response = map[string]any{"shopId": 255831, "data": []any{map[string]any{"categoryId": 1, "name": "Тест Flowwow: Растения", "subCategories": []any{map[string]any{"subCategoryId": 101, "name": "Горшечные"}, map[string]any{"subCategoryId": 14, "name": "Цветы в горшках"}}}}}
 	case "/apiseller/categories/subCategoryProperties":
-		response = map[string]any{"shopId": 1, "data": []any{map[string]any{"name": "Высота", "field": "height", "type": "measure", "required": true, "measure": []any{map[string]any{"id": 3}}}, map[string]any{"name": "Остаток", "field": "stock", "type": "decimal", "required": true, "minValue": 1}}}
+		response = map[string]any{"shopId": 255831, "data": []any{map[string]any{"name": "Высота", "field": "height", "type": "measure", "required": true, "measure": []any{map[string]any{"id": 3}}}, map[string]any{"name": "Остаток", "field": "stock", "type": "decimal", "required": true, "minValue": 1}}}
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Документ соответствия", "field": "complianceDocuments", "type": "compliance_documents", "maxItems": 50, "values": []any{map[string]any{"id": 4, "name": "Товар не подлежит подтверждению соответствия"}}})
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Цветущее растение", "field": "isFlowering", "type": "bool"})
 	case "/apiseller/products":
@@ -45,6 +45,19 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		var ids []int64
 		_ = json.Unmarshal(body["offerIds"], &offers)
 		_ = json.Unmarshal(body["productIds"], &ids)
+		// A fresh synthetic seller card per staging SKU allows parallel runs to
+		// bind independently without publishing or inventing warehouse stock.
+		const fixtureBase int64 = 8000000000
+		for _, id := range ids {
+			if id <= fixtureBase || id >= fixtureBase+1000000000 {
+				continue
+			}
+			offer := fmt.Sprintf("STG-PRICE-%d", id-fixtureBase)
+			if _, exists := m.cards[offer]; !exists {
+				active := true
+				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Type: 1, SubCategoryID: 14, Price: "1490.99", Discount: "0", Currency: "RUB", Stock: 1, IsActive: &active}
+			}
+		}
 		items := []FlowwowProduct{}
 		for _, p := range m.cards {
 			match := len(offers) == 0 && len(ids) == 0
@@ -96,7 +109,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			m.cards[o] = p
 			data = append(data, map[string]any{"offerId": o, "productId": p.ProductID})
 		}
-		response = map[string]any{"shopId": 1, "data": data, "errors": errs}
+		response = map[string]any{"shopId": 255831, "data": data, "errors": errs}
 	case "/apiseller/prices/put", "/apiseller/stocks/put", "/apiseller/products/hide", "/apiseller/products/unhide":
 		var offers []map[string]any
 		_ = json.Unmarshal(body["offers"], &offers)
@@ -125,7 +138,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			m.cards[o] = p
 			data = append(data, map[string]any{"offerId": o, "productId": p.ProductID, "price": p.Price, "stock": p.Stock, "isActive": p.IsActive, "discount": p.Discount, "updated": true})
 		}
-		response = map[string]any{"shopId": 1, "data": data, "errors": errs}
+		response = map[string]any{"shopId": 255831, "data": data, "errors": errs}
 	default:
 		status = 404
 		response = map[string]any{"message": "Unsupported local Flowwow endpoint"}

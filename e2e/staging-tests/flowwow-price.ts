@@ -1,0 +1,47 @@
+import {expect, type BrowserContext, type Page} from "@playwright/test";
+import {randomUUID} from "node:crypto";
+
+export async function verifyFlowwowPrice(page:Page, context:BrowserContext, productId:number, variantId:number) {
+  const request = context.request;
+  const root = `/api/v1/admin/products/${productId}`;
+  const access = await request.get("/api/v1/admin/flowwow");
+  expect(access.ok()).toBe(true);
+  expect(await access.json()).toMatchObject({publicationMode:"mock",shopId:"255831"});
+  const offer = `STG-PRICE-${variantId}`;
+  const remoteId = 8_000_000_000 + variantId;
+  const plan = await (await request.get(root+"/editor-plan")).json();
+  const saved = await (await request.get(`/api/v1/admin/products?id=${productId}`)).json();
+  const current = saved.products.find((row:{id:number})=>row.id === productId);
+  const target = plan.config.variants.find((row:{variantId:number})=>row.variantId === variantId);
+  expect(target).toBeTruthy();
+  target.flowwow = {enabled:true,mode:"link",article:offer,existingId:String(remoteId),category:{id:"14",name:"Цветы в горшках"},attributes:{height:{val:40,measure:3}}};
+  const link=await request.post(root+"/editor-commit",{headers:{Origin:new URL(page.url()).origin},data:{
+    saveId:randomUUID(),baseRevision:current.editorRevision,product:{},galleries:[],remove:[],collections:{},config:plan.config
+  }});
+  expect(link.ok(),await link.text()).toBe(true);
+  await expect.poll(async()=> (await (await request.get(root+"/editor-plan")).json()).links[String(variantId)]?.flowwow,{timeout:60_000}).toBe(offer);
+  const remote = async()=>{
+    const result=await request.get("/api/v1/admin/flowwow/products?page=0");
+    expect(result.ok()).toBe(true);
+    const {items}=await result.json();
+    return items.find((row:{offerId:string})=>row.offerId === offer);
+  };
+  expect(await remote()).toMatchObject({productId:remoteId,subCategoryId:14,price:"1490.99"});
+  await page.reload();
+  const editor=page.locator(".editor-page");
+  await editor.getByLabel("Цена на сайте, ₽ *",{exact:true}).fill("1000.01");
+  const save=editor.getByRole("button",{name:"Сохранить",exact:true});
+  await save.click();
+  const dialog=page.getByRole("dialog",{name:"Изменение цен продавца"});
+  const flowwow=dialog.getByRole("row").filter({hasText:"Flowwow"});
+  await expect(flowwow).toBeVisible();
+  expect((await flowwow.getByRole("cell").allTextContents()).slice(-2).map(text=>text.replace(/[^\d,]/g,""))).toEqual(["1490,99","1201,00"]);
+  await dialog.getByRole("button",{name:"Отмена"}).click();
+  expect((await remote()).price).toBe("1490.99");
+  await save.click();
+  await dialog.getByRole("button",{name:"Сохранить и отправить"}).click();
+  await expect(page.locator(".catalog-action-notice")).toContainText("Сохранено на сайте");
+  const site=await (await request.get(root+"/variants")).json();
+  expect(Math.round(site.variants.find((row:{id:number})=>row.id===variantId).price*100)).toBe(100001);
+  await expect.poll(async()=>Number((await remote())?.price),{timeout:90_000}).toBe(1201);
+}
