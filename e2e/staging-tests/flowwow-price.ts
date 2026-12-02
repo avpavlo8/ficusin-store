@@ -1,5 +1,5 @@
 import {expect, type BrowserContext, type Page} from "@playwright/test";
-import {randomUUID} from "node:crypto";
+
 
 export async function verifyFlowwowPrice(page:Page, context:BrowserContext, productId:number, variantId:number, checkSeason:boolean) {
   const request = context.request;
@@ -9,16 +9,17 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   expect(await access.json()).toMatchObject({publicationMode:"mock",shopId:"255831"});
   const offer = `STG-PRICE-${variantId}`;
   const remoteId = 8_000_000_000 + variantId;
-  const plan = await (await request.get(root+"/editor-plan")).json();
-  const saved = await (await request.get(`/api/v1/admin/products?id=${productId}`)).json();
-  const current = saved.products.find((row:{id:number})=>row.id === productId);
-  const target = plan.config.variants.find((row:{variantId:number})=>row.variantId === variantId);
-  expect(target).toBeTruthy();
-  target.flowwow = {enabled:true,mode:"link",article:offer,existingId:String(remoteId),category:{id:"14",name:"Цветы в горшках"},attributes:{height:{val:40,measure:3}}};
-  const link=await request.post(root+"/editor-commit",{headers:{Origin:new URL(page.url()).origin},data:{
-    saveId:randomUUID(),baseRevision:current.editorRevision,product:{},galleries:[],remove:[],collections:{},config:plan.config
-  }});
-  expect(link.ok(),await link.text()).toBe(true);
+  const editor = page.locator(".editor-page");
+  await editor.getByRole("tab", {name:"Маркетплейсы",exact:true}).click();
+  const article = editor.getByRole("textbox", {name:"Артикул Flowwow",exact:true});
+  await expect(article).toHaveValue("");
+  await article.fill(offer);
+  await expect(editor.getByRole("status", {name:"Карточка Flowwow найдена"})).toBeVisible();
+  const committed = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === root + "/editor-commit");
+  await editor.getByRole("button", {name:"Сохранить",exact:true}).click();
+  const link = await committed;
+  expect(link.ok(), await link.text()).toBe(true);
+  await expect(page.locator(".catalog-action-notice")).toContainText("Сохранено на сайте");
   const remote = async () => {
     const pageSize = 50;
     for (let pageIndex = 0; ; pageIndex++) {
@@ -53,8 +54,7 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   }
   await checkExchange("initial-link",()=>expect.poll(async()=> (await (await request.get(root+"/editor-plan")).json()).links[String(variantId)]?.flowwow,{timeout:60_000}).toBe(offer));
   expect(await remote()).toMatchObject({productId:remoteId,subCategoryId:14,price:"1490.99"});
-  await page.reload();
-  const editor=page.locator(".editor-page");
+  await page.goto(`/admin?section=products&product=${productId}&editor=product`);
   await editor.getByLabel("Цена на сайте, ₽ *",{exact:true}).fill("1000.01");
   const save=editor.getByRole("button",{name:"Сохранить",exact:true});
   const [preview] = await Promise.all([

@@ -61,8 +61,18 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   const destinations = editor.getByRole("group", { name: "Где создать товар" });
   await expect(destinations.getByLabel("Сайт", { exact: true })).toBeChecked();
   await expect(destinations.getByLabel("СБИС", { exact: true })).toBeChecked();
-  await expect(destinations.getByLabel("Wildberries", { exact: true })).not.toBeChecked();
-  await expect(destinations.getByLabel("Ozon", { exact: true })).not.toBeChecked();
+  await expect(destinations.getByLabel("Wildberries", { exact: true })).toHaveCount(0);
+  await expect(destinations.getByLabel("Ozon", { exact: true })).toHaveCount(0);
+  await editor.getByRole("tab", {name:"Маркетплейсы",exact:true}).click();
+  for (const channel of ["Wildberries", "Ozon", "Flowwow"]) {
+    const field = editor.getByRole("textbox", {name:"Артикул " + channel, exact:true});
+    await expect(field).toHaveValue("");
+    await field.fill(`QA-${channel}-${Date.now()}`);
+    await expect(editor.getByText("Новая", {exact:true})).toBeVisible();
+    await field.fill("");
+    await expect(editor.getByText("Новая", {exact:true})).toHaveCount(0);
+  }
+  await editor.getByRole("tab", {name:"Товар",exact:true}).click();
   const createdResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/admin/products");
   const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-commit$/.test(new URL(r.url()).pathname));
   await editor.getByRole("button", { name: "Создать товар", exact: true }).click();

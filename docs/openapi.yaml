@@ -4320,6 +4320,29 @@ paths:
                     items: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/catalog-editor/article:
+    get:
+      operationId: get_admin_catalog_editor_article
+      x-source: backend/internal/httpapi/admin_marketplace_cards.go#editorArticleHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Check an exact seller article before a site product or variant exists. A successful response with found=false confirms absence. An upstream error is returned separately.
+      parameters:
+        - { in: query, name: channel, required: true, schema: { type: string, enum: [wb, ozon, flowwow] } }
+        - { in: query, name: article, required: true, schema: { type: string, minLength: 1, maxLength: 500 } }
+      responses:
+        "200":
+          description: The matching card and its remote identifiers, or a confirmed absence.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [found, card]
+                properties:
+                  found: { type: boolean }
+                  card: { type: [object, "null"] }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/marketplace-cards:
     get:
       operationId: get_admin_products_id_marketplace_cards
@@ -4327,7 +4350,7 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. Optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
+      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. For WB, Ozon and Flowwow, optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer } }
         - {
@@ -4336,7 +4359,7 @@ paths:
             required: true,
             schema: { type: integer, minimum: 1 },
           }
-        - { in: query, name: channel, schema: { type: string, enum: [wb, ozon] } }
+        - { in: query, name: channel, schema: { type: string, enum: [wb, ozon, flowwow] } }
         - { in: query, name: article, schema: { type: string, maxLength: 500 } }
       responses:
         2XX:

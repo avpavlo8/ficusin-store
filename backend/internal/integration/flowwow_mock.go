@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -61,6 +62,15 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		// A fresh synthetic seller card per staging SKU allows parallel runs to
 		// bind independently without publishing or inventing warehouse stock.
 		const fixtureBase int64 = 8000000000
+		// The same synthetic seller card can be looked up by ID or by seller article.
+		for _, offer := range offers {
+			if suffix, matched := strings.CutPrefix(offer, "STG-PRICE-"); matched {
+				variant, err := strconv.ParseInt(suffix, 10, 64)
+				if err == nil && variant > 0 && variant < 1000000000 && strconv.FormatInt(variant, 10) == suffix {
+					ids = append(ids, fixtureBase+variant)
+				}
+			}
+		}
 		for _, id := range ids {
 			if id <= fixtureBase || id >= fixtureBase+1000000000 {
 				continue
@@ -68,7 +78,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			offer := fmt.Sprintf("STG-PRICE-%d", id-fixtureBase)
 			if _, exists := m.cards[offer]; !exists {
 				active := true
-				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Type: 1, SubCategoryID: 14, IsPostDelivery: true, Price: "1490.99", Discount: "0", Currency: "RUB", Stock: 1, IsActive: &active}
+				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Type: 1, SubCategoryID: 14, IsPostDelivery: true, Price: "1490.99", Discount: "0", Properties: map[string]any{"height": map[string]any{"val": 40, "measure": 3}}, Currency: "RUB", Stock: 1, IsActive: &active}
 			}
 		}
 		items := []FlowwowProduct{}
