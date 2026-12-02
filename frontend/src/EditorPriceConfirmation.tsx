@@ -1,3 +1,4 @@
+import { CatalogChannel } from "./CatalogChannel";
 import { useEffect, useRef } from "react";
 
 export type EditorPricePreview = {
@@ -11,7 +12,6 @@ export type EditorPricePreview = {
   }[];
 };
 
-const titles = { wb: "Wildberries", wildberries: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" };
 const money = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" });
 
 export function EditorPriceConfirmation({
@@ -55,7 +55,9 @@ export function EditorPriceConfirmation({
           {preview.prices.map((row) => (
             <tr key={row.variantId + ":" + row.channel}>
               <td>{labels.get(row.variantId)}</td>
-              <td>{titles[row.channel]}</td>
+              <td>
+                <CatalogChannel channel={row.channel} withName />
+              </td>
               <td>{money.format(row.previousMinor / 100)}</td>
               <td>{money.format(row.nextMinor / 100)}</td>
             </tr>

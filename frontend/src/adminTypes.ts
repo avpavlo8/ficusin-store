@@ -248,6 +248,7 @@ export type Product = {
   categoryId?: number;
   passport: PlantPassport;
   importantWarnings: string[];
+  connectedChannels?: string[];
   externalIds: Array<{ provider: string; type: string; externalId: string }>;
   attributes: Record<string, string | number | boolean | string[]>;
   variantTasks?: string[];

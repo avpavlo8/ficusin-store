@@ -518,11 +518,11 @@ func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Produ
 }
 
 func (repository *PostgresRepository) ListEditorProducts(ctx context.Context, id int64) ([]Product, error) {
-	return listEditorProductsFrom(ctx, repository.pool, id)
+	return listEditorProductsFrom(ctx, repository.pool, id, repository.editorPublicationMode)
 }
 func listEditorProductsFrom(ctx context.Context, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, id int64) ([]Product, error) {
+}, id int64, mode string) ([]Product, error) {
 	rows, err := db.Query(ctx, `
 		SELECT p.editor_revision, p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
 			p.short_description, p.description, p.care_instructions, p.status,
@@ -543,6 +543,12 @@ func listEditorProductsFrom(ctx context.Context, db interface {
 			COALESCE(pv.wholesale_min_qty, 1),
 			COALESCE((SELECT source.code FROM saby_nomenclature source WHERE source.saby_id = p.saby_id), ''),
 			p.category_id, p.plant_passport, p.important_warnings,
+			ARRAY(SELECT e.provider FROM product_external_ids e
+				LEFT JOIN product_variants v ON v.id=e.variant_id
+				WHERE e.product_id=p.id AND e.status='active' AND v.archived_at IS NULL
+				UNION SELECT l.channel FROM product_variants v JOIN catalog_editor_remote_links l ON l.variant_id=v.id
+				WHERE v.product_id=p.id AND v.archived_at IS NULL AND l.execution_mode=$2
+				ORDER BY 1),
 			COALESCE((SELECT jsonb_agg(jsonb_build_object(
 				'provider', e.provider, 'type', e.id_type, 'externalId', e.external_id)
 				ORDER BY e.provider,e.id_type) FROM product_external_ids e
@@ -632,7 +638,7 @@ func listEditorProductsFrom(ctx context.Context, db interface {
 		) invalid_enums
 		WHERE ($1::bigint=0 OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
-	`, id)
+	`, id, mode)
 	if err != nil {
 		return nil, fmt.Errorf("query admin products: %w", err)
 	}
@@ -653,7 +659,7 @@ func listEditorProductsFrom(ctx context.Context, db interface {
 			&item.PackageHeightCM, &item.PackageWeightGrams, &item.WholesaleMinQty,
 			&item.SabyCode,
 			&item.CategoryID, &item.Passport, &item.ImportantWarnings,
-			&externalIDs, &attributes, &item.VariantStage1Missing, &item.UnknownEnumValues, &variantEnumTasks, &item.VariantCount, &item.StockUpdatedAt, &item.UpdatedAt, &item.TotalStock, &item.MinPrice, &item.MaxPrice, &item.VariantsReady, &variantTasks); err != nil {
+			&item.ConnectedChannels, &externalIDs, &attributes, &item.VariantStage1Missing, &item.UnknownEnumValues, &variantEnumTasks, &item.VariantCount, &item.StockUpdatedAt, &item.UpdatedAt, &item.TotalStock, &item.MinPrice, &item.MaxPrice, &item.VariantsReady, &variantTasks); err != nil {
 			return nil, fmt.Errorf("scan admin product: %w", err)
 		}
 		if err := json.Unmarshal(externalIDs, &item.ExternalIDs); err != nil {

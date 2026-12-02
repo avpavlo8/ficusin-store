@@ -210,7 +210,7 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	if err = r.retryEditorPrices(ctx, tx, id); err != nil {
 		return result, err
 	}
-	items, err := listEditorProductsFrom(ctx, tx, id)
+	items, err := listEditorProductsFrom(ctx, tx, id, r.editorPublicationMode)
 	if err != nil {
 		return result, err
 	}

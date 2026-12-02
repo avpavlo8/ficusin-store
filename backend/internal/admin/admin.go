@@ -224,6 +224,7 @@ type Product struct {
 	CategoryID           *int64                `json:"categoryId"`
 	Passport             catalog.PlantPassport `json:"passport"`
 	ImportantWarnings    []string              `json:"importantWarnings"`
+	ConnectedChannels    []string              `json:"connectedChannels"`
 	ExternalIDs          []ExternalID          `json:"externalIds"`
 	Attributes           map[string]any        `json:"attributes"`
 	VariantStage1Missing bool                  `json:"variantStage1Missing"`

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -52,6 +53,22 @@ func TestEditorSaveRetryAndSlowMarketplaceOnLiveDatabase(t *testing.T) {
 		raw, err := json.Marshal(req)
 		must(err)
 		exec(`INSERT INTO catalog_editor_publications(variant_id,channel,fingerprint,payload,status,execution_mode) VALUES($1,$2,'old',$3,'synced','mock')`, variant, ch, raw)
+	}
+	// A Flowwow link belongs to a publication environment and a particular
+	// size. Display it in the catalog without turning it into an editable ID.
+	exec(`INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id)
+		VALUES($1,'flowwow','live',$2,$2)`, variant, "flow-"+tag)
+	for _, mode := range []string{"mock", "live"} {
+		cards, err := NewPostgresRepository(pool).WithEditorPublicationMode(mode).ListEditorProducts(ctx, product.ID)
+		must(err)
+		if len(cards) != 1 || slices.Contains(cards[0].ConnectedChannels, "flowwow") != (mode == "live") {
+			t.Fatalf("wrong Flowwow badge in %s mode: %+v", mode, cards)
+		}
+		for _, id := range cards[0].ExternalIDs {
+			if id.Provider == "flowwow" {
+				t.Fatal("display-only link became an editable external ID")
+			}
+		}
 	}
 	// Establish exactly the same payload the manager's editor will produce next.
 	_, err = repo.SyncExistingEditorPlan(ctx, actor, product.ID)

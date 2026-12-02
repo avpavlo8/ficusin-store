@@ -1,3 +1,4 @@
+import { CatalogChannel } from "./CatalogChannel";
 import { useEffect, useState } from "react";
 import { api } from "./adminShared";
 import type { FlowwowChannel, FlowwowField } from "./flowwowTypes";
@@ -225,7 +226,9 @@ export function ProductFlowwow({
   };
   return (
     <section className="editor-channel-panel" aria-label="Flowwow">
-      <h3>Flowwow</h3>
+      <h3>
+        <CatalogChannel channel="flowwow" withName />
+      </h3>
       <p className="editor-secondary">
         Название, описание, фотографии и цена берутся с сайта. Остаток — из складского учёта сайта.
       </p>

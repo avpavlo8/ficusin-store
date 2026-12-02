@@ -1,3 +1,4 @@
+import { CatalogChannel } from "./CatalogChannel";
 import { EditorMergeCards } from "./EditorMergeCards";
 import { orderCategoryTree } from "./CategoryPicker";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +17,6 @@ import { AdminProductLinks, type LinkChannel } from "./AdminProductLinks";
 import {
   catalogSlug,
   categoryPath,
-  channelLabels,
   normalizeCatalogQuery,
   readinessFor,
   rootCategory as findRootCategory,
@@ -423,6 +423,7 @@ export function Products({
     pending: boolean;
     errors: { variantId: number; variant: string; channel: string; message: string }[];
   };
+  const [expandedError, setExpandedError] = useState<number | null>(null);
   const [exchange, setExchange] = useState<Map<number, ExchangeStatus>>(new Map());
   useEffect(() => {
     if (creating || editingId) return;
@@ -1286,6 +1287,17 @@ export function Products({
                   </thead>
                   <tbody>
                     {pageItems.map((product) => {
+                      const channels = [
+                        ...new Set(
+                          (
+                            product.connectedChannels ??
+                            product.externalIds?.map((x) => x.provider) ??
+                            []
+                          )
+                            .filter((channel) => channel !== "ficusin")
+                            .map((channel) => (channel === "wb" ? "wildberries" : channel)),
+                        ),
+                      ];
                       const tasks = readiness.get(product.id)?.tasks || [];
                       return (
                         <tr
@@ -1315,35 +1327,76 @@ export function Products({
                             )}
                           </td>
                           <td className="catalog-product-cell">
-                            {can("products.edit") ? (
-                              <a
-                                className="catalog-product-name"
-                                href={catalogURL({ product: String(product.id), tab: "main" })}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  open(product.id);
-                                }}
-                              >
-                                {product.name}
-                              </a>
-                            ) : (
-                              <strong className="catalog-product-name">{product.name}</strong>
-                            )}
+                            <div className="catalog-product-heading">
+                              {can("products.edit") ? (
+                                <a
+                                  className="catalog-product-name"
+                                  href={catalogURL({ product: String(product.id), tab: "main" })}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    open(product.id);
+                                  }}
+                                >
+                                  {product.name}
+                                </a>
+                              ) : (
+                                <strong className="catalog-product-name">{product.name}</strong>
+                              )}
+                              {!!exchange.get(product.id)?.errors.length && (
+                                <button
+                                  type="button"
+                                  className="catalog-error-trigger"
+                                  aria-label={`Ошибка обмена: ${product.name}`}
+                                  aria-expanded={expandedError === product.id}
+                                  aria-controls={`catalog-errors-${product.id}`}
+                                  onClick={() =>
+                                    setExpandedError(
+                                      expandedError === product.id ? null : product.id,
+                                    )
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") setExpandedError(null);
+                                  }}
+                                >
+                                  <span aria-hidden="true">!</span>
+                                </button>
+                              )}
+                            </div>
                             <small>
                               Артикул {product.sku} ·{" "}
                               {product.variantCount && product.variantCount > 1
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}
                             </small>
-                            {exchange.get(product.id)?.errors.map((error, index) => (
-                              <small
-                                key={`${error.variantId}:${error.channel}:${index}`}
-                                className="catalog-exchange-error"
+                            {!!exchange.get(product.id)?.errors.length && (
+                              <div
+                                className="catalog-error-detail"
+                                id={`catalog-errors-${product.id}`}
+                                hidden={expandedError !== product.id}
                               >
-                                Ошибка обмена · {channelLabels[error.channel] || error.channel}
-                                {error.variant ? ` · ${error.variant}` : ""} · {error.message}
-                              </small>
-                            ))}
+                                <strong>Ошибка обмена</strong>
+                                <ul>
+                                  {exchange.get(product.id)?.errors.map((error, index) => (
+                                    <li key={`${error.variantId}:${error.channel}:${index}`}>
+                                      <strong>
+                                        <CatalogChannel channel={error.channel} withName />
+                                        {error.variant && ` · ${error.variant}`}
+                                      </strong>
+                                      <div>{error.message}</div>
+                                    </li>
+                                  ))}
+                                </ul>
+                                {can("products.edit") && (
+                                  <button
+                                    type="button"
+                                    className="catalog-error-open"
+                                    onClick={() => open(product.id, "relationships")}
+                                  >
+                                    Открыть обмен
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             {tasks.length > 0 && (
                               <button
                                 type="button"
@@ -1377,16 +1430,20 @@ export function Products({
                               ? `${product.totalStock ?? product.stock} шт.`
                               : "0 шт."}
                           </td>
-                          <td data-label="Каналы" className="catalog-channels-cell">
-                            {[
-                              ...new Set(
-                                (product.externalIds || [])
-                                  .map((x) => x.provider)
-                                  .filter((x) => x !== "ficusin"),
-                              ),
-                            ]
-                              .map((x) => channelLabels[x] || "Другая система")
-                              .join(", ") || "—"}
+                          <td
+                            data-label="Каналы"
+                            className="catalog-channels-cell"
+                            data-empty={!channels.length || undefined}
+                          >
+                            {channels.length ? (
+                              <div className="catalog-channel-list">
+                                {channels.map((channel) => (
+                                  <CatalogChannel key={channel} channel={channel} />
+                                ))}
+                              </div>
+                            ) : (
+                              "—"
+                            )}
                           </td>
                           <td className="catalog-actions-cell">
                             {can("products.edit") && (

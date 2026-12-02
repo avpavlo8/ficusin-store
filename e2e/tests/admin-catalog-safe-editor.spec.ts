@@ -728,7 +728,7 @@ test('@desktop successful Save waits for all steps and then closes; draft autosa
 });
 
 test('@desktop stored marketplace publication warnings remain visible after successful editor close',async({page})=>{
- await fixture(page);await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фото отклонено'}]}]}}));await open(page);const e=await edit(page);await e.getByRole('textbox',{name:'О растении',exact:true}).fill('Сохранено вместе с предупреждением');await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await expect(page.locator('.catalog-product-cell').first()).toContainText('Wildberries · D11 · Фото отклонено');
+ await fixture(page);await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фото отклонено'}]}]}}));await open(page);const e=await edit(page);await e.getByRole('textbox',{name:'О растении',exact:true}).fill('Сохранено вместе с предупреждением');await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await page.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'}).click();await expect(page.locator('.catalog-error-detail:visible')).toContainText('Фото отклонено');
 });
 
 test('@desktop @phone delayed PATCH locks text, custom controls and photo changes until completed Save',async({page})=>{
@@ -833,18 +833,43 @@ test('@desktop редактор повторяет обмен на обычно�
  await open(page);const e=await edit(page);await e.getByRole('button',{name:'Сохранить',exact:true}).click();
  await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');expect(f.updates).toHaveLength(0);
  expect(f.mutations.filter(x=>x.path.endsWith('/editor-commit'))).toHaveLength(1);release();
- await expect(page.locator('.catalog-product-cell').first()).toContainText('Wildberries · D11 · Фотография отклонена');
+ await page.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'}).click();await expect(page.locator('.catalog-error-detail:visible')).toContainText('Фотография отклонена');
 });
 
-test('@desktop проверка заполненности и отказ WB показываются отдельно',async({page})=>{
+test('@desktop @phone проверка заполненности и отказ WB показываются отдельно',async({page})=>{
  const f=await fixture(page);
  f.products[0].attributes.light='diffused';
+ Object.assign(f.products[0],{connectedChannels:['flowwow','wb','wildberries']});
  await page.route('**/api/v1/admin/categories/2/attributes',route=>route.fulfill({json:{attributes:[{...schema[0],dataType:'multi_enum',required:true}]}}));
- await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фотография отклонена'}]}]}}));
- await open(page);const row=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})});
- await expect(row.locator('.catalog-exchange-error')).toHaveText('Ошибка обмена · Wildberries · D11 · Фотография отклонена');
+ await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[
+   {productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фотография отклонена'}]},
+   {productId:2,pending:true,errors:[]},
+ ]}}));
+ await open(page);
+ const row=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})});
+ const error=row.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'});
+ const details=row.locator('.catalog-error-detail');
+ await expect(error).toHaveAttribute('aria-expanded','false');
+ await expect(details).toBeHidden();
+ const logo=row.getByRole('img',{name:'Flowwow'});
+ await expect(logo).toBeVisible();
+ await expect.poll(()=>logo.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+ await expect(row.getByRole('img',{name:'Wildberries'})).toHaveCount(1);
+ await error.click();
+ await expect(details).toBeVisible();
+ await expect(details).toContainText('Wildberries · D11');
+ await expect(details).toContainText('Фотография отклонена');
  await expect(row.locator('.catalog-task')).toHaveCount(0);
- await expect(page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Хлорофитум',exact:true})}).getByRole('button',{name:'Добавьте описание'})).toBeVisible();
+ const pending=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Хлорофитум',exact:true})});
+ await expect(pending.getByRole('button',{name:/Ошибка обмена/})).toHaveCount(0);
+ await expect(pending.getByRole('button',{name:'Добавьте описание'})).toBeVisible();
+ await details.getByRole('button',{name:'Открыть обмен'}).click();
+ const editor=page.locator('.editor-page');
+ await expect(editor.getByRole('tab',{name:'Маркетплейсы'})).toHaveAttribute('aria-selected','true');
+ const heading=editor.getByRole('heading',{name:'Flowwow',exact:true});
+ await expect(heading).toBeVisible();
+ await expect.poll(()=>heading.locator('img').evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+
 });
 
 test('@desktop @phone D13 и D17 сохраняют собственные привязки и тексты площадок, пустой вариант остаётся пустым',async({page})=>{
