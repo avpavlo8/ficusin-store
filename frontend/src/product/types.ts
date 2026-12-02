@@ -24,6 +24,25 @@ export type ProductAttribute = {
   showInCharacteristics?: boolean;
 };
 export type ProductVariant = {
+  contentOverrides?: Partial<
+    Pick<
+      ProductDetail,
+      | "name"
+      | "description"
+      | "shortDescription"
+      | "careInstructions"
+      | "plantKind"
+      | "lightLevel"
+      | "watering"
+      | "heightClass"
+      | "careLevel"
+      | "placement"
+      | "petSafety"
+      | "growthHabit"
+      | "importantWarnings"
+      | "passport"
+    >
+  > & { latinName?: string };
   id: number;
   sku: string;
   label: string;

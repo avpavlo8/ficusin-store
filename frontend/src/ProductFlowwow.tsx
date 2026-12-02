@@ -233,7 +233,7 @@ export function ProductFlowwow({
         Flowwow принимает первые 6 фотографий по порядку сайта, включая обложку.
       </p>
       <p>
-        Цена: {price || "—"} ₽ · Остаток: {stock} шт.
+        Цена на сайте: {price || "—"} ₽ · Остаток: {stock} шт.
       </p>
       {linked ? (
         <p role="status">

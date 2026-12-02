@@ -16,16 +16,18 @@ export function AdminOrderProductSearch({
       {...props}
       label="Добавить товар в заказ"
       clearOnSearch
-      options={products.map((product) => ({
-        value: product.sku,
-        name:
-          product.name +
-          (product.variantLabel && !product.name.includes(product.variantLabel)
-            ? ` · ${product.variantLabel}`
-            : ""),
-        detail: `${product.sku} · ${money.format(product.price)} · остаток ${product.stock}`,
-        search: `${product.latinName ?? ""} ${product.productCode ?? ""}`,
-      }))}
+      options={products
+        .filter((row) => row.status !== "archived")
+        .map((product) => ({
+          value: product.sku,
+          name:
+            product.name +
+            (product.variantLabel && !product.name.includes(product.variantLabel)
+              ? ` · ${product.variantLabel}`
+              : ""),
+          detail: `${product.sku} · ${money.format(product.price)} · остаток ${product.stock}`,
+          search: `${product.latinName ?? ""} ${product.productCode ?? ""}`,
+        }))}
     />
   );
 }

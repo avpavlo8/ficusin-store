@@ -1,3 +1,4 @@
+import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { ProductFlowwow } from "./ProductFlowwow";
 import { blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
@@ -9,6 +10,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
+import { EditorMergeCards } from "./EditorMergeCards";
 import { EditorPriceConfirmation, type EditorPricePreview } from "./EditorPriceConfirmation";
 import { EditorPricePublications } from "./EditorPricePublications";
 import { NumericInput } from "./NumericInput";
@@ -70,10 +72,12 @@ import "./styles/product-creation.css";
 function EditorSaveLock({
   saving,
   blocked,
+  dialogs,
   children,
 }: {
   saving: boolean;
   blocked: boolean;
+  dialogs: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -93,6 +97,7 @@ function EditorSaveLock({
       >
         {children}
       </fieldset>
+      {dialogs}
     </>
   );
 }
@@ -102,10 +107,14 @@ export function ProductCreationPage({
   product,
   accountId,
   onSaved,
+  mergeCandidates,
+  onMerged,
   canManage,
 }: {
   onClose: () => void;
   product?: Product;
+  mergeCandidates?: Product[];
+  onMerged?: () => void;
   accountId: number;
   onSaved: (product: Product, message: string) => void;
   canManage: boolean;
@@ -195,6 +204,7 @@ export function ProductCreationPage({
   const loadedMarketplaceCards = useRef(new Set<string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
   const [saving, setSaving] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
@@ -597,7 +607,15 @@ export function ProductCreationPage({
     ...item,
     label: categoryVariantName(item, categorySection),
   }));
-  const variant = variants.find((item) => item.id === draft.selectedVariantId) || variants[0];
+  const variant =
+    variants.find((item) => item.id === draft.selectedVariantId && !item.archived) ||
+    variants.find((item) => !item.archived) ||
+    variants[0];
+  const content = editorContent(draft, variant);
+  const editDraft = (patch: Partial<ProductCreationDraft>) =>
+    update({ ...patch, hasUserChanges: true });
+  const changeContent = (patch: Partial<ProductCreationDraft>) =>
+    editDraft(editContent(latest.current, variant, patch));
   const marketplaceLinkKey = JSON.stringify(channelLinks[String(variant.serverId)] || {});
   useEffect(() => {
     const variantId = variant.serverId;
@@ -631,11 +649,15 @@ export function ProductCreationPage({
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
           const value = row.marketplace;
+          const selectedContent = editorContent(current, row);
+          const initialContent = serverVariants.current.find(
+            (item) => item.id === variantId,
+          )?.contentOverrides;
           const merged = mergeMarketplaceCards(value, data.cards, {
-            name: current.name,
-            description: current.description,
-            originalName: original.current?.name,
-            originalDescription: original.current?.description,
+            name: selectedContent.name,
+            description: selectedContent.description,
+            originalName: initialContent?.name ?? original.current?.name,
+            originalDescription: initialContent?.description ?? original.current?.description,
             sku: row.sku,
           });
           if (JSON.stringify(merged) !== JSON.stringify(value))
@@ -723,7 +745,7 @@ export function ProductCreationPage({
     applyCalculatedPrices,
   );
   const changeVariant = (patch: Partial<DraftVariant>) =>
-    update({
+    editDraft({
       variants: (latest.current.variants || variants).map((item) =>
         item.id === variant.id ? { ...item, ...patch } : item,
       ),
@@ -741,7 +763,7 @@ export function ProductCreationPage({
   const ownGallery = Boolean(variant.mediaCustomized || variant.media?.length);
   const gallery = variantGallery(draft, variant.id);
   const changeGallery = (media: DraftMedia[]) =>
-    update(replaceVariantGallery(latest.current, variant.id, media));
+    editDraft(replaceVariantGallery(latest.current, variant.id, media));
   const selectTab = (value: "product" | "channels" | "faq") => {
     setTab(value);
     update({ editorTab: value });
@@ -767,7 +789,7 @@ export function ProductCreationPage({
         const id = crypto.randomUUID();
         await saveDraftMedia(id, file);
         const photo: DraftMedia = { id, name: file.name, type: file.type };
-        update(appendGalleryMedia(latest.current, variant.id, photo));
+        editDraft(appendGalleryMedia(latest.current, variant.id, photo));
       }
     } catch {
       setMediaError("Не удалось сохранить файл. Проверьте свободное место в браузере.");
@@ -781,7 +803,7 @@ export function ProductCreationPage({
     if (!item) return;
     if (!canManage && item.serverId) return;
     const media = currentGallery.filter((photo) => photo.id !== id);
-    const saved = update(replaceVariantGallery(latest.current, variant.id, media));
+    const saved = editDraft(replaceVariantGallery(latest.current, variant.id, media));
     if (!saved) return;
     const retained =
       latest.current.media.some((photo) => photo.id === id) ||
@@ -805,7 +827,7 @@ export function ProductCreationPage({
       ozon: emptyProductDraft().ozon,
       wb: emptyProductDraft().wb,
     };
-    update({ variants: [...variants, next], selectedVariantId: next.id });
+    editDraft({ variants: [...variants, next], selectedVariantId: next.id });
   };
   type Receipt = {
     product: Product;
@@ -869,7 +891,7 @@ export function ProductCreationPage({
       const deleted = command.removed.length - archived.length;
       const message = [
         "Сохранено на сайте.",
-        ...(receipt.warnings || []),
+        ...new Set([...(command.priceWarnings || []), ...(receipt.warnings || [])]),
         deleted ? `Удалено вариантов: ${deleted}.` : "",
         archived.length
           ? `В архиве из-за связей: ${archived.map((row) => row.label).join(", ")}.`
@@ -934,7 +956,7 @@ export function ProductCreationPage({
       controller.abort();
     };
   }, [initial, accountId, completeSave]);
-  const apply = async (created?: Product, approvedPrices?: string) => {
+  const apply = async (created?: Product, approvedPrices?: EditorPricePreview) => {
     const targetProduct = created || product;
     const section = submissionSection();
     if (!section) return;
@@ -944,7 +966,9 @@ export function ProductCreationPage({
       label: categoryVariantName(row, section),
     }));
     const variant =
-      variants.find((row) => row.id === latest.current.selectedVariantId) || variants[0];
+      variants.find((row) => row.id === latest.current.selectedVariantId && !row.archived) ||
+      variants.find((row) => !row.archived) ||
+      variants[0];
     if (!targetProduct || saving || loading || !remoteLoaded || mediaBusy) return;
     if (!canManage) {
       const removesSavedPhoto = (wanted: DraftMedia[], known: ProductMedia[]) =>
@@ -968,11 +992,26 @@ export function ProductCreationPage({
         return;
       }
     }
-    if (!draft.name.trim() || !draft.categoryId) {
+    const activeContent = variants
+      .filter((row) => !row.archived && !row.removePending)
+      .map((row) => editorContent(draft, row));
+    if (!draft.name.trim() || !draft.categoryId || activeContent.some((row) => !row.name.trim())) {
       setRemoteError("Укажите название и категорию товара.");
       return;
     }
-    if (draft.faq.some((item) => !item.question.trim() || !item.answer.trim())) {
+    if (
+      activeContent.some(
+        (row) => (row.warnings || "").split("\n").filter((value) => value.trim()).length > 4,
+      )
+    ) {
+      setRemoteError("Оставьте не более четырёх предупреждений для каждого варианта.");
+      return;
+    }
+    if (
+      activeContent.some((row) =>
+        row.faq.some((item) => !item.question.trim() || !item.answer.trim()),
+      )
+    ) {
       setRemoteError("Заполните вопрос и ответ в каждой строке FAQ.");
       return;
     }
@@ -999,20 +1038,32 @@ export function ProductCreationPage({
     setSaving(true);
     setRemoteError("");
     try {
-      let priceApproval = approvedPrices;
-      if (!created && !priceApproval) {
+      let priceApproval = approvedPrices?.fingerprint;
+      let priceWarnings = approvedPrices?.warnings;
+      if (!created && canManage && !priceApproval) {
         const changed = variants.flatMap((item) => {
           const old = serverVariants.current.find((row) => row.id === item.serverId);
           const sitePriceMinor = Math.round(Number(item.price) * 100);
-          if (!old || item.removePending || item.archived || sitePriceMinor === Math.round(old.price * 100)) return [];
+          if (
+            !old ||
+            item.removePending ||
+            item.archived ||
+            sitePriceMinor === Math.round(old.price * 100)
+          )
+            return [];
           return [{ variantId: old.id, sitePriceMinor }];
         });
         if (changed.length) {
           let preview: EditorPricePreview;
           try {
-            preview = await api<EditorPricePreview>(`/api/v1/admin/products/${targetProduct.id}/editor-price-preview`, {
-              method: "POST", body: JSON.stringify({variants: changed}), signal: AbortSignal.timeout(30000),
-            });
+            preview = await api<EditorPricePreview>(
+              `/api/v1/admin/products/${targetProduct.id}/editor-price-preview`,
+              {
+                method: "POST",
+                body: JSON.stringify({ variants: changed }),
+                signal: AbortSignal.timeout(30000),
+              },
+            );
           } catch (error) {
             throw new Error("Не удалось сверить цены продавца. " + (error as Error).message);
           }
@@ -1023,6 +1074,7 @@ export function ProductCreationPage({
             return;
           }
           priceApproval = preview.fingerprint;
+          priceWarnings = preview.warnings;
         }
       }
       const base = original.current!;
@@ -1082,7 +1134,11 @@ export function ProductCreationPage({
           item.attributes,
           old.attributes,
         );
+        const contentChanged =
+          JSON.stringify(item.contentOverrides || {}) !==
+          JSON.stringify(old.contentOverrides || {});
         if (
+          !contentChanged &&
           item.label === old.label &&
           Number(item.price) === old.price &&
           Number(item.wholesaleMinQty) === old.wholesaleMinQty &&
@@ -1095,6 +1151,7 @@ export function ProductCreationPage({
           canManage
             ? {
                 id: item.serverId,
+                ...(contentChanged && { contentOverrides: item.contentOverrides || {} }),
                 label: item.label,
                 priceMinor: Math.round(Number(item.price) * 100),
                 wholesaleMinQty: Number(item.wholesaleMinQty),
@@ -1102,7 +1159,12 @@ export function ProductCreationPage({
                 archived: item.archived,
                 attributes,
               }
-            : { id: item.serverId, label: item.label, attributes },
+            : {
+                id: item.serverId,
+                label: item.label,
+                attributes,
+                ...(contentChanged && { contentOverrides: item.contentOverrides || {} }),
+              },
         );
       }
       if (edits.length) body.variants = edits;
@@ -1207,6 +1269,7 @@ export function ProductCreationPage({
       const saveId = crypto.randomUUID();
       const command = {
         productId: targetProduct.id,
+        priceWarnings,
         saveId,
         accountId,
         selectedVariant: variantIds.get(variant.id),
@@ -1331,7 +1394,7 @@ export function ProductCreationPage({
   };
   const changeSaby = (value: SabyEditorConfig, field: SabyEditorField) => {
     const current = latest.current;
-    update({
+    editDraft({
       sabyDefaults: {
         ...current.sabyDefaults,
         ...(field === "category" ? { category: value.category } : {}),
@@ -1457,8 +1520,33 @@ export function ProductCreationPage({
       </div>
     );
   return (
-    <>
-    <EditorSaveLock saving={saving} blocked={saving || mediaBusy || !!saveError || !!pricePreview}>
+    <EditorSaveLock
+      saving={saving}
+      blocked={saving || mediaBusy || !!saveError || !!pricePreview || mergeOpen}
+      dialogs={
+        <>
+          {mergeOpen && product && mergeCandidates && onMerged && (
+            <EditorMergeCards
+              target={product}
+              candidates={mergeCandidates}
+              onClose={() => setMergeOpen(false)}
+              onMerged={onMerged}
+            />
+          )}
+          {pricePreview && (
+            <EditorPriceConfirmation
+              preview={pricePreview}
+              labels={new Map(variants.map((row) => [row.serverId || 0, row.label]))}
+              onCancel={() => setPricePreview(undefined)}
+              onConfirm={() => {
+                setPricePreview(undefined);
+                void apply(undefined, pricePreview);
+              }}
+            />
+          )}
+        </>
+      }
+    >
       <header className="editor-heading">
         <div>
           <h1>{product ? draft.name || "Редактирование товара" : "Новый товар"}</h1>
@@ -1547,99 +1635,103 @@ export function ProductCreationPage({
       <section className="editor-variants" aria-label="Варианты товара">
         <div>
           <h2>
-            Варианты товара <span>{variants.length}</span>
+            Варианты товара <span>{variants.filter((row) => !row.archived).length}</span>
           </h2>
           <span>Размер, фасовка или исполнение</span>
         </div>
         <div className="editor-variant-buttons">
-          {variants.map((item) => (
-            <div
-              className="editor-variant-card"
-              key={item.id}
-              data-removable={
-                (canManage && !item.archived && (Boolean(item.serverId) || variants.length > 1)) ||
-                undefined
-              }
-            >
-              <button
-                type="button"
-                aria-pressed={variant.id === item.id}
-                onClick={() => update({ selectedVariantId: item.id })}
+          {variants
+            .filter((item) => !item.archived)
+            .map((item) => (
+              <div
+                className="editor-variant-card"
+                key={item.id}
+                data-removable={
+                  (canManage &&
+                    !item.archived &&
+                    (Boolean(item.serverId) || variants.length > 1)) ||
+                  undefined
+                }
               >
-                <strong>
-                  {item.label || "Диаметр не указан"}
-                  {item.removePending
-                    ? " · будет удалён или архивирован"
-                    : item.archived
-                      ? " · архив"
-                      : ""}
-                </strong>
-                <small>
-                  {money.format(Number(item.price) || 0)}
-                  {item.sku ? ` · ${item.sku}` : ""}
-                </small>
-              </button>
-              {canManage && !item.archived && (Boolean(item.serverId) || variants.length > 1) && (
                 <button
                   type="button"
-                  className="editor-remove-variant"
-                  aria-label={`${item.removePending ? "Отменить удаление варианта" : "Удалить вариант"} ${item.label || "без названия"}`}
-                  title={
-                    item.removePending
-                      ? "Отменить удаление"
-                      : "Удалить или архивировать при сохранении"
-                  }
-                  disabled={saving || mediaBusy}
-                  onClick={() =>
-                    update({
-                      variants: item.serverId
-                        ? variants.map((row) =>
-                            row.id === item.id
-                              ? { ...row, removePending: !row.removePending }
-                              : row,
-                          )
-                        : variants.filter((row) => row.id !== item.id),
-                      selectedVariantId:
-                        variant.id === item.id
-                          ? variants.find(
-                              (row) => row.id !== item.id && !row.removePending && !row.archived,
-                            )?.id || item.id
-                          : variant.id,
-                    })
-                  }
+                  aria-pressed={variant.id === item.id}
+                  onClick={() => update({ selectedVariantId: item.id })}
                 >
-                  {item.removePending ? (
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M9 10H4V5m0 5 4-4a7 7 0 1 1-1 11" />
-                    </svg>
-                  ) : (
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      aria-hidden="true"
-                    >
-                      <path d="m6 6 12 12M18 6 6 18" />
-                    </svg>
-                  )}
+                  <strong>
+                    {item.label || "Диаметр не указан"}
+                    {item.removePending
+                      ? " · будет удалён или архивирован"
+                      : item.archived
+                        ? " · архив"
+                        : ""}
+                  </strong>
+                  <small>
+                    {money.format(Number(item.price) || 0)}
+                    {item.sku ? ` · ${item.sku}` : ""}
+                  </small>
                 </button>
-              )}
-            </div>
-          ))}
+                {canManage && !item.archived && (Boolean(item.serverId) || variants.length > 1) && (
+                  <button
+                    type="button"
+                    className="editor-remove-variant"
+                    aria-label={`${item.removePending ? "Отменить удаление варианта" : "Удалить вариант"} ${item.label || "без названия"}`}
+                    title={
+                      item.removePending
+                        ? "Отменить удаление"
+                        : "Удалить или архивировать при сохранении"
+                    }
+                    disabled={saving || mediaBusy}
+                    onClick={() =>
+                      editDraft({
+                        variants: item.serverId
+                          ? variants.map((row) =>
+                              row.id === item.id
+                                ? { ...row, removePending: !row.removePending }
+                                : row,
+                            )
+                          : variants.filter((row) => row.id !== item.id),
+                        selectedVariantId:
+                          variant.id === item.id
+                            ? variants.find(
+                                (row) => row.id !== item.id && !row.removePending && !row.archived,
+                              )?.id || item.id
+                            : variant.id,
+                      })
+                    }
+                  >
+                    {item.removePending ? (
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M9 10H4V5m0 5 4-4a7 7 0 1 1-1 11" />
+                      </svg>
+                    ) : (
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m6 6 12 12M18 6 6 18" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+              </div>
+            ))}
           <button
             type="button"
             className="editor-add-variant"
@@ -1648,8 +1740,38 @@ export function ProductCreationPage({
           >
             + Добавить вариант
           </button>
+          {product && mergeCandidates && product.status !== "archived" && (
+            <button
+              type="button"
+              className="editor-add-variant"
+              disabled={!remoteLoaded}
+              onClick={() => {
+                if (latest.current.hasUserChanges) {
+                  setRemoteError("Сохраните изменения перед объединением карточек.");
+                  return;
+                }
+                setMergeOpen(true);
+              }}
+            >
+              Объединить с карточкой
+            </button>
+          )}
         </div>
       </section>
+      {variants.some((row) => row.archived) && (
+        <details className="editor-archived-sizes">
+          <summary>Архив размеров</summary>
+          <ul>
+            {variants
+              .filter((row) => row.archived)
+              .map((row) => (
+                <li key={row.id}>
+                  {row.label} · {row.sku}
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
       <div className="editor-layout">
         <ProductPhotoGallery
           items={gallery}
@@ -1661,7 +1783,7 @@ export function ProductCreationPage({
           canRemove={(item) => canManage || !item.serverId}
           error={mediaError}
           onChange={changeGallery}
-          onCover={(item) => update(selectGalleryCover(latest.current, item))}
+          onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
           onRemove={removeMedia}
           onUpload={(files) => void upload(files)}
         />
@@ -1682,8 +1804,8 @@ export function ProductCreationPage({
                     Название товара *
                     <input
                       className="editor-product-name"
-                      value={draft.name}
-                      onChange={(event) => update({ name: event.target.value })}
+                      value={content.name}
+                      onChange={(event) => changeContent({ name: event.target.value })}
                       placeholder="Название товара"
                     />
                   </label>
@@ -1714,7 +1836,7 @@ export function ProductCreationPage({
                         setSchema([]);
                         setSchemaCategoryId(undefined);
                         setSchemaError("");
-                        update({ categoryId });
+                        editDraft({ categoryId });
                       }}
                     />
                   </div>
@@ -1770,16 +1892,16 @@ export function ProductCreationPage({
                     {plant ? "О растении" : "Описание"}
                     <AutoTextarea
                       rows={5}
-                      value={draft.description}
-                      onChange={(event) => update({ description: event.target.value })}
+                      value={content.description}
+                      onChange={(event) => changeContent({ description: event.target.value })}
                     />
                   </label>
                   {plant && (
                     <label>
                       Латинское название
                       <input
-                        value={draft.latinName}
-                        onChange={(event) => update({ latinName: event.target.value })}
+                        value={content.latinName}
+                        onChange={(event) => changeContent({ latinName: event.target.value })}
                       />
                     </label>
                   )}
@@ -1912,23 +2034,23 @@ export function ProductCreationPage({
                         field.code,
                         field.scope === "variant"
                           ? variant.attributes[field.code]
-                          : draft.attributes[field.code],
+                          : content.attributes[field.code],
                       ]),
                     )}
                     onChange={(code, value) =>
                       editorSchema.find((field) => field.code === code)?.scope === "variant"
                         ? changeAttributes(code, value)
-                        : update({ attributes: { ...draft.attributes, [code]: value } })
+                        : changeContent({ attributes: { ...content.attributes, [code]: value } })
                     }
                   />
                 ) : (
                   <AttributeFields
                     schema={[...productSchema, ...variantSchema]}
-                    values={{ ...draft.attributes, ...variant.attributes }}
+                    values={{ ...content.attributes, ...variant.attributes }}
                     onChange={(code, value) =>
                       variantSchema.some((item) => item.code === code)
                         ? changeAttributes(code, value)
-                        : update({ attributes: { ...draft.attributes, [code]: value } })
+                        : changeContent({ attributes: { ...content.attributes, [code]: value } })
                     }
                   />
                 )}
@@ -1937,25 +2059,25 @@ export function ProductCreationPage({
                 <section className="editor-section">
                   <h2>Уход</h2>
                   <PlantCareEditor
-                    passport={draft.passport || {}}
-                    onChange={(passport) => update({ passport })}
+                    passport={content.passport || {}}
+                    onChange={(passport) => changeContent({ passport })}
                   />
                   <div className="editor-fields">
-                    <CareFieldDisclosure title="На заметку" filled={Boolean(draft.care.trim())}>
+                    <CareFieldDisclosure title="На заметку" filled={Boolean(content.care.trim())}>
                       <AutoTextarea
                         aria-label="На заметку"
                         rows={6}
-                        value={draft.care}
-                        onChange={(event) => update({ care: event.target.value })}
+                        value={content.care}
+                        onChange={(event) => changeContent({ care: event.target.value })}
                       />
                     </CareFieldDisclosure>
                     <CareFieldDisclosure
                       title="Важно перед началом"
-                      filled={Boolean((draft.warnings || "").replace(/[•●▪\s]/g, ""))}
+                      filled={Boolean((content.warnings || "").replace(/[•●▪\s]/g, ""))}
                     >
                       <PlantWarningsEditor
-                        value={draft.warnings || ""}
-                        onChange={(warnings) => update({ warnings })}
+                        value={content.warnings || ""}
+                        onChange={(warnings) => changeContent({ warnings })}
                       />
                     </CareFieldDisclosure>
                   </div>
@@ -1966,7 +2088,7 @@ export function ProductCreationPage({
                 <ProductCollectionsEditor
                   productId={productId}
                   membership={draft.collectionMemberships || {}}
-                  onChange={(collectionMemberships) => update({ collectionMemberships })}
+                  onChange={(collectionMemberships) => editDraft({ collectionMemberships })}
                   revision={collectionsRevision}
                   disabled={saving}
                 />
@@ -1975,7 +2097,7 @@ export function ProductCreationPage({
           ) : tab === "faq" ? (
             <section className="editor-section">
               <h2>Вопросы и ответы</h2>
-              {draft.faq.map((item, i) => (
+              {content.faq.map((item, i) => (
                 <fieldset className="editor-faq" key={item.id}>
                   <legend>Вопрос {i + 1}</legend>
                   <label>
@@ -1983,8 +2105,8 @@ export function ProductCreationPage({
                     <input
                       value={item.question}
                       onChange={(event) =>
-                        update({
-                          faq: draft.faq.map((row) =>
+                        changeContent({
+                          faq: content.faq.map((row) =>
                             row.id === item.id ? { ...row, question: event.target.value } : row,
                           ),
                         })
@@ -1997,8 +2119,8 @@ export function ProductCreationPage({
                       rows={3}
                       value={item.answer}
                       onChange={(event) =>
-                        update({
-                          faq: draft.faq.map((row) =>
+                        changeContent({
+                          faq: content.faq.map((row) =>
                             row.id === item.id ? { ...row, answer: event.target.value } : row,
                           ),
                         })
@@ -2009,7 +2131,9 @@ export function ProductCreationPage({
                     type="button"
                     aria-label={`Удалить вопрос ${i + 1}`}
                     title="Удалить вопрос"
-                    onClick={() => update({ faq: draft.faq.filter((row) => row.id !== item.id) })}
+                    onClick={() =>
+                      changeContent({ faq: content.faq.filter((row) => row.id !== item.id) })
+                    }
                   >
                     <svg
                       width="20"
@@ -2030,8 +2154,8 @@ export function ProductCreationPage({
                 type="button"
                 className="admin-action"
                 onClick={() =>
-                  update({
-                    faq: [...draft.faq, { id: crypto.randomUUID(), question: "", answer: "" }],
+                  changeContent({
+                    faq: [...content.faq, { id: crypto.randomUUID(), question: "", answer: "" }],
                   })
                 }
               >
@@ -2094,8 +2218,8 @@ export function ProductCreationPage({
                       ),
                     });
                   }}
-                  name={draft.name}
-                  description={draft.description}
+                  name={content.name}
+                  description={content.description}
                   prices={{
                     ozon: variant.ozon.price,
                     wb: variant.wb.price,
@@ -2224,10 +2348,5 @@ export function ProductCreationPage({
         </button>
       </footer>
     </EditorSaveLock>
-    {pricePreview && <EditorPriceConfirmation preview={pricePreview}
-      labels={new Map(variants.map((row) => [row.serverId || 0, row.label]))}
-      onCancel={() => setPricePreview(undefined)}
-      onConfirm={() => {setPricePreview(undefined); void apply(undefined, pricePreview.fingerprint);}} />}
-    </>
   );
 }

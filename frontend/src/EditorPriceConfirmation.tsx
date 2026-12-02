@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 export type EditorPricePreview = {
   fingerprint: string;
+  warnings?: string[];
   prices: {
     variantId: number;
     channel: "wb" | "wildberries" | "ozon" | "flowwow";
@@ -61,6 +62,11 @@ export function EditorPriceConfirmation({
           ))}
         </tbody>
       </table>
+      {preview.warnings?.map((warning) => (
+        <p key={warning} role="status">
+          {warning}
+        </p>
+      ))}
       <div className="dialog-actions">
         <button type="button" className="admin-action" onClick={onCancel}>
           Отмена

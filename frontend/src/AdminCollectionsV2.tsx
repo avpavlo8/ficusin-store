@@ -989,7 +989,7 @@ export function CollectionsV2({
         setCollections(data.collections || []),
       ),
       api<{ products?: Product[] }>("/api/v1/admin/products").then((data) =>
-        setProducts(data.products || []),
+        setProducts((data.products || []).filter((row) => row.status !== "archived")),
       ),
       Promise.all([
         api<{ attributes?: Attribute[] }>("/api/v1/admin/attributes"),

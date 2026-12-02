@@ -119,7 +119,7 @@ export function MarketplaceSellerArticle({
               aria-label={`Будет создана новая карточка ${title}`}
               title="Будет создана новая карточка"
             >
-              NEW
+              Новая
             </span>
           )}
           {article.trim() && value.replaceLink && found === undefined && !status.error && (
@@ -129,7 +129,10 @@ export function MarketplaceSellerArticle({
           )}
         </span>
       </label>
-      {value.replaceLink && status.article === article && status.error && (
+      {linked && !value.replaceLink && (
+        <p className="editor-secondary">Редактирование связанной карточки</p>
+      )}
+      {value.replaceLink && status.article === article && (
         <p className="editor-secondary" role={status.error ? "alert" : "status"}>
           {status.message}
         </p>

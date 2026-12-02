@@ -28,3 +28,15 @@ for (const screen of ["@desktop", "@phone"]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   });
 }
+
+test("@desktop @phone старый адрес открывает объединённые варианты с разными описаниями", async ({page})=>{
+  await mockApi(page);
+  await page.route("**/api/v1/products/81",route=>route.fulfill({json:{product:{
+    id:"82",name:"Самшит большой",latin:"Buxus",catalogSection:"plants",description:"Большой самшит",images:[],recommendations:[],attributes:[],passport:{},importantWarnings:[],reviews:[],rating:0,reviewsCount:0,
+    variants:[{id:17,sku:"82",label:"D17",potDiameterCm:17,price:2000,stock:1,images:[],attributes:[]},
+    {id:13,sku:"81",label:"D13",potDiameterCm:13,price:1000,stock:1,images:[],attributes:[],contentOverrides:{name:"Самшит маленький",description:"Маленький самшит"}}]
+  }}}));
+  await page.goto("/product/81?sku=81");await expect(page.getByRole("heading",{level:1})).toHaveText("Самшит маленький");await expect(page.locator(".plant-about-copy")).toHaveText("Маленький самшит");
+  await page.getByRole("group",{name:"Размер растения"}).getByRole("button",{name:/17 см/}).click();
+  await expect(page.getByRole("heading",{level:1})).toHaveText("Самшит большой");await expect(page.locator(".plant-about-copy")).toHaveText("Большой самшит");
+});

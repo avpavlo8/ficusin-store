@@ -292,7 +292,7 @@ test('@desktop care warning bullets and FAQ rows save and survive reload',async(
 for (const differentIdentity of [false, true]) {
  test(`@desktop согласование контента перед объединением ${differentIdentity ? 'блокирует разные виды' : 'сохраняет только различающиеся тексты'}`,async({page})=>{
   await fixture(page);
-  const products=[1,2].map(id=>({...product(id),name:'Арека',latinName:differentIdentity&&id===2?'Chamaedorea elegans':'Chrysalidocarpus lutescens',description:'Одинаковое описание',status:'published',shortDescription:id===1?'Основной текст':'Старый текст',heightClass:id===1?'high':'low'}));
+  const products=[1,2,3].map(id=>({...product(id),name:'Арека',latinName:differentIdentity&&id===2?'Chamaedorea elegans':'Chrysalidocarpus lutescens',description:'Одинаковое описание',status:'published',shortDescription:id===2?'Старый текст':'Основной текст',heightClass:id===2?'low':'high'}));
   const writes:any[]=[];let merges=0;
   await page.route('**/api/v1/admin/products',route=>route.fulfill({json:{products}}));
   await page.route('**/api/v1/admin/products/*',route=>{
@@ -322,13 +322,14 @@ test('@desktop ссылки на витрину используют посто�
 
 for (const published of [false, true]) {
  test(`@desktop @phone поиск основной карточки ${published ? 'опубликованных товаров' : 'черновиков'}`, async ({page}) => {
-  const f = await fixture(page);
-  if (published) await page.route('**/api/v1/admin/products', route => route.fulfill({json:{products:[1,2].map(id=>({...product(id),status:'published'}))}}));
+  const f = await fixture(page,{total:3});f.products[2].variantLabel='D30';
+  if (published) await page.route('**/api/v1/admin/products', route => route.fulfill({json:{products:f.products.map(p=>({...p,status:'published'}))}}));
   let merges = 0;
   await page.route('**/api/v1/admin/products/merge*', route => { merges++; return route.fulfill({json:{}}); });
   await open(page);
   await page.getByRole('checkbox',{name:'Выбрать Аглаонема Мария',exact:true}).check();
   await page.getByRole('checkbox',{name:'Выбрать Хлорофитум',exact:true}).check();
+  await page.getByRole('checkbox',{name:'Выбрать Растение 3',exact:true}).check();
   await page.getByRole('button',{name:published ? 'Проверить объединение' : 'Объединить размеры',exact:true}).click();
   const d = page.getByRole('dialog');
   const picker = d.getByRole('combobox',{name:'Основная карточка',exact:true});
@@ -729,7 +730,7 @@ test('@desktop @phone delayed PATCH locks text, custom controls and photo change
  await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect.poll(()=>started).toBe(true);
  await expect(e).toHaveAttribute('inert','');await expect(e).toHaveAttribute('aria-busy','true');await expect(description).toBeDisabled();
  await expect(description.fill('Новая потерянная правка',{timeout:300})).rejects.toThrow();await expect(description).toHaveValue('Отправленное описание');
- await expect(e.locator('.editor-add-variant')).toBeDisabled();await expect(e.locator('.editor-photo-thumb').first()).toBeDisabled();await expect(e.locator('input[type="file"]')).toBeDisabled();await expect(cover).toHaveAttribute('draggable','false');
+ for(const control of await e.locator('.editor-add-variant').all())await expect(control).toBeDisabled();await expect(e.locator('.editor-photo-thumb').first()).toBeDisabled();await expect(e.locator('input[type="file"]')).toBeDisabled();await expect(cover).toHaveAttribute('draggable','false');
  const transfer=await page.evaluateHandle(id=>{const data=new DataTransfer();data.setData('application/x-ficusin-photo',id!);return data},photoID);
  await cover.dispatchEvent('drop',{dataTransfer:transfer});await e.locator('.editor-photo-thumb').first().dispatchEvent('keydown',{altKey:true,key:'ArrowRight'});await expect(cover.locator('img')).toHaveAttribute('src',coverURL!);expect(await e.locator('.editor-photo-item').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-photo-drop')))).toEqual(orderBefore);
  await e.locator('.editor-tabs button').nth(1).click({force:true});await expect(e.locator('.editor-tabs button').first()).toHaveAttribute('aria-selected','true');
@@ -900,17 +901,54 @@ test('@desktop @phone одна проверка цены выбранного в
  const f=await fixture(page);const previews:any[]=[];
  await page.route('**/api/v1/admin/products/1/editor-price-preview',route=>{
    previews.push(route.request().postDataJSON());
-   return route.fulfill({json:{prices:[{variantId:11,channel:'wb',previousMinor:234000,nextMinor:241000},{variantId:11,channel:'flowwow',previousMinor:169000,nextMinor:175000}],fingerprint:'approval-11'}});
+   return route.fulfill({json:{prices:[{variantId:11,channel:'wb',previousMinor:234000,nextMinor:241000},{variantId:11,channel:'ozon',previousMinor:169000,nextMinor:175000}],warnings:['Flowwow: тариф не задан, цена останется прежней.'],fingerprint:'approval-11'}});
  });
  await open(page);const e=await edit(page);await e.getByRole('button',{name:/^D17/}).click();
  const price=e.getByLabel('Цена на сайте, ₽ *',{exact:true});await price.fill('1750');
  const save=e.getByRole('button',{name:'Сохранить',exact:true});await save.click();
  const d=page.getByRole('dialog',{name:'Изменение цен продавца'});
  await expect(d.getByRole('row').filter({hasText:'Wildberries'})).toContainText('D17');
- await expect(d.getByText('Flowwow',{exact:true})).toBeVisible();await expect(d.getByText('Ozon',{exact:true})).toHaveCount(0);
+ await expect(d.getByText('Ozon',{exact:true})).toBeVisible();await expect(d.getByRole('row').filter({hasText:'Flowwow'})).toHaveCount(0);await expect(d.getByRole('status')).toContainText('тариф не задан');
  await d.getByRole('button',{name:'Отмена'}).click();await expect(price).toHaveValue('1750');expect(f.mutations).toHaveLength(0);
  await save.click();await d.getByRole('button',{name:'Сохранить и отправить'}).click();await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await edit(page);
  await expect.poll(()=>f.mutations.filter(x=>x.path.endsWith('/editor-commit')).length).toBe(1);const command=f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body;
  expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000}]}));
  await saveEditor(e);expect(previews).toHaveLength(2);await expect(d).toHaveCount(0);
+});
+
+test('@desktop @phone объединение карточек с разными видами сохраняет поля размеров и отделяет архив',async({page})=>{
+ const f=await fixture(page,{total:3,role:'manager'});const target=f.products[0],source=f.products[1];f.products[2].status='archived';
+ const rows=f.variants.get(1)!;rows.splice(1);const others=f.variants.get(2)!;
+ others[0].label='D17';others[0].attributes.pot_diameter_cm=17;others[1].archived=true;source.description='Описание D17';let confirmed:any;
+ await page.route('**/api/v1/admin/products/merge-published/preview',async route=>{
+   expect(route.request().postDataJSON()).toMatchObject({mergeCards:true,targetProductId:1,sourceProductIds:[2],expectedSkus:['10','20']});
+   return route.fulfill({json:{ready:true,blockers:[],identityWarning:'Виды растений различаются',targetRevision:'a',sourceRevision:'b'}});
+ });
+ await page.route('**/api/v1/admin/products/merge-published',async route=>{
+   confirmed=route.request().postDataJSON();
+   rows.push({...others[0],productId:1,contentOverrides:{name:source.name,description:source.description,passport:{watering:'Уход D17'}}} as any);
+   others.shift();source.status='archived';target.editorRevision++;return route.fulfill({json:{ok:true}});
+ });
+ await open(page);const e=await edit(page);await e.getByRole('button',{name:'Объединить с карточкой'}).click();
+ const d=page.getByRole('dialog',{name:'Объединить карточки'});const search=d.getByRole('combobox',{name:'Какую карточку добавить'});
+ await search.fill('Растение 3');await expect(d.getByRole('option')).toHaveCount(0);await search.fill('Хлорофитум');await d.getByRole('option',{name:/Хлорофитум/}).click();
+ await expect(d.getByText('Перейдут в основную карточку · D17')).toBeVisible();const go=d.getByRole('button',{name:'Объединить',exact:true});await expect(go).toBeDisabled();await d.getByRole('checkbox').check();await go.click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Карточки объединены');await expect(page.getByRole('link',{name:'Хлорофитум',exact:true})).toHaveCount(0);
+ expect(confirmed).toMatchObject({identityConfirmation:'Виды растений различаются',targetRevision:'a',sourceRevision:'b'});
+ await edit(page);const name=e.getByLabel('Название товара *',{exact:true});const desc=e.getByRole('textbox',{name:'О растении',exact:true});
+ await e.getByRole('button',{name:/^D17/}).click();await expect(name).toHaveValue(source.name);await expect(desc).toHaveValue('Описание D17');await desc.fill('Правка D17');
+ await e.getByRole('button',{name:/^D11/}).click();await expect(name).toHaveValue(target.name);await expect(desc).toHaveValue('Описание растения');await saveEditor(e);await e.getByRole('button',{name:/^D17/}).click();await expect(desc).toHaveValue('Правка D17');expect(target.description).toBe('Описание растения');
+});
+
+test('@desktop две выделенные карточки позволяют поменять основную и исходную без перезаписи контента',async({page})=>{
+ const f=await fixture(page,{role:'manager'});const previews:number[]=[];
+ await page.route('**/api/v1/admin/products/merge-published/preview',route=>{
+   previews.push(route.request().postDataJSON().targetProductId);
+   return route.fulfill({json:{ready:true,blockers:[],targetRevision:'a',sourceRevision:'b'}});
+ });
+ await open(page);await page.getByLabel('Выбрать товары на странице').check();await page.getByRole('button',{name:'Объединить карточки'}).click();
+ const d=page.getByRole('dialog',{name:'Объединить карточки'});await expect(d.getByRole('button',{name:'Объединить',exact:true})).toBeEnabled();
+ const first=previews[0];await d.getByRole('button',{name:'Поменять местами'}).click();await expect(d.getByRole('button',{name:'Объединить',exact:true})).toBeEnabled();
+ expect(previews).toEqual([first,first===1?2:1]);
+ await d.getByRole('button',{name:'Отмена'}).click();expect(f.mutations).toHaveLength(0);
 });

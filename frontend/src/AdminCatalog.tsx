@@ -1,3 +1,4 @@
+import { EditorMergeCards } from "./EditorMergeCards";
 import { orderCategoryTree } from "./CategoryPicker";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -408,6 +409,7 @@ export function Products({
   );
   const [importing, setImporting] = useState(false);
   const [merging, setMerging] = useState<Product[] | null>(null);
+  const [pairMerge, setPairMerge] = useState<[Product, Product] | null>(null);
   const [publishedMerge, setPublishedMerge] = useState<Product[] | null>(null);
   const [reviews, setReviews] = useState<ReviewModerationItem[]>([]);
   const editorDirty = useRef(false);
@@ -852,6 +854,14 @@ export function Products({
           key={fresh.id}
           accountId={accountId}
           product={fresh}
+          mergeCandidates={
+            can("products.manage") ? activeItems : undefined
+          }
+          onMerged={() => {
+            setNotice("Карточки объединены.");
+            close();
+            void reload();
+          }}
           canManage={can("products.manage")}
           onClose={close}
           onSaved={saved}
@@ -1133,14 +1143,25 @@ export function Products({
                 {selectedAreDrafts && can("catalog.delete") && (
                   <button onClick={() => setConfirmation("delete")}>Удалить черновики</button>
                 )}
-                {selectedAreDrafts && selectedProducts.length >= 2 && can("catalog.delete") && (
+                {selectedProducts.length === 2 &&
+                  selectedProducts.every((row) => row.status !== "archived") &&
+                  (can("products.manage")) && (
+                    <button
+                      onClick={() => setPairMerge([selectedProducts[0], selectedProducts[1]])}
+                    >
+                      Объединить карточки
+                    </button>
+                  )}
+                {selectedAreDrafts && selectedProducts.length > 2 && can("catalog.delete") && (
                   <button onClick={() => setMerging(selectedProducts)}>Объединить размеры</button>
                 )}
-                {selectedArePublishedPlants && can("catalog.delete") && (
-                  <button onClick={() => setPublishedMerge(selectedProducts)}>
-                    Проверить объединение
-                  </button>
-                )}
+                {selectedArePublishedPlants &&
+                  selectedProducts.length > 2 &&
+                  can("catalog.delete") && (
+                    <button onClick={() => setPublishedMerge(selectedProducts)}>
+                      Проверить объединение
+                    </button>
+                  )}
               </div>
               <small>
                 Выбор относится только к текущей странице. Поиск, фильтры и переход по страницам
@@ -1585,6 +1606,21 @@ export function Products({
             void reload();
           }}
           onError={onError}
+        />
+      )}
+      {pairMerge && (
+        <EditorMergeCards
+          key={pairMerge[0].id}
+          target={pairMerge[0]}
+          fixedSource={pairMerge[1]}
+          candidates={pairMerge}
+          onSwap={() => setPairMerge([pairMerge[1], pairMerge[0]])}
+          onClose={() => setPairMerge(null)}
+          onMerged={() => {
+            setPairMerge(null);
+            setNotice("Карточки объединены.");
+            void reload();
+          }}
         />
       )}
       {merging && (

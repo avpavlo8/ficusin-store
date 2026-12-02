@@ -1,3 +1,4 @@
+import type { VariantContent } from "./variantContent";
 import type { FlowwowChannel } from "./flowwowTypes";
 import type {
   MarketplaceCommon,
@@ -18,6 +19,7 @@ export type DraftMedia = {
   serverId?: number;
 };
 export type DraftVariant = {
+  contentOverrides?: VariantContent;
   flowwow?: FlowwowChannel;
   marketplace: MarketplaceCommon;
   marketplaceInitialized?: boolean;
@@ -46,6 +48,7 @@ export type DraftVariant = {
   wb: ChannelDraft;
 };
 export type PendingEditorSave = {
+  priceWarnings?: string[];
   productId: number;
   accountId: number;
   saveId: string;
@@ -54,6 +57,7 @@ export type PendingEditorSave = {
   removed: Array<{ id: number; label: string }>;
 };
 export type ProductCreationDraft = {
+  hasUserChanges?: boolean;
   pendingSave?: PendingEditorSave;
   preparedPhotos?: Record<
     string,

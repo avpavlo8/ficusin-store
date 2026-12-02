@@ -101,3 +101,20 @@ test("two variants resolve their own link and a late response preserves the late
     "new-card",
   );
 });
+
+test("при сменившейся фактической связи старый план размера не подменяет код и категорию", () => {
+  const actual = linked("17", "X17");
+  const old = {
+    ...empty(),
+    mode: "link",
+    existingCode: "X13",
+    category: category("other"),
+    folder: category("other"),
+  };
+  assert.deepEqual(mergeSabyEditor({ local: old, saved: old, linked: actual }), {
+    mode: "link",
+    existingCode: "X17",
+    category: actual.category,
+    folder: actual.folder,
+  });
+});

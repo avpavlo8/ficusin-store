@@ -1,3 +1,4 @@
+import type { VariantContent } from "./variantContent";
 import { NumericInput } from "./NumericInput";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./adminShared";
@@ -40,6 +41,7 @@ export type EffectiveAttribute = AttributeDefinition & {
 };
 export type VariantMapping = { provider: string; type: string; externalId: string };
 export type AdminVariant = {
+  contentOverrides?: VariantContent;
   id: number;
   productId: number;
   sku: string;
