@@ -970,6 +970,7 @@ export function Products({
         <ProductCreationPage
           accountId={accountId}
           key={editing.id}
+          attachCandidates={can("products.variants.attach") ? items : undefined}
           product={editing}
           canManage={can("products.manage")}
           onClose={close}

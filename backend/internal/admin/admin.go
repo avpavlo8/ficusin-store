@@ -28,6 +28,7 @@ const (
 	PermissionProductsRead     = "products.read"
 	PermissionProductsEdit     = "products.edit"
 	PermissionProductsManage   = "products.manage"
+	PermissionVariantAttach    = "products.variants.attach"
 	PermissionDelete           = "catalog.delete"
 	PermissionReturnsDelete    = "returns.delete"
 	PermissionReturnsRead      = "returns.read"
@@ -57,7 +58,7 @@ func Can(role, permission string) bool {
 		return permission == PermissionChat || permission == PermissionDashboard || permission == PermissionCustomersRead ||
 			permission == PermissionCustomersEdit || permission == PermissionOrdersRead ||
 			permission == PermissionOrdersEdit || permission == PermissionProductsRead ||
-			permission == PermissionProductsEdit || permission == PermissionProductsManage || permission == PermissionReturnsRead ||
+			permission == PermissionProductsEdit || permission == PermissionProductsManage || permission == PermissionVariantAttach || permission == PermissionReturnsRead ||
 			permission == PermissionReturnsEdit || permission == PermissionReturnsReceipt || permission == PermissionReturnsDelete ||
 			permission == PermissionProcurementRead || permission == PermissionProcurementEdit ||
 			permission == PermissionAnalyticsRead
@@ -65,7 +66,7 @@ func Can(role, permission string) bool {
 		return permission == PermissionChat || permission == PermissionProcurementRead || permission == PermissionDashboard ||
 			permission == PermissionCustomersRead ||
 			permission == PermissionOrdersRead || permission == PermissionOrdersEdit ||
-			permission == PermissionProductsRead || permission == PermissionProductsEdit || permission == PermissionProductsManage ||
+			permission == PermissionProductsRead || permission == PermissionProductsEdit || permission == PermissionProductsManage || permission == PermissionVariantAttach ||
 			permission == PermissionReturnsRead || permission == PermissionReturnsEdit || permission == PermissionReturnsReceipt
 	default:
 		return false

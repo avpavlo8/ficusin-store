@@ -1,3 +1,5 @@
+import { PublishedMergePreviewDialog } from "./AdminCatalogDialogs";
+import { AdminProductSearch } from "./AdminProductSearch";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { EditorDraftRecovery } from "./EditorDraftRecovery";
 import { ProductFlowwow } from "./ProductFlowwow";
@@ -143,6 +145,7 @@ function sharedPhotoToDraft(photo: ProductMedia): DraftMedia {
 export function ProductCreationPage({
   onClose,
   accountId,
+  attachCandidates,
   product,
   onSaved,
   canManage,
@@ -150,9 +153,12 @@ export function ProductCreationPage({
   onClose: () => void;
   product?: Product;
   accountId: number;
+  attachCandidates?: Product[];
   onSaved: (product: Product, message: string, sync?: EditorSyncSummary) => void;
   canManage: boolean;
 }) {
+  const [pickingVariant, setPickingVariant] = useState(false);
+  const [mergePair, setMergePair] = useState<Product[] | null>(null);
   const productId = product?.id;
   const legacyKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
   const storageKey = accountId ? legacyKey + ":account:" + accountId : legacyKey;
@@ -2114,7 +2120,53 @@ export function ProductCreationPage({
           >
             + Добавить вариант
           </button>
+          {product?.status === "published" &&
+            product.catalogSection === "plants" &&
+            attachCandidates && (
+              <button
+                type="button"
+                className="editor-add-variant"
+                disabled={saving || mediaBusy || loading}
+                onClick={() => setPickingVariant(!pickingVariant)}
+              >
+                Добавить из существующей карточки
+              </button>
+            )}
         </div>
+        {pickingVariant && product && attachCandidates && (
+          <AdminProductSearch
+            label="Карточка для добавления размера"
+            value=""
+            options={attachCandidates
+              .filter(
+                (p) =>
+                  p.id !== product.id && p.status === "published" && p.catalogSection === "plants",
+              )
+              .map((p) => ({
+                value: String(p.id),
+                name: p.name,
+                detail: [p.variantLabel, p.sku, p.sabyCode].filter(Boolean).join(" · "),
+                search: [
+                  p.productCode,
+                  p.latinName,
+                  ...(p.externalIds || []).map((link) => link.externalId),
+                ].join(" "),
+              }))}
+            onChange={(id) => {
+              const source = attachCandidates.find((p) => String(p.id) === id);
+              if (source) setMergePair([product, source]);
+            }}
+          />
+        )}
+        {mergePair && (
+          <PublishedMergePreviewDialog
+            products={mergePair}
+            attachVariant
+            onClose={() => setMergePair(null)}
+            onError={setRemoteError}
+            onMerged={() => window.location.reload()}
+          />
+        )}
       </section>
       <div className="editor-layout" data-tab={tab}>
         {tab === "product" && (

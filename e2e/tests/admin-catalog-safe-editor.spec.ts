@@ -15,7 +15,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  if(variantGalleryPhoto)media.push({id:++nextMediaId,productId:1,variantId:10,url:'/assets/hero-monstera.webp?photo=variant',primary:true,sortOrder:0});
  await page.route('**/api/v1/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname,method=req.method();calls.push(path);if(path.endsWith('/editor-uploads'))return route.fulfill({status:201,json:{token:'fixture-upload'}});if(!['GET','HEAD'].includes(method)&&!path.endsWith('/pricing/preview'))mutations.push({path,method,body:req.postDataJSON()});const send=(body:unknown,status=200)=>route.fulfill({status,json:body});
  if(path==='/api/v1/auth/me')return send({user:{...owner.user,adminRole:role}});
- if(path==='/api/v1/admin/dashboard')return send({user:{fullName:'Владелец'},role,permissions:['dashboard.read','products.read','products.edit','products.manage',...(role==='owner'?['integrations.edit','catalog.delete']:[])],dashboard:{products:products.length,variants:products.length*2,orders:0,customers:0,wholesalePending:0,lastSync:null,recentOrders:[]}});
+ if(path==='/api/v1/admin/dashboard')return send({user:{fullName:'Владелец'},role,permissions:['dashboard.read','products.read','products.edit','products.manage','products.variants.attach',...(role==='owner'?['integrations.edit','catalog.delete']:[])],dashboard:{products:products.length,variants:products.length*2,orders:0,customers:0,wholesalePending:0,lastSync:null,recentOrders:[]}});
  if(path==='/api/v1/admin/products'&&method==='GET')return send({products});
  const currentProduct=path.match(/\/admin\/products\/(\d+)$/);
  if(currentProduct&&method==='GET')return send({product:products.find(p=>p.id===Number(currentProduct[1]))});
@@ -1203,4 +1203,25 @@ test('@desktop Auto Flowwow follows the site and confirmation includes only chan
  const confirmations=state.mutations.filter(({path})=>path.endsWith('/editor-prices/confirm'));
  expect(confirmations).toHaveLength(1);
  expect(confirmations[0].body.variants[0].prices).toEqual([{channel:'flowwow',priceMinor:158000}]);
+});
+
+test('@desktop @phone менеджер выбирает существующий размер в редакторе', async ({page}) => {
+ const data=await fixture(page,{role:'manager'});
+ data.products.forEach(p=>{p.status='published'});
+ const checks: Record<string,unknown>[]=[];
+ await page.route('**/merge-published/preview',async route=>{
+   checks.push(route.request().postDataJSON());
+   await route.fulfill({json:{ready:false,blockers:['Вариант уже связан с товаром'],skus:[]}});
+ });
+ await open(page); const editor=await edit(page);
+ await editor.getByRole('button',{name:'Добавить из существующей карточки'}).click();
+ const search=editor.getByRole('combobox',{name:'Карточка для добавления размера'});
+ await search.fill('Хлор');await editor.getByRole('option',{name:/Хлорофитум/}).click();
+ const dialog=page.getByRole('dialog',{name:'Добавление существующего размера'});
+ await expect(dialog.getByRole('button',{name:'Проверить без изменений'})).toBeDisabled();
+ await dialog.getByRole('radio',{name:'Перенести D17'}).check();
+ await dialog.getByRole('button',{name:'Проверить без изменений'}).click();
+ await expect(dialog.getByText('Вариант уже связан с товаром')).toBeVisible();
+ expect(checks).toEqual([expect.objectContaining({targetProductId:1,sourceProductIds:[2],sourceVariantId:21})]);
+ expect(data.mutations.filter(m=>m.path.endsWith('/merge-published'))).toHaveLength(0);
 });

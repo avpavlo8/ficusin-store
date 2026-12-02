@@ -356,11 +356,13 @@ type PublishedMergePreview = {
 
 export function PublishedMergePreviewDialog({
   products,
+  attachVariant = false,
   onClose,
   onMerged,
   onError,
 }: {
   products: Product[];
+  attachVariant?: boolean;
   onClose: () => void;
   onMerged: () => void;
   onError: (value: string) => void;
@@ -370,6 +372,9 @@ export function PublishedMergePreviewDialog({
   const [targetId, setTargetId] = useState(products[0]?.id || 0);
   const [expectedSKUs, setExpectedSKUs] = useState("");
   const [mergeSizes, setMergeSizes] = useState<AdminVariant[]>([]);
+  const [replaceVariantId, setReplaceVariantId] = useState(0);
+  const [sourceVariantId, setSourceVariantId] = useState(0);
+  const [operationError, setOperationError] = useState("");
   const [sizeError, setSizeError] = useState("");
   useEffect(() => {
     let active = true;
@@ -382,6 +387,8 @@ export function PublishedMergePreviewDialog({
         if (active) {
           const variants = rows.flatMap((x) => x.variants || []).filter((x) => !x.archived);
           setMergeSizes(variants);
+          const sourceSizes = variants.filter((v) => v.productId !== products[0]?.id);
+          if (sourceSizes.length === 1) setSourceVariantId(sourceSizes[0].id);
           setExpectedSKUs(variants.map((x) => x.sku).join(", "));
         }
       })
@@ -406,6 +413,7 @@ export function PublishedMergePreviewDialog({
   const reconcileContent = async () => {
     if (!canReconcileMergeContent(editorialProducts, contentTarget)) return;
     setBusy(true);
+    setOperationError("");
     setPreview(null);
     setConfirmation("");
     setContentNotice("");
@@ -422,6 +430,7 @@ export function PublishedMergePreviewDialog({
         "Контент сохранён. Повторите проверку объединения; размеры и связи не перемещались.",
       );
     } catch (error) {
+      setOperationError((error as Error).message);
       onError((error as Error).message);
       setContentNotice(
         "Согласование не завершено. Сохранённые карточки показаны ниже; проверьте оставшиеся различия.",
@@ -432,6 +441,10 @@ export function PublishedMergePreviewDialog({
     }
   };
   const requestBody = () => ({
+    targetRevision: attachVariant ? (products[0]?.editorSaveId ?? "") : undefined,
+    sourceRevision: attachVariant ? (products[1]?.editorSaveId ?? "") : undefined,
+    replaceVariantId: replaceVariantId || undefined,
+    sourceVariantId: attachVariant ? sourceVariantId : undefined,
     targetProductId: targetId,
     sourceProductIds: products.filter((item) => item.id !== targetId).map((item) => item.id),
     expectedSkus: expectedSKUs
@@ -442,6 +455,7 @@ export function PublishedMergePreviewDialog({
   });
   const check = async () => {
     setBusy(true);
+    setOperationError("");
     setPreview(null);
     setConfirmation("");
     try {
@@ -454,6 +468,7 @@ export function PublishedMergePreviewDialog({
       );
       setPreview(result);
     } catch (error) {
+      setOperationError((error as Error).message);
       onError((error as Error).message);
     } finally {
       setBusy(false);
@@ -462,6 +477,7 @@ export function PublishedMergePreviewDialog({
   const merge = async () => {
     if (!preview?.ready || confirmation !== `ОБЪЕДИНИТЬ ${preview.targetProductCode}`) return;
     setBusy(true);
+    setOperationError("");
     try {
       await api("/api/v1/admin/products/merge-published", {
         method: "POST",
@@ -471,16 +487,34 @@ export function PublishedMergePreviewDialog({
     } catch (error) {
       setPreview(null);
       setConfirmation("");
+      setOperationError((error as Error).message);
       onError((error as Error).message);
     } finally {
       setBusy(false);
     }
   };
   return (
-    <Dialog title="Проверка и объединение опубликованных карточек" onClose={onClose}>
+    <Dialog
+      title={
+        attachVariant
+          ? "Добавление существующего размера"
+          : "Проверка и объединение опубликованных карточек"
+      }
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      {operationError && <p role="alert">{operationError}</p>}
       <p>
-        Проверка только читает базу. Выберите основную карточку. Все её размеры и размеры исходных
-        карточек загружаются автоматически. После проверки товары останутся без изменений.
+        {attachVariant ? (
+          "Перед переносом сохраните нужные правки в редакторе. Выберите размер для переноса в открытую карточку. Остальные размеры исходного товара останутся на месте. Если это единственный размер, старый адрес будет вести на основную карточку."
+        ) : (
+          <>
+            Проверка только читает базу. Выберите основную карточку. Все её размеры и размеры
+            исходных карточек загружаются автоматически. После проверки товары останутся без
+            изменений.
+          </>
+        )}
       </p>
       <ul>
         {products.map((item) => (
@@ -495,7 +529,7 @@ export function PublishedMergePreviewDialog({
         <AdminProductSearch
           label="Основная карточка"
           value={String(targetId)}
-          disabled={busy}
+          disabled={busy || attachVariant}
           options={products.map((item) => ({
             value: String(item.id),
             name: item.name,
@@ -533,13 +567,56 @@ export function PublishedMergePreviewDialog({
           <ul>
             {mergeSizes.map((x) => (
               <li key={x.id}>
+                {attachVariant && x.productId !== targetId && (
+                  <label>
+                    <input
+                      type="radio"
+                      name="sourceVariant"
+                      checked={sourceVariantId === x.id}
+                      onChange={() => {
+                        setSourceVariantId(x.id);
+                        setPreview(null);
+                        setConfirmation("");
+                      }}
+                    />
+                    Перенести {x.label}
+                  </label>
+                )}
                 {products.find((p) => p.id === x.productId)?.name} · {x.label} · артикул {x.sku}
+                {x.externalIds?.map((link) => (
+                  <span key={link.provider + link.type + link.externalId}>
+                    {" "}
+                    · {link.provider}: {link.externalId}
+                  </span>
+                ))}
               </li>
             ))}
           </ul>
         )}
       </section>
-      {contentSources.length > 0 && (
+      {attachVariant && mergeSizes.filter((v) => v.productId === targetId).length > 1 && (
+        <label>
+          Что сделать с вариантами открытой карточки
+          <select
+            value={replaceVariantId}
+            onChange={(e) => {
+              setReplaceVariantId(Number(e.target.value));
+              setPreview(null);
+              setConfirmation("");
+            }}
+          >
+            <option value={0}>Сохранить все варианты</option>
+            {mergeSizes
+              .filter((v) => v.productId === targetId)
+              .map((v) => (
+                <option key={v.id} value={v.id}>
+                  Заменить пустой вариант {v.label} · {v.sku}
+                </option>
+              ))}
+          </select>
+        </label>
+      )}
+      {!attachVariant && contentSources.length > 0 && (
         <section>
           <h3>Различия контента</h3>
           <p>
@@ -611,9 +688,17 @@ export function PublishedMergePreviewDialog({
         </label>
       )}
       <div className="dialog-actions">
-        <button onClick={onClose}>Закрыть</button>
+        <button disabled={busy} onClick={onClose}>
+          Закрыть
+        </button>
         <button
-          disabled={busy || !!sizeError || !reviewedIdentity.trim() || !expectedSKUs.trim()}
+          disabled={
+            busy ||
+            !!sizeError ||
+            (attachVariant && !sourceVariantId) ||
+            !reviewedIdentity.trim() ||
+            !expectedSKUs.trim()
+          }
           onClick={() => void check()}
         >
           {busy ? "Подождите…" : "Проверить без изменений"}
