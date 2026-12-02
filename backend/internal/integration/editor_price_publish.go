@@ -23,7 +23,7 @@ type EditorPublisher struct {
 }
 
 func (p *EditorPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
-	if r.Action == "price" && ch != "flowwow" {
+	if r.Action == "price" {
 		return p.Prices.Advance(ctx, ch, r, s)
 	}
 	return p.Cards.Advance(ctx, ch, r, s)
@@ -35,6 +35,7 @@ type editorAvitoPrices interface {
 	ReadPrice(context.Context, string) (int64, error)
 }
 type EditorPricePublisher struct {
+	Flowwow      *FlowwowClient
 	Marketplaces *MarketplaceExecutor
 	Saby         *SabyClient
 	Avito        editorAvitoPrices
@@ -55,6 +56,40 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	}
 	if p == nil || r.Action != "price" || r.Price == nil || r.Price.TargetID == "" || r.Price.PriceMinor <= 0 {
 		return ce.Result{}, errors.New("Нет подтверждённой цены или существующей связи площадки")
+	}
+	if r.Price.PreviousMinor != nil && (s.Stage == "" || s.Stage == "price-send") {
+		got, e := p.ReadSellerPrice(ctx, ch, r.Price.TargetID, r.ExistingID)
+		if e != nil {
+			return ce.Result{Progress: s}, e
+		}
+		if ch == "flowwow" && (got.Shop != r.Price.FlowwowShop || got.Category != r.Price.FlowwowCategory) {
+			s.Stage = "price-rejected"
+			return result("failed", "Категория или магазин Flowwow изменились")
+		}
+		intended := r.Price.PriceMinor
+		if ch == "wb" {
+			item := procurement.ActionItem{NewValue: money.Rubles(intended)}
+			if r.Price.CompareAtMinor != nil {
+				cmp := money.Rubles(*r.Price.CompareAtMinor)
+				item.CompareAtValue = &cmp
+			}
+			base, discount := wbEditorPrice(item)
+			intended = base * (100 - discount)
+		}
+		if got.Minor == intended {
+			s.Stage = "done"
+			return result("synced", "Цена площадки уже совпадает")
+		}
+		if got.Minor != *r.Price.PreviousMinor {
+			s.Stage = "price-rejected"
+			return result("failed", "Цена площадки изменилась после предварительного расчёта")
+		}
+	}
+	if ch == "flowwow" {
+		if p.Flowwow == nil {
+			return priceUnavailable(s, "Ключ Flowwow не настроен")
+		}
+		return p.Flowwow.advancePrice(ctx, r, s)
 	}
 	if ch != "wb" && ch != "ozon" && ch != "saby" && ch != "avito" {
 		return ce.Result{}, errors.New("Неподдерживаемый канал цены")
@@ -111,15 +146,6 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		item.CompareAtValue = &v
 	}
 	if s.Stage == "price-send" {
-		if ch == "wb" && r.Price.OnlyIfUnpriced {
-			current, err := p.Marketplaces.readWBSizePrices(ctx, r.Price.TargetID)
-			if err != nil || current == nil {
-				return result("failed", "Не удалось проверить наличие цены Wildberries. Проверьте цену и подтвердите отправку ещё раз.")
-			}
-			if wbHasAnyPrice(current) {
-				return result("failed", "В Wildberries уже есть цена. Проверьте её перед новым изменением.")
-			}
-		}
 		execution, err := p.Marketplaces.Execute(ctx, item)
 		state.OperationID = execution.ExternalOperationID
 		if state.OperationID == "" {
@@ -129,7 +155,7 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		s.Stage = "price-verify"
 		if err != nil {
 			var remote *remoteError
-			if errors.As(err, &remote) && remote.Status >= 400 && remote.Status < 500 {
+			if execution.ExternalOperationID == "" || errors.As(err, &remote) && remote.Status >= 400 && remote.Status < 500 {
 				s.Stage = "price-rejected"
 				state.OperationID = ""
 				save()
@@ -147,9 +173,21 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		s.Ambiguous = false
 		return result("synced", "Цена и скидка площадки подтверждены")
 	}
+	// When the actual tuple differs, use a positive WB receipt to distinguish
+	// an explicit rejection from ongoing processing or a missing history entry.
+	if id, parseErr := strconv.ParseInt(state.OperationID, 10, 64); ch == "wb" && id > 0 && parseErr == nil && s.Checks%5 == 0 {
+		status, historyErr := p.Marketplaces.wbPriceTaskStatus(ctx, id)
+		if historyErr == nil && (status == 4 || status == 5 || status == 6) {
+			s.Stage = "price-rejected"
+			return result("failed", fmt.Sprintf("Wildberries завершил загрузку цены №%d со статусом %d. Запрошенная цена и скидка не подтверждены.", id, status))
+		}
+	}
 	s.Checks++
 	if s.Checks >= 90 {
-		return result("needs_attention", "Площадка не подтвердила цену и скидку. Повторная отправка запрещена")
+		if err != nil {
+			return result("needs_attention", "Не удалось прочитать цену и скидку после отправки: "+safeRemoteMessage(err.Error()))
+		}
+		return result("needs_attention", "Площадка продолжает возвращать другую цену или скидку после отправки.")
 	}
 	return result("queued", "Ожидаем применения цены и скидки площадки")
 }
@@ -241,4 +279,68 @@ func priceUnavailable(s ce.Progress, message string) (ce.Result, error) {
 	}
 	s.Stage = "price-rejected"
 	return ce.Result{Progress: s, Status: "failed", Message: message}, nil
+}
+
+func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
+	var price ce.SellerPrice
+	if ch == "flowwow" && p.Flowwow != nil {
+		card, e := p.Flowwow.find(ctx, offer, target)
+		if e != nil {
+			return price, e
+		}
+		if card != nil && !card.IsArchived && card.OfferID == offer && fmt.Sprint(card.ProductID) == target {
+			amount, e := strconv.ParseFloat(card.Price, 64)
+			if e == nil && amount > 0 {
+				if card.Discount != "0" && card.Discount != "" {
+					return price, errors.New("У Flowwow действует скидка; требуется сверка цены продавца")
+				}
+				return ce.SellerPrice{Minor: int64(math.Round(amount * 100)), Shop: p.Flowwow.ShopID(), Category: card.SubCategoryID}, nil
+			}
+		}
+	}
+	if ch != "flowwow" && (p.Marketplaces == nil || !p.Marketplaces.Configured(ch)) {
+		return price, errors.New("Нет доступа к ценам площадки")
+	}
+	if ch == "ozon" {
+		value, _, err := p.Marketplaces.readEditorOzonPrice(ctx, target)
+		price.Minor = int64(math.Round(value * 100))
+		return price, err
+	}
+	if ch == "wb" {
+		id, err := strconv.ParseInt(target, 10, 64)
+		if err != nil || id <= 0 {
+			return price, errors.New("Нужен nmID Wildberries")
+		}
+		var out struct {
+			Data struct {
+				ListGoods []struct {
+					ID       int64 `json:"nmID"`
+					Discount int64 `json:"discount"`
+					Sizes    []struct {
+						Price      marketplaceNumber `json:"price"`
+						Discounted marketplaceNumber `json:"discountedPrice"`
+					} `json:"sizes"`
+				} `json:"listGoods"`
+			} `json:"data"`
+		}
+		endpoint := p.Marketplaces.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {target}}.Encode()
+		if e := p.Marketplaces.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": p.Marketplaces.wbToken}, &out); e != nil {
+			return price, e
+		}
+		for _, g := range out.Data.ListGoods {
+			if g.ID == id {
+				for _, size := range g.Sizes {
+					n := int64(math.Round(float64(size.Discounted) * 100))
+					if n <= 0 || price.Minor != 0 && price.Minor != n {
+						return price, errors.New("Цены размеров Wildberries различаются")
+					}
+					price.Minor = n
+				}
+				if price.Minor > 0 {
+					return price, nil
+				}
+			}
+		}
+	}
+	return price, errors.New("Площадка не вернула подтверждённую цену товара")
 }

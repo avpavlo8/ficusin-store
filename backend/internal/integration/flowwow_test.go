@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 type flowwowRoundTrip func(*http.Request) (*http.Response, error)
@@ -47,6 +46,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	card := mock.cards["SITE-1"]
 	card.Properties["complianceDocuments"] = []any{map[string]any{"type": 4, "link": nil}}
 	card.Properties["isFlowering"] = 0
+	card.Discount = "12"
 	mock.cards["SITE-1"] = card
 	r.Name = "Новое название"
 	r.Description = "Новое описание"
@@ -61,7 +61,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		p = out.Progress
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" {
+	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" || remote.Discount != "12" {
 		t.Fatalf("update %+v", remote)
 	}
 	documents, _ := json.Marshal(remote.Properties["complianceDocuments"])
@@ -71,146 +71,27 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	if flowering, ok := remote.Properties["isFlowering"].(bool); !ok || flowering {
 		t.Fatalf("numeric false was not normalized: %#v", remote.Properties["isFlowering"])
 	}
-	card = mock.cards["SITE-1"]
-	card.Discount = "7"
-	mock.cards["SITE-1"] = card
-	price := ce.Request{Action: "price", ExistingID: "SITE-1", Price: &ce.PriceRequest{TargetID: fmt.Sprint(id), PriceMinor: 340099}}
-	p = ce.Progress{}
-	for i := 0; i < 3; i++ {
-		out, err := c.Advance(ctx, "flowwow", price, p)
-		if err != nil {
-			t.Fatal(err)
+	transport := c.client.Transport
+	c.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/apiseller/products", "/apiseller/stocks/put", "/apiseller/products/hide", "/apiseller/products/unhide":
+			return transport.RoundTrip(req)
+		default:
+			t.Fatalf("unexpected stock/visibility request %s %s", req.Method, req.URL.Path)
+			return nil, nil
 		}
-		p = out.Progress
-		if i == 2 && out.Status != "synced" {
-			t.Fatalf("price: %+v", out)
-		}
+	})
+	if _, err := c.HideOutOfStock(ctx, "SITE-1", fmt.Sprint(id), nil); err != nil {
+		t.Fatal(err)
 	}
 	if e = c.SyncStock(ctx, "SITE-1", fmt.Sprint(id), 0); e != nil {
 		t.Fatal(e)
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.Price != "3400.99" || remote.Discount != "7" || remote.Stock != 0 {
-		t.Fatalf("inventory or approved price %+v", remote)
+	if remote.Price != "1234.56" || remote.Discount != "12" || remote.Stock != 0 {
+		t.Fatalf("inventory %+v", remote)
 	}
 }
-func TestFlowwowRetriesLockedUpdateOfSameCard(t *testing.T) {
-	ctx := t.Context()
-	client := NewMockFlowwowClient()
-	request := flowwowFixtureRequest()
-	var progress ce.Progress
-	for range 3 {
-		result, err := client.Advance(ctx, "flowwow", request, progress)
-		if err != nil {
-			t.Fatal(err)
-		}
-		progress = result.Progress
-	}
-	ids := progress.IDs
-	request.Action = "update"
-	request.Images = []string{"https://images.example.test/new-cover.jpg"}
-	transport := client.client.Transport
-	locked := true
-	updates := 0
-	client.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
-		switch r.URL.Path {
-		case "/apiseller/products/create":
-			t.Fatal("retry attempted to create a new Flowwow card")
-		case "/apiseller/products/update":
-			updates++
-			if locked {
-				return &http.Response{StatusCode: http.StatusLocked, Header: http.Header{"Retry-After": {"120"}},
-					Body: io.NopCloser(strings.NewReader(`{"message":"Editing locked"}`))}, nil
-			}
-		}
-		return transport.RoundTrip(r)
-	})
-
-	prepared, err := client.Advance(ctx, "flowwow", request, ce.Progress{})
-	if err != nil || prepared.Progress.Stage != "update" || prepared.Progress.IDs != ids {
-		t.Fatalf("prepare linked card: %+v, %v", prepared, err)
-	}
-	waiting, err := client.Advance(ctx, "flowwow", request, prepared.Progress)
-	if err != nil || waiting.Status != "queued" || waiting.RetryAfter != 2*time.Minute ||
-		waiting.Progress.Stage != "update" || waiting.Progress.IDs != ids || waiting.Progress.FlowwowLockedSince == nil {
-		t.Fatalf("first lock: %+v, %v", waiting, err)
-	}
-
-	since := time.Now().Add(-14 * time.Minute)
-	expiring := waiting.Progress
-	expiring.FlowwowLockedSince = &since
-	failure, err := client.Advance(ctx, "flowwow", request, expiring)
-	if err != nil || failure.Status != "failed" || failure.RetryAfter != 0 ||
-		!strings.Contains(failure.Message, "HTTP 423") || !strings.Contains(failure.Message, "Editing locked") {
-		t.Fatalf("persistent lock: %+v, %v", failure, err)
-	}
-
-	locked = false
-	expiredAt := time.Now().Add(-16 * time.Minute)
-	expired := waiting.Progress
-	expired.FlowwowLockedSince = &expiredAt
-	result, err := client.Advance(ctx, "flowwow", request, expired)
-	if err != nil || result.Status != "failed" || result.Progress.FlowwowLockedSince != nil || updates != 2 {
-		t.Fatalf("expired retry contacted the card: %+v, %v, %d writes", result, err, updates)
-	}
-	sent, err := client.Advance(ctx, "flowwow", request, waiting.Progress)
-	if err != nil || sent.Status != "queued" || sent.Progress.Stage != "verify" ||
-		sent.Progress.FlowwowLockedSince != nil || sent.Progress.IDs != ids {
-		t.Fatalf("resume linked update: %+v, %v", sent, err)
-	}
-	verified, err := client.Advance(ctx, "flowwow", request, sent.Progress)
-	if err != nil || verified.Status != "synced" || verified.Progress.IDs != ids || updates != 3 {
-		t.Fatalf("verify linked update: %+v, %v, %d writes", verified, err, updates)
-	}
-}
-
-func TestFlowwowExistingLookupAppliesMarketplaceContentAndPreservesPrice(t *testing.T) {
-	ctx := t.Context()
-	client := NewMockFlowwowClient()
-	request := flowwowFixtureRequest()
-	request.Action = "create"
-	request.Channel.PriceMinor = 208033
-	run := func() string {
-		t.Helper()
-		p := ce.Progress{}
-		status := ""
-		for range 3 {
-			result, err := client.Advance(ctx, "flowwow", request, p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			p, status = result.Progress, result.Status
-		}
-		return status
-	}
-	if status := run(); status != "synced" {
-		t.Fatal(status)
-	}
-	raw, err := client.Reference(ctx, "existing", request.SKU)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var response struct {
-		Card FlowwowProduct `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &response); err != nil || response.Card.ProductID <= 0 || response.Card.Price != "2080.33" {
-		t.Fatalf("lookup: %+v %v", response, err)
-	}
-	request.Action = "link"
-	request.Channel.ExistingID = fmt.Sprint(response.Card.ProductID)
-	request.Channel.Content = &ce.ChannelContent{Name: "Название площадки", Description: "Описание площадки"}
-	request.Channel.PriceMinor = 300000
-	if status := run(); status != "synced" {
-		t.Fatal(status)
-	}
-	card, err := client.find(ctx, request.SKU, "")
-	if err != nil || card == nil || card.ProductID != response.Card.ProductID ||
-		card.Name != request.Channel.Content.Name || card.Description != request.Channel.Content.Description ||
-		card.Price != response.Card.Price {
-		t.Fatalf("updated card: %+v %v", card, err)
-	}
-}
-
 func TestFlowwowLostCreateIsNeverReplayed(t *testing.T) {
 	c := NewMockFlowwowClient()
 	transport := c.client.Transport
@@ -239,7 +120,7 @@ func TestFlowwowLostCreateIsNeverReplayed(t *testing.T) {
 	}
 	p.Stage = "reconcile"
 	out, e = c.Advance(context.Background(), "flowwow", req, p)
-	if e != nil || out.Progress.Stage != "update" || creates != 1 {
+	if e != nil || out.Progress.Stage != "verify" || creates != 1 {
 		t.Fatalf("%+v %v creates=%d", out, e, creates)
 	}
 	p = ce.Progress{Stage: "reconcile", CreateAttempted: true}
@@ -335,11 +216,7 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 	m := c.client.Transport.(*flowwowMockTransport)
 	card := m.cards[r.SKU]
 	card.VAT = "0"
-	card.Images = append([]string{"https://seller.example.com/manual.jpg"}, card.Images...)
 	m.cards[r.SKU] = card
-	previous := &ce.SitePhotoBaseline{Before: append([]string(nil), r.Images...)}
-	r.Images[0] = "https://images.example.test/new-cover.jpg"
-	r.Images[1] = "https://images.example.test/new-side.jpg"
 	base := c.client.Transport
 	c.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/update") {
@@ -365,17 +242,7 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 		return base.RoundTrip(req)
 	})
 	r.Action = "update"
-	r.SavedContent = true
-	p := ce.Progress{SitePhotos: previous}
-	// All seller photos are replaced even if the previous baseline was
-	// captured before the site's change and the remote gallery is over limit.
-	for i := 0; i < 3; i++ {
-		out, err := c.Advance(context.Background(), "flowwow", r, p)
-		if err != nil || i == 2 && out.Status != "synced" {
-			t.Fatalf("replacement failed at %s: %+v, %v", p.Stage, out, err)
-		}
-		p = out.Progress
-	}
+	advance()
 	remote, err := c.find(context.Background(), r.SKU, "")
 	if err != nil {
 		t.Fatal(err)
@@ -387,11 +254,6 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 		if url != r.Images[i] {
 			t.Fatal("photo order changed")
 		}
-	}
-	remote.Images[0], remote.Images[1] = remote.Images[1], remote.Images[0]
-	confirmed, err := confirmFlowwowGallery(context.Background(), nil, r.Images[:6], remote.Images)
-	if err != nil || !confirmed {
-		t.Fatalf("equivalent Flowwow readback order was not accepted: %t, %v", confirmed, err)
 	}
 }
 
@@ -457,88 +319,11 @@ func TestFlowwowDefinitiveCreateRejectionCanBeCorrected(t *testing.T) {
 			t.Fatalf("status=%d result=%+v err=%v", status, out, e)
 		}
 		if status == 429 {
-			if out.Status != "queued" || out.Progress.Stage != "create" {
+			if out.Status != "failed" || out.Progress.Stage != "create" {
 				t.Fatal(out)
 			}
 		} else if out.Status != "failed" || out.Progress.Stage != "" {
 			t.Fatal(out)
 		}
-	}
-}
-
-func TestFlowwowSeasonalPackagingPreservesExistingCard(t *testing.T) {
-	ctx := t.Context()
-	client := NewMockFlowwowClient()
-	mock := client.client.Transport.(*flowwowMockTransport)
-	mock.postal = true
-	original := FlowwowProduct{
-		OfferID: "seasonal-card", ProductID: 982, Type: 1, SubCategoryID: 101,
-		Name: "Название в магазине Flowwow", Description: "Описание", Price: "2990.50", Discount: "12",
-		IsPostDelivery: true, Stock: 4, Images: []string{"https://images.example.test/plant.jpg"},
-		Properties: map[string]any{"height": map[string]any{"val": 45, "measure": 3}},
-	}
-	mock.cards[original.OfferID] = original
-	request := ce.Request{
-		Action: "update", ExistingID: original.OfferID, PackagingOnly: true,
-		Packaging: ce.Packaging{Season: "winter", Length: 40, Width: 20, Height: 50, Weight: 1750},
-	}
-	progress := ce.Progress{}
-	advance := func() ce.Result {
-		t.Helper()
-		result, err := client.Advance(ctx, "flowwow", request, progress)
-		if err != nil {
-			t.Fatal(err)
-		}
-		progress = result.Progress
-		return result
-	}
-	if result := advance(); result.Progress.Stage != "update" {
-		t.Fatalf("initial stage = %+v", result)
-	}
-	if result := advance(); result.Progress.Stage != "verify" {
-		t.Fatalf("update stage = %+v", result)
-	}
-	// Simulate recovery from a lost write receipt.
-	progress.Native = nil
-	if result := advance(); result.Status != "synced" {
-		t.Fatalf("readback = %+v", result)
-	}
-	saved := mock.cards[original.OfferID]
-	if saved.ProductID != original.ProductID || saved.Name != original.Name || saved.Description != original.Description ||
-		saved.Price != original.Price || saved.Discount != original.Discount || saved.Stock != original.Stock ||
-		len(saved.Images) != 1 || saved.Images[0] != original.Images[0] {
-		t.Fatalf("packaging changed seller content: %+v", saved)
-	}
-	got, _ := json.Marshal(saved.Properties["postWeight"])
-	if string(got) != `{"measure":2,"val":1750}` {
-		t.Fatalf("postWeight = %s", got)
-	}
-	got, _ = json.Marshal(saved.Properties["height"])
-	if string(got) != `{"measure":3,"val":45}` {
-		t.Fatalf("plant height = %s", got)
-	}
-
-	saved.IsPostDelivery = false
-	mock.cards[original.OfferID] = saved
-	progress = ce.Progress{}
-	advance()
-	if result := advance(); result.Status != "failed" {
-		t.Fatalf("postal delivery off = %+v", result)
-	}
-}
-
-func TestFlowwowHeightUsesDocumentedCentimetreIDWithoutLabel(t *testing.T) {
-	var field FlowwowField
-	if err := json.Unmarshal([]byte(`{"name":"Высота","field":"height","type":"measure","measure":[{"id":6},{"id":3}]}`), &field); err != nil {
-		t.Fatal(err)
-	}
-	code, value := flowwowPlantMeasurement(field, map[string]any{"height_cm": 30})
-	wire, _ := json.Marshal(value)
-	if code != "height_cm" || string(wire) != `{"measure":3,"val":30}` {
-		t.Fatalf("height %s: %s", code, wire)
-	}
-	field.Measure = field.Measure[:1]
-	if code, _ := flowwowPlantMeasurement(field, map[string]any{"height_cm": 30}); code != "" {
-		t.Fatal("centimetres sent as inches")
 	}
 }

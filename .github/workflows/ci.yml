@@ -350,9 +350,11 @@ jobs:
         run: |
           createdb -h 127.0.0.1 -U postgres ficusin_local_publisher_test
           createdb -h 127.0.0.1 -U postgres ficusin_staging_file_mock_test
-          go -C backend test ./internal/admin -run '^TestEditorPublicationLocalDatabase$|^TestFlowwowPublicationLocalDatabase$' -count=1
-          go -C backend test ./internal/flowwow -run '^TestFlowwowAttachmentLocalDatabase$' -count=1
-          go -C backend test ./internal/admin -run '^TestEditorSabyLinksReadMirrorWithoutChangingIdentityOrSavedPlan$' -count=1
+          go -C backend test ./internal/admin -run '^TestEditorPublicationLocalDatabase$|^TestFlowwowPublicationLocalDatabase$|^TestEditorMoveD13IntoD17LeavesArchivedSource$|^TestAtomicRetailPreviewAndRetry$' -count=1
+          go -C backend test ./internal/admin -run '^TestEditorSabyLinksReadMirrorWithoutChangingIdentityOrSavedPlan$|^TestEditorSabyTwoSizesKeepSeparateLinks$|^TestEditorRevisionConcurrentSave$' -count=1
+          go -C backend test -p 1 ./internal/integration ./internal/migrate -run '^TestUpgradedFlowwowStockWorkerNeverCallsPriceAPI$|^TestLegacyEditorFenceLocalDatabase$' -count=1
+          createdb -h 127.0.0.1 -U postgres ficusin_season_local
+          TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/ficusin_season_local?sslmode=disable go -C backend test ./internal/admin -run '^TestEditorSeasonPackagingQueuesLinkedVariants$' -count=1
           go -C backend test ./internal/admin -run '^TestSabyEditorPublicationLocalDatabase$' -count=1
           go -C backend test ./internal/admin -run '^TestOzonRejectedSavePreservesCreationReceiptOnLocalDatabase$|^TestPendingWBRevisionRunsAfterDefinitivePreflightFailureOnLocalDatabase$|^TestEditorMarketplaceLinksExcludeSabyReceiptsPostgres$' -count=1
           go -C backend test ./internal/integration ./internal/catalogeditor -run '^TestSabyEditorPreparedReceiptPostgresJSONBRoundTrip$|^TestSabyPublicationDecodeKeepsExactNumbersAfterJSONB$' -count=1

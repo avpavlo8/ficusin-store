@@ -111,7 +111,7 @@ export function AdminProductLinks({
     api<{ products: ProductLink[] }>("/api/v1/admin/products/links")
       .then((data) => {
         if (active) {
-          setProducts(data.products || []);
+          setProducts((data.products || []).filter((row) => row.status !== "archived"));
           setError("");
         }
       })

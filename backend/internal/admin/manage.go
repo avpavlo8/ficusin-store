@@ -514,28 +514,17 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 }
 
 func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Product, error) {
-	return repository.listProducts(ctx, nil)
+	return repository.ListEditorProducts(ctx, 0)
 }
 
-func (repository *PostgresRepository) ReadProduct(ctx context.Context, id int64) (Product, error) {
-	products, err := repository.listProducts(ctx, &id)
-	if err != nil {
-		return Product{}, err
-	}
-	if len(products) == 0 {
-		return Product{}, pgx.ErrNoRows
-	}
-	return products[0], nil
+func (repository *PostgresRepository) ListEditorProducts(ctx context.Context, id int64) ([]Product, error) {
+	return listEditorProductsFrom(ctx, repository.pool, id)
 }
-
-func (repository *PostgresRepository) listProducts(ctx context.Context, productID *int64) ([]Product, error) {
-	return listProductsFrom(ctx, repository.pool, productID, repository.editorPublicationMode)
-}
-func listProductsFrom(ctx context.Context, db interface {
+func listEditorProductsFrom(ctx context.Context, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, productID *int64, mode string) ([]Product, error) {
+}, id int64) ([]Product, error) {
 	rows, err := db.Query(ctx, `
-		SELECT p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
+		SELECT p.editor_revision, p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
 			p.short_description, p.description, p.care_instructions, p.status,
 			p.is_featured <> 0, p.catalog_section, COALESCE(p.plant_kind, ''),
 			COALESCE(p.light_level, ''), COALESCE(p.watering, ''),
@@ -556,16 +545,9 @@ func listProductsFrom(ctx context.Context, db interface {
 			p.category_id, p.plant_passport, p.important_warnings,
 			COALESCE((SELECT jsonb_agg(jsonb_build_object(
 				'provider', e.provider, 'type', e.id_type, 'externalId', e.external_id)
-				ORDER BY e.provider,e.id_type,e.external_id) FROM (
-					SELECT provider,id_type,external_id FROM product_external_ids
-					WHERE product_id=p.id AND status='active'
-						AND NOT (provider='wildberries' AND id_type IN ('sku','nm_id'))
-					UNION
-					SELECT 'flowwow','offer_id',link.offer_id FROM catalog_editor_remote_links link
-					JOIN product_variants v ON v.id=link.variant_id
-					WHERE v.product_id=p.id AND v.archived_at IS NULL
-						AND link.channel='flowwow' AND link.execution_mode=$2
-				) e), '[]'::jsonb),
+				ORDER BY e.provider,e.id_type) FROM product_external_ids e
+				WHERE e.product_id=p.id AND e.status='active'
+					AND NOT (e.provider='wildberries' AND e.id_type IN ('sku','nm_id'))), '[]'::jsonb),
 			COALESCE((SELECT jsonb_object_agg(a.code,v.value) FROM product_attribute_values v
 				JOIN attribute_definitions a ON a.id=v.attribute_id WHERE v.product_id=p.id), '{}'::jsonb),
 			EXISTS(
@@ -588,7 +570,6 @@ func listProductsFrom(ctx context.Context, db interface {
             (SELECT COUNT(*) FROM product_variants v WHERE v.product_id=p.id AND v.archived_at IS NULL),
             (SELECT CASE WHEN COUNT(*)=COUNT(i.synced_at) AND MIN(i.synced_at)>TIMESTAMPTZ '1970-01-02' THEN MIN(i.synced_at) END FROM product_variants v LEFT JOIN order_sale_inventory i ON i.variant_id=v.id WHERE v.product_id=p.id AND v.is_active<>0),
             p.updated_at,
-			COALESCE(editor_save.save_id::text,''), editor_save.saved_at,
             COALESCE((SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0)) FROM product_variants v JOIN order_sale_inventory i ON i.variant_id=v.id WHERE v.product_id=p.id AND v.is_active<>0 AND v.archived_at IS NULL),0)::int,
             COALESCE((SELECT MIN(base_price_minor)::double precision/100 FROM product_variants WHERE product_id=p.id AND is_active<>0 AND archived_at IS NULL),0),
             COALESCE((SELECT MAX(base_price_minor)::double precision/100 FROM product_variants WHERE product_id=p.id AND is_active<>0 AND archived_at IS NULL),0),
@@ -649,15 +630,9 @@ func listProductsFrom(ctx context.Context, db interface {
 				FILTER(WHERE variant_id IS NOT NULL),'[]'::jsonb) variant_tasks
 			FROM invalid
 		) invalid_enums
-		LEFT JOIN LATERAL (
-			SELECT save_id,COALESCE(site_saved_at,queued_at) AS saved_at FROM catalog_editor_sync_jobs
-			WHERE $1::bigint IS NOT NULL AND product_id=p.id AND NOT packaging_only
-			AND (site_saved_at IS NOT NULL OR queued_at IS NOT NULL)
-			ORDER BY saved_at DESC,id DESC LIMIT 1
-		) editor_save ON true
-		WHERE ($1::bigint IS NULL OR p.id=$1)
+		WHERE ($1::bigint=0 OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
-	`, productID, mode)
+	`, id)
 	if err != nil {
 		return nil, fmt.Errorf("query admin products: %w", err)
 	}
@@ -668,7 +643,7 @@ func listProductsFrom(ctx context.Context, db interface {
 		var externalIDs []byte
 		var attributes []byte
 		var variantTasks, variantEnumTasks []byte
-		if err := rows.Scan(&item.ID, &item.Slug, &item.ProductCode, &item.Name,
+		if err := rows.Scan(&item.EditorRevision, &item.ID, &item.Slug, &item.ProductCode, &item.Name,
 			&item.LatinName, &item.ShortDescription, &item.Description,
 			&item.CareInstructions, &item.Status, &item.Featured,
 			&item.CatalogSection, &item.PlantKind, &item.LightLevel, &item.Watering,
@@ -678,7 +653,7 @@ func listProductsFrom(ctx context.Context, db interface {
 			&item.PackageHeightCM, &item.PackageWeightGrams, &item.WholesaleMinQty,
 			&item.SabyCode,
 			&item.CategoryID, &item.Passport, &item.ImportantWarnings,
-			&externalIDs, &attributes, &item.VariantStage1Missing, &item.UnknownEnumValues, &variantEnumTasks, &item.VariantCount, &item.StockUpdatedAt, &item.UpdatedAt, &item.EditorSaveID, &item.EditorSavedAt, &item.TotalStock, &item.MinPrice, &item.MaxPrice, &item.VariantsReady, &variantTasks); err != nil {
+			&externalIDs, &attributes, &item.VariantStage1Missing, &item.UnknownEnumValues, &variantEnumTasks, &item.VariantCount, &item.StockUpdatedAt, &item.UpdatedAt, &item.TotalStock, &item.MinPrice, &item.MaxPrice, &item.VariantsReady, &variantTasks); err != nil {
 			return nil, fmt.Errorf("scan admin product: %w", err)
 		}
 		if err := json.Unmarshal(externalIDs, &item.ExternalIDs); err != nil {
@@ -781,16 +756,19 @@ func (repository *PostgresRepository) UpdateProduct(
 		return Product{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, id, false); err != nil {
+		return Product{}, err
+	}
 	if err := updateProductTx(ctx, tx, actor, id, update, nil); err != nil {
 		return Product{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return Product{}, err
 	}
 	return repository.productByID(ctx, id)
 }
 
-func updateProductTx(ctx context.Context, tx pgx.Tx, actor Actor, id int64, update ProductUpdate, newIDs map[int64]int64) error {
+func updateProductTx(ctx context.Context, tx pgx.Tx, actor Actor, id int64, update ProductUpdate, ids map[int64]int64) error {
 	before, err := productAuditData(ctx, tx, id)
 	if err != nil {
 		return err
@@ -837,7 +815,7 @@ func updateProductTx(ctx context.Context, tx pgx.Tx, actor Actor, id int64, upda
 	if err := saveProductAttributes(ctx, tx, id, update.Attributes); err != nil {
 		return err
 	}
-	if err := applyVariantEdits(ctx, tx, actor, id, update.Variants, newIDs); err != nil {
+	if err := applyVariantEdits(ctx, tx, actor, id, update.Variants, ids); err != nil {
 		return err
 	}
 	for _, edit := range update.Variants {
@@ -1014,12 +992,14 @@ func (repository *PostgresRepository) categoryByID(ctx context.Context, id int64
 }
 
 func (repository *PostgresRepository) productByID(ctx context.Context, id int64) (Product, error) {
-	products, err := repository.listProducts(ctx, &id)
+	products, err := repository.ListEditorProducts(ctx, id)
 	if err != nil {
 		return Product{}, err
 	}
-	if len(products) > 0 {
-		return products[0], nil
+	for _, product := range products {
+		if product.ID == id {
+			return product, nil
+		}
 	}
 	return Product{}, pgx.ErrNoRows
 }

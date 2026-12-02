@@ -17,7 +17,7 @@ func (repository *PostgresRepository) ListVariantMedia(ctx context.Context, vari
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE media.variant_id = $1
-		ORDER BY media.is_primary DESC, media.sort_order, media.id
+		ORDER BY media.sort_order, media.id
 	`, variantID)
 	if err != nil {
 		return nil, fmt.Errorf("query variant media: %w", err)
@@ -48,6 +48,9 @@ func (repository *PostgresRepository) AddUploadedVariantMedia(
 		return ProductMedia{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, variantID, true); err != nil {
+		return ProductMedia{}, err
+	}
 
 	var productID int64
 	var alt string
@@ -79,7 +82,7 @@ func (repository *PostgresRepository) AddUploadedVariantMedia(
 	if err := insertAudit(ctx, tx, actor, "variant.media.add", "variant", fmt.Sprint(variantID), nil, map[string]any{"mediaId": id}); err != nil {
 		return ProductMedia{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return ProductMedia{}, err
 	}
 	items, err := repository.ListVariantMedia(ctx, variantID)
@@ -103,6 +106,9 @@ func (repository *PostgresRepository) DeleteVariantMedia(ctx context.Context, ac
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, variantID, true); err != nil {
+		return err
+	}
 	var source string
 	var primary bool
 	if err := tx.QueryRow(ctx, `
@@ -131,7 +137,7 @@ func (repository *PostgresRepository) DeleteVariantMedia(ctx context.Context, ac
 	if err := insertAudit(ctx, tx, actor, "variant.media.delete", "variant", fmt.Sprint(variantID), map[string]any{"mediaId": mediaID}, nil); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return commitEditorRevision(ctx, tx, actor.EditorRevision)
 }
 
 func (repository *PostgresRepository) SetPrimaryVariantMedia(ctx context.Context, actor Actor, variantID, mediaID int64) error {
@@ -143,6 +149,9 @@ func (repository *PostgresRepository) SetPrimaryVariantMedia(ctx context.Context
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, variantID, true); err != nil {
+		return err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM product_media WHERE id=$1 AND variant_id=$2)", mediaID, variantID).Scan(&exists); err != nil {
 		return err
@@ -156,7 +165,7 @@ func (repository *PostgresRepository) SetPrimaryVariantMedia(ctx context.Context
 	if err := insertAudit(ctx, tx, actor, "variant.media.primary", "variant", fmt.Sprint(variantID), nil, map[string]any{"mediaId": mediaID}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return commitEditorRevision(ctx, tx, actor.EditorRevision)
 }
 
 // CopyVariantMedia gives a SKU its own media row while retaining the stored image.
@@ -170,6 +179,9 @@ func (repository *PostgresRepository) CopyVariantMedia(ctx context.Context, acto
 		return ProductMedia{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, variantID, true); err != nil {
+		return ProductMedia{}, err
+	}
 	var productID int64
 	if err := tx.QueryRow(ctx, "SELECT product_id FROM product_variants WHERE id=$1 FOR UPDATE", variantID).Scan(&productID); err != nil {
 		return ProductMedia{}, err
@@ -189,7 +201,7 @@ func (repository *PostgresRepository) CopyVariantMedia(ctx context.Context, acto
 	if err := insertAudit(ctx, tx, actor, "variant.media.copy", "variant", fmt.Sprint(variantID), nil, map[string]any{"mediaId": id, "sourceMediaId": mediaID}); err != nil {
 		return ProductMedia{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return ProductMedia{}, err
 	}
 	items, err := repository.ListVariantMedia(ctx, variantID)

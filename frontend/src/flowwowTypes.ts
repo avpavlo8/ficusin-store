@@ -1,11 +1,8 @@
 export type FlowwowChannel = {
-  lookupVerified?: boolean;
-  content?: { name: string; description: string };
   enabled: boolean;
   mode: "create" | "link";
   existingId: string;
   article?: string;
-  priceMinor?: number;
   category: { id: string; name: string };
   attributes?: Record<string, unknown>;
 };

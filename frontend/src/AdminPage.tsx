@@ -194,7 +194,7 @@ export default function AdminPage() {
               )}
               {section === "flowwow" && (
                 <Suspense fallback={<WorkspaceState kind="loading" title="Загружаем Flowwow…" />}>
-                  <AdminFlowwow canAttach={can("products.manage") && can("integrations.edit")} />
+                  <AdminFlowwow />
                 </Suspense>
               )}
               {section === "avito" && (

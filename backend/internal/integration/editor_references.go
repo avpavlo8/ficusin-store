@@ -16,14 +16,14 @@ func (e *MarketplaceExecutor) ReadEditorReference(ctx context.Context, ch, kind 
 		if !e.Configured(ch) {
 			return nil, fmt.Errorf("Подключение %s не настроено", ch)
 		}
-		remote, err := e.ReadEditorCard(ctx, ch, q)
+		card, err := e.LookupEditorCard(ctx, ch, q)
 		if err != nil {
 			return nil, err
 		}
-		if remote.ExternalIDs.ProductID == "" || remote.ExternalIDs.ProductID == "0" {
+		if card.ProductID == "" || card.ProductID == "0" {
 			return nil, fmt.Errorf("Товар не найден в кабинете продавца")
 		}
-		return json.Marshal(map[string]any{"card": remote.ExternalIDs, "editor": remote})
+		return json.Marshal(map[string]any{"card": card})
 	}
 	var raw json.RawMessage
 	path := ""

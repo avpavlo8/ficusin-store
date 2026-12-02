@@ -28,7 +28,6 @@ const (
 	PermissionProductsRead     = "products.read"
 	PermissionProductsEdit     = "products.edit"
 	PermissionProductsManage   = "products.manage"
-	PermissionVariantAttach    = "products.variants.attach"
 	PermissionDelete           = "catalog.delete"
 	PermissionReturnsDelete    = "returns.delete"
 	PermissionReturnsRead      = "returns.read"
@@ -58,7 +57,7 @@ func Can(role, permission string) bool {
 		return permission == PermissionChat || permission == PermissionDashboard || permission == PermissionCustomersRead ||
 			permission == PermissionCustomersEdit || permission == PermissionOrdersRead ||
 			permission == PermissionOrdersEdit || permission == PermissionProductsRead ||
-			permission == PermissionProductsEdit || permission == PermissionProductsManage || permission == PermissionVariantAttach || permission == PermissionReturnsRead ||
+			permission == PermissionProductsEdit || permission == PermissionProductsManage || permission == PermissionReturnsRead ||
 			permission == PermissionReturnsEdit || permission == PermissionReturnsReceipt || permission == PermissionReturnsDelete ||
 			permission == PermissionProcurementRead || permission == PermissionProcurementEdit ||
 			permission == PermissionAnalyticsRead
@@ -66,7 +65,7 @@ func Can(role, permission string) bool {
 		return permission == PermissionChat || permission == PermissionProcurementRead || permission == PermissionDashboard ||
 			permission == PermissionCustomersRead ||
 			permission == PermissionOrdersRead || permission == PermissionOrdersEdit ||
-			permission == PermissionProductsRead || permission == PermissionProductsEdit || permission == PermissionProductsManage || permission == PermissionVariantAttach ||
+			permission == PermissionProductsRead || permission == PermissionProductsEdit || permission == PermissionProductsManage ||
 			permission == PermissionReturnsRead || permission == PermissionReturnsEdit || permission == PermissionReturnsReceipt
 	default:
 		return false
@@ -99,8 +98,9 @@ type RecentOrder struct {
 }
 
 type Actor struct {
-	CustomerID int64
-	Role       string
+	EditorRevision *EditorRevision `json:"-"`
+	CustomerID     int64
+	Role           string
 }
 
 type Customer struct {
@@ -179,6 +179,7 @@ type OrderItem struct {
 }
 
 type Product struct {
+	EditorRevision       int64                 `json:"editorRevision"`
 	TotalStock           int                   `json:"totalStock"`
 	MinPrice             float64               `json:"minPrice"`
 	MaxPrice             float64               `json:"maxPrice"`
@@ -188,8 +189,6 @@ type Product struct {
 	VariantCount         int                   `json:"variantCount"`
 	StockUpdatedAt       *time.Time            `json:"stockUpdatedAt"`
 	UpdatedAt            time.Time             `json:"updatedAt"`
-	EditorSaveID         string                `json:"editorSaveId,omitempty"`
-	EditorSavedAt        *time.Time            `json:"editorSavedAt,omitempty"`
 	ID                   int64                 `json:"id"`
 	Slug                 string                `json:"slug"`
 	ProductCode          string                `json:"productCode"`

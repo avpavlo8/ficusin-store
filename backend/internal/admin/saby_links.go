@@ -22,6 +22,7 @@ type SabyLinkCandidate struct {
 	Missing         bool            `json:"missing"`
 	LinkedVariantID *int64          `json:"linkedVariantId,omitempty"`
 	LinkedProductID *int64          `json:"linkedProductId,omitempty"`
+	MappedVariantID *int64          `json:"mappedVariantId,omitempty"`
 	MappedProductID *int64          `json:"mappedProductId,omitempty"`
 }
 
@@ -32,14 +33,14 @@ func (repository *PostgresRepository) SearchSabyLinkCandidates(ctx context.Conte
 	if len([]rune(query)) < 2 || len([]rune(query)) > 100 {
 		return nil, fmt.Errorf("%w: введите от 2 до 100 символов", ErrInvalidInput)
 	}
-	rows, err := repository.pool.Query(ctx, `SELECT n.saby_id,n.code,n.article,n.name,n.missing_since IS NOT NULL,v.id,p.id,e.product_id,COALESCE(f.saby_id,''),COALESCE(NULLIF(array_to_string(f.path,' / '),''),f.name,''),ARRAY(
+	rows, err := repository.pool.Query(ctx, `SELECT n.saby_id,n.code,n.article,n.name,n.missing_since IS NOT NULL,v.id,p.id,e.product_id,e.variant_id,COALESCE(f.saby_id,''),COALESCE(NULLIF(array_to_string(f.path,' / '),''),f.name,''),ARRAY(
 			SELECT CASE x.provider WHEN 'wildberries' THEN 'wb' ELSE x.provider END
 			FROM product_external_ids x WHERE x.variant_id=v.id AND x.status='active' AND x.provider IN ('wildberries','ozon','flowwow')
 			UNION SELECT l.channel FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.execution_mode=$2 AND l.channel IN ('wb','ozon','flowwow')
 			ORDER BY 1)
 		FROM saby_nomenclature n LEFT JOIN saby_catalog_folders f ON f.saby_id=n.folder_saby_id AND f.missing_since IS NULL LEFT JOIN product_variants v ON v.saby_id=n.saby_id
 		LEFT JOIN products p ON p.saby_id=n.saby_id
-		LEFT JOIN product_external_ids e ON e.provider='saby' AND e.id_type='id' AND e.external_id=n.saby_id
+		LEFT JOIN product_external_ids e ON e.provider='saby' AND e.id_type='id' AND e.external_id=n.saby_id AND e.status='active'
 		WHERE n.saby_id ILIKE '%' || $1 || '%' OR n.code ILIKE '%' || $1 || '%'
 		   OR n.article ILIKE '%' || $1 || '%' OR n.name ILIKE '%' || $1 || '%'
 		ORDER BY (UPPER(n.code)=UPPER($1)) DESC,(n.saby_id=$1) DESC,(n.missing_since IS NULL) DESC,n.name,n.saby_id LIMIT 30`, query, repository.editorPublicationMode)
@@ -51,7 +52,7 @@ func (repository *PostgresRepository) SearchSabyLinkCandidates(ctx context.Conte
 	for rows.Next() {
 		var item SabyLinkCandidate
 		var folder EditorCategory
-		if err := rows.Scan(&item.ID, &item.Code, &item.Article, &item.Name, &item.Missing, &item.LinkedVariantID, &item.LinkedProductID, &item.MappedProductID, &folder.ID, &folder.Name, &item.Channels); err != nil {
+		if err := rows.Scan(&item.ID, &item.Code, &item.Article, &item.Name, &item.Missing, &item.LinkedVariantID, &item.LinkedProductID, &item.MappedProductID, &item.MappedVariantID, &folder.ID, &folder.Name, &item.Channels); err != nil {
 			return nil, err
 		}
 		if folder.ID != "" {
@@ -179,14 +180,6 @@ func (repository *PostgresRepository) RebindVariantToSaby(ctx context.Context, a
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err = rebindVariantToSabyTx(ctx, tx, actor, variantID, oldID, newID, false); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func rebindVariantToSabyTx(ctx context.Context, tx pgx.Tx, actor Actor, variantID int64, oldID, newID string, editorChange bool) error {
-	var err error
 	var productID int64
 	var sku, currentID string
 	var archived bool
@@ -201,25 +194,8 @@ func rebindVariantToSabyTx(ctx context.Context, tx pgx.Tx, actor Actor, variantI
 		EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$1 AND id<>$2)`, oldID, variantID).Scan(&oldStillCurrent, &otherUsesOld); err != nil {
 		return err
 	}
-	if oldStillCurrent && !editorChange || otherUsesOld {
+	if oldStillCurrent || otherUsesOld {
 		return fmt.Errorf("%w: старая запись ещё актуальна или используется другим размером", ErrInvalidInput)
-	}
-	if editorChange {
-		if _, err = tx.Exec(ctx, `SELECT 1 FROM inventory WHERE variant_id=$1 FOR UPDATE`, variantID); err != nil {
-			return err
-		}
-		var busy bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'
-			AND (status IN ('prepared','queued','processing','needs_attention') OR pending_payload IS NOT NULL
-			OR status='failed' AND progress->>'ambiguous'='true'))
-			OR EXISTS (SELECT 1 FROM cashier_stock_layers l JOIN cashier_stock_reservations r ON r.id=l.reservation_id
-				WHERE l.variant_id=$1 AND l.released_quantity<l.quantity AND r.completed_at IS NULL AND r.cancelled_at IS NULL)`, variantID).Scan(&busy); err != nil {
-			return err
-		}
-		if busy {
-			return fmt.Errorf("%w: дождитесь завершения обмена СБИС и снятия активных резервов перед сменой кода", ErrInvalidInput)
-		}
 	}
 	var newCode string
 	var missing bool
@@ -280,15 +256,6 @@ func rebindVariantToSabyTx(ctx context.Context, tx pgx.Tx, actor Actor, variantI
 			return err
 		}
 	}
-	if editorChange {
-		if _, err = tx.Exec(ctx, `UPDATE product_external_ids SET status='legacy',is_primary=FALSE,updated_at=NOW()
-			WHERE product_id=$1 AND variant_id=$2 AND provider='saby' AND id_type='alias' AND status='active'`, productID, variantID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='saby' AND remote_id=$2`, variantID, oldID); err != nil {
-			return err
-		}
-	}
 	if _, err = tx.Exec(ctx, `UPDATE inventory SET available_qty=0,synced_at=TIMESTAMPTZ '1970-01-01 00:00:00+00' WHERE variant_id=$1`, variantID); err != nil {
 		return err
 	}
@@ -296,5 +263,5 @@ func rebindVariantToSabyTx(ctx context.Context, tx pgx.Tx, actor Actor, variantI
 		map[string]any{"sku": sku, "sabyId": oldID}, map[string]any{"sku": sku, "productId": productID, "sabyId": newID, "code": newCode}); err != nil {
 		return err
 	}
-	return nil
+	return tx.Commit(ctx)
 }

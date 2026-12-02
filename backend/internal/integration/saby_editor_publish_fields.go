@@ -12,8 +12,6 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 )
 
-var errSabyDescriptionUnconfirmed = errors.New("СБИС не подтвердил сохранённое описание. Откройте обмен и повторите проверку после сверки описания в СБИС")
-
 var sabyEditorUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func validateSabyEditorNativeIdentity(card *sabyEditorNativeRecord, r ce.Request, ids ce.RemoteIDs) error {
@@ -41,19 +39,6 @@ func validateSabyEditorNativeIdentity(card *sabyEditorNativeRecord, r ce.Request
 	}
 	return nil
 }
-func sabyEditorContentDescription(r ce.Request) string {
-	height := ce.Values(r.SiteAttributes["height_cm"])
-	if !r.SavedContent || len(height) != 1 {
-		return r.Description
-	}
-	value, err := strconv.ParseFloat(height[0].Value, 64)
-	if err != nil || value <= 0 {
-		return r.Description
-	}
-	line := "Высота растения: " + strconv.FormatFloat(value, 'f', -1, 64) + " см"
-	return strings.TrimSpace(strings.TrimSpace(r.Description) + "\n\n" + line)
-}
-
 func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) (map[string]json.RawMessage, []string, error) {
 	fields := map[string]json.RawMessage{}
 	set := func(key string, value any) { fields[key], _ = json.Marshal(value) }
@@ -65,16 +50,14 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 		folder, _ := strconv.ParseInt(r.Saby.Folder.ID, 10, 64)
 		set("Folder", folder)
 	}
-	description, err := sabyEditorDescription(sabyEditorContentDescription(r))
+	description, err := sabyEditorDescription(r.Description)
 	if err != nil {
 		return nil, nil, err
 	}
 	fields["Description"] = description
-	if !r.SavedContent || state.Created {
-		fields["CodeList"], err = sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
-		if err != nil {
-			return nil, nil, err
-		}
+	fields["CodeList"], err = sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Existing-card content saves do not approve a price change. Omit the
 	// unmanaged price list so only the explicit price publication can alter it.
@@ -226,36 +209,28 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	if json.Unmarshal(card.value("IsDraft"), &draft) != nil || draft {
 		return errors.New("СБИС ещё не подтвердил окончательное сохранение карточки")
 	}
-	// Verify the exact description that was in the durable Update request.
-	// A later deployment can change how a description is built.
-	sent, err := parseSabyEditorNativeRecord(state.PreparedData)
+	expected, err := sabyEditorDescription(r.Description)
 	if err != nil {
 		return err
 	}
-	expected := sent.value("Description")
-	if len(expected) == 0 || !json.Valid(expected) {
-		return errors.New("В сохранённом запросе СБИС отсутствует описание для сверки")
+	if !sabyEditorJSONEqual(card.value("Description"), expected) {
+		return errors.New("СБИС не подтвердил сохранённое описание")
 	}
-	if !sabyEditorDescriptionMatches(card.value("Description"), expected) {
-		return errSabyDescriptionUnconfirmed
+	codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))
+	if err != nil {
+		return err
 	}
-	if !r.SavedContent || state.Created {
-		codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))
-		if err != nil {
-			return err
+	barcodeFound := false
+	for i := range codes.rows {
+		var code string
+		json.Unmarshal(codes.cell(i, "Code"), &code)
+		typ, e := sabyEditorNativeInt(codes.cell(i, "Type"))
+		if code == r.Barcode && e == nil && typ == 2 {
+			barcodeFound = true
 		}
-		barcodeFound := false
-		for i := range codes.rows {
-			var code string
-			json.Unmarshal(codes.cell(i, "Code"), &code)
-			typ, e := sabyEditorNativeInt(codes.cell(i, "Type"))
-			if code == r.Barcode && e == nil && typ == 2 {
-				barcodeFound = true
-			}
-		}
-		if !barcodeFound {
-			return errors.New("СБИС не подтвердил штрихкод EAN-13")
-		}
+	}
+	if !barcodeFound {
+		return errors.New("СБИС не подтвердил штрихкод EAN-13")
 	}
 	if state.Created && state.BasePriceIncluded {
 		matched, err := sabyEditorBasePriceMatches(card, r.PriceMinor)

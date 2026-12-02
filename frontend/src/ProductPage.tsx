@@ -6,7 +6,7 @@ import { ProductPurchasePanel } from "./product/ProductPurchasePanel";
 import { PurchaseReviewSummary } from "./product/PurchaseReviewSummary";
 import { PlantAbout, PlantCareGuide, PlantQuestions } from "./product/PlantCareGuide";
 import type { ProductDetail } from "./product/types";
-import { attributeValue, displayAttributeValue, money } from "./product/types";
+import { attributeValue, displayAttributeValue, money, selectedAttributes } from "./product/types";
 import { useSharedCart } from "./lib/cart";
 import { orderStorefrontCategories } from "./lib/category-order";
 import { track } from "./lib/analytics";
@@ -110,8 +110,26 @@ export default function ProductPage({ slug }: { slug: string }) {
   >([]);
   const [initialProduct] = useState(() => readInitialProduct(slug));
   const [fetchedProduct, setFetchedProduct] = useState<ProductDetail | null>(null);
-  const product = initialProduct ?? fetchedProduct;
+  const baseProduct = initialProduct ?? fetchedProduct;
   const [selectedID, setSelectedID] = useState<number | null>(null);
+  const [requestedSKU] = useState(() => new URLSearchParams(window.location.search).get("sku"));
+  const requestedVariant =
+    baseProduct?.variants.find((item) => item.sku === requestedSKU) ?? baseProduct?.variants[0];
+  const variant = baseProduct?.variants.find((item) => item.id === selectedID) ?? requestedVariant;
+  const product = useMemo(() => {
+    const content = variant?.contentOverrides;
+    if (!baseProduct || !content) return baseProduct;
+    return {
+      ...baseProduct,
+      ...content,
+      latin: content.latinName ?? baseProduct.latin,
+      importantWarnings:
+        ("importantWarnings" in content
+          ? content.importantWarnings
+          : baseProduct.importantWarnings) || [],
+      passport: { ...baseProduct.passport, ...content.passport },
+    };
+  }, [baseProduct, variant]);
   const [activeImage, setActiveImage] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -195,20 +213,15 @@ export default function ProductPage({ slug }: { slug: string }) {
     return order(children.get(null) || []).map(branch);
   }, [categories]);
 
-  const [requestedSKU] = useState(() => new URLSearchParams(window.location.search).get("sku"));
-  const requestedVariant =
-    product?.variants.find((item) => item.sku === requestedSKU) ?? product?.variants[0];
-  const variant = product?.variants.find((item) => item.id === selectedID) ?? requestedVariant;
-
   useEffect(() => {
-    if (!product) return;
+    if (!baseProduct) return;
     track("view_item", {
-      productCode: product.id,
+      productCode: baseProduct.id,
       sku: requestedVariant?.sku,
       value: requestedVariant?.price,
-      properties: { name: product.name, category: product.catalogSection },
+      properties: { name: baseProduct.name, category: baseProduct.catalogSection },
     });
-  }, [product, requestedVariant]);
+  }, [baseProduct, requestedVariant]);
 
   useEffect(() => {
     if (!variant) return;
@@ -351,15 +364,13 @@ export default function ProductPage({ slug }: { slug: string }) {
       </main>
     );
 
-  const customerAttributes = [...product.attributes, ...(variant?.attributes || [])].filter(
+  const customerAttributes = selectedAttributes(product, variant).filter(
     (item) =>
       item.showInCharacteristics !== false &&
       (product.catalogSection === "plants" || !plantOnlyAttributeCodes.has(item.code)),
   );
   const category = categories.find((item) => item.id === product.categoryId);
-  const gallery = variant?.images?.length
-    ? [...new Set([...(product.coverImage ? [product.coverImage] : []), ...variant.images])]
-    : product.images;
+  const gallery = variant?.images?.length ? variant.images : product.images;
   const isPlant = product.catalogSection === "plants";
   const hasPlantFAQ =
     product.passport.faq?.some((item) => item.question.trim() && item.answer.trim()) ?? false;

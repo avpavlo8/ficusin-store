@@ -340,12 +340,14 @@ func (repository *PostgresRepository) SetProductCollectionMembership(ctx context
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return err
+	}
 	if err := setMembershipTx(ctx, tx, actor, productID, collectionID, included); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return commitEditorRevision(ctx, tx, actor.EditorRevision)
 }
-
 func setMembershipTx(ctx context.Context, tx pgx.Tx, actor Actor, productID, collectionID int64, included bool) error {
 	var err error
 	var mode string

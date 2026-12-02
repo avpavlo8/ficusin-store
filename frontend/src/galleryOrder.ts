@@ -1,16 +1,11 @@
 import type { DraftMedia, ProductCreationDraft } from "./productCreationDraft";
 
-export function moveGalleryPhoto(
-  items: DraftMedia[],
-  id: string,
-  targetId: string | null,
-): DraftMedia[] {
+export function moveGalleryPhoto(items: DraftMedia[], id: string, targetId: string): DraftMedia[] {
   if (id === targetId) return items;
   const moved = items.find((item) => item.id === id);
   if (!moved) return items;
-  if (targetId === null && !moved.type.startsWith("image/")) return items;
   const rest = items.filter((item) => item.id !== id);
-  const index = targetId === null ? 0 : rest.findIndex((item) => item.id === targetId);
+  const index = rest.findIndex((item) => item.id === targetId);
   if (index < 0) return items;
   return [...rest.slice(0, index), moved, ...rest.slice(index)];
 }
@@ -29,17 +24,31 @@ export function variantGallery(draft: ProductCreationDraft, variantId: string): 
   const photos =
     variant?.mediaCustomized || variant?.media?.length ? variant.media || [] : draft.media;
   const cover = commonCover(draft);
-  return cover ? [cover, ...photos.filter((item) => !samePhoto(item, cover))] : photos;
+  if (!cover || photos.some((item) => samePhoto(item, cover))) return photos;
+  // A variant with its own photos also displays the shared product cover.
+  return [cover, ...photos];
 }
 
-// The shared cover is persisted once at product scope. It is part of each
-// displayed gallery, but must not be copied into every SKU during Save.
 export function variantMediaToPersist(
   draft: ProductCreationDraft,
   variantId: string,
 ): DraftMedia[] {
-  const cover = commonCover(draft);
-  return variantGallery(draft, variantId).filter((photo) => !cover || !samePhoto(photo, cover));
+  return draft.variants?.find((row) => row.id === variantId)?.media || [];
+}
+
+export function selectGalleryCover(
+  draft: ProductCreationDraft,
+  photo: DraftMedia,
+): Partial<ProductCreationDraft> {
+  const existing = draft.media.find((item) => samePhoto(item, photo));
+  return {
+    cover: existing || photo,
+    media: existing ? draft.media : [...draft.media, photo],
+    variants: draft.variants?.map((row) => {
+      if (!row.media?.length || !row.media.some((item) => samePhoto(item, photo))) return row;
+      return { ...row, media: variantGallery(draft, row.id) };
+    }),
+  };
 }
 
 export function replaceVariantGallery(
@@ -48,30 +57,30 @@ export function replaceVariantGallery(
   media: DraftMedia[],
 ): Partial<ProductCreationDraft> {
   const previous = commonCover(draft);
-  const cover = media.find((item) => item.type.startsWith("image/")) || null;
-  const previousRetained = previous && media.some((item) => samePhoto(item, previous));
-  const shared = draft.media.filter(
-    (item) => !previous || previousRetained || !samePhoto(item, previous),
+  const cover =
+    (previous && media.find((item) => samePhoto(item, previous))) ||
+    media.find((item) => item.type.startsWith("image/")) ||
+    null;
+  let shared = draft.media;
+  if (previous && (!cover || !samePhoto(previous, cover)))
+    shared = shared.filter((item) => !samePhoto(item, previous));
+  if (cover && !shared.some((item) => samePhoto(item, cover))) shared = [...shared, cover];
+  const variant = draft.variants?.find((row) => row.id === variantId);
+  const owned = variant?.media || [];
+  // An inherited cover at the front can continue to come from the product.
+  // An explicitly moved cover, or one already belonging to this variant,
+  // needs a gallery entry so its position survives saving and reopening.
+  const scoped = media.filter(
+    (item, i) =>
+      !cover || i !== 0 || !samePhoto(item, cover) || owned.some((x) => samePhoto(x, item)),
   );
   return {
     cover,
-    media: cover ? [cover, ...shared.filter((item) => !samePhoto(item, cover))] : shared,
-    variants: draft.variants?.map((item) =>
-      item.id === variantId
-        ? {
-            ...item,
-            media: media.filter((photo) => !cover || !samePhoto(photo, cover)),
-            mediaInitialized: true,
-            mediaCustomized: true,
-          }
-        : !item.mediaCustomized && !item.media?.length
-          ? {
-              ...item,
-              media: draft.media.filter((photo) => !previous || !samePhoto(photo, previous)),
-              mediaInitialized: true,
-              mediaCustomized: true,
-            }
-          : item,
+    media: shared,
+    variants: draft.variants?.map((row) =>
+      row.id === variantId
+        ? { ...row, media: scoped, mediaInitialized: true, mediaCustomized: true }
+        : row,
     ),
   };
 }

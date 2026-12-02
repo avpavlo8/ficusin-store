@@ -15,11 +15,8 @@ import (
 )
 
 type catalogGalleryChanges struct {
-	Removed        []int
-	RemovedSources []string
-	AlreadyPresent []string
-	AdoptedAliases []string
-	Added          []string
+	Removed []int
+	Added   []string
 }
 
 func (c catalogGalleryChanges) apply(current []string) []string {
@@ -57,16 +54,8 @@ func catalogGalleryDelta(ctx context.Context, client *http.Client, current []str
 func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string, baseline *ce.SitePhotoBaseline, after, previouslySent []string) (catalogGalleryChanges, error) {
 	removed, added := catalogSitePhotoDelta(baseline, after)
 	changes := catalogGalleryChanges{}
-	var retainedAliases []string
-	if matcher.deduplicateAdditions && baseline != nil {
-		for _, candidate := range baseline.Unmanaged {
-			if slices.Contains(after, candidate) {
-				retainedAliases = append(retainedAliases, candidate)
-			}
-		}
-	}
 	for _, source := range removed {
-		matches, err := matcher.matches(ctx, source, current, false)
+		matches, err := matcher.matches(ctx, source, current)
 		if err != nil {
 			return changes, err
 		}
@@ -74,51 +63,23 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 			return changes, errors.New("Найдено несколько совпадений фотографий. Состав галереи на площадке требует проверки")
 		}
 		if len(matches) == 1 {
-			if matcher.deduplicateAdditions {
-				replacements, err := matcher.matches(ctx, current[matches[0]], added, false)
-				if err != nil {
-					return changes, err
-				}
-				if len(replacements) > 0 {
-					// An identical replacement URL keeps the managed copy.
-					replacement := replacements[0]
-					added = slices.Delete(added, replacement, replacement+1)
-					continue
-				}
-				aliases, err := matcher.matches(ctx, current[matches[0]], retainedAliases, false)
-				if err != nil {
-					return changes, err
-				}
-				if len(aliases) > 0 {
-					changes.AdoptedAliases = append(changes.AdoptedAliases, retainedAliases[aliases[0]])
-					continue
-				}
-			}
 			changes.Removed = append(changes.Removed, matches[0])
-			changes.RemovedSources = append(changes.RemovedSources, source)
 		}
 	}
-	survivingGallery := changes.apply(current)
 	for _, source := range added {
-		wasSent := slices.Contains(previouslySent, source)
-		present := slices.Contains(survivingGallery, source)
-		if !present && (matcher.deduplicateAdditions || wasSent) {
-			matches, err := matcher.matches(ctx, source, survivingGallery, false)
+		if i := slices.Index(current, source); i >= 0 && !slices.Contains(changes.Removed, i) {
+			continue
+		}
+		if slices.Contains(previouslySent, source) {
+			matches, err := matcher.matches(ctx, source, current)
 			if err != nil {
 				return changes, err
 			}
-			present = len(matches) > 0
-		}
-		if present {
-			if !wasSent {
-				changes.AlreadyPresent = append(changes.AlreadyPresent, source)
+			if slices.ContainsFunc(matches, func(i int) bool { return !slices.Contains(changes.Removed, i) }) {
+				continue
 			}
-			continue
 		}
 		changes.Added = append(changes.Added, source)
-		if matcher.deduplicateAdditions {
-			survivingGallery = append(survivingGallery, source)
-		}
 	}
 	return changes, nil
 }
@@ -128,14 +89,11 @@ const catalogPhotoSampleSize = 24
 type catalogPhotoSample struct {
 	width, height int
 	pixels        *image.RGBA
-	square        *image.RGBA
 }
 type catalogPhotoMatcher struct {
-	client               *http.Client
-	cache                map[string]catalogPhotoSample
-	wildberries          bool
-	flowwow              bool
-	deduplicateAdditions bool
+	client      *http.Client
+	cache       map[string]catalogPhotoSample
+	wildberries bool
 }
 
 func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
@@ -145,7 +103,7 @@ func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
 	return &catalogPhotoMatcher{client: client, cache: map[string]catalogPhotoSample{}}
 }
 
-func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candidates []string, readback bool) ([]int, error) {
+func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candidates []string) ([]int, error) {
 	var exact []int
 	for i, candidate := range candidates {
 		if candidate == source {
@@ -165,8 +123,7 @@ func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candid
 		if err != nil {
 			return nil, err
 		}
-		if want.equivalent(got, m.wildberries) || readback && m.wildberries && matchesWildberriesReadback(want, got) ||
-			m.flowwow && want.square != nil && got.width == got.height && catalogPhotoPixelsEquivalent(want.square, got.pixels, false) {
+		if want.equivalent(got, m.wildberries) {
 			similar = append(similar, i)
 		}
 	}
@@ -198,41 +155,27 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 	}
 	sample := catalogPhotoSample{width: b.Dx(), height: b.Dy(), pixels: image.NewRGBA(image.Rect(0, 0, catalogPhotoSampleSize, catalogPhotoSampleSize))}
 	draw.BiLinear.Scale(sample.pixels, sample.pixels.Bounds(), img, b, draw.Src, nil)
-	if m.flowwow && b.Dx() != b.Dy() {
-		side := min(b.Dx(), b.Dy())
-		x, y := b.Min.X+(b.Dx()-side)/2, b.Min.Y+(b.Dy()-side)/2
-		sample.square = image.NewRGBA(sample.pixels.Bounds())
-		draw.BiLinear.Scale(sample.square, sample.square.Bounds(), img, image.Rect(x, y, x+side, y+side), draw.Src, nil)
-	}
 	m.cache[source] = sample
 	return sample, nil
 }
 
-func (a catalogPhotoSample) sameAspect(b catalogPhotoSample) bool {
-	crossA, crossB := int64(a.width)*int64(b.height), int64(b.width)*int64(a.height)
-	return (max(crossA, crossB)-min(crossA, crossB))*100 <= 2*max(crossA, crossB)
-}
-
 func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) bool {
-	// Accept normal resize and recompression, with conservative tolerances.
-	// Cropped or edited photos are distinct.
-	if !a.sameAspect(b) {
+	// Accept normal resize and recompression, with conservative tolerances
+	// for colour and aspect ratio. Cropped/edited photos are distinct.
+	crossA, crossB := int64(a.width)*int64(b.height), int64(b.width)*int64(a.height)
+	if (max(crossA, crossB)-min(crossA, crossB))*100 > 2*max(crossA, crossB) {
 		return false
 	}
-	return catalogPhotoPixelsEquivalent(a.pixels, b.pixels, wildberries)
-}
-
-func catalogPhotoPixelsEquivalent(a, b *image.RGBA, wildberries bool) bool {
 	var total, outliers int
-	for i, x := range a.Pix {
-		y := b.Pix[i]
+	for i, x := range a.pixels.Pix {
+		y := b.pixels.Pix[i]
 		diff := max(int(x), int(y)) - min(int(x), int(y))
 		total += diff
 		if diff > 12 {
 			outliers++
 		}
 	}
-	n := len(a.Pix)
+	n := len(a.pixels.Pix)
 	if wildberries {
 		// WB recompresses to WebP and makes small shifts to the same image.
 		// A size/aspect match and a unique pixel match are still required.
@@ -252,47 +195,13 @@ func (matcher *catalogPhotoMatcher) confirms(ctx context.Context, actual []strin
 	if len(actual) != *progress.PhotoCount {
 		return false, nil
 	}
-	for _, photo := range progress.PhotoRemoved {
-		matches, err := matcher.matches(ctx, photo, actual, false)
-		if err != nil || len(matches) != 0 {
-			return false, err
-		}
-	}
-
-	candidates := make([][]int, 0, len(progress.PhotoWrite))
 	for _, source := range progress.PhotoWrite {
-		matches, err := matcher.matches(ctx, source, actual, true)
+		matches, err := matcher.matches(ctx, source, actual)
 		if err != nil || len(matches) == 0 {
 			return false, err
 		}
-		candidates = append(candidates, matches)
 	}
-	return distinctCatalogPhotoMatches(candidates, len(actual)), nil
-}
-
-// Each submitted photo must have its own entry in the read-back gallery.
-func distinctCatalogPhotoMatches(candidates [][]int, total int) bool {
-	matched := make([]int, total)
-	var assign func(int, []bool) bool
-	assign = func(source int, seen []bool) bool {
-		for _, target := range candidates[source] {
-			if seen[target] {
-				continue
-			}
-			seen[target] = true
-			if matched[target] == 0 || assign(matched[target]-1, seen) {
-				matched[target] = source + 1
-				return true
-			}
-		}
-		return false
-	}
-	for source := range candidates {
-		if !assign(source, make([]bool, total)) {
-			return false
-		}
-	}
-	return true
+	return true, nil
 }
 
 func catalogPhotoURLs(raw any) ([]string, bool) {

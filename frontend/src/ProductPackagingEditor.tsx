@@ -4,12 +4,10 @@ import type { CategoryAttribute } from "./adminTypes";
 
 export function ProductPackagingEditor({
   schema,
-  required = false,
   values,
   onChange,
 }: {
   schema: CategoryAttribute[];
-  required?: boolean;
   values: Record<string, unknown>;
   onChange: (code: string, value: number | null) => void;
 }) {
@@ -17,9 +15,7 @@ export function ProductPackagingEditor({
     schema.some((item) => item.code === code) ? (
       <label key={code}>
         {label}
-        {required && " *"}
         <NumericInput
-          required={required}
           aria-label={ariaLabel}
           min="0"
           step="any"
@@ -34,9 +30,8 @@ export function ProductPackagingEditor({
     <div className="editor-packaging">
       {schema.some((item) => item.code === "package_weight_grams") && (
         <label>
-          Вес, кг{required && " *"}
+          Вес, кг
           <NumericInput
-            required={required}
             aria-label="Вес, кг"
             {...packagingWeightInput}
             inputMode="decimal"

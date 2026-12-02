@@ -280,4 +280,33 @@ func TestUnifiedPreviewAndCalculationUseSameWeightedCostWithoutPublishing(t *tes
 		t.Fatal("ambiguous Saby link was guessed or existing canonical identity was lost")
 	}
 
+	// Price calculation uses the same resolution before filling an empty supplier
+	// mapping. An unassigned sibling is not proof of which size an invoice meant.
+	must(resolveNewlyImportedProcurementVariants(ctx, tx, order))
+	var stored *int64
+	readAlias := func() {
+		t.Helper()
+		must(tx.QueryRow(ctx, "SELECT canonical_variant_id FROM procurement_supplier_aliases WHERE id=$1", alias).Scan(&stored))
+	}
+	readAlias()
+	if stored != nil {
+		t.Fatalf("wrote an ambiguous supplier mapping: %d", *stored)
+	}
+	_, err = tx.Exec(ctx, "UPDATE product_variants SET saby_id=$2 WHERE product_id=$1 AND label='D14'", product, key+"-separate")
+	must(err)
+	must(resolveNewlyImportedProcurementVariants(ctx, tx, order))
+	readAlias()
+	if stored == nil || *stored != variant {
+		t.Fatalf("did not fill an unambiguous supplier mapping: %v", stored)
+	}
+	var other int64
+	must(tx.QueryRow(ctx, "SELECT id FROM product_variants WHERE product_id=$1 AND label='D14'", product).Scan(&other))
+	_, err = tx.Exec(ctx, "UPDATE procurement_supplier_aliases SET canonical_variant_id=$2 WHERE id=$1", alias, other)
+	must(err)
+	must(resolveNewlyImportedProcurementVariants(ctx, tx, order))
+	readAlias()
+	if stored == nil || *stored != other {
+		t.Fatal("explicit supplier mapping was replaced")
+	}
+
 }

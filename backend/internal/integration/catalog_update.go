@@ -6,33 +6,35 @@ import (
 	"errors"
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
-	"math"
 	"strconv"
-	"strings"
 )
 
 // Hydrate updates from the existing remote card. Missing creation-form fields
 // must not erase remote characteristics, barcode, category, sizes or documents.
 func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, r ce.Request) (ce.Request, ce.RemoteIDs, error) {
-	var card map[string]any
-	var ids ce.RemoteIDs
-	var e error
-	if ch == "wb" {
-		card, e = p.findWBCard(ctx, r.ExistingID, false, false)
-		ids = wbRemoteIDs(card)
-	} else {
-		ids, e = p.lookup(ctx, ch, r.ExistingID, false)
-	}
+	ids, e := p.lookup(ctx, ch, r.ExistingID, false)
 	if e != nil {
 		return r, ids, e
 	}
 	if ids.ProductID == "" || ids.ProductID == "0" {
-		if ch == "ozon" && r.Channel.Article != nil && *r.Channel.Article != r.ExistingID && strings.EqualFold(*r.Channel.Article, r.ExistingID) {
-			return r, ids, fmt.Errorf("Ozon не нашёл карточку по сохранённой связи %q. В редакторе указан артикул %q. Проверьте регистр и привязку", r.ExistingID, *r.Channel.Article)
-		}
-		return r, ids, fmt.Errorf("по сохранённой связи %q площадка %s не вернула карточку", r.ExistingID, ch)
+		return r, ids, errors.New("связанная карточка не найдена на площадке")
 	}
-	if ch != "wb" {
+	var card map[string]any
+	if ch == "wb" {
+		var out struct {
+			Cards []map[string]any `json:"cards"`
+		}
+		e = p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": map[string]any{"limit": 100}, "filter": map[string]any{"textSearch": ids.ProductID, "withPhoto": -1}}}, &out)
+		if e != nil {
+			return r, ids, e
+		}
+		for _, item := range out.Cards {
+			if numericID(item["nmID"]) == ids.ProductID {
+				card = item
+				break
+			}
+		}
+	} else {
 		var out struct {
 			Result []map[string]any `json:"result"`
 		}
@@ -62,9 +64,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		r.Name, r.Description = "", ""
 		r.Channel, r.Marketplace = ce.Channel{}, ce.Marketplace{}
 		r.SiteAttributes = nil
-		r.SavedContent = false
 	}
-	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
 	if r.Name == "" {
 		key := "name"
 		if ch == "wb" {
@@ -72,7 +72,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		}
 		r.Name, _ = card[key].(string)
 	}
-	if r.Description == "" && !r.SavedContent {
+	if r.Description == "" {
 		r.Description, _ = card["description"].(string)
 	}
 	configuredCategory := r.Channel.Category.ID != ""
@@ -83,7 +83,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	}
 	if r.Channel.Category.ID != "" {
 		if ch == "wb" && r.Channel.Category.ID != category.ID {
-			return r, ids, errors.New("Категория не обновлена: API Wildberries не меняет предмет существующей карточки")
+			return r, ids, errors.New("категория созданной карточки Wildberries отличается; проверьте связь")
 		}
 		category = r.Channel.Category
 	}
@@ -176,7 +176,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		v := values[0]
 		switch a.Role(ch) {
 		case "description":
-			if r.Description == "" && !r.SavedContent {
+			if r.Description == "" {
 				r.Description = v.Value
 			}
 		case "brand":
@@ -233,6 +233,17 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	if (r.Action == "" || r.PackagingOnly) && len(r.Images) == 0 {
 		r.Images = ids.Gallery.Photos
 	}
+	if ch == "wb" {
+		if _, err := catalogPrice(r.WBPrice); err != nil {
+			prices, err := p.Executor.readWBProductPrices(ctx, ids.ProductID)
+			if err != nil {
+				return r, ids, err
+			}
+			if len(prices) > 0 {
+				r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
+			}
+		}
+	}
 	if ch == "ozon" {
 		if _, err := catalogPrice(r.OzonPrice); err != nil {
 			var prices struct {
@@ -256,56 +267,6 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	r.Action = "updating"
 	return r, ids, nil
 }
-
-func savedMarketplaceMeasurementWarning(request ce.Request, channel string) string {
-	available := map[string]bool{}
-	for _, attribute := range request.Schema {
-		code := ce.SiteAttributeCode(attribute)
-		if code != "" && procurementMarketplaceMeasurement(attribute, request.SiteAttributes[code], channel) != nil {
-			available[code] = true
-		}
-	}
-	return ce.MissingMeasurementMessage(request.ChangedMeasurements, available)
-}
-
-// Readback compares the edited fields against the same card and its current schema.
-func (p *CatalogPublisher) verifySavedMarketplaceContent(ctx context.Context, channel string, wanted ce.Request, identity ce.RemoteIDs) (string, error) {
-	actual, ids, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: wanted.ExistingID,
-		WBPrice: wanted.WBPrice, OzonPrice: wanted.OzonPrice})
-	if err != nil {
-		return "", err
-	}
-	if ids.ProductID != identity.ProductID || ids.OfferID != identity.OfferID {
-		return "Площадка вернула другие идентификаторы карточки", nil
-	}
-	if actual.Channel.Category.ID != wanted.Channel.Category.ID || actual.Channel.Category.TypeID != wanted.Channel.Category.TypeID {
-		return "Площадка не подтвердила изменение категории", nil
-	}
-	name, description := catalogContent(wanted)
-	if strings.TrimSpace(actual.Name) != name {
-		return "Площадка не подтвердила название", nil
-	}
-	if strings.TrimSpace(actual.Description) != description {
-		return "Площадка не подтвердила описание", nil
-	}
-	for _, attr := range actual.Schema {
-		code := ce.SiteAttributeCode(attr)
-		value, numeric := procurementMarketplaceMeasurement(attr, wanted.SiteAttributes[code], channel).(float64)
-		if code == "" || !numeric {
-			continue
-		}
-		values := ce.Values(actual.Channel.Attributes[strconv.FormatInt(attr.Key(), 10)])
-		if len(values) == 1 {
-			got, err := strconv.ParseFloat(strings.ReplaceAll(values[0].Value, ",", "."), 64)
-			if err == nil && math.Abs(got-value) < .001 {
-				continue
-			}
-		}
-		return fmt.Sprintf("Площадка не подтвердила характеристику «%s»", attr.Name), nil
-	}
-	return "", nil
-}
-
 func number(raw any) float64 {
 	switch v := raw.(type) {
 	case float64:
@@ -331,24 +292,7 @@ func (e *MarketplaceExecutor) ReadEditorCard(ctx context.Context, channel, ident
 		return ce.RemoteCard{}, errors.New("подключение площадки не настроено")
 	}
 	r, ids, err := (&CatalogPublisher{Executor: e}).hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: identifier})
-	if err != nil {
-		return ce.RemoteCard{}, err
-	}
-	result := ce.RemoteCard{Card: r, ExternalIDs: ids}
-	if channel == "wb" {
-		prices, err := e.readWBSizePrices(ctx, ids.ProductID)
-		if err != nil {
-			return ce.RemoteCard{}, err
-		}
-		result.WBPriceMissing = prices != nil && !wbHasAnyPrice(prices)
-		for _, size := range prices {
-			if size.Discounted > 0 {
-				result.Card.WBPrice = strconv.FormatFloat(float64(size.Discounted), 'f', 2, 64)
-				break
-			}
-		}
-	}
-	return result, nil
+	return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.

@@ -32,8 +32,16 @@ export function mergeSabyEditor({
   touched?: SabyEditorTouched;
   defaults?: { category?: ChannelCategory; folder?: ChannelCategory };
 }): SabyEditorConfig {
+  const plannedCode = local?.existingCode.trim() || saved?.existingCode.trim() || "";
+  const obsoletePlan = Boolean(
+    linked?.id &&
+      !touched.existingCode &&
+      plannedCode &&
+      plannedCode.toUpperCase() !== (linked.code || "").toUpperCase(),
+  );
   const category = (field: "category" | "folder") => {
     if (touched[field]) return local?.[field] || emptyCategory();
+    if (obsoletePlan) return linked?.[field] || emptyCategory();
     if (hasCategory(local?.[field])) return local![field];
     if (hasCategory(saved?.[field])) return saved![field];
     if (hasCategory(linked?.[field])) return linked![field];
@@ -54,10 +62,12 @@ export function mergeSabyEditor({
               : local?.mode || saved?.mode || "create",
     existingCode: touched.existingCode
       ? local?.existingCode || ""
-      : local?.existingCode.trim()
-        ? local.existingCode
-        : saved?.existingCode.trim()
-          ? saved.existingCode
-          : linked?.code || "",
+      : linked?.id
+        ? linked.code || ""
+        : local?.existingCode.trim()
+          ? local.existingCode
+          : saved?.existingCode.trim()
+            ? saved.existingCode
+            : linked?.code || "",
   };
 }

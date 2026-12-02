@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,71 +25,16 @@ type productPhotoStorage interface {
 	PublicURL(string) string
 }
 
+type editorUploadRepository interface {
+	BeginEditorUpload(context.Context, admin.Actor, int64, string, string, string) (bool, error)
+	CompleteEditorUpload(context.Context, admin.Actor, int64, string) error
+}
+
 type productMediaRepository interface {
 	ListProductMedia(context.Context, int64) ([]admin.ProductMedia, error)
 	AddUploadedProductMedia(context.Context, admin.Actor, int64, string, string, string) (admin.ProductMedia, error)
 	DeleteProductMedia(context.Context, admin.Actor, int64, int64) error
 	SetPrimaryProductMedia(context.Context, admin.Actor, int64, int64) error
-}
-
-func readAdminProductHandler(h adminHandlers) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
-			return
-		}
-		id, ok := pathID(w, r)
-		if !ok {
-			return
-		}
-		repo, ok := h.repository.(interface {
-			ReadProduct(context.Context, int64) (admin.Product, error)
-		})
-		if !ok {
-			h.failed(w, "read editor product", errors.New("product reader unavailable"))
-			return
-		}
-		product, err := repo.ReadProduct(r.Context(), id)
-		if err != nil {
-			h.failed(w, "read editor product", err)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]any{"product": product})
-	}
-}
-
-func mediaOrderHandler(h adminHandlers, variant bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		_, actor, ok := h.authorize(w, r, admin.PermissionProductsEdit)
-		if !ok {
-			return
-		}
-		id, ok := pathID(w, r)
-		if !ok {
-			return
-		}
-		var input admin.MediaOrder
-		if decodeJSONWithLimit(r, &input, 12000) != nil || input.MediaIDs == nil {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "Укажите порядок фотографий"})
-			return
-		}
-		repo, ok := h.repository.(interface {
-			SetMediaOrder(context.Context, admin.Actor, int64, bool, admin.MediaOrder) error
-		})
-		if !ok {
-			h.failed(w, "save gallery order", errors.New("gallery order unavailable"))
-			return
-		}
-		if err := repo.SetMediaOrder(r.Context(), actor, id, variant, input); err != nil {
-			if errors.Is(err, admin.ErrMediaOrderChanged) {
-				writeJSON(w, http.StatusConflict, errorResponse{Error: "Состав галереи изменился. Откройте карточку заново."})
-				return
-			}
-			h.failed(w, "save gallery order", err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
 }
 
 func listProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
@@ -170,32 +116,42 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 			return
 		}
 
-		card, large, err := photos.ProductCopies(raw)
-		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
-			return
-		}
-		tokenBytes := make([]byte, 16)
-		if _, err := rand.Read(tokenBytes); err != nil {
-			adminAPI.failed(response, "create product media token", err)
-			return
-		}
-		token := hex.EncodeToString(tokenBytes)
-		prefix := fmt.Sprintf("products/%d/%s", productID, token)
-		cardKey := prefix + "-card.jpg"
-		largeKey := prefix + "-large.jpg"
+		var token string
+		var repo editorUploadRepository
 		if stage {
-			repo, ok := adminAPI.repository.(interface {
-				StageEditorUpload(context.Context, admin.Actor, int64, string, string, string) error
-			})
-			if !ok {
+			hash := sha256.New()
+			fmt.Fprintf(hash, "%d/%d/", productID, actor.CustomerID)
+			hash.Write(raw)
+			token = hex.EncodeToString(hash.Sum(nil))
+			if repo, ok = adminAPI.repository.(editorUploadRepository); !ok {
 				adminAPI.failed(response, "stage photo", errors.New("staging unavailable"))
 				return
 			}
-			if err := repo.StageEditorUpload(request.Context(), actor, productID, token, storage.PublicURL(cardKey), storage.PublicURL(largeKey)); err != nil {
+		} else {
+			tokenBytes := make([]byte, 16)
+			if _, err := rand.Read(tokenBytes); err != nil {
+				adminAPI.failed(response, "create product media token", err)
+				return
+			}
+			token = hex.EncodeToString(tokenBytes)
+		}
+		prefix := fmt.Sprintf("products/%d/%s", productID, token)
+		cardKey, largeKey := prefix+"-card.jpg", prefix+"-large.jpg"
+		if stage {
+			ready, err := repo.BeginEditorUpload(request.Context(), actor, productID, token, storage.PublicURL(cardKey), storage.PublicURL(largeKey))
+			if err != nil {
 				adminAPI.failed(response, "stage photo", err)
 				return
 			}
+			if ready {
+				writeJSON(response, 201, map[string]string{"token": token})
+				return
+			}
+		}
+		card, large, err := photos.ProductCopies(raw)
+		if err != nil {
+			writeJSON(response, 400, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
+			return
 		}
 		if err := storage.Put(request.Context(), cardKey, card, "image/jpeg"); err != nil {
 			adminAPI.failed(response, "upload product card image", err)
@@ -206,6 +162,10 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 			return
 		}
 		if stage {
+			if err := repo.CompleteEditorUpload(request.Context(), actor, productID, token); err != nil {
+				adminAPI.failed(response, "finish photo", err)
+				return
+			}
 			writeJSON(response, http.StatusCreated, map[string]string{"token": token})
 			return
 		}

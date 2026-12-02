@@ -78,6 +78,18 @@ func TestCatalogReadinessUsesCurrentVariantSchemaOnLiveDatabase(t *testing.T) {
 	if item := find(); item.UnknownEnumValues || len(item.VariantEnumTasks) != 0 {
 		t.Fatalf("obsolete fields raised a warning: %v", item.VariantEnumTasks)
 	}
+	exec(`INSERT INTO category_attributes(category_id,attribute_id)
+	  SELECT $1,id FROM attribute_definitions WHERE code IN ('light_level','growth_habit')`, category)
+	exec(`UPDATE products SET light_level='diffused',growth_habit='bushy' WHERE id=$1`, product)
+	if item := find(); item.UnknownEnumValues {
+		t.Fatal("valid legacy selections flagged as unknown")
+	}
+	exec(`UPDATE category_attributes SET show_in_summary=true WHERE category_id=$1 AND attribute_id=$2`, category, attribute)
+	exec(`DELETE FROM variant_attribute_values WHERE variant_id=$1 AND attribute_id=$2`, active, attribute)
+	if item := find(); !item.VariantStage1Missing || item.UnknownEnumValues {
+		t.Fatal("missing summary value lost or misclassified")
+	}
+	exec(`INSERT INTO variant_attribute_values(variant_id,attribute_id,value) VALUES($1,$2,'"current"')`, active, attribute)
 	exec(`UPDATE variant_attribute_values SET value='"retired"' WHERE variant_id=$1 AND attribute_id=$2`, active, attribute)
 	if item := find(); !item.UnknownEnumValues || len(item.VariantEnumTasks) != 1 || !strings.Contains(item.VariantEnumTasks[0], "D12 · артикул 998940012") || !strings.Contains(item.VariantEnumTasks[0], "Тип горшка") {
 		t.Fatalf("active invalid value lost its variant or attribute: %v", item.VariantEnumTasks)

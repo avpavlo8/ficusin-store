@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Category struct {
@@ -16,27 +15,16 @@ type Category struct {
 	Name   string `json:"name"`
 	TypeID int64  `json:"typeId,omitempty"`
 }
-type ChannelContent struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Brand       string `json:"brand"`
-	BrandID     int64  `json:"brandId,omitempty"`
-	Model       string `json:"model"`
-	TNVED       string `json:"tnved"`
-	TNVEDID     int64  `json:"tnvedId,omitempty"`
-	Units       int    `json:"units"`
-}
-
 type Channel struct {
-	Content     *ChannelContent `json:"content,omitempty"`
-	PriceMinor  int64           `json:"priceMinor,omitempty"`
-	Article     *string         `json:"article,omitempty"`
-	ReplaceLink bool            `json:"replaceLink,omitempty"`
-	Enabled     bool            `json:"enabled"`
-	Mode        string          `json:"mode"`
-	ExistingID  string          `json:"existingId"`
-	Category    Category        `json:"category"`
-	Attributes  map[string]any  `json:"attributes,omitempty"`
+	Name        *string        `json:"name,omitempty"`
+	Description *string        `json:"description,omitempty"`
+	Article     *string        `json:"article,omitempty"`
+	ReplaceLink bool           `json:"replaceLink,omitempty"`
+	Enabled     bool           `json:"enabled"`
+	Mode        string         `json:"mode"`
+	ExistingID  string         `json:"existingId"`
+	Category    Category       `json:"category"`
+	Attributes  map[string]any `json:"attributes,omitempty"`
 }
 type Marketplace struct {
 	ContentFromMarketplace bool    `json:"contentFromMarketplace,omitempty"`
@@ -51,16 +39,6 @@ type Marketplace struct {
 	Units                  int     `json:"units"`
 	Ozon                   Channel `json:"ozon"`
 	WB                     Channel `json:"wb"`
-}
-
-func (m Marketplace) WithChannelContent(content *ChannelContent) Marketplace {
-	if content != nil {
-		m.Name, m.Description = content.Name, content.Description
-		m.Brand, m.BrandID = content.Brand, content.BrandID
-		m.Model, m.Units = content.Model, content.Units
-		m.TNVED, m.TNVEDID = content.TNVED, content.TNVEDID
-	}
-	return m
 }
 
 // SellerArticle keeps old drafts readable while each channel owns its identity.
@@ -266,41 +244,45 @@ type Packaging struct {
 	Height float64 `json:"heightCm"`
 	Weight float64 `json:"weightGrams"`
 }
+type SellerPrice struct {
+	Minor    int64
+	Shop     string
+	Category int64
+}
 type PriceRequest struct {
-	AfterContent   bool   `json:"afterContent,omitempty"`
-	OnlyIfUnpriced bool   `json:"onlyIfUnpriced,omitempty"`
-	TargetID       string `json:"targetId"`
-	PriceMinor     int64  `json:"priceMinor"`
-	CompareAtMinor *int64 `json:"compareAtMinor,omitempty"`
+	PreviousMinor   *int64 `json:"previousMinor,omitempty"`
+	AfterContent    bool   `json:"afterContent,omitempty"`
+	FlowwowShop     string `json:"flowwowShop,omitempty"`
+	FlowwowCategory int64  `json:"flowwowCategory,omitempty"`
+	TargetID        string `json:"targetId"`
+	PriceMinor      int64  `json:"priceMinor"`
+	CompareAtMinor  *int64 `json:"compareAtMinor,omitempty"`
 }
 
 type Request struct {
-	PackagingOnly           bool               `json:"packagingOnly,omitempty"`
-	ChangedMeasurements     []string           `json:"changedMeasurements,omitempty"`
-	SavedContent            bool               `json:"savedContent,omitempty"`
-	GalleryBefore           *SitePhotoBaseline `json:"galleryBefore,omitempty"`
-	ProcurementMeasurements bool               `json:"procurementMeasurements,omitempty"`
-	Price                   *PriceRequest      `json:"price,omitempty"`
-	Saby                    Saby               `json:"saby,omitempty"`
-	SabyID                  string             `json:"sabyId,omitempty"`
-	SabyUUID                string             `json:"sabyUUID,omitempty"`
-	PriceMinor              int64              `json:"priceMinor,omitempty"`
-	Action                  string             `json:"action,omitempty"`
-	ExistingID              string             `json:"existingId,omitempty"`
-	SiteAttributes          map[string]any     `json:"attributes,omitempty"`
-	VariantID               int64              `json:"variantId"`
-	ProductID               int64              `json:"productId"`
-	Name                    string             `json:"name"`
-	Description             string             `json:"description"`
-	SKU                     string             `json:"sku"`
-	Barcode                 string             `json:"barcode"`
-	Images                  []string           `json:"images"`
-	Packaging               Packaging          `json:"packaging"`
-	Marketplace             Marketplace        `json:"marketplace"`
-	Channel                 Channel            `json:"channel"`
-	OzonPrice               string             `json:"ozonPrice"`
-	WBPrice                 string             `json:"wbPrice"`
-	Schema                  []Attribute        `json:"schema"`
+	PackagingOnly           bool           `json:"packagingOnly,omitempty"`
+	ProcurementMeasurements bool           `json:"procurementMeasurements,omitempty"`
+	Price                   *PriceRequest  `json:"price,omitempty"`
+	Saby                    Saby           `json:"saby,omitempty"`
+	SabyID                  string         `json:"sabyId,omitempty"`
+	SabyUUID                string         `json:"sabyUUID,omitempty"`
+	PriceMinor              int64          `json:"priceMinor,omitempty"`
+	Action                  string         `json:"action,omitempty"`
+	ExistingID              string         `json:"existingId,omitempty"`
+	SiteAttributes          map[string]any `json:"attributes,omitempty"`
+	VariantID               int64          `json:"variantId"`
+	ProductID               int64          `json:"productId"`
+	Name                    string         `json:"name"`
+	Description             string         `json:"description"`
+	SKU                     string         `json:"sku"`
+	Barcode                 string         `json:"barcode"`
+	Images                  []string       `json:"images"`
+	Packaging               Packaging      `json:"packaging"`
+	Marketplace             Marketplace    `json:"marketplace"`
+	Channel                 Channel        `json:"channel"`
+	OzonPrice               string         `json:"ozonPrice"`
+	WBPrice                 string         `json:"wbPrice"`
+	Schema                  []Attribute    `json:"schema"`
 }
 type Saby struct {
 	Category     Category `json:"category"`
@@ -311,12 +293,9 @@ type Saby struct {
 
 // RemoteGallery is returned by a live read and never written to a receipt.
 type RemoteGallery struct {
-	OzonAuxKnown bool
-	OzonColor    string
-	Ozon360      []string
-	Photos       []string
-	Incomplete   bool
-	Video        string
+	Photos     []string
+	Incomplete bool
+	Video      string
 }
 
 type RemoteIDs struct {
@@ -331,29 +310,24 @@ type RemoteIDs struct {
 	Barcode      string         `json:"barcode,omitempty"`
 }
 type Progress struct {
-	InitialWBPrice      string             `json:"initialWbPrice,omitempty"`
-	MissingMeasurements string             `json:"missingMeasurements,omitempty"`
-	WBPhotoMatching     bool               `json:"wbPhotoMatching,omitempty"`
-	PhotoCount          *int               `json:"photoCount,omitempty"`
-	SitePhotos          *SitePhotoBaseline `json:"sitePhotos,omitempty"`
-	PhotoRemoved        []string           `json:"photoRemoved,omitempty"`
-	PhotoWrite          []string           `json:"photoWrite,omitempty"`
-	ReapplyPayload      bool               `json:"reapplyPayload,omitempty"`
-	Native              json.RawMessage    `json:"native,omitempty"`
-	UpdateRequest       *Request           `json:"updateRequest,omitempty"`
-	Stage               string             `json:"stage,omitempty"`
-	TaskID              int64              `json:"taskId,omitempty"`
-	IDs                 RemoteIDs          `json:"ids"`
-	CreateAttempted     bool               `json:"createAttempted,omitempty"`
-	Ambiguous           bool               `json:"ambiguous,omitempty"`
-	Checks              int                `json:"checks,omitempty"`
-	FlowwowLockedSince  *time.Time         `json:"flowwowLockedSince,omitempty"`
+	WBPhotoMatching bool               `json:"wbPhotoMatching,omitempty"`
+	PhotoCount      *int               `json:"photoCount,omitempty"`
+	SitePhotos      *SitePhotoBaseline `json:"sitePhotos,omitempty"`
+	PhotoWrite      []string           `json:"photoWrite,omitempty"`
+	ReapplyPayload  bool               `json:"reapplyPayload,omitempty"`
+	Native          json.RawMessage    `json:"native,omitempty"`
+	UpdateRequest   *Request           `json:"updateRequest,omitempty"`
+	Stage           string             `json:"stage,omitempty"`
+	TaskID          int64              `json:"taskId,omitempty"`
+	IDs             RemoteIDs          `json:"ids"`
+	CreateAttempted bool               `json:"createAttempted,omitempty"`
+	Ambiguous       bool               `json:"ambiguous,omitempty"`
+	Checks          int                `json:"checks,omitempty"`
 }
 type Result struct {
-	Progress   Progress
-	Status     string
-	Message    string
-	RetryAfter time.Duration
+	Progress Progress
+	Status   string
+	Message  string
 }
 type Publisher interface {
 	Advance(ctx context.Context, channel string, request Request, progress Progress) (Result, error)
@@ -371,25 +345,6 @@ func (p ChannelPublishers) Advance(ctx context.Context, channel string, request 
 	return provider.Advance(ctx, channel, request, progress)
 }
 
-func MissingMeasurementMessage(changed []string, available map[string]bool) string {
-	var missing []string
-	for _, code := range changed {
-		if available[code] {
-			continue
-		}
-		switch code {
-		case "height_cm":
-			missing = append(missing, "высота растения")
-		case "pot_diameter_cm":
-			missing = append(missing, "диаметр горшка")
-		}
-	}
-	if len(missing) == 0 {
-		return ""
-	}
-	return "Не обновлены характеристики: " + strings.Join(missing, ", ") + ". Проверьте поля категории площадки"
-}
-
 func SiteAttributeCode(a Attribute) string {
 	n := strings.ToLower(strings.TrimSpace(a.Name))
 	if strings.Contains(n, "упаков") {
@@ -405,7 +360,6 @@ func SiteAttributeCode(a Attribute) string {
 }
 
 type RemoteCard struct {
-	Card           Request   `json:"card"`
-	ExternalIDs    RemoteIDs `json:"externalIds"`
-	WBPriceMissing bool      `json:"wbPriceMissing,omitempty"`
+	Card        Request   `json:"card"`
+	ExternalIDs RemoteIDs `json:"externalIds"`
 }

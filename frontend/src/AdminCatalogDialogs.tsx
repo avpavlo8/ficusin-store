@@ -1,4 +1,3 @@
-import { AttachSizeDialog } from "./AttachSizeDialog";
 import { AdminProductSearch } from "./AdminProductSearch";
 import { NumericInput } from "./NumericInput";
 import { useEffect, useState } from "react";
@@ -348,7 +347,6 @@ export function MergeProductsDialog({
 }
 
 type PublishedMergePreview = {
-  identityWarning?: string;
   ready: boolean;
   targetProductCode?: string;
   sourceProductCodes?: string[];
@@ -357,25 +355,6 @@ type PublishedMergePreview = {
 };
 
 export function PublishedMergePreviewDialog({
-  products,
-  attachVariant = false,
-  onClose,
-  onMerged,
-  onError,
-}: {
-  products: Product[];
-  attachVariant?: boolean;
-  onClose: () => void;
-  onMerged: () => void;
-  onError: (value: string) => void;
-}) {
-  if (attachVariant)
-    return <AttachSizeDialog products={products} onClose={onClose} onMerged={onMerged} />;
-  return (
-    <BulkMergeDialog products={products} onClose={onClose} onMerged={onMerged} onError={onError} />
-  );
-}
-function BulkMergeDialog({
   products,
   onClose,
   onMerged,
@@ -391,7 +370,6 @@ function BulkMergeDialog({
   const [targetId, setTargetId] = useState(products[0]?.id || 0);
   const [expectedSKUs, setExpectedSKUs] = useState("");
   const [mergeSizes, setMergeSizes] = useState<AdminVariant[]>([]);
-  const [operationError, setOperationError] = useState("");
   const [sizeError, setSizeError] = useState("");
   useEffect(() => {
     let active = true;
@@ -428,7 +406,6 @@ function BulkMergeDialog({
   const reconcileContent = async () => {
     if (!canReconcileMergeContent(editorialProducts, contentTarget)) return;
     setBusy(true);
-    setOperationError("");
     setPreview(null);
     setConfirmation("");
     setContentNotice("");
@@ -445,7 +422,6 @@ function BulkMergeDialog({
         "Контент сохранён. Повторите проверку объединения; размеры и связи не перемещались.",
       );
     } catch (error) {
-      setOperationError((error as Error).message);
       onError((error as Error).message);
       setContentNotice(
         "Согласование не завершено. Сохранённые карточки показаны ниже; проверьте оставшиеся различия.",
@@ -466,7 +442,6 @@ function BulkMergeDialog({
   });
   const check = async () => {
     setBusy(true);
-    setOperationError("");
     setPreview(null);
     setConfirmation("");
     try {
@@ -479,7 +454,6 @@ function BulkMergeDialog({
       );
       setPreview(result);
     } catch (error) {
-      setOperationError((error as Error).message);
       onError((error as Error).message);
     } finally {
       setBusy(false);
@@ -488,7 +462,6 @@ function BulkMergeDialog({
   const merge = async () => {
     if (!preview?.ready || confirmation !== `ОБЪЕДИНИТЬ ${preview.targetProductCode}`) return;
     setBusy(true);
-    setOperationError("");
     try {
       await api("/api/v1/admin/products/merge-published", {
         method: "POST",
@@ -498,21 +471,17 @@ function BulkMergeDialog({
     } catch (error) {
       setPreview(null);
       setConfirmation("");
-      setOperationError((error as Error).message);
       onError((error as Error).message);
     } finally {
       setBusy(false);
     }
   };
   return (
-    <Dialog
-      title="Проверка и объединение опубликованных карточек"
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-    >
-      {operationError && <p role="alert">{operationError}</p>}
-      <p>Выберите основную карточку и проверьте размеры перед объединением.</p>
+    <Dialog title="Проверка и объединение опубликованных карточек" onClose={onClose}>
+      <p>
+        Проверка только читает базу. Выберите основную карточку. Все её размеры и размеры исходных
+        карточек загружаются автоматически. После проверки товары останутся без изменений.
+      </p>
       <ul>
         {products.map((item) => (
           <li key={item.id}>
@@ -565,12 +534,6 @@ function BulkMergeDialog({
             {mergeSizes.map((x) => (
               <li key={x.id}>
                 {products.find((p) => p.id === x.productId)?.name} · {x.label} · артикул {x.sku}
-                {x.externalIds?.map((link) => (
-                  <span key={link.provider + link.type + link.externalId}>
-                    {" "}
-                    · {link.provider}: {link.externalId}
-                  </span>
-                ))}
               </li>
             ))}
           </ul>
@@ -648,9 +611,7 @@ function BulkMergeDialog({
         </label>
       )}
       <div className="dialog-actions">
-        <button disabled={busy} onClick={onClose}>
-          Закрыть
-        </button>
+        <button onClick={onClose}>Закрыть</button>
         <button
           disabled={busy || !!sizeError || !reviewedIdentity.trim() || !expectedSKUs.trim()}
           onClick={() => void check()}

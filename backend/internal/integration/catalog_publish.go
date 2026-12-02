@@ -31,9 +31,6 @@ func catalogPrice(raw string) (float64, error) {
 	return p, nil
 }
 func catalogContent(r ce.Request) (string, string) {
-	if content := r.Channel.Content; content != nil {
-		return strings.TrimSpace(content.Name), strings.TrimSpace(content.Description)
-	}
 	n, d := r.Marketplace.Name, r.Marketplace.Description
 	if strings.TrimSpace(n) == "" && !r.Marketplace.ContentFromMarketplace {
 		n = r.Name
@@ -41,8 +38,11 @@ func catalogContent(r ce.Request) (string, string) {
 	if strings.TrimSpace(d) == "" && !r.Marketplace.ContentFromMarketplace {
 		d = r.Description
 	}
-	if r.SavedContent {
-		d = r.Description
+	if r.Channel.Name != nil {
+		n = *r.Channel.Name
+	}
+	if r.Channel.Description != nil {
+		d = *r.Channel.Description
 	}
 	return strings.TrimSpace(n), strings.TrimSpace(d)
 }
@@ -82,16 +82,13 @@ func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
 	}
 	return nil
 }
-
-const ozonCatalogPhotoLimit = 15
-
 func validateCatalogPhotos(ch string, images []string, allowLocal bool) error {
 	if len(images) == 0 {
 		return errors.New("добавьте фотографию")
 	}
 	max := 30
 	if ch == "ozon" {
-		max = ozonCatalogPhotoLimit
+		max = 15
 	}
 	if len(images) > max {
 		return fmt.Errorf("для %s допустимо максимум %d фото", ch, max)
@@ -120,7 +117,7 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 		raw := r.Channel.Attributes[strconv.FormatInt(a.Key(), 10)]
 		if code := ce.SiteAttributeCode(a); code != "" {
 			value := r.SiteAttributes[code]
-			if r.ProcurementMeasurements || r.SavedContent {
+			if r.ProcurementMeasurements {
 				value = procurementMarketplaceMeasurement(a, value, ch)
 			}
 			if value != nil || r.Action != "updating" {
@@ -213,7 +210,7 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e != nil {
 		return nil, e
 	}
-	content, e := wbCardContent(r)
+	attrs, e := catalogAttributes("wb", r)
 	if e != nil {
 		return nil, e
 	}
@@ -221,24 +218,8 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e != nil || category <= 0 {
 		return nil, errors.New("некорректная категория Wildberries")
 	}
-	content["sizes"] = []any{map[string]any{"techSize": "0", "price": int64(math.Ceil(price)), "skus": []string{r.Barcode}}}
-	return []map[string]any{{"subjectID": category, "variants": []any{content}}}, nil
-}
-
-func wbCardContent(r ce.Request) (map[string]any, error) {
-	attrs, err := catalogAttributes("wb", r)
-	if err != nil {
-		return nil, err
-	}
 	name, description := catalogContent(r)
-	return map[string]any{
-		"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand,
-		"dimensions": map[string]any{
-			"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)),
-			"height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000,
-		},
-		"characteristics": attrs,
-	}, nil
+	return []map[string]any{{"subjectID": category, "variants": []any{map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{map[string]any{"techSize": "0", "price": int64(math.Ceil(price)), "skus": []string{r.Barcode}}}}}}}, nil
 }
 func (p *CatalogPublisher) read(ctx context.Context, ch, path string, payload any, target any) error {
 	e := p.Executor
@@ -284,13 +265,11 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		}
 		var out struct {
 			Items []struct {
-				ID           int64           `json:"id"`
-				OfferID      string          `json:"offer_id"`
-				Barcodes     []string        `json:"barcodes"`
-				Images       any             `json:"images"`
-				PrimaryImage any             `json:"primary_image"`
-				ColorImage   json.RawMessage `json:"color_image"`
-				Images360    json.RawMessage `json:"images360"`
+				ID           int64    `json:"id"`
+				OfferID      string   `json:"offer_id"`
+				Barcodes     []string `json:"barcodes"`
+				Images       any      `json:"images"`
+				PrimaryImage any      `json:"primary_image"`
 				Statuses     struct {
 					StatusName string `json:"status_name"`
 					IsCreated  *bool  `json:"is_created"`
@@ -326,14 +305,6 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.OfferID,
 			ImageCount: len(primary), Gallery: &ce.RemoteGallery{Photos: primary, Incomplete: !imagesOK || !primaryOK},
 			RemoteStatus: v.Statuses.StatusName, IsCreated: v.Statuses.IsCreated}
-		var colors, rotations []string
-		if json.Unmarshal(v.ColorImage, &colors) == nil && len(colors) <= 1 && json.Unmarshal(v.Images360, &rotations) == nil {
-			ids.Gallery.OzonAuxKnown = true
-			ids.Gallery.Ozon360 = rotations
-			if len(colors) == 1 {
-				ids.Gallery.OzonColor = colors[0]
-			}
-		}
 		if len(v.Barcodes) > 0 {
 			ids.Barcode = v.Barcodes[0]
 		}
@@ -342,98 +313,93 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		}
 		return ids, nil
 	}
-	card, err := p.findWBCard(ctx, identifier, byArticle, false)
-	return wbRemoteIDs(card), err
-}
-
-func wbRemoteIDs(card map[string]any) ce.RemoteIDs {
-	if card == nil {
-		return ce.RemoteIDs{}
+	// WB search is partial; accept an exact nmID or vendorCode only.
+	var out struct {
+		Cards []struct {
+			ID      int64  `json:"nmID"`
+			Article string `json:"vendorCode"`
+			Photos  any    `json:"photos"`
+			Video   string `json:"video"`
+			Sizes   []struct {
+				SKUs []string `json:"skus"`
+			} `json:"sizes"`
+		} `json:"cards"`
+		Cursor struct {
+			UpdatedAt string `json:"updatedAt"`
+			NmID      int64  `json:"nmID"`
+			Total     int    `json:"total"`
+		} `json:"cursor"`
 	}
-	article, _ := card["vendorCode"].(string)
-	video, _ := card["video"].(string)
-	photos, ok := catalogPhotoURLs(card["photos"])
-	ids := ce.RemoteIDs{ProductID: numericID(card["nmID"]), OfferID: article,
-		ImageCount: len(photos), Gallery: &ce.RemoteGallery{Photos: photos, Incomplete: !ok, Video: video}}
-	if sizes, ok := card["sizes"].([]any); ok && len(sizes) > 0 {
-		size, _ := sizes[0].(map[string]any)
-		if skus, ok := size["skus"].([]any); ok && len(skus) > 0 {
-			ids.Barcode, _ = skus[0].(string)
-		}
-	}
-	return ids
-}
-
-func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, byArticle, idOnly bool) (map[string]any, error) {
-	filter := map[string]any{"textSearch": identifier, "withPhoto": -1}
-	card, err := p.searchWBCards(ctx, identifier, filter, byArticle, idOnly)
-	n, parseErr := strconv.ParseInt(identifier, 10, 64)
-	if err != nil || card != nil || byArticle || parseErr != nil || n <= 0 || strconv.FormatInt(n, 10) != identifier {
-		return card, err
-	}
-	// The search index may omit a linked card. A catalogue scan may only
-	// recover it by its exact marketplace ID.
-	delete(filter, "textSearch")
-	return p.searchWBCards(ctx, identifier, filter, false, true)
-}
-
-func (p *CatalogPublisher) searchWBCards(ctx context.Context, identifier string, filter map[string]any, byArticle, idOnly bool) (map[string]any, error) {
 	cursor := map[string]any{"limit": 100}
-	var found map[string]any
+	var found []ce.RemoteIDs
 	for page := 0; page < 100; page++ {
-		var out struct {
-			Cards  []map[string]any `json:"cards"`
-			Cursor struct {
-				UpdatedAt string `json:"updatedAt"`
-				NmID      int64  `json:"nmID"`
-				Total     int    `json:"total"`
-			} `json:"cursor"`
-			Error bool `json:"error"`
+		if e := p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
+			return ce.RemoteIDs{}, e
 		}
-		if err := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": filter, "sort": map[string]any{"ascending": true}}}, &out); err != nil {
-			return nil, err
-		}
-		if out.Error {
-			return nil, errors.New("WB вернул ошибку чтения каталога")
-		}
-		for _, card := range out.Cards {
-			id := numericID(card["nmID"])
-			matchesID := !byArticle && id == identifier
-			matchesArticle := !idOnly && card["vendorCode"] == identifier
-			if id == "0" || !(matchesID || matchesArticle) {
+		for _, v := range out.Cards {
+			if v.Article != identifier && (byArticle || strconv.FormatInt(v.ID, 10) != identifier) {
 				continue
 			}
-			if idOnly {
-				return card, nil
+			photos, ok := catalogPhotoURLs(v.Photos)
+			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,
+				ImageCount: len(photos), Gallery: &ce.RemoteGallery{Photos: photos, Incomplete: !ok, Video: v.Video}}
+			if len(v.Sizes) > 0 && len(v.Sizes[0].SKUs) > 0 {
+				ids.Barcode = v.Sizes[0].SKUs[0]
 			}
-			if found != nil {
-				return nil, errors.New("найдено несколько товаров WB; укажите точный артикул WB")
-			}
-			found = card
+			found = append(found, ids)
 		}
-		if out.Cursor.Total < 100 {
-			return found, nil
+		if len(out.Cards) < 100 || out.Cursor.Total < 100 {
+			break
 		}
-		if out.Cursor.UpdatedAt == "" || out.Cursor.NmID <= 0 || (cursor["updatedAt"] == out.Cursor.UpdatedAt && cursor["nmID"] == out.Cursor.NmID) {
-			return nil, errors.New("WB не вернул следующий курсор каталога")
+		if out.Cursor.UpdatedAt == "" {
+			return ce.RemoteIDs{}, errors.New("WB не вернул курсор поиска")
 		}
 		cursor = map[string]any{"limit": 100, "updatedAt": out.Cursor.UpdatedAt, "nmID": out.Cursor.NmID}
-	}
-	return nil, errors.New("достигнут предел страниц каталога WB, поиск не завершён")
-}
-func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
-	if ch == "wb" && s.InitialWBPrice != "" {
-		r.WBPrice = s.InitialWBPrice
-		if s.UpdateRequest != nil && s.UpdateRequest.Action == "creating" {
-			s.UpdateRequest.WBPrice = s.InitialWBPrice
+		if page == 99 {
+			return ce.RemoteIDs{}, errors.New("слишком много совпадений WB; уточните артикул")
 		}
 	}
-	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
+	if len(found) > 1 {
+		return ce.RemoteIDs{}, errors.New("найдено несколько товаров WB; укажите точный артикул WB")
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	return ce.RemoteIDs{}, nil
+}
+func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if ch == "wb" && (s.Stage == "wb-content-readback" || s.Stage == "update" && s.Ambiguous) {
+		return p.verifyWBContent(ctx, s)
+	}
+	if ch == "wb" && s.Stage == "wb-media-readback" {
+		ids, err := p.lookup(ctx, ch, s.IDs.OfferID, true)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if ids.ProductID != s.IDs.ProductID || ids.Gallery == nil || ids.Gallery.Incomplete {
+			return ce.Result{Progress: s, Status: "needs_attention", Message: "Wildberries не подтвердил привязку или состав галереи после отправки фото."}, nil
+		}
+		check := s
+		count := len(r.Images)
+		check.PhotoWrite, check.PhotoCount = r.Images, &count
+		confirmed, err := catalogPhotoWriteConfirmed(ctx, nil, ids.Gallery.Photos, check)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if !confirmed || len(r.Images) == 0 {
+			return ce.Result{Progress: s, Status: "needs_attention", Message: "После потери ответа Wildberries не подтвердил фотографии созданной карточки."}, nil
+		}
+		s.Stage, s.Ambiguous = "price", false
+		return ce.Result{Progress: s, Status: "queued", Message: "Wildberries подтвердил отправленные фото. Ожидается первичная отправка цены."}, nil
+	}
+	if s.Stage == "verify-gallery-on-save" {
+		return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+	}
 	if s.Stage == "packaging-obsolete" {
-		return ce.Result{Progress: s, Status: "synced", Message: "Упаковка изменилась после постановки в очередь. Старая отправка пропущена."}, nil
+		return ce.Result{Progress: s, Status: "synced", Message: "Упаковка изменилась после постановки в очередь"}, nil
 	}
 	if s.Stage == "gallery-update-unknown" {
 		return ce.Result{Progress: s, Status: "needs_attention", Message: "Площадка не подтвердила сохранение. Проверьте карточку и галерею в кабинете"}, nil
@@ -527,25 +493,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if ids.ProductID == "" && s.IDs.ProductID != "" {
-			// A text search may return no card. Verify the frozen nmID and the
-			// seller article together before continuing with gallery readback.
-			ids, err = p.lookup(ctx, ch, s.IDs.ProductID, false)
-			if err != nil {
-				return ce.Result{Progress: s}, err
-			}
-			if ids.ProductID == "" {
-				return result("needs_attention", fmt.Sprintf("WB не вернул карточку при проверке фотографий (nmID %s, артикул %q). Цена не отправлялась", s.IDs.ProductID, r.SellerArticle(ch)))
-			}
-		}
-		if s.IDs.ProductID == "" || ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
+		if ids.ProductID != s.IDs.ProductID {
 			return result("needs_attention", "Связь WB изменилась. Цена не отправлялась")
 		}
 		matcher := newCatalogPhotoMatcher(nil)
 		matcher.wildberries = true
 		legacyPhotoWrite := !s.WBPhotoMatching && s.PhotoCount != nil && s.SitePhotos != nil
 		check := s
-		if legacyPhotoWrite || s.PhotoCount != nil && len(ids.Gallery.Photos) > *s.PhotoCount && len(s.PhotoWrite)+len(s.PhotoRemoved) > 0 {
+		if legacyPhotoWrite {
 			count := len(ids.Gallery.Photos)
 			check.PhotoCount = &count
 		}
@@ -596,24 +551,6 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if s.ReapplyPayload && s.IDs.ProductID != "" && ids.ProductID != s.IDs.ProductID {
 				return ce.Result{}, errors.New("идентификатор ранее созданной карточки изменился; нужна проверка связи")
 			}
-			if ch == "wb" && r.SavedContent && r.Action == "updating" {
-				verified, err := p.verifySavedMarketplaceContent(ctx, ch, r, ids)
-				if err != nil {
-					return ce.Result{Progress: s}, err
-				}
-				if verified != "" {
-					if err = p.wbCardErrors(ctx, r.SellerArticle(ch)); err != nil {
-						return ce.Result{Progress: s}, err
-					}
-					s.Checks++
-					if s.Checks > 10 {
-						return result("needs_attention", verified)
-					}
-					return result("queued", verified)
-				}
-				s.Checks = 0
-				s.MissingMeasurements = savedMarketplaceMeasurementWarning(r, ch)
-			}
 			s.IDs = ids
 			if ch == "ozon" && s.ReapplyPayload {
 				s.Stage = "update"
@@ -623,6 +560,8 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if r.PackagingOnly {
 					s.Stage = "packaging-readback"
 					return result("queued", "Проверяем габариты упаковки Wildberries.")
+				} else if r.PackagingOnly {
+					s.Stage = "packaging-readback"
 				} else if r.ProcurementMeasurements {
 					s.Stage = "measurements-readback"
 					return result("queued", "Проверяем размеры растения в карточке Wildberries.")
@@ -663,7 +602,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if s.IDs.ProductID == "" || ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
+			if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 				return ce.Result{}, errors.New("связанный товар изменился; артикул созданной карточки менять нельзя")
 			}
 			if s.ReapplyPayload && (r.Barcode == "" || ids.Barcode != r.Barcode) {
@@ -686,30 +625,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if r.ProcurementMeasurements || r.PackagingOnly {
 					r.Images = live.Gallery.Photos
 				} else {
-					matcher := newCatalogPhotoMatcher(nil)
-					matcher.deduplicateAdditions = !p.Mock
-					changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images, nil)
+					changes, err := catalogGalleryDelta(ctx, nil, live.Gallery.Photos, s.SitePhotos, r.Images)
 					if err != nil {
 						return ce.Result{Progress: s}, err
 					}
 					r.Images = changes.apply(live.Gallery.Photos)
-					if len(r.Images) > ozonCatalogPhotoLimit {
-						return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, fmt.Errorf(
-							"Ozon: на площадке %d фото, добавляем %d, удаляем %d. Получится %d при лимите %d. Изменения в Ozon не отправлены",
-							len(live.Gallery.Photos), len(changes.Added), len(changes.Removed), len(r.Images), ozonCatalogPhotoLimit)
-					}
-					if s.SitePhotos != nil {
-						s.SitePhotos.Unmanaged = slices.DeleteFunc(s.SitePhotos.Unmanaged, func(source string) bool {
-							return slices.Contains(changes.AdoptedAliases, source)
-						})
-						s.SitePhotos.Unmanaged = append(s.SitePhotos.Unmanaged, changes.AlreadyPresent...)
-					}
 					if len(changes.Added)+len(changes.Removed) > 0 {
 						count := len(r.Images)
 						s.PhotoCount, s.PhotoWrite = &count, changes.Added
-						if r.SavedContent {
-							s.PhotoRemoved = changes.RemovedSources
-						}
 					}
 				}
 			}
@@ -778,28 +701,23 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.TaskID = out.Result.TaskID
 			s.Stage = "ozon-poll"
 		} else {
-			var requestBody []map[string]any
-			var e error
-			endpoint := "/content/v2/cards/upload"
-			if updating {
-				desired, err := wbCardContent(r)
-				if err != nil {
-					return ce.Result{Progress: s}, err
-				}
-				requestBody, e = p.wbUpdate(ctx, s.IDs.ProductID, desired, r.PackagingOnly)
-				endpoint = "/content/v2/cards/update"
-			} else {
-				requestBody, e = BuildWBCard(r, p.Mock)
-				if e != nil {
-					return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
-				}
-			}
+			body, e := BuildWBCard(r, p.Mock)
 			if e != nil {
-				return ce.Result{Progress: s}, e
+				return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
 			}
 			var out struct {
 				Error     bool   `json:"error"`
 				ErrorText string `json:"errorText"`
+			}
+			endpoint := "/content/v2/cards/upload"
+			var requestBody any = body
+			if updating {
+				updated, err := p.wbUpdate(ctx, s.IDs.ProductID, body, r.PackagingOnly)
+				if err != nil {
+					return ce.Result{}, err
+				}
+				requestBody = updated
+				endpoint = "/content/v2/cards/update"
 			}
 			e = p.write(ctx, ch, endpoint, requestBody, &out)
 			if e != nil {
@@ -810,10 +728,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					} else if r.ProcurementMeasurements {
 						s.Stage = "measurements-readback"
 					} else if updating {
-						s.Stage = "update"
+						s.Stage = "wb-content-readback"
 					}
 					s.Ambiguous = true
-					return result("queued", "Ответ на создание не получен; ищем карточку без повторной отправки.")
+					return result("queued", "Wildberries не подтвердил запись карточки. Проверяем ответ по артикулу.")
 				}
 				return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
 			}
@@ -828,7 +746,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 		}
 		return result("queued", "Данные отправлены. Площадка обрабатывает карточку.")
-	case "ozon-poll":
+	case "ozon-poll", "ozon-check-rejected":
 		var out struct {
 			Result struct {
 				Items []struct {
@@ -853,18 +771,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 			for _, e := range v.Errors {
 				if e.Level != "warning" {
-					return ce.Result{}, fmt.Errorf("Ozon: %s: %s", e.Code, safeRemoteMessage(firstNonEmpty(e.Description, e.Message)))
+					return ozonImportRejected(r, s, fmt.Errorf("Ozon: %s: %s", e.Code, safeRemoteMessage(firstNonEmpty(e.Description, e.Message))))
 				}
 			}
 			if v.Status == "failed" {
-				return ce.Result{}, errors.New("Ozon отклонил импорт")
+				return ozonImportRejected(r, s, errors.New("Ozon отклонил импорт"))
 			}
 			if v.Status == "imported" && v.ProductID > 0 {
-				productID := strconv.FormatInt(v.ProductID, 10)
-				if r.SavedContent && s.IDs.ProductID != "" && s.IDs.ProductID != productID {
-					return result("needs_attention", "Ozon вернул другой ID после обновления. Связь с существующей карточкой сохранена")
-				}
-				s.IDs.ProductID = productID
+				s.IDs.ProductID = strconv.FormatInt(v.ProductID, 10)
 				s.IDs.OfferID = v.Offer
 				s.Stage = "ozon-readback"
 				if r.PackagingOnly {
@@ -877,7 +791,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		s.Checks++
 		if s.Checks > 90 {
-			return result("needs_attention", "Ozon долго обрабатывает задание. Повторная отправка не выполнялась.")
+			return result("needs_attention", fmt.Sprintf("Ozon ещё не подтвердил задание №%d по артикулу %s после %d проверок.", s.TaskID, r.SellerArticle(ch), s.Checks))
 		}
 		return result("queued", "Ожидаем результат задания Ozon.")
 	case "packaging-readback":
@@ -921,9 +835,6 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if s.ReapplyPayload && (ids.ProductID != s.IDs.ProductID || r.Barcode == "" || ids.Barcode != r.Barcode) {
 			return result("needs_attention", "Ozon не подтвердил идентификаторы обновлённой карточки. Проверьте связь; повтор не отправлен.")
 		}
-		if r.SavedContent && r.Action == "updating" && ids.ProductID != s.IDs.ProductID {
-			return result("needs_attention", "Ozon не подтвердил ID существующей карточки")
-		}
 		s.IDs = ids
 		confirmed, err := catalogPhotoWriteConfirmed(ctx, nil, ids.Gallery.Photos, s)
 		if err != nil {
@@ -937,20 +848,6 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("queued", "Ozon обрабатывает фотографии карточки.")
 		}
 		if r.Action == "updating" {
-			if r.SavedContent {
-				verified, err := p.verifySavedMarketplaceContent(ctx, ch, r, ids)
-				if err != nil {
-					return ce.Result{Progress: s}, err
-				}
-				if verified != "" {
-					s.Checks++
-					if s.Checks > 10 {
-						return result("needs_attention", verified)
-					}
-					return result("queued", verified)
-				}
-				s.MissingMeasurements = savedMarketplaceMeasurementWarning(r, ch)
-			}
 			return result("synced", "Данные связанной карточки Ozon обновлены")
 		}
 		message := "Карточка создана в Ozon. Допуск к продаже зависит от проверки площадки."
@@ -985,9 +882,6 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			count := len(media)
 			s.PhotoCount = &count
 			s.PhotoWrite = append(s.PhotoWrite, changes.Added...)
-			if r.SavedContent {
-				s.PhotoRemoved = append(s.PhotoRemoved, changes.RemovedSources...)
-			}
 			s.WBPhotoMatching = true
 			if live.Gallery.Video != "" {
 				video, err := url.Parse(live.Gallery.Video)
@@ -1002,6 +896,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			ErrorText string `json:"errorText"`
 		}
 		if e := p.write(ctx, ch, "/content/v3/media/save", map[string]any{"nmId": id, "data": media}, &out); e != nil {
+			if r.Action != "updating" && ambiguousCatalogError(e) {
+				s.Stage, s.Ambiguous = "wb-media-readback", true
+				return result("queued", "Ответ Wildberries на отправку фото потерян. Проверяем галерею.")
+			}
 			if r.Action == "updating" && ambiguousCatalogError(e) {
 				s.Stage, s.Ambiguous = "gallery-update-unknown", true
 				return result("needs_attention", "Wildberries не подтвердил запись фотографий. Проверьте галерею в кабинете")
@@ -1009,7 +907,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return ce.Result{Progress: s}, e
 		}
 		if out.Error {
-			return ce.Result{Progress: s}, errors.New(safeRemoteMessage(out.ErrorText))
+			return ce.Result{}, errors.New(safeRemoteMessage(out.ErrorText))
 		}
 		s.Stage = "price"
 		if r.Action == "updating" {
@@ -1027,6 +925,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			ErrorText string `json:"errorText"`
 		}
 		if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": int64(math.Ceil(price)), "discount": 0}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
+			if ambiguousCatalogError(e) {
+				s.Stage, s.Ambiguous = "price-readback", true
+				return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
+			}
 			return ce.Result{}, e
 		}
 		if out.Error {
@@ -1154,25 +1056,23 @@ func catalogPackagingMatches(actual, desired ce.Packaging, channel string) bool 
 	return math.Abs(actual.Weight-weight) <= .001
 }
 
-func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, desired map[string]any, packagingOnly bool) ([]map[string]any, error) {
-	card, err := p.findWBCard(ctx, id, false, true)
-	if err != nil {
-		return nil, err
+func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []map[string]any, packagingOnly bool) ([]map[string]any, error) {
+	var out struct {
+		Cards []map[string]any `json:"cards"`
 	}
-	if card != nil {
+	if e := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": map[string]any{"limit": 100}, "filter": map[string]any{"textSearch": id, "withPhoto": -1}}}, &out); e != nil {
+		return nil, e
+	}
+	for _, card := range out.Cards {
+		remoteNumber, ok := card["nmID"].(float64)
+		if !ok || strconv.FormatInt(int64(remoteNumber), 10) != id {
+			continue
+		}
+		desired := created[0]["variants"].([]any)[0].(map[string]any)
 		update := map[string]any{}
 		for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
 			if v, ok := card[key]; ok {
 				update[key] = v
-			}
-		}
-		// All sizes came from the existing card. Prices belong to the separate
-		// price operation, including when a legacy response includes a price.
-		if sizes, ok := update["sizes"].([]any); ok {
-			for _, raw := range sizes {
-				if size, ok := raw.(map[string]any); ok {
-					delete(size, "price")
-				}
 			}
 		}
 		if packagingOnly {
@@ -1200,7 +1100,7 @@ func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, desired map[
 			merged = append(merged, attr)
 		}
 		update["characteristics"] = merged
-		// Existing size IDs, barcodes and documents are carried through.
+		// Existing size IDs, barcodes and documents are carried through verbatim.
 		return []map[string]any{update}, nil
 	}
 	return nil, errors.New("связанная карточка WB не найдена")

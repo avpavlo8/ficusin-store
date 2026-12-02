@@ -36,7 +36,7 @@ func (c *FlowwowClient) advancePrice(ctx context.Context, request ce.Request, pr
 		return done("price-send", "queued", "Цена Flowwow подготовлена")
 	case "price-send":
 		_, err := c.batch(ctx, "PUT", "prices/put", "offers", map[string]any{
-			"offerId": request.ExistingID, "price": flowwowPrice(price.PriceMinor),
+			"offerId": request.ExistingID, "price": fmt.Sprintf("%d.%02d", price.PriceMinor/100, price.PriceMinor%100),
 		})
 		var rejected *FlowwowValidationError
 		if errors.As(err, &rejected) {
@@ -54,6 +54,10 @@ func (c *FlowwowClient) advancePrice(ctx context.Context, request ce.Request, pr
 		progress.Ambiguous = err != nil
 		return done("price-verify", "queued", "Проверяем цену в Flowwow")
 	case "price-verify":
+		progress.Checks++
+		if progress.Checks >= 90 {
+			return done("price-verify", "needs_attention", "Flowwow не подтвердил цену")
+		}
 		return done("price-verify", "queued", "Ожидаем применения цены Flowwow")
 	default:
 		return done(progress.Stage, "needs_attention", "Flowwow: состояние отправки цены требует проверки")

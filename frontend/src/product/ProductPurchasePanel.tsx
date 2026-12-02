@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ProductDetail, ProductVariant } from "./types";
-import { attributeLabel, displayAttributeValue, money } from "./types";
+import { attributeLabel, displayAttributeValue, money, selectedAttributes } from "./types";
 import { expectedArrivalDateText } from "../lib/storefront-format";
 import { CareLevel } from "./CareLevel";
 
@@ -54,10 +54,10 @@ export function ProductPurchasePanel({
   const arrival = !available && variant?.expectedArrivalDate;
   const incoming = !available && (variant?.hasIncomingStock || arrival);
   const isPlant = product.catalogSection === "plants";
-  const allAttributes = [...product.attributes, ...(variant?.attributes || [])].filter(
+  const allAttributes = selectedAttributes(product, variant).filter(
     (item) => isPlant || !plantOnlyAttributeCodes.has(item.code),
   );
-  const careAttribute = product.attributes.find((item) => item.code === "care_level");
+  const careAttribute = allAttributes.find((item) => item.code === "care_level");
   const careLevel = String(careAttribute?.value || product.careLevel || "");
   const hasCanonicalCareLabel =
     careAttribute &&

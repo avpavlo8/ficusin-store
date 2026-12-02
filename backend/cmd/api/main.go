@@ -278,7 +278,6 @@ func main() {
 		go catalogeditor.RunPreview(ctx, pool, cfg.Environment, logger)
 	}
 	adminRepository.WithEditorPublicationMode(cfg.CatalogPublicationMode)
-	go adminRepository.RunEditorSyncJobs(ctx, logger)
 	editorReferences := integration.NewMarketplaceExecutor(cfg.CatalogMarketplaces.WBToken, cfg.CatalogMarketplaces.OzonClientID, cfg.CatalogMarketplaces.OzonAPIKey).WithWBRequestLimiter(procurementStore).WithIntegrationRequestLimiter(procurementStore)
 	avitoService := avito.New(pool, cfg.Marketplaces.AvitoClientID, cfg.Marketplaces.AvitoClientSecret, cfg.SiteURL, cfg.Marketplaces.AvitoAddress, cfg.Marketplaces.AvitoManagerName, cfg.Marketplaces.AvitoContactPhone, cfg.Marketplaces.AvitoCategory, cfg.Marketplaces.AvitoGoodsType)
 	flowwowService := &flowwow.Service{Pool: pool, Client: flowwowClient, Mode: cfg.CatalogPublicationMode}
@@ -303,7 +302,10 @@ func main() {
 		}
 	}
 	if editorPublisher != nil {
-		editorPublisher = &integration.EditorPublisher{Cards: editorPublisher, Prices: &integration.EditorPricePublisher{Marketplaces: editorReferences, Saby: sabyProcurementClient, Avito: avitoService, Mock: cfg.CatalogPublicationMode == "mock"}}
+		prices := &integration.EditorPricePublisher{Flowwow: flowwowService.Client, Marketplaces: editorReferences, Saby: sabyProcurementClient, Avito: avitoService, Mock: cfg.CatalogPublicationMode == "mock"}
+		adminRepository.WithEditorPriceReader(prices)
+		editorPublisher = &integration.EditorPublisher{Cards: editorPublisher, Prices: prices}
+		go adminRepository.RunSeasonPackaging(ctx, logger)
 		go catalogeditor.RunPublisher(ctx, pool, editorPublisher, cfg.CatalogPublicationMode, logger)
 	}
 
@@ -341,7 +343,6 @@ func main() {
 		StaticAssetsBaseURL: cfg.StaticAssetsBaseURL,
 		Environment:         cfg.Environment,
 		EditorReferences:    editorReferences,
-		EditorReconciler:    &integration.EditorReconciler{Markets: editorReferences, Flowwow: flowwowService.Client, Saby: sabyProcurementClient},
 		Catalog:             catalogRepository,
 		Auth:                authService,
 		Orders:              orderRepository,

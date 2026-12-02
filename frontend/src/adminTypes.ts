@@ -207,16 +207,8 @@ export type Order = {
   }>;
 };
 
-export type EditorSyncSummary = {
-  productId: number;
-  saveId: string;
-  updating: boolean;
-  updatingChannels?: string[];
-  errors: Array<{ channel?: string; variantId?: number; variant?: string; message: string }>;
-  registrationFailed?: boolean;
-};
-
 export type Product = {
+  editorRevision?: number;
   totalStock?: number;
   minPrice?: number;
   maxPrice?: number;
@@ -263,8 +255,6 @@ export type Product = {
   variantCount?: number;
   stockUpdatedAt?: string;
   updatedAt?: string;
-  editorSaveId?: string;
-  editorSavedAt?: string;
   variantStage1Missing?: boolean;
   unknownEnumValues?: boolean;
 };

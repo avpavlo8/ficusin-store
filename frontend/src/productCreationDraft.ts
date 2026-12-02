@@ -1,3 +1,4 @@
+import type { VariantContent } from "./variantContent";
 import type { FlowwowChannel } from "./flowwowTypes";
 import type {
   MarketplaceCommon,
@@ -11,7 +12,6 @@ type ChannelDraft = {
   price: string;
 };
 export type DraftMedia = {
-  prepared?: { productId: number; accountId: number; token: string; createdAt: number };
   id: string;
   name: string;
   type: string;
@@ -19,6 +19,7 @@ export type DraftMedia = {
   serverId?: number;
 };
 export type DraftVariant = {
+  contentOverrides?: VariantContent;
   flowwow?: FlowwowChannel;
   marketplace: MarketplaceCommon;
   marketplaceInitialized?: boolean;
@@ -28,7 +29,6 @@ export type DraftVariant = {
   // an explicit choice that a late editor-plan response must not replace.
   sabyEditorTouched?: SabyEditorTouched;
   removePending?: boolean;
-  removalCoverId?: number;
   marketplacePriceMode?: "auto" | "manual";
   id: string;
   serverId?: number;
@@ -47,8 +47,22 @@ export type DraftVariant = {
   ozon: ChannelDraft;
   wb: ChannelDraft;
 };
+export type PendingEditorSave = {
+  priceWarnings?: string[];
+  productId: number;
+  accountId: number;
+  saveId: string;
+  body: string;
+  selectedVariant?: number;
+  removed: Array<{ id: number; label: string }>;
+};
 export type ProductCreationDraft = {
-  baseSaveId?: string;
+  hasUserChanges?: boolean;
+  pendingSave?: PendingEditorSave;
+  preparedPhotos?: Record<
+    string,
+    { productId: number; accountId: number; token: string; expiresAt: number }
+  >;
   creationId?: string;
   remoteCreatedProductId?: number;
   sabyDefaults?: { category?: ChannelCategory; folder?: ChannelCategory };
@@ -68,6 +82,7 @@ export type ProductCreationDraft = {
   faq: Array<{ id: string; question: string; answer: string }>;
   media: DraftMedia[];
   cover?: DraftMedia | null;
+  baseRevision?: number;
   remoteInitialized?: boolean;
   editorTab?: "product" | "channels" | "faq";
   variants?: DraftVariant[];
@@ -99,7 +114,7 @@ export const emptyProductDraft = (): ProductCreationDraft => {
 export function loadProductDraft(
   key = draftStorageKey,
   fallback = emptyProductDraft(),
-): { draft: ProductCreationDraft; error: string; blocked?: boolean; stored?: boolean } {
+): { draft: ProductCreationDraft; error: string; blocked?: boolean } {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return { draft: normalizeProductDraft(fallback, emptyProductDraft()), error: "" };
@@ -110,7 +125,7 @@ export function loadProductDraft(
       if (localStorage.getItem(key) !== raw) throw new Error("Draft changed in another tab");
       localStorage.setItem(key, JSON.stringify(draft));
     }
-    return { draft, error: "", stored: true };
+    return { draft, error: "" };
   } catch {
     return {
       draft: normalizeProductDraft(fallback, emptyProductDraft()),
@@ -119,6 +134,25 @@ export function loadProductDraft(
       blocked: true,
     };
   }
+}
+export function loadEditorDraft(
+  key: string,
+  fallback: ProductCreationDraft,
+  revision: number,
+  productId: number,
+) {
+  const clean = { ...fallback, baseRevision: revision };
+  try {
+    localStorage.removeItem(`ficusin:product-edit-draft:v1:${productId}`);
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const stored = JSON.parse(raw);
+      if (!stored.pendingSave && stored.baseRevision !== revision) localStorage.removeItem(key);
+    }
+  } catch {
+    /* The ordinary loader reports unreadable storage. */
+  }
+  return loadProductDraft(key, clean);
 }
 function preserveDraftBackup(key: string, raw: string) {
   const prefix = `${key}:migration-backup:v1`;

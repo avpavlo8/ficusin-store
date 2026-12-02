@@ -1,5 +1,6 @@
+import { EditorMergeCards } from "./EditorMergeCards";
 import { orderCategoryTree } from "./CategoryPicker";
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ImportDialog,
   MergeProductsDialog,
@@ -22,164 +23,12 @@ import {
   type ReadinessCode,
   type RegisterCatalogLeave,
 } from "./adminCatalogLogic";
-import type {
-  Category,
-  CategoryAttribute,
-  EditorSyncSummary,
-  Product,
-  ReviewModerationItem,
-} from "./adminTypes";
+import type { Category, CategoryAttribute, Product, ReviewModerationItem } from "./adminTypes";
 
 import type { ProductRemovalResult } from "./CatalogProductRemoval";
 const CatalogProductRemoval = lazy(() =>
   import("./CatalogProductRemoval").then((module) => ({ default: module.CatalogProductRemoval })),
 );
-
-const catalogChannelLogos = {
-  ozon: "ozon.png",
-  saby: "saby.svg",
-  wildberries: "wildberries.png",
-  flowwow: "flowwow.png",
-};
-
-function catalogChannels(product: Product, sync?: EditorSyncSummary) {
-  const channelKey = (channel: string) => (channel === "wb" ? "wildberries" : channel);
-  const connected = new Set(product.externalIds?.map(({ provider }) => channelKey(provider)));
-  const updating = new Set(sync?.updatingChannels?.map(channelKey));
-  return (Object.keys(catalogChannelLogos) as (keyof typeof catalogChannelLogos)[])
-    .filter((channel) => connected.has(channel) || updating.has(channel))
-    .map((channel) => ({ channel, updating: updating.has(channel) }));
-}
-
-function CatalogChannels({ channels }: { channels: ReturnType<typeof catalogChannels> }) {
-  return channels.length ? (
-    <ul className="catalog-channel-list" role="list">
-      {channels.map(({ channel, updating }) => (
-        <li
-          key={channel}
-          title={updating ? `${channelLabels[channel]} обновляется` : channelLabels[channel]}
-        >
-          <img
-            src={`/assets/catalog-channels/${catalogChannelLogos[channel]}`}
-            alt={channelLabels[channel]}
-            width={18}
-            height={18}
-            loading="lazy"
-          />
-          {updating && (
-            <span
-              className="catalog-channel-spinner"
-              role="img"
-              aria-label={`${channelLabels[channel]} обновляется`}
-            />
-          )}
-        </li>
-      ))}
-    </ul>
-  ) : (
-    "—"
-  );
-}
-
-type CatalogNoticeState = { key: string; pinned: boolean } | null;
-type CatalogNoticeInteraction = {
-  active: CatalogNoticeState;
-  setActive: React.Dispatch<React.SetStateAction<CatalogNoticeState>>;
-};
-
-function CatalogNotice({
-  label,
-  error,
-  children,
-  noticeKey,
-  interaction,
-}: {
-  label: string;
-  error?: boolean;
-  children: React.ReactNode;
-  noticeKey: string;
-  interaction: CatalogNoticeInteraction;
-}) {
-  const id = useId();
-  const { active, setActive } = interaction;
-  const visible = active?.key === noticeKey;
-  const close = (keepPinned = false) =>
-    setActive((current) =>
-      current?.key === noticeKey && !(keepPinned && current.pinned) ? null : current,
-    );
-  return (
-    <div
-      className="catalog-notice"
-      onPointerEnter={(event) => {
-        if (event.pointerType === "mouse")
-          setActive((current) =>
-            current?.key === noticeKey ? current : { key: noticeKey, pinned: false },
-          );
-      }}
-      onPointerLeave={() => close(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) close();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") close();
-      }}
-    >
-      <button
-        type="button"
-        className="catalog-notice-trigger"
-        data-error={error || undefined}
-        aria-label={label}
-        aria-expanded={visible}
-        aria-controls={id}
-        onClick={() =>
-          setActive((current) =>
-            current?.key === noticeKey && current.pinned ? null : { key: noticeKey, pinned: true },
-          )
-        }
-      >
-        <span aria-hidden="true">{error ? "!" : "?"}</span>
-      </button>
-      <div id={id} className="catalog-notice-content" hidden={!visible}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function CatalogSyncError({
-  sync,
-  onOpen,
-  noticeKey,
-  interaction,
-}: {
-  sync?: EditorSyncSummary;
-  onOpen?: () => void;
-  noticeKey: string;
-  interaction: CatalogNoticeInteraction;
-}) {
-  if (!sync?.errors.length) return null;
-  return (
-    <CatalogNotice label="Ошибка обмена" error noticeKey={noticeKey} interaction={interaction}>
-      <div className="catalog-sync-error">
-        <strong>Ошибка обмена</strong>
-        <ul>
-          {sync.errors.map((error, index) => (
-            <li key={`${error.channel}-${error.variantId}-${index}`}>
-              {error.channel && <strong>{channelLabels[error.channel] || error.channel}</strong>}
-              {error.variant && <span> · {error.variant}</span>}
-              <div>{error.message}</div>
-            </li>
-          ))}
-        </ul>
-        {onOpen && (
-          <button type="button" className="catalog-sync-open" onClick={onOpen}>
-            Открыть обмен
-          </button>
-        )}
-      </div>
-    </CatalogNotice>
-  );
-}
 
 const ProductCreationPage = lazy(() =>
   import("./ProductCreationPage").then((module) => ({ default: module.ProductCreationPage })),
@@ -530,9 +379,9 @@ export function Products({
   onError,
   registerBeforeLeave,
 }: {
+  accountId: number;
   can: (permission: string) => boolean;
   onError: (value: string) => void;
-  accountId: number;
   registerBeforeLeave?: (fn: () => Promise<boolean>) => () => void;
 }) {
   const [view, setView] = useState<"catalog" | "reviews" | LinkChannel>("catalog");
@@ -547,10 +396,6 @@ export function Products({
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<Product | null>(null);
   const [notice, setNotice] = useState("");
-  const [syncStatuses, setSyncStatuses] = useState<Record<number, EditorSyncSummary>>({});
-  const [activeNotice, setActiveNotice] = useState<CatalogNoticeState>(null);
-  const noticeInteraction = { active: activeNotice, setActive: setActiveNotice };
-  const [syncRefresh, setSyncRefresh] = useState(0);
   const [result, setResult] = useState<{
     published: number[];
     blocked: Array<{ productId: number; name: string; reason: string }>;
@@ -564,6 +409,7 @@ export function Products({
   );
   const [importing, setImporting] = useState(false);
   const [merging, setMerging] = useState<Product[] | null>(null);
+  const [pairMerge, setPairMerge] = useState<[Product, Product] | null>(null);
   const [publishedMerge, setPublishedMerge] = useState<Product[] | null>(null);
   const [reviews, setReviews] = useState<ReviewModerationItem[]>([]);
   const editorDirty = useRef(false);
@@ -572,6 +418,47 @@ export function Products({
   const mutationRevision = useRef(0);
   const locallyUpdated = useRef(new Map<number, number>());
   const locallyDeleted = useRef(new Set<number>());
+  type ExchangeStatus = {
+    productId: number;
+    pending: boolean;
+    errors: { variantId: number; variant: string; channel: string; message: string }[];
+  };
+  const [exchange, setExchange] = useState<Map<number, ExchangeStatus>>(new Map());
+  useEffect(() => {
+    if (creating || editingId) return;
+    let active = true;
+    let busy = false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      clearTimeout(timer);
+      if (!active || document.hidden || busy) return;
+      busy = true;
+      let delay = 30000;
+      try {
+        const { products } = await api<{ products: ExchangeStatus[] }>(
+          "/api/v1/admin/products/exchange-status",
+          { signal: controller.signal },
+        );
+        if (!active) return;
+        setExchange(new Map((products || []).map((row) => [row.productId, row])));
+        if (products?.some((row) => row.pending)) delay = 3000;
+      } catch {
+        // Keep the last confirmed state while the catalogue is offline.
+      } finally {
+        busy = false;
+        if (active && !document.hidden) timer = setTimeout(read, delay);
+      }
+    };
+    void read();
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      active = false;
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [editingId, creating]);
   const reload = useCallback(async () => {
     const request = ++loadSequence.current;
     const revision = mutationRevision.current;
@@ -607,37 +494,6 @@ export function Products({
       .then((data) => setCategories(data.categories || []))
       .catch((error) => onError(`Не удалось загрузить категории каталога. ${error.message}`));
   }, [reload, onError]);
-  useEffect(() => {
-    if (creating || editingId) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      let delay = 4000;
-      try {
-        const { products } = await api<{ products?: EditorSyncSummary[] }>(
-          "/api/v1/admin/products/editor-sync",
-          { signal: controller.signal },
-        );
-        if (controller.signal.aborted) return;
-        const server = Object.fromEntries((products || []).map((item) => [item.productId, item]));
-        setSyncStatuses((current) => ({
-          ...Object.fromEntries(
-            Object.entries(current).filter(([id, item]) => item.registrationFailed && !server[id]),
-          ),
-          ...server,
-        }));
-        if (!(products || []).some((item) => item.updating)) delay = 12000;
-      } catch {
-        // Retain the last known status if the connection is temporarily unavailable.
-      }
-      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), delay);
-    };
-    void poll();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [creating, editingId, syncRefresh]);
   useEffect(() => {
     if (creating || editingId) return;
     const ids = [...new Set(items.map((x) => x.categoryId).filter((x): x is number => !!x))].filter(
@@ -808,6 +664,29 @@ export function Products({
   const selectedArePublishedPlants =
     selectedProducts.length >= 2 &&
     selectedProducts.every((x) => x.status === "published" && x.catalogSection === "plants");
+  const [fresh, setFresh] = useState<Product | null>(null);
+  const [openError, setOpenError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setFresh(null);
+    setOpenError("");
+    if (editingId) {
+      api<{ products: Product[] }>(`/api/v1/admin/products?id=${editingId}`)
+        .then(({ products }) => {
+          if (!active) return;
+          const row = products.find((p) => p.id === editingId);
+          if (!row || !Number.isSafeInteger(row.editorRevision))
+            throw new Error("Не удалось получить актуальную версию товара.");
+          setFresh(row);
+        })
+        .catch((e) => {
+          if (active) setOpenError((e as Error).message);
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [editingId]);
   const editing = items.find((x) => x.id === editingId);
   const open = (productId: number, section: ProductEditorSection = "main") => {
     setEditingId(productId);
@@ -825,11 +704,7 @@ export function Products({
     );
     editorURL.current = location.href;
   };
-  const saved = (product: Product, message: string, sync?: EditorSyncSummary) => {
-    if (sync) {
-      setSyncStatuses((current) => ({ ...current, [product.id]: sync }));
-      setSyncRefresh((value) => value + 1);
-    }
+  const saved = (product: Product, message: string) => {
     locallyUpdated.current.set(product.id, ++mutationRevision.current);
     setItems((current) =>
       current.some((item) => item.id === product.id)
@@ -964,14 +839,27 @@ export function Products({
     (filters.quality !== "all" && filters.quality !== "attention" ? 1 : 0);
   if ((editingId && !can("products.edit")) || (creating && !can("products.manage")))
     return <p role="alert">Нет доступа к редактору товара.</p>;
-  if (editing)
+  if (editingId && fresh?.id !== editingId)
+    return openError ? (
+      <p role="alert">
+        {openError} <button onClick={close}>Закрыть</button>
+      </p>
+    ) : (
+      <p role="status">Загружаем карточку…</p>
+    );
+  if (editingId && fresh)
     return (
       <Suspense fallback={<p role="status">Загружаем редактор товара…</p>}>
         <ProductCreationPage
+          key={fresh.id}
           accountId={accountId}
-          key={editing.id}
-          attachCandidates={can("products.variants.attach") ? items : undefined}
-          product={editing}
+          product={fresh}
+          mergeCandidates={can("products.manage") ? activeItems : undefined}
+          onMerged={() => {
+            setNotice("Карточки объединены.");
+            close();
+            void reload();
+          }}
           canManage={can("products.manage")}
           onClose={close}
           onSaved={saved}
@@ -1253,14 +1141,25 @@ export function Products({
                 {selectedAreDrafts && can("catalog.delete") && (
                   <button onClick={() => setConfirmation("delete")}>Удалить черновики</button>
                 )}
-                {selectedAreDrafts && selectedProducts.length >= 2 && can("catalog.delete") && (
+                {selectedProducts.length === 2 &&
+                  selectedProducts.every((row) => row.status !== "archived") &&
+                  can("products.manage") && (
+                    <button
+                      onClick={() => setPairMerge([selectedProducts[0], selectedProducts[1]])}
+                    >
+                      Объединить карточки
+                    </button>
+                  )}
+                {selectedAreDrafts && selectedProducts.length > 2 && can("catalog.delete") && (
                   <button onClick={() => setMerging(selectedProducts)}>Объединить размеры</button>
                 )}
-                {selectedArePublishedPlants && can("catalog.delete") && (
-                  <button onClick={() => setPublishedMerge(selectedProducts)}>
-                    Проверить объединение
-                  </button>
-                )}
+                {selectedArePublishedPlants &&
+                  selectedProducts.length > 2 &&
+                  can("catalog.delete") && (
+                    <button onClick={() => setPublishedMerge(selectedProducts)}>
+                      Проверить объединение
+                    </button>
+                  )}
               </div>
               <small>
                 Выбор относится только к текущей странице. Поиск, фильтры и переход по страницам
@@ -1388,8 +1287,6 @@ export function Products({
                   <tbody>
                     {pageItems.map((product) => {
                       const tasks = readiness.get(product.id)?.tasks || [];
-                      const sync = syncStatuses[product.id];
-                      const channels = catalogChannels(product, sync);
                       return (
                         <tr
                           key={product.id}
@@ -1418,66 +1315,46 @@ export function Products({
                             )}
                           </td>
                           <td className="catalog-product-cell">
-                            <div className="catalog-product-heading">
-                              {can("products.edit") ? (
-                                <a
-                                  className="catalog-product-name"
-                                  href={catalogURL({ product: String(product.id), tab: "main" })}
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    open(product.id);
-                                  }}
-                                >
-                                  {product.name}
-                                </a>
-                              ) : (
-                                <strong className="catalog-product-name">{product.name}</strong>
-                              )}
-                              {tasks.length > 0 && (
-                                <CatalogNotice
-                                  label="Рекомендации по заполнению"
-                                  noticeKey={`recommendations:${product.id}`}
-                                  interaction={noticeInteraction}
-                                >
-                                  <strong>Что заполнить</strong>
-                                  <ul>
-                                    {tasks.map((task, index) => (
-                                      <li key={`${task.label}-${index}`}>
-                                        {can("products.edit") ? (
-                                          <button
-                                            type="button"
-                                            className="catalog-notice-link"
-                                            onClick={() => open(product.id, task.section)}
-                                          >
-                                            {task.label}
-                                          </button>
-                                        ) : (
-                                          task.label
-                                        )}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </CatalogNotice>
-                              )}
-                              <CatalogSyncError
-                                sync={sync}
-                                noticeKey={`sync:${product.id}`}
-                                interaction={noticeInteraction}
-                                onOpen={
-                                  can("products.edit")
-                                    ? () => open(product.id, "relationships")
-                                    : undefined
-                                }
-                              />
-                            </div>
+                            {can("products.edit") ? (
+                              <a
+                                className="catalog-product-name"
+                                href={catalogURL({ product: String(product.id), tab: "main" })}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  open(product.id);
+                                }}
+                              >
+                                {product.name}
+                              </a>
+                            ) : (
+                              <strong className="catalog-product-name">{product.name}</strong>
+                            )}
                             <small>
                               Артикул {product.sku} ·{" "}
                               {product.variantCount && product.variantCount > 1
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}
                             </small>
-                            {sync?.updating && (
-                              <span className="admin-pill catalog-product-updating">Обновляем</span>
+                            {exchange.get(product.id)?.errors.map((error, index) => (
+                              <small
+                                key={`${error.variantId}:${error.channel}:${index}`}
+                                className="catalog-exchange-error"
+                              >
+                                Ошибка обмена · {channelLabels[error.channel] || error.channel}
+                                {error.variant ? ` · ${error.variant}` : ""} · {error.message}
+                              </small>
+                            ))}
+                            {tasks.length > 0 && (
+                              <button
+                                type="button"
+                                className="catalog-task"
+                                title="Заполнение карточки"
+                                disabled={!can("products.edit")}
+                                onClick={() => open(product.id, tasks[0].section)}
+                              >
+                                {tasks[0].label}
+                                {tasks.length > 1 ? ` и ещё ${tasks.length - 1}` : ""}
+                              </button>
                             )}
                           </td>
                           <td data-label="Статус">
@@ -1500,12 +1377,16 @@ export function Products({
                               ? `${product.totalStock ?? product.stock} шт.`
                               : "0 шт."}
                           </td>
-                          <td
-                            data-label="Каналы"
-                            className="catalog-channels-cell"
-                            data-empty={!channels.length || undefined}
-                          >
-                            <CatalogChannels channels={channels} />
+                          <td data-label="Каналы" className="catalog-channels-cell">
+                            {[
+                              ...new Set(
+                                (product.externalIds || [])
+                                  .map((x) => x.provider)
+                                  .filter((x) => x !== "ficusin"),
+                              ),
+                            ]
+                              .map((x) => channelLabels[x] || "Другая система")
+                              .join(", ") || "—"}
                           </td>
                           <td className="catalog-actions-cell">
                             {can("products.edit") && (
@@ -1723,6 +1604,21 @@ export function Products({
             void reload();
           }}
           onError={onError}
+        />
+      )}
+      {pairMerge && (
+        <EditorMergeCards
+          key={pairMerge[0].id}
+          target={pairMerge[0]}
+          fixedSource={pairMerge[1]}
+          candidates={pairMerge}
+          onSwap={() => setPairMerge([pairMerge[1], pairMerge[0]])}
+          onClose={() => setPairMerge(null)}
+          onMerged={() => {
+            setPairMerge(null);
+            setNotice("Карточки объединены.");
+            void reload();
+          }}
         />
       )}
       {merging && (

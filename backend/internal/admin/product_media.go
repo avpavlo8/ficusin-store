@@ -23,7 +23,7 @@ func (repository *PostgresRepository) ListProductMedia(ctx context.Context, prod
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE media.product_id = $1
-		ORDER BY media.is_primary DESC, media.sort_order, media.id
+		ORDER BY media.sort_order, media.id
 	`, productID)
 	if err != nil {
 		return nil, fmt.Errorf("query product media: %w", err)
@@ -57,6 +57,9 @@ func (repository *PostgresRepository) AddUploadedProductMedia(
 		return ProductMedia{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return ProductMedia{}, err
+	}
 
 	var productName string
 	if err := tx.QueryRow(ctx, "SELECT name FROM products WHERE id=$1 FOR UPDATE", productID).Scan(&productName); err != nil {
@@ -92,7 +95,7 @@ func (repository *PostgresRepository) AddUploadedProductMedia(
 		map[string]any{"mediaId": id}); err != nil {
 		return ProductMedia{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return ProductMedia{}, err
 	}
 	items, err := repository.ListProductMedia(ctx, productID)
@@ -116,6 +119,9 @@ func (repository *PostgresRepository) DeleteProductMedia(ctx context.Context, ac
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return err
+	}
 
 	var source string
 	var primary bool
@@ -155,7 +161,7 @@ func (repository *PostgresRepository) DeleteProductMedia(ctx context.Context, ac
 		map[string]any{"mediaId": mediaID}, nil); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return commitEditorRevision(ctx, tx, actor.EditorRevision)
 }
 
 func (repository *PostgresRepository) SetPrimaryProductMedia(ctx context.Context, actor Actor, productID, mediaID int64) error {
@@ -167,6 +173,9 @@ func (repository *PostgresRepository) SetPrimaryProductMedia(ctx context.Context
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM product_media WHERE id=$1 AND product_id=$2)", mediaID, productID).Scan(&exists); err != nil {
 		return err
@@ -188,7 +197,7 @@ func (repository *PostgresRepository) SetPrimaryProductMedia(ctx context.Context
 		map[string]any{"mediaId": mediaID}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return commitEditorRevision(ctx, tx, actor.EditorRevision)
 }
 
 // CopyProductMedia promotes an existing image of this product to shared media
@@ -202,6 +211,9 @@ func (repository *PostgresRepository) CopyProductMedia(ctx context.Context, acto
 		return ProductMedia{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return ProductMedia{}, err
+	}
 	var lockedID int64
 	if err := tx.QueryRow(ctx, "SELECT id FROM products WHERE id=$1 FOR UPDATE", productID).Scan(&lockedID); err != nil {
 		return ProductMedia{}, err
@@ -220,7 +232,7 @@ func (repository *PostgresRepository) CopyProductMedia(ctx context.Context, acto
 	if err := insertAudit(ctx, tx, actor, "product.media.copy", "product", fmt.Sprint(productID), nil, map[string]any{"mediaId": id, "sourceMediaId": mediaID}); err != nil {
 		return ProductMedia{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return ProductMedia{}, err
 	}
 	items, err := repository.ListProductMedia(ctx, productID)

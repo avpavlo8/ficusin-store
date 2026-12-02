@@ -1,30 +1,18 @@
-import { EditorReconciliation } from "./EditorReconciliation";
-import { PublishedMergePreviewDialog } from "./AdminCatalogDialogs";
-import { AdminProductSearch } from "./AdminProductSearch";
+import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
-import { EditorDraftRecovery } from "./EditorDraftRecovery";
 import { ProductFlowwow } from "./ProductFlowwow";
-import { blankFlowwow, type FlowwowChannel, type FlowwowField } from "./flowwowTypes";
+import { blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
   mergeMarketplaceCards,
   replaceMarketplaceCard,
   type RemoteMarketplaceCard,
 } from "./marketplaceAutofill";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
-import {
-  readRetailMarketplacePrices,
-  useProductMarketplacePricing,
-} from "./useProductMarketplacePricing";
+import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
+import { EditorMergeCards } from "./EditorMergeCards";
+import { EditorPriceConfirmation, type EditorPricePreview } from "./EditorPriceConfirmation";
 import { EditorPricePublications } from "./EditorPricePublications";
-import {
-  automaticFlowwowPrice,
-  positivePriceMinor,
-  priceChannels,
-  type MarketplacePriceSelection,
-  type PriceConfirmationLine,
-} from "./marketplacePriceConfirmation";
-import { MarketplacePriceConfirm } from "./MarketplacePriceConfirm";
 import { NumericInput } from "./NumericInput";
 import { AutoTextarea } from "./AutoTextarea";
 import { categoryVariantName } from "./variantNaming";
@@ -42,12 +30,12 @@ import { ProductPhotoGallery } from "./ProductPhotoGallery";
 import {
   appendGalleryMedia,
   replaceVariantGallery,
+  selectGalleryCover,
   variantGallery,
   variantMediaToPersist,
   commonCover,
 } from "./galleryOrder";
 import { MarketplaceEditor } from "./MarketplaceEditor";
-import { attributeRole } from "./marketplaceAttributes";
 import { SabyEditorFields } from "./SabyEditorFields";
 import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
@@ -56,20 +44,21 @@ import {
   marketplaceMissing,
   blankCategory,
   type MarketplaceCommon,
-  type OzonAttribute,
   type SabyEditorConfig,
   type SabyEditorField,
   type SabyReadLink,
 } from "./catalogEditorChannels";
-import type { Category, CategoryAttribute, EditorSyncSummary, Product } from "./adminTypes";
+import type { Category, CategoryAttribute, Product } from "./adminTypes";
 import type { AdminVariant } from "./AdminPim";
 import type { ProductMedia } from "./adminTypes";
 import {
   draftStorageKey,
   loadProductDraft,
+  loadEditorDraft,
   saveProductDraft,
   emptyProductDraft,
   saveDraftMedia,
+  type PendingEditorSave,
   deleteDraftMedia,
   type ProductCreationDraft,
   type DraftVariant,
@@ -78,101 +67,82 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
-const packageFields = [
+const packageDimensionCodes = [
   "package_length_cm",
   "package_width_cm",
   "package_height_cm",
   "package_winter_length_cm",
   "package_winter_width_cm",
   "package_winter_height_cm",
-  "package_weight_grams",
 ];
-
-function editorVariantName(row: DraftVariant, section: string | undefined, index: number) {
-  return (
-    categoryVariantName(row, section) ||
-    row.label.trim() ||
-    (index ? `Вариант ${index + 1}` : "Основной")
-  );
-}
 
 // Native controls inherit disabled; inert also covers custom focus, pointer and
 // drag controls. Saving may update the draft internally without admitting edits.
 function EditorSaveLock({
   saving,
   blocked,
-  checkingPrices,
-  overlay,
+  dialogs,
   children,
 }: {
   saving: boolean;
   blocked: boolean;
-  checkingPrices: boolean;
-  overlay?: ReactNode;
+  dialogs: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
-      {(saving || checkingPrices) && (
+      {saving && (
         <span className="editor-save-announcement" role="status">
-          {checkingPrices ? "Рассчитываем цены…" : "Сохраняем товар…"}
+          Сохраняем товар…
         </span>
       )}
       <fieldset
         className="product-creation-page editor-page"
         aria-label="Редактор товара"
-        aria-busy={saving || checkingPrices}
-        disabled={saving || checkingPrices}
-        inert={saving || checkingPrices}
+        aria-busy={saving}
+        disabled={saving}
+        inert={saving}
         data-refresh-blocked={blocked ? "true" : undefined}
       >
         {children}
       </fieldset>
-      {overlay}
+      {dialogs}
     </>
   );
 }
 
-function sharedPhotoToDraft(photo: ProductMedia): DraftMedia {
-  return {
-    id: `server-${photo.id}`,
-    name: "Фото товара",
-    type: "image/jpeg",
-    source: photo.url,
-    serverId: photo.id,
-  };
-}
-
 export function ProductCreationPage({
   onClose,
-  accountId,
-  attachCandidates,
   product,
+  accountId,
   onSaved,
+  mergeCandidates,
+  onMerged,
   canManage,
 }: {
   onClose: () => void;
   product?: Product;
+  mergeCandidates?: Product[];
+  onMerged?: () => void;
   accountId: number;
-  attachCandidates?: Product[];
-  onSaved: (product: Product, message: string, sync?: EditorSyncSummary) => void;
+  onSaved: (product: Product, message: string) => void;
   canManage: boolean;
 }) {
-  const [pickingVariant, setPickingVariant] = useState(false);
-  const [mergePair, setMergePair] = useState<Product[] | null>(null);
   const productId = product?.id;
-  const legacyKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
-  const storageKey = accountId ? legacyKey + ":account:" + accountId : legacyKey;
-  const [initial] = useState(() =>
-    loadProductDraft(storageKey, product ? productToDraft(product) : emptyProductDraft()),
-  );
-  const [legacyAvailable, setLegacyAvailable] = useState(() => {
-    try {
-      return storageKey !== legacyKey && localStorage.getItem(legacyKey) !== null;
-    } catch {
-      return false;
-    }
+  const storageKey = product
+    ? `ficusin:product-edit-draft:v2:${accountId}:${product.id}`
+    : draftStorageKey;
+  const [initial] = useState(() => {
+    if (!product) return loadProductDraft(storageKey, emptyProductDraft());
+    return loadEditorDraft(
+      storageKey,
+      productToDraft(product),
+      product.editorRevision!,
+      product.id,
+    );
   });
+
+  const [conflict, setConflict] = useState<number>();
   const [draft, setDraft] = useState<ProductCreationDraft>(() => {
     const recovered = initial.draft;
     return {
@@ -182,14 +152,14 @@ export function ProductCreationPage({
     };
   });
   const [tab, setTab] = useState<"product" | "channels" | "faq">(() =>
-    !product || new URLSearchParams(location.search).get("editor") === "media"
+    new URLSearchParams(location.search).get("editor") === "media"
       ? "product"
       : new URLSearchParams(location.search).get("editor") === "faq" ||
           initial.draft.editorTab === "faq"
         ? "faq"
         : new URLSearchParams(location.search).get("editor") === "channels" ||
             initial.draft.editorTab === "channels" ||
-            ["ozon", "wb", "flowwow", "saby", "relationships"].includes(
+            ["ozon", "wb", "saby", "relationships"].includes(
               new URLSearchParams(location.search).get("step") ||
                 new URLSearchParams(location.search).get("tab") ||
                 "",
@@ -200,6 +170,14 @@ export function ProductCreationPage({
   const [saveError, setSaveError] = useState(initial.error);
   const [migrationBlocked, setMigrationBlocked] = useState(Boolean(initial.blocked));
   const writeBlocked = useRef(Boolean(initial.blocked));
+  const pendingRef = useRef(
+    initial.draft.pendingSave?.accountId === accountId ? initial.draft.pendingSave : undefined,
+  );
+  const [pending, setPending] = useState(pendingRef.current);
+  const [planState, setPlanState] = useState<"loading" | "ready" | "failed">(
+    product ? "loading" : "ready",
+  );
+  const retrySaveAfterPlan = useRef(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogRevision, setCatalogRevision] = useState(0);
@@ -209,8 +187,6 @@ export function ProductCreationPage({
   const [catalogError, setCatalogError] = useState("");
   const [schemaError, setSchemaError] = useState("");
   const [remoteError, setRemoteError] = useState("");
-  const [staleDraftNotice, setStaleDraftNotice] = useState("");
-  const [ozonPhotoCounts, setOzonPhotoCounts] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(Boolean(product));
   const [remoteLoaded, setRemoteLoaded] = useState(!product);
   useEffect(() => {
@@ -238,104 +214,38 @@ export function ProductCreationPage({
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   const loadedMarketplaceCards = useRef(new Set<string>());
-  const [submittedInitialPrice, setSubmittedInitialPrice] = useState<Record<string, boolean>>({});
-  const unpricedWBLinks = useRef(new Map<number, string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
-  const planLoaded = useRef(false);
-  const earlyManualEdits = useRef(new Map<string, Set<"wb" | "ozon">>());
+  const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
   const [saving, setSaving] = useState(false);
-  const [confirmPrices, setConfirmPrices] = useState<PriceConfirmationLine[] | null>(null);
-  const [priceError, setPriceError] = useState("");
-  const [checkingPrices, setCheckingPrices] = useState(false);
-  const [requiredSchemas, setRequiredSchemas] = useState<Record<string, string[] | "error">>({});
-  const [schemaRetry, setSchemaRetry] = useState(0);
-  const savedPrices = useRef(
-    new Map<number, { wb?: string; ozon?: string; flowwow?: number; mode?: "auto" | "manual" }>(),
-  );
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
   const original = useRef(product);
-  const preparedPhotos = useRef(new Map<string, string>());
-  const pendingCommand = useRef<{ signature: string; id: string } | null>(null);
   const serverVariants = useRef<AdminVariant[]>([]);
   const serverMedia = useRef<ProductMedia[]>([]);
   const serverVariantMedia = useRef(new Map<number, ProductMedia[]>());
-
-  const discardStaleDraft = useCallback(
-    (fresh: Product) => {
-      const current = latest.current;
-      original.current = fresh;
-      const revision = fresh.editorSaveId ?? "";
-      if (current.baseSaveId === undefined && !initial.stored) {
-        const serverDraft = productToDraft(fresh);
-        const siteFields = [
-          "name",
-          "description",
-          "latinName",
-          "categoryId",
-          "price",
-          "attributes",
-          "care",
-          "warnings",
-          "passport",
-          "faq",
-        ] as const;
-        const untouched = siteFields.filter(
-          (key) => JSON.stringify(current[key]) === JSON.stringify(initial.draft[key]),
-        );
-        const initialPlaceholder = initial.draft.variants?.find((row) => row.id === "first");
-        const next = {
-          ...current,
-          ...Object.fromEntries(untouched.map((key) => [key, serverDraft[key]])),
-          variants: current.variants?.map((row) =>
-            row.id === "first" && row.price === initialPlaceholder?.price
-              ? { ...row, price: serverDraft.price }
-              : row,
-          ),
-          baseSaveId: revision,
-        };
-        latest.current = next;
-        setDraft(next);
-        return false;
-      }
-      const savedAfterDraft =
-        initial.draft.updatedAt &&
-        fresh.editorSavedAt &&
-        Date.parse(fresh.editorSavedAt) > Date.parse(initial.draft.updatedAt);
-      const stale =
-        current.baseSaveId !== undefined
-          ? current.baseSaveId !== revision
-          : Boolean(savedAfterDraft);
-      if (!stale) return false;
-
-      try {
-        const key =
-          storageKey + ":conflict:" + (current.updatedAt || current.baseSaveId || "initial");
-        saveProductDraft(current, key);
-      } catch {
-        writeBlocked.current = true;
-        setMigrationBlocked(true);
-        setSaveError(
-          "Не удалось создать копию черновика. Освободите место в браузере и откройте карточку повторно.",
-        );
-        return true;
-      }
-      const next = { ...productToDraft(fresh), baseSaveId: revision };
-      latest.current = next;
-      setDraft(next);
-      setStaleDraftNotice("Карточку уже сохранили. Показана актуальная версия.");
-      return true;
-    },
-    [storageKey, initial],
-  );
   const update = useCallback(
     (patch: Partial<ProductCreationDraft>) => {
-      if (writeBlocked.current) return false;
+      if (writeBlocked.current || pendingRef.current) return false;
       const next = { ...latest.current, ...patch, updatedAt: new Date().toISOString() };
+      const previousRevision = latest.current.baseRevision;
+      const previousSaveId = latest.current.pendingSave?.saveId;
       latest.current = next;
       setDraft(next);
       try {
+        if (previousRevision !== undefined) {
+          const raw = localStorage.getItem(storageKey);
+          if (raw) {
+            const stored = JSON.parse(raw);
+            if (
+              stored.baseRevision !== previousRevision ||
+              (stored.pendingSave && stored.pendingSave.saveId !== previousSaveId)
+            )
+              return false;
+          }
+        }
         saveProductDraft(next, storageKey);
         setSaveError("");
         return true;
@@ -348,15 +258,8 @@ export function ProductCreationPage({
   );
   useEffect(() => {
     const receive = (event: StorageEvent) => {
-      if (event.key !== storageKey) return;
-      if (!event.newValue) {
-        if (productId) {
-          setLoading(true);
-          setRemoteLoaded(false);
-          setRemoteRevision((value) => value + 1);
-        }
-        return;
-      }
+      if (productId) return; // Open tabs keep the version and values they actually read.
+      if (event.key !== storageKey || !event.newValue) return;
       const data = loadProductDraft(storageKey);
       if (data.error) {
         writeBlocked.current = true;
@@ -364,13 +267,12 @@ export function ProductCreationPage({
         setSaveError(data.error);
         return;
       }
-      if (productId && latest.current.baseSaveId !== data.draft.baseSaveId) return;
       latest.current = data.draft;
       setDraft(data.draft);
     };
     window.addEventListener("storage", receive);
     return () => window.removeEventListener("storage", receive);
-  }, [productId, storageKey]);
+  }, [storageKey, productId]);
   useEffect(() => {
     let active = true;
     api<{ categories: Category[] }>("/api/v1/admin/categories", {
@@ -396,21 +298,15 @@ export function ProductCreationPage({
     if (!productId) return;
     let active = true;
     const controller = new AbortController();
-    const options = () => ({
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-    });
-    // Read the base version before the dependent data. A concurrent commit
-    // during hydration will then always invalidate this editor's base.
-    api<{ product: Product }>(`/api/v1/admin/products/${productId}`, options())
-      .then(async (fresh) => {
-        if (!active) return;
-        const [rows, media] = await Promise.all([
-          api<{ variants: AdminVariant[] }>(
-            `/api/v1/admin/products/${productId}/variants`,
-            options(),
-          ),
-          api<{ media: ProductMedia[] }>(`/api/v1/admin/products/${productId}/media`, options()),
-        ]);
+    Promise.all([
+      api<{ variants: AdminVariant[] }>(`/api/v1/admin/products/${productId}/variants`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      }),
+      api<{ media: ProductMedia[] }>(`/api/v1/admin/products/${productId}/media`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      }),
+    ])
+      .then(async ([rows, media]) => {
         const mediaEntries: Array<[number, ProductMedia[]]> = [];
         for (let offset = 0; offset < (rows.variants || []).length; offset += 2) {
           if (!active) return;
@@ -427,14 +323,13 @@ export function ProductCreationPage({
         }
 
         if (!active) return;
-        if (!writeBlocked.current) discardStaleDraft(fresh.product);
         serverVariants.current = rows.variants || [];
         serverVariantMedia.current = new Map(mediaEntries);
         const ownedIds = new Set(mediaEntries.flatMap(([, items]) => items.map((item) => item.id)));
         serverMedia.current = (media.media || []).filter((item) => !ownedIds.has(item.id));
         const asDraft = (items: ProductMedia[]): DraftMedia[] =>
           [...items]
-            .sort((a, b) => Number(b.primary) - Number(a.primary) || a.sortOrder - b.sortOrder)
+            .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
             .map((item) => ({
               id: `server-${item.id}`,
               serverId: item.id,
@@ -446,19 +341,6 @@ export function ProductCreationPage({
           const placeholder = latest.current.variants?.find((item) => item.id === "first");
           const variants = serverVariants.current.map((row, index) => {
             const next = variantToDraft(row);
-            const committed = latest.current.variants?.find((item) => item.serverId === row.id);
-            if (committed)
-              return {
-                ...next,
-                marketplace: committed.marketplace,
-                marketplaceInitialized: committed.marketplaceInitialized,
-                flowwow: committed.flowwow,
-                sabyEditor: committed.sabyEditor,
-                sabyEditorTouched: committed.sabyEditorTouched,
-                marketplacePriceMode: committed.marketplacePriceMode,
-                ozon: committed.ozon,
-                wb: committed.wb,
-              };
             if (index !== 0 || !placeholder) return next;
             return {
               ...next,
@@ -491,35 +373,22 @@ export function ProductCreationPage({
             ...(variants.length
               ? {
                   variants: [...variants, ...newVariants],
-                  selectedVariantId: variants.some(
-                    (row) => row.id === latest.current.selectedVariantId,
-                  )
-                    ? latest.current.selectedVariantId
-                    : variants[0].id,
+                  selectedVariantId:
+                    variants.find((v) => v.id === latest.current.selectedVariantId)?.id ||
+                    variants[0].id,
                 }
               : {}),
             ...(serverMedia.current.length
               ? {
-                  media: [
-                    ...[...serverMedia.current]
-                      .sort(
-                        (a, b) =>
-                          Number(b.primary) - Number(a.primary) || a.sortOrder - b.sortOrder,
-                      )
-                      .map(sharedPhotoToDraft),
-                    ...localMedia,
-                  ],
+                  cover: asDraft(serverMedia.current.filter((row) => row.primary))[0],
+                  media: [...asDraft(serverMedia.current), ...localMedia],
                 }
               : {}),
           });
         }
         update({
-          baseSaveId: fresh.product.editorSaveId ?? "",
           media: latest.current.media.filter(
-            (item) =>
-              item.id === latest.current.cover?.id ||
-              !item.serverId ||
-              !ownedIds.has(item.serverId),
+            (item) => !item.serverId || !ownedIds.has(item.serverId),
           ),
           variants: latest.current.variants?.map((item) =>
             item.serverId && !item.mediaInitialized
@@ -553,7 +422,7 @@ export function ProductCreationPage({
       active = false;
       controller.abort();
     };
-  }, [productId, initial.draft.updatedAt, update, remoteRevision, discardStaleDraft]);
+  }, [productId, initial.draft.updatedAt, update, remoteRevision]);
   useEffect(() => {
     if (!draft.categoryId) return;
     let active = true;
@@ -609,27 +478,22 @@ export function ProductCreationPage({
           externalIds?: { productId: string; offerId?: string };
         }>;
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
+        articles?: Record<string, Partial<Record<"wb" | "ozon", string>>>;
         sabyLinks?: Record<string, SabyReadLink>;
         publicationMode: string;
         barcodes: Record<string, string>;
       }>(`/api/v1/admin/products/${productId}/editor-plan`)
         .then((data) => {
           if (!active) return;
+          setPlanState("ready");
           setChannelLinks(data.links || {});
-          planLoaded.current = true;
           setSabyLinks(data.sabyLinks || {});
           setPublicationMode(data.publicationMode || "disabled");
           setChannelStatuses(data.publications || []);
+          setChannelBarcodes(data.barcodes || {});
           const current = latest.current;
           const hydrated = current.variants?.map((row) => {
             const saved = data.config?.variants?.find((v) => v.variantId === row.serverId);
-            if (row.serverId)
-              savedPrices.current.set(row.serverId, {
-                wb: saved?.wbPrice,
-                ozon: saved?.ozonPrice,
-                flowwow: saved?.flowwow?.priceMinor,
-                mode: saved?.priceMode,
-              });
             const linked =
               data.sabyLinks?.[String(row.serverId)] ||
               (row.sabyId
@@ -646,34 +510,53 @@ export function ProductCreationPage({
               linked,
               touched: row.sabyEditorTouched,
             });
+            const localMarketplace = row.marketplaceInitialized
+              ? row.marketplace
+              : saved?.marketplace || row.marketplace;
+            const marketplace = { ...localMarketplace };
+            for (const channel of ["ozon", "wb"] as const) {
+              const ch = { ...localMarketplace[channel] };
+              const ids = row.externalIds
+                .filter(
+                  (id) =>
+                    id.provider === (channel === "wb" ? "wildberries" : "ozon") &&
+                    id.type === (channel === "wb" ? "vendor_code" : "offer_id"),
+                )
+                .map((id) => id.externalId);
+              const link = data.links?.[String(row.serverId)]?.[channel];
+              const article =
+                link &&
+                link !== "!ambiguous" &&
+                (data.articles?.[String(row.serverId)]?.[channel] ||
+                  (new Set(ids).size === 1 ? ids[0] : channel === "ozon" ? link : ""));
+              if (article && !ch.replaceLink) {
+                ch.article = article;
+                ch.linkedArticle = article;
+              }
+              marketplace[channel] = ch;
+            }
             const savedPriceMode = saved?.priceMode;
             // Formula previews may have filled a fresh draft before the plan
             // arrives. Later polls must preserve local edits, including zero.
-            const edits = earlyManualEdits.current.get(row.id);
             const restoreManualPrices =
-              savedPriceMode === "manual" &&
-              (row.marketplacePriceMode === undefined ||
-                (row.marketplacePriceMode === "manual" && edits));
+              row.marketplacePriceMode === undefined && savedPriceMode === "manual";
             const next = {
               ...row,
-              ...(restoreManualPrices && !edits?.has("ozon") && typeof saved?.ozonPrice === "string"
+              ...(restoreManualPrices && typeof saved?.ozonPrice === "string"
                 ? { ozon: { ...row.ozon, price: saved.ozonPrice } }
                 : {}),
-              ...(restoreManualPrices && !edits?.has("wb") && typeof saved?.wbPrice === "string"
+              ...(restoreManualPrices && typeof saved?.wbPrice === "string"
                 ? { wb: { ...row.wb, price: saved.wbPrice } }
                 : {}),
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
-              marketplace: row.marketplaceInitialized
-                ? row.marketplace
-                : saved?.marketplace || row.marketplace,
+              marketplace,
               marketplaceInitialized: row.marketplaceInitialized || Boolean(saved?.marketplace),
-              flowwow: row.flowwow || (saved?.flowwow && { ...saved.flowwow, enabled: false }),
+              flowwow: row.flowwow || saved?.flowwow,
 
               sabyEditor,
             };
             return JSON.stringify(next) === JSON.stringify(row) ? row : next;
           });
-          earlyManualEdits.current.clear();
           if (hydrated?.some((row, index) => row !== current.variants?.[index]))
             update({ variants: hydrated });
           if (
@@ -683,7 +566,15 @@ export function ProductCreationPage({
           )
             timer = setTimeout(() => void read(), 3000);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (active) {
+            retrySaveAfterPlan.current = false;
+            setPlanState("failed");
+            setRemoteError(
+              "Не удалось загрузить настройки площадок. Нажмите «Сохранить», чтобы попробовать снова.",
+            );
+          }
+        });
     void read();
     return () => {
       active = false;
@@ -725,16 +616,20 @@ export function ProductCreationPage({
     }
     return section;
   };
-  const variants = (draft.variants?.length ? draft.variants : [seedVariant(draft)]).map(
-    (item, index) => ({
-      ...item,
-      label: editorVariantName(item, categorySection, index),
-    }),
-  );
-  const variant = variants.find((item) => item.id === draft.selectedVariantId) || variants[0];
-  const marketplaceLinks = channelLinks[String(variant.serverId)];
-  const marketplaceWBLink = marketplaceLinks?.wb;
-  const marketplaceLinkKey = JSON.stringify(marketplaceLinks || {});
+  const variants = (draft.variants?.length ? draft.variants : [seedVariant(draft)]).map((item) => ({
+    ...item,
+    label: categoryVariantName(item, categorySection),
+  }));
+  const variant =
+    variants.find((item) => item.id === draft.selectedVariantId && !item.archived) ||
+    variants.find((item) => !item.archived) ||
+    variants[0];
+  const content = editorContent(draft, variant);
+  const editDraft = (patch: Partial<ProductCreationDraft>) =>
+    update({ ...patch, hasUserChanges: true });
+  const changeContent = (patch: Partial<ProductCreationDraft>) =>
+    editDraft(editContent(latest.current, variant, patch));
+  const marketplaceLinkKey = JSON.stringify(channelLinks[String(variant.serverId)] || {});
   useEffect(() => {
     const variantId = variant.serverId;
     if (!variantId || !productId || !remoteLoaded || marketplaceLinkKey === "{}") {
@@ -766,20 +661,16 @@ export function ProductCreationPage({
           const rows = current.variants || [];
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
-          const images = data.cards.ozon?.card.images;
-          if (Array.isArray(images))
-            setOzonPhotoCounts((counts) => ({ ...counts, [variantId]: images.length }));
-          const wb = data.cards.wb;
-          if (wb && wb.externalIds.productId === marketplaceWBLink) {
-            if (wb.wbPriceMissing) unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
-            else unpricedWBLinks.current.delete(variantId);
-          }
           const value = row.marketplace;
+          const selectedContent = editorContent(current, row);
+          const initialContent = serverVariants.current.find(
+            (item) => item.id === variantId,
+          )?.contentOverrides;
           const merged = mergeMarketplaceCards(value, data.cards, {
-            name: current.name,
-            description: current.description,
-            originalName: original.current?.name,
-            originalDescription: original.current?.description,
+            name: selectedContent.name,
+            description: selectedContent.description,
+            originalName: initialContent?.name ?? original.current?.name,
+            originalDescription: initialContent?.description ?? original.current?.description,
             sku: row.sku,
           });
           if (JSON.stringify(merged) !== JSON.stringify(value))
@@ -813,7 +704,6 @@ export function ProductCreationPage({
     productId,
     remoteLoaded,
     marketplaceLinkKey,
-    marketplaceWBLink,
     marketplaceCardRevision,
     update,
   ]);
@@ -822,14 +712,7 @@ export function ProductCreationPage({
     id: variant.id,
     price: variant.price,
     attributes: Object.fromEntries(
-      [
-        "package_length_cm",
-        "package_width_cm",
-        "package_height_cm",
-        "package_winter_length_cm",
-        "package_winter_width_cm",
-        "package_winter_height_cm",
-      ].map((code) => [code, variant.attributes[code] ?? null]),
+      packageDimensionCodes.map((code) => [code, variant.attributes[code] ?? null]),
     ),
   });
   const applyCalculatedPrices = useCallback(
@@ -868,7 +751,7 @@ export function ProductCreationPage({
     applyCalculatedPrices,
   );
   const changeVariant = (patch: Partial<DraftVariant>) =>
-    update({
+    editDraft({
       variants: (latest.current.variants || variants).map((item) =>
         item.id === variant.id ? { ...item, ...patch } : item,
       ),
@@ -885,28 +768,8 @@ export function ProductCreationPage({
   );
   const ownGallery = Boolean(variant.mediaCustomized || variant.media?.length);
   const gallery = variantGallery(draft, variant.id);
-  const ozonPhotos =
-    variant.serverId && !variant.marketplace?.ozon.replaceLink
-      ? ozonPhotoCounts[variant.serverId]
-      : undefined;
-  const savedPhotoURLs = new Set(
-    [...serverMedia.current, ...(serverVariantMedia.current.get(variant.serverId ?? 0) || [])].map(
-      (photo) => photo.url,
-    ),
-  );
-  const draftPhotoURLs = new Set(
-    [...draft.media, ...variantMediaToPersist(draft, variant.id)]
-      .filter((photo) => photo.type.startsWith("image/"))
-      .map((photo) => photo.source || photo.id),
-  );
-  const ozonPhotoEstimate =
-    ozonPhotos === undefined
-      ? undefined
-      : ozonPhotos + [...draftPhotoURLs].filter((photo) => !savedPhotoURLs.has(photo)).length;
-
   const changeGallery = (media: DraftMedia[]) =>
-    update(replaceVariantGallery(latest.current, variant.id, media));
-  const heading = useRef<HTMLElement>(null);
+    editDraft(replaceVariantGallery(latest.current, variant.id, media));
   const selectTab = (value: "product" | "channels" | "faq") => {
     setTab(value);
     update({ editorTab: value });
@@ -914,7 +777,6 @@ export function ProductCreationPage({
     url.searchParams.set("editor", value);
     url.searchParams.delete("step");
     history.replaceState(null, "", url.pathname + url.search);
-    requestAnimationFrame(() => heading.current?.scrollIntoView({ block: "start" }));
   };
   const close = () => {
     if (mediaBusy || saving) return;
@@ -933,25 +795,7 @@ export function ProductCreationPage({
         const id = crypto.randomUUID();
         await saveDraftMedia(id, file);
         const photo: DraftMedia = { id, name: file.name, type: file.type };
-        update(appendGalleryMedia(latest.current, variant.id, photo));
-        if (productId && file.type.startsWith("image/")) {
-          try {
-            const token = await stageEditorPhoto(productId, photo);
-            preparedPhotos.current.set(id, token);
-            const mark = (item: DraftMedia) =>
-              item.id === id
-                ? { ...item, prepared: { productId, accountId, token, createdAt: Date.now() } }
-                : item;
-            const current = latest.current;
-            update({
-              media: current.media.map(mark),
-              cover: current.cover && mark(current.cover),
-              variants: current.variants?.map((row) => ({ ...row, media: row.media?.map(mark) })),
-            });
-          } catch (error) {
-            setMediaError(`Фото «${file.name}» осталось в черновике. ${(error as Error).message}`);
-          }
-        }
+        editDraft(appendGalleryMedia(latest.current, variant.id, photo));
       }
     } catch {
       setMediaError("Не удалось сохранить файл. Проверьте свободное место в браузере.");
@@ -965,7 +809,7 @@ export function ProductCreationPage({
     if (!item) return;
     if (!canManage && item.serverId) return;
     const media = currentGallery.filter((photo) => photo.id !== id);
-    const saved = update(replaceVariantGallery(latest.current, variant.id, media));
+    const saved = editDraft(replaceVariantGallery(latest.current, variant.id, media));
     if (!saved) return;
     const retained =
       latest.current.media.some((photo) => photo.id === id) ||
@@ -989,19 +833,148 @@ export function ProductCreationPage({
       ozon: emptyProductDraft().ozon,
       wb: emptyProductDraft().wb,
     };
-    update({ variants: [...variants, next], selectedVariantId: next.id });
+    editDraft({ variants: [...variants, next], selectedVariantId: next.id });
   };
-  const apply = async (created?: Product, prices: MarketplacePriceSelection[] = []) => {
+  type Receipt = {
+    product: Product;
+    saveId: string;
+    warnings?: string[];
+    variantIds: Record<string, number>;
+    archived: number[] | null;
+  };
+  const completeSave = useCallback(
+    (command: PendingEditorSave, receipt: Receipt) => {
+      if (pendingRef.current?.saveId !== command.saveId) return;
+      if (
+        receipt.saveId !== command.saveId ||
+        receipt.product.id !== command.productId ||
+        !Number.isSafeInteger(receipt.product.editorRevision)
+      )
+        throw new Error("Сервер не подтвердил сохранение карточки.");
+      const current =
+        product &&
+        initial.draft.pendingSave &&
+        product.editorRevision !== initial.draft.baseRevision &&
+        product.editorRevision !== receipt.product.editorRevision
+          ? product
+          : receipt.product;
+      const stored = loadProductDraft(storageKey).draft;
+      try {
+        if (stored.pendingSave?.saveId === command.saveId) {
+          const selected = command.selectedVariant;
+          const selectedId = selected && (selected > 0 ? selected : receipt.variantIds[selected]);
+          const clean = productToDraft(current);
+          const selectedDraft =
+            selectedId &&
+            latest.current.variants?.find((row) => row.id === latest.current.selectedVariantId);
+          if (selectedId && selectedDraft)
+            clean.variants = [
+              {
+                ...selectedDraft,
+                id: `variant-${selectedId}`,
+                serverId: selectedId,
+                media: [],
+                mediaInitialized: false,
+              },
+            ];
+          saveProductDraft(
+            {
+              ...clean,
+              baseRevision: current.editorRevision,
+              remoteInitialized: false,
+              selectedVariantId: selectedId ? `variant-${selectedId}` : undefined,
+              editorTab: product ? latest.current.editorTab : "product",
+            },
+            `ficusin:product-edit-draft:v2:${accountId}:${command.productId}`,
+          );
+          if (!product) localStorage.removeItem(storageKey);
+        }
+      } catch {
+        // Already committed. A remaining local command can still replay its receipt.
+      }
+      pendingRef.current = undefined;
+      const archived = command.removed.filter((row) => receipt.archived?.includes(row.id));
+      const deleted = command.removed.length - archived.length;
+      const message = [
+        "Сохранено на сайте.",
+        ...new Set([...(command.priceWarnings || []), ...(receipt.warnings || [])]),
+        deleted ? `Удалено вариантов: ${deleted}.` : "",
+        archived.length
+          ? `В архиве из-за связей: ${archived.map((row) => row.label).join(", ")}.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      onSaved(current, message);
+    },
+    [storageKey, accountId, onSaved, product, initial.draft],
+  );
+  const submitPending = async (command: PendingEditorSave) => {
+    setSaving(true);
+    try {
+      const receipt = await api<Receipt>(
+        `/api/v1/admin/products/${command.productId}/editor-commit`,
+        { method: "POST", body: command.body, signal: AbortSignal.timeout(90000) },
+      );
+      completeSave(command, receipt);
+    } catch (cause) {
+      if (pendingRef.current?.saveId !== command.saveId) return;
+      const { status, userMessage } = cause as { status?: number; userMessage?: string };
+      if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        pendingRef.current = undefined;
+        setPending(undefined);
+        if (status === 409 && userMessage === "Карточка уже изменилась") {
+          writeBlocked.current = true;
+          if (loadProductDraft(storageKey).draft.pendingSave?.saveId === command.saveId)
+            localStorage.removeItem(storageKey);
+          setConflict(command.productId);
+        } else {
+          update({
+            pendingSave: undefined,
+            ...(userMessage?.toLowerCase().includes("загруз") && { preparedPhotos: undefined }),
+          });
+          setRemoteError((cause as Error).message);
+        }
+      } else {
+        setRemoteError("Сервер не подтвердил сохранение. Нажмите «Сохранить» ещё раз.");
+        setPending(command);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+  useEffect(() => {
+    const command = initial.draft.pendingSave;
+    if (!command || command.accountId !== accountId) return;
+    let active = true;
+    const controller = new AbortController();
+    api<Receipt>(`/api/v1/admin/products/${command.productId}/editor-commits/${command.saveId}`, {
+      signal: controller.signal,
+    })
+      .then((receipt) => {
+        if (active && pendingRef.current?.saveId === command.saveId) completeSave(command, receipt);
+      })
+      .catch(() => {
+        /* The Save button replays the original request when there is no receipt. */
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [initial, accountId, completeSave]);
+  const apply = async (created?: Product, approvedPrices?: EditorPricePreview) => {
     const targetProduct = created || product;
     const section = submissionSection();
     if (!section) return;
     const plant = section === "plants";
-    const variants = (latest.current.variants || []).map((row, index) => ({
+    const variants = (latest.current.variants || []).map((row) => ({
       ...row,
-      label: editorVariantName(row, section, index),
+      label: categoryVariantName(row, section),
     }));
     const variant =
-      variants.find((row) => row.id === latest.current.selectedVariantId) || variants[0];
+      variants.find((row) => row.id === latest.current.selectedVariantId && !row.archived) ||
+      variants.find((row) => !row.archived) ||
+      variants[0];
     if (!targetProduct || saving || loading || !remoteLoaded || mediaBusy) return;
     if (!canManage) {
       const removesSavedPhoto = (wanted: DraftMedia[], known: ProductMedia[]) =>
@@ -1025,12 +998,31 @@ export function ProductCreationPage({
         return;
       }
     }
-    if (!draft.name.trim() || !draft.categoryId) {
+    const activeContent = variants
+      .filter((row) => !row.archived && !row.removePending)
+      .map((row) => editorContent(draft, row));
+    if (!draft.name.trim() || !draft.categoryId || activeContent.some((row) => !row.name.trim())) {
       setRemoteError("Укажите название и категорию товара.");
       return;
     }
-    if (draft.faq.some((item) => !item.question.trim() || !item.answer.trim())) {
+    if (
+      activeContent.some(
+        (row) => (row.warnings || "").split("\n").filter((value) => value.trim()).length > 4,
+      )
+    ) {
+      setRemoteError("Оставьте не более четырёх предупреждений для каждого варианта.");
+      return;
+    }
+    if (
+      activeContent.some((row) =>
+        row.faq.some((item) => !item.question.trim() || !item.answer.trim()),
+      )
+    ) {
       setRemoteError("Заполните вопрос и ответ в каждой строке FAQ.");
+      return;
+    }
+    if (plant && variants.some((item) => !item.removePending && !item.archived && !item.label)) {
+      setRemoteError("Укажите диаметр горшка для каждого варианта в характеристиках.");
       return;
     }
     if (
@@ -1051,8 +1043,57 @@ export function ProductCreationPage({
     }
     setSaving(true);
     setRemoteError("");
-    let committing = false;
     try {
+      let priceApproval = approvedPrices?.fingerprint;
+      let priceWarnings = approvedPrices?.warnings;
+      if (!created && canManage && !priceApproval) {
+        const changed = variants.flatMap((item) => {
+          const old = serverVariants.current.find((row) => row.id === item.serverId);
+          const sitePriceMinor = Math.round(Number(item.price) * 100);
+          if (
+            !old ||
+            item.removePending ||
+            item.archived ||
+            sitePriceMinor === Math.round(old.price * 100)
+          )
+            return [];
+          const attributes = Object.fromEntries(
+            packageDimensionCodes
+              .filter((code) => (item.attributes[code] ?? null) !== (old.attributes[code] ?? null))
+              .map((code) => [code, item.attributes[code] ?? null]),
+          );
+          return [
+            {
+              variantId: old.id,
+              sitePriceMinor,
+              ...(Object.keys(attributes).length && { attributes }),
+            },
+          ];
+        });
+        if (changed.length) {
+          let preview: EditorPricePreview;
+          try {
+            preview = await api<EditorPricePreview>(
+              `/api/v1/admin/products/${targetProduct.id}/editor-price-preview`,
+              {
+                method: "POST",
+                body: JSON.stringify({ variants: changed }),
+                signal: AbortSignal.timeout(30000),
+              },
+            );
+          } catch (error) {
+            throw new Error("Не удалось сверить цены продавца. " + (error as Error).message);
+          }
+          if (!Array.isArray(preview.prices) || (preview.prices.length && !preview.fingerprint))
+            throw new Error("Площадка не подтвердила расчёт цен. Сохраните ещё раз.");
+          if (preview.prices.length) {
+            setPricePreview(preview);
+            return;
+          }
+          priceApproval = preview.fingerprint;
+          priceWarnings = preview.warnings;
+        }
+      }
       const base = original.current!;
       const body: Record<string, unknown> = {};
       if (draft.name !== base.name) body.name = draft.name.trim();
@@ -1079,7 +1120,6 @@ export function ProductCreationPage({
       const attrs = attributeDelta(productSchema, draft.attributes, base.attributes || {});
       if (Object.keys(attrs).length) body.attributes = attrs;
       const removed = variants.filter((item) => item.removePending && item.serverId);
-      const productPath = `/api/v1/admin/products/${targetProduct.id}`;
       const variantIds = new Map(
         variants.map((row, index) => [row.id, row.serverId ?? -(index + 1)]),
       );
@@ -1111,7 +1151,11 @@ export function ProductCreationPage({
           item.attributes,
           old.attributes,
         );
+        const contentChanged =
+          JSON.stringify(item.contentOverrides || {}) !==
+          JSON.stringify(old.contentOverrides || {});
         if (
+          !contentChanged &&
           item.label === old.label &&
           Number(item.price) === old.price &&
           Number(item.wholesaleMinQty) === old.wholesaleMinQty &&
@@ -1124,28 +1168,46 @@ export function ProductCreationPage({
           canManage
             ? {
                 id: item.serverId,
+                ...(contentChanged && { contentOverrides: item.contentOverrides || {} }),
                 label: item.label,
-                priceMinor: Math.round(Number(item.price) * 100),
+                ...(Number(item.price) !== old.price && {
+                  priceMinor: Math.round(Number(item.price) * 100),
+                }),
                 wholesaleMinQty: Number(item.wholesaleMinQty),
                 active: item.active,
                 archived: item.archived,
                 attributes,
               }
-            : { id: item.serverId, label: item.label, attributes },
+            : {
+                id: item.serverId,
+                label: item.label,
+                attributes,
+                ...(contentChanged && { contentOverrides: item.contentOverrides || {} }),
+              },
         );
       }
       if (edits.length) body.variants = edits;
-      type PhotoRef = { mediaId: number } | { upload: string };
+      type PhotoRef =
+        | { mediaId: number; source?: string; primary?: boolean }
+        | { upload: string; primary?: boolean };
       const galleries: { variantId: number; before: number[]; photos: PhotoRef[] }[] = [];
       const prepareGallery = async (
         variantId: number,
         items: DraftMedia[],
         known: ProductMedia[],
       ) => {
+        const cover = variantId === 0 ? commonCover(latest.current) : undefined;
+        const isCover = (photo: DraftMedia) =>
+          cover
+            ? photo.id === cover.id || Boolean(cover.source && cover.source === photo.source)
+            : Boolean(known.find((row) => row.id === photo.serverId)?.primary);
         if (
           items.length === known.length &&
-          items.every((photo, i) => photo.serverId === known[i].id) &&
-          (!items.length || known[0].primary)
+          items.every(
+            (photo, i) =>
+              photo.serverId === known[i].id &&
+              (variantId !== 0 || known[i].primary === isCover(photo)),
+          )
         )
           return;
         const photos: PhotoRef[] = [];
@@ -1157,28 +1219,46 @@ export function ProductCreationPage({
           ];
           const byId = item.serverId && all.find((photo) => photo.id === item.serverId);
           if (byId) {
-            photos.push({ mediaId: byId.id });
+            photos.push({
+              mediaId: byId.id,
+              source: byId.url,
+              ...(isCover(item) && { primary: true }),
+            });
             continue;
           }
           if (item.source) {
             const source = all.find((row) => row.url === item.source);
-            if (!source)
+            const mediaId = source?.id || item.serverId;
+            if (!mediaId)
               throw new Error(`Фото «${item.name}» отсутствует в карточке. Выберите его заново.`);
-            photos.push({ mediaId: source.id });
+            photos.push({ mediaId, source: item.source, ...(isCover(item) && { primary: true }) });
             continue;
           }
+          const prepared = latest.current.preparedPhotos?.[item.id];
           let token =
-            preparedPhotos.current.get(item.id) ??
-            (item.prepared?.accountId === accountId &&
-            item.prepared.productId === targetProduct.id &&
-            Date.now() - item.prepared.createdAt < 29 * 86400_000
-              ? item.prepared.token
-              : undefined);
+            prepared?.productId === targetProduct.id &&
+            prepared.accountId === accountId &&
+            prepared.expiresAt > Date.now()
+              ? prepared.token
+              : undefined;
           if (!token) {
             token = await stageEditorPhoto(targetProduct.id, item);
-            preparedPhotos.current.set(item.id, token);
+            if (
+              !update({
+                preparedPhotos: {
+                  ...latest.current.preparedPhotos,
+                  [item.id]: {
+                    token,
+                    productId: targetProduct.id,
+                    accountId,
+                    expiresAt: Date.now() + 29 * 86400000,
+                  },
+                },
+              })
+            )
+              throw new Error("Не удалось записать подготовленное фото в черновик.");
           }
-          photos.push({ upload: token });
+          photos.push({ upload: token, ...(isCover(item) && { primary: true }) });
         }
         galleries.push({ variantId, before: known.map((row) => row.id), photos });
       };
@@ -1193,197 +1273,50 @@ export function ProductCreationPage({
       }
       const planVariants = variants
         .filter((row) => !row.archived && !row.removePending)
-        .map((row) => {
-          const marketplace = marketplaceOf(row);
-          const links = channelLinks[String(row.serverId)] || {};
-          const sku =
-            serverVariants.current.find((item) => item.id === row.serverId)?.sku || row.sku;
-          for (const channel of ["ozon", "wb"] as const) {
-            const destination = marketplace[channel];
-            delete destination.lookupVerified;
-            if (
-              !links[channel] &&
-              destination.enabled &&
-              destination.mode === "create" &&
-              !destination.article?.trim()
-            )
-              destination.article = sku;
-          }
-          return {
-            variantId: variantIds.get(row.id)!,
-            priceMode: row.marketplacePriceMode || "auto",
-            saby: sabyOf(row),
-            marketplace,
-            ozonPrice: row.ozon.price,
-            wbPrice: row.wb.price,
-            flowwow: {
-              ...(row.flowwow || blankFlowwow()),
-              lookupVerified: undefined,
-              enabled:
-                !links.flowwow && Boolean(row.flowwow?.enabled || row.flowwow?.mode === "link"),
-              ...(row.marketplacePriceMode !== "manual" &&
-                !links.flowwow && {
-                  priceMinor: automaticFlowwowPrice(row.price) || undefined,
-                }),
-            },
-          };
-        });
+        .map((row) => ({
+          variantId: variantIds.get(row.id)!,
+          priceMode: row.marketplacePriceMode || "auto",
+          saby: sabyOf(row),
+          marketplace: marketplaceOf(row),
+          ozonPrice: row.ozon.price,
+          wbPrice: row.wb.price,
+          flowwow: row.flowwow || blankFlowwow(),
+        }));
+      const baseRevision = latest.current.baseRevision ?? created?.editorRevision;
+      if (!Number.isSafeInteger(baseRevision))
+        throw new Error("Не удалось получить версию карточки.");
+      const saveId = crypto.randomUUID();
       const command = {
-        baseSaveId: latest.current.baseSaveId ?? "",
-        product: body,
-        galleries,
-        remove: removed.map((row) => row.serverId!),
-        collections: latest.current.collectionMemberships || {},
-        ...(canManage &&
-          (created ||
-            planLoaded.current ||
-            planVariants.some(
-              (row) =>
-                row.flowwow.enabled ||
-                row.marketplace.wb.enabled ||
-                row.marketplace.wb.mode === "link" ||
-                row.marketplace.ozon.enabled ||
-                row.marketplace.ozon.mode === "link",
-            )) && { config: { variants: planVariants } }),
-      };
-      const bytes = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(JSON.stringify(command)),
-      );
-      const signature = Array.from(new Uint8Array(bytes), (b) =>
-        b.toString(16).padStart(2, "0"),
-      ).join("");
-      const receiptKey = storageKey + ":pending-commit";
-      try {
-        const previous = JSON.parse(sessionStorage.getItem(receiptKey) || "null");
-        if (previous?.signature === signature && typeof previous.id === "string")
-          pendingCommand.current = previous;
-      } catch {
-        /* The in-memory receipt still covers retries in this tab. */
-      }
-      if (pendingCommand.current?.signature !== signature)
-        pendingCommand.current = { signature, id: crypto.randomUUID() };
-      try {
-        sessionStorage.setItem(receiptKey, JSON.stringify(pendingCommand.current));
-      } catch {
-        /* Storage is optional for in-tab retries. */
-      }
-      const saveId = pendingCommand.current.id;
-      const commit = () =>
-        api<{ product: Product; archived: number[] | null; variantIds: Record<string, number> }>(
-          productPath + "/editor-commit",
-          {
-            method: "POST",
-            body: JSON.stringify({ ...command, saveId }),
-            signal: AbortSignal.timeout(90000),
-          },
-        );
-      committing = true;
-      const receipt = await commit().catch((error: unknown) => {
-        if (
-          error instanceof TypeError ||
-          (error instanceof DOMException && error.name === "TimeoutError")
-        )
-          return commit();
-        throw error;
-      });
-      committing = false;
-      try {
-        sessionStorage.removeItem(receiptKey);
-      } catch {
-        /* Saved on the server. */
-      }
-      const syncWarnings: string[] = [];
-      const sync: EditorSyncSummary = {
         productId: targetProduct.id,
+        priceWarnings,
         saveId,
-        updating: true,
-        errors: [],
+        accountId,
+        selectedVariant: variantIds.get(variant.id),
+        removed: removed.map((row) => ({ id: row.serverId!, label: row.label })),
+        body: JSON.stringify({
+          saveId,
+          baseRevision,
+          ...(priceApproval && { priceApproval }),
+          product: body,
+          remove: removed.map((row) => row.serverId),
+          galleries,
+          collections: latest.current.collectionMemberships || {},
+          ...(canManage && { config: { variants: planVariants } }),
+        }),
       };
-      if (prices.length) {
-        try {
-          await api(`/api/v1/admin/products/${targetProduct.id}/editor-prices/confirm`, {
-            method: "POST",
-            body: JSON.stringify({ variants: prices }),
-          });
-          syncWarnings.push("Цены выбранных площадок поставлены в очередь.");
-        } catch (cause) {
-          const reason =
-            cause instanceof TypeError
-              ? "Сервер не подтвердил постановку в очередь. Откройте обмен и проверьте статус цен."
-              : (cause as Error).message;
-          syncWarnings.push(`Проверьте отправку цен. ${reason}`);
-          sync.errors.push({ message: `Цены площадок. ${reason}` });
-        }
-      }
-      setConfirmPrices(null);
-      const archived = removed.filter((row) => receipt.archived?.includes(row.serverId!));
-      const deleted = removed.length - archived.length;
-      const message = [
-        "Изменения товара сохранены.",
-        deleted ? `Удалено вариантов: ${deleted}.` : "",
-        archived.length
-          ? `В архиве из-за связей: ${archived.map((row) => row.label).join(", ")}.`
-          : "",
-        ...syncWarnings,
-      ]
-        .filter(Boolean)
-        .join(" ");
-      try {
-        const selected = variant && variantIds.get(variant.id);
-        const selectedId = selected && (selected > 0 ? selected : receipt.variantIds[selected]);
-        const savedKey = created
-          ? `ficusin:product-edit-draft:v1:${created.id}${accountId ? ":account:" + accountId : ""}`
-          : storageKey;
-        const savedVariants = variants
-          .filter((row) => !row.removePending)
-          .map((row) => {
-            const n = variantIds.get(row.id)!;
-            const serverId = n > 0 ? n : receipt.variantIds[n];
-            return {
-              ...row,
-              id: `variant-${serverId}`,
-              serverId,
-              media: [],
-              mediaInitialized: false,
-            };
-          });
-        saveProductDraft(
-          {
-            ...productToDraft(receipt.product),
-            variants: savedVariants,
-            remoteInitialized: false,
-            baseSaveId: saveId,
-            selectedVariantId: selectedId ? `variant-${selectedId}` : undefined,
-            editorTab: created ? "product" : latest.current.editorTab,
-          },
-          savedKey,
-        );
-        if (created) localStorage.removeItem(storageKey);
-      } catch {
-        /* The revision guard protects any remaining old draft. */
-      }
-      setCollectionsRevision((value) => value + 1);
-      onSaved(receipt.product, message, sync);
+      if (!update({ pendingSave: command }))
+        throw new Error("Не удалось записать попытку сохранения в черновик.");
+      pendingRef.current = command;
+      await submitPending(command);
     } catch (cause) {
-      if (committing && (cause as { status?: number }).status === 409 && productId) {
-        const fresh = await api<{ product: Product }>(`/api/v1/admin/products/${productId}`).catch(
-          () => null,
-        );
-        if (fresh && discardStaleDraft(fresh.product)) {
-          setConfirmPrices(null);
-          setRemoteLoaded(false);
-          setLoading(true);
-          setRemoteRevision((v) => v + 1);
-          return;
-        }
-      }
-      const message =
-        cause instanceof TypeError
-          ? "Сервер не подтвердил сохранение. Черновик сохранён. Повторите попытку."
-          : (cause as Error).message;
-      if (confirmPrices) setPriceError(message);
-      else setRemoteError(message);
+      const connection =
+        cause instanceof TypeError ||
+        (cause instanceof DOMException && cause.name === "TimeoutError");
+      setRemoteError(
+        connection
+          ? "Не удалось подготовить все фотографии. Черновик сохранён. Нажмите «Сохранить» ещё раз."
+          : (cause as Error).message,
+      );
     } finally {
       setSaving(false);
     }
@@ -1400,6 +1333,13 @@ export function ProductCreationPage({
     const currentVariants = (current.variants || []).filter(
       (row) => !row.removePending && !row.archived,
     );
+    for (const row of currentVariants) {
+      const saby = sabyOf(row);
+      if (saby.mode === "link" ? !saby.existingCode.trim() : !saby.category.id || !saby.folder.id) {
+        setRemoteError("Выберите категорию и раздел СБИС или укажите код уже созданного товара.");
+        return;
+      }
+    }
     // Persist identity before the first request. If its response is lost, the
     // same draft replays the server receipt instead of creating another card.
     const creationId = current.creationId || crypto.randomUUID();
@@ -1414,7 +1354,9 @@ export function ProductCreationPage({
     try {
       let created: Product;
       if (current.remoteCreatedProductId) {
-        const result = await api<{ products: Product[] }>("/api/v1/admin/products");
+        const result = await api<{ products: Product[] }>(
+          `/api/v1/admin/products?id=${current.remoteCreatedProductId}`,
+        );
         const found = result.products.find((p) => p.id === current.remoteCreatedProductId);
         if (!found) throw new Error("Созданная карточка не найдена");
         created = found;
@@ -1436,7 +1378,7 @@ export function ProductCreationPage({
           }),
         });
         created = result.product;
-        update({ remoteCreatedProductId: created.id });
+        update({ remoteCreatedProductId: created.id, baseRevision: created.editorRevision });
       }
       original.current = created;
       const rows = await api<{ variants: AdminVariant[] }>(
@@ -1446,7 +1388,7 @@ export function ProductCreationPage({
       update({
         variants: latest.current.variants?.map((row, i) => ({
           ...row,
-          serverId: row.serverId || (i === 0 ? rows.variants[0]?.id : undefined),
+          ...(row.serverId || i === 0 ? { serverId: row.serverId || rows.variants[0]?.id } : {}),
         })),
       });
       setSaving(false);
@@ -1456,209 +1398,55 @@ export function ProductCreationPage({
       setSaving(false);
     }
   };
+  function submitEditor() {
+    const missing = canManage
+      ? variants
+          .filter((row) => !row.removePending && !row.archived)
+          .flatMap((row) => {
+            const m = marketplaceOf(row),
+              links = channelLinks[String(row.serverId)] || {};
+            return marketplaceMissing(m, links);
+          })
+      : [];
+    if (missing.length) {
+      setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
+      return;
+    }
+    const invalidPrice = variants.find(
+      (item) =>
+        !item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0,
+    );
+    if (invalidPrice) {
+      setRemoteError(
+        `Укажите цену на сайте для варианта «${invalidPrice.label || "Диаметр не указан"}».`,
+      );
+      return;
+    }
+    if (product) void apply();
+    else void createProduct();
+  }
+  const saveDisabled =
+    loading ||
+    !remoteLoaded ||
+    saving ||
+    mediaBusy ||
+    !metadataReady ||
+    (Boolean(product) && canManage && planState === "loading");
+  const resumeSave = useEffectEvent(submitEditor);
+  useEffect(() => {
+    if (retrySaveAfterPlan.current && !saveDisabled && planState === "ready") {
+      retrySaveAfterPlan.current = false;
+      resumeSave();
+    }
+  }, [planState, saveDisabled]);
   const marketplace = variant.marketplace;
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
-  const flowwow = variant.flowwow || blankFlowwow();
-  const displayedFlowwowPrice =
-    variant.marketplacePriceMode === "manual"
-      ? flowwow.priceMinor
-      : automaticFlowwowPrice(variant.price);
-  const changeFlowwow = (value: FlowwowChannel) => {
-    changeVariant({ flowwow: value });
-    setRemoteError((message) => (message.startsWith("Заполните:") ? "" : message));
-  };
-  const activeVariants = variants.filter((row) => !row.removePending && !row.archived);
-  const requiredReferences = JSON.stringify(
+  const creationChannels = (
     [
-      ...new Set(
-        activeVariants.flatMap((row) => {
-          const links = channelLinks[String(row.serverId)] || {};
-          const m = row.marketplace;
-          const keys = (["wb", "ozon"] as const).flatMap((channel) => {
-            const ch = m[channel];
-            return !links[channel] && ch.enabled && ch.mode === "create" && ch.category.id
-              ? [`${channel}:${ch.category.id}:${ch.category.typeId || 0}`]
-              : [];
-          });
-          if (
-            !links.flowwow &&
-            row.flowwow?.enabled &&
-            row.flowwow.mode === "create" &&
-            row.flowwow.category.id
-          )
-            keys.push(`flowwow:${row.flowwow.category.id}:0`);
-          return keys;
-        }),
-      ),
-    ].sort(),
-  );
-  useEffect(() => {
-    if (!canManage || (!product && tab !== "channels")) return;
-    const controller = new AbortController();
-    for (const key of JSON.parse(requiredReferences) as string[]) {
-      const [channel, category, typeId] = key.split(":");
-      const ref =
-        channel === "flowwow"
-          ? `/api/v1/admin/flowwow/references?kind=attributes&category=${encodeURIComponent(category)}`
-          : `/api/v1/admin/catalog-editor/references?channel=${channel}&kind=attributes&category=${category}&typeId=${typeId}`;
-      void api<{ data: FlowwowField[] | { result?: OzonAttribute[]; data?: OzonAttribute[] } }>(
-        ref,
-        { signal: controller.signal },
-      )
-        .then(({ data }) => {
-          if (controller.signal.aborted) return;
-          let fields: string[];
-          if (Array.isArray(data)) {
-            fields = data
-              .filter(
-                (f) =>
-                  f.required &&
-                  ![
-                    "offerId",
-                    "productType",
-                    "name",
-                    "description",
-                    "price",
-                    "discount",
-                    "images",
-                    "stock",
-                    "productionTime",
-                  ].includes(f.field),
-              )
-              .map((f) => JSON.stringify([f.field, f.name, f.dependsOn || []]));
-          } else {
-            fields = (data.result || data.data || [])
-              .filter(
-                (f) => (f.required || f.is_required) && !attributeRole(f, channel as "wb" | "ozon"),
-              )
-              .map((f) => JSON.stringify([String(f.id || f.charcID), f.name, []]));
-          }
-          setRequiredSchemas((s) => ({ ...s, [key]: fields }));
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setRequiredSchemas((s) => ({ ...s, [key]: "error" }));
-        });
-    }
-    return () => controller.abort();
-  }, [canManage, product, requiredReferences, schemaRetry, tab]);
-  const productMissing = [
-    !draft.name.trim() && "Название товара",
-    !draft.categoryId && "Категория сайта",
-    !activeVariants.length && "Вариант товара",
-    ...activeVariants.flatMap((row) => {
-      const fields: string[] = [];
-      const saby = sabyOf(row);
-      if (
-        !row.price.trim() ||
-        !Number.isFinite(Number(row.price)) ||
-        (product ? Number(row.price) < 0 : Number(row.price) <= 0)
-      )
-        fields.push("Цена на сайте");
-      if (!product) {
-        if (saby.mode === "link" && !saby.existingCode.trim()) fields.push("Код товара СБИС");
-        if (saby.mode === "create") {
-          if (!saby.category.id) fields.push("Категория СБИС");
-          if (!saby.folder.id) fields.push("Раздел СБИС");
-        }
-        if (
-          draft.categoryId &&
-          packageFields.some((field) => {
-            const value = Number(row.attributes[field]);
-            return !Number.isFinite(value) || value <= 0;
-          })
-        )
-          fields.push("Летние и зимние габариты и вес упаковки");
-      }
-      return fields.map((field) => `${field} (${row.label})`);
-    }),
-  ].filter(Boolean);
-  const channelMissing = canManage
-    ? activeVariants.flatMap((row) => {
-        const marketplace = marketplaceOf(row);
-        const links = channelLinks[String(row.serverId)] || {};
-        const fields = marketplaceMissing(marketplace, links);
-        const flow = row.flowwow;
-        for (const channel of ["wb", "ozon"] as const) {
-          const title = channel === "wb" ? "Wildberries" : "Ozon";
-          if (
-            links[channel] ||
-            !marketplace[channel].enabled ||
-            marketplace[channel].mode !== "create"
-          )
-            continue;
-          if (!(marketplace[channel].content?.name ?? (marketplace.name || draft.name)).trim())
-            fields.push(`Название ${title}`);
-          if (
-            !(
-              marketplace[channel].content?.description ??
-              (marketplace.description || draft.description)
-            ).trim()
-          )
-            fields.push(`Описание ${title}`);
-          if (!positivePriceMinor(row[channel].price)) fields.push(`Цена ${title}`);
-          if (!variantGallery(draft, row.id).some((photo) => photo.type.startsWith("image/")))
-            fields.push(`Фото ${title}`);
-          if (marketplace[channel].category.id) {
-            const required =
-              requiredSchemas[
-                `${channel}:${marketplace[channel].category.id}:${marketplace[channel].category.typeId || 0}`
-              ];
-            if (!required || required === "error") fields.push(`Справочник характеристик ${title}`);
-            else
-              for (const field of required) {
-                const [key, name] = JSON.parse(field) as [string, string];
-                const value = /диаметр.*(?:горш|кашпо)/i.test(name)
-                  ? row.attributes.pot_diameter_cm
-                  : /высота.*(?:растен|цветк)/i.test(name)
-                    ? row.attributes.height_cm
-                    : marketplace[channel].attributes?.[key];
-                if (value == null || value === "" || (Array.isArray(value) && !value.length))
-                  fields.push(`${name} · ${title}`);
-              }
-          }
-        }
-        if (flow && !links.flowwow) {
-          if (
-            flow.mode === "link" &&
-            (!/^[1-9]\d*$/.test(flow.existingId.trim()) || !flow.lookupVerified || !flow.content)
-          )
-            fields.push("Проверка существующей карточки Flowwow");
-          if (flow.mode === "create" && flow.enabled) {
-            if (!flow.category.id) fields.push("Подкатегория Flowwow");
-            if (
-              !(row.marketplacePriceMode === "manual"
-                ? flow.priceMinor
-                : automaticFlowwowPrice(row.price))
-            )
-              fields.push("Цена Flowwow");
-            if (!variantGallery(draft, row.id).some((photo) => photo.type.startsWith("image/")))
-              fields.push("Фото Flowwow");
-            if (flow.category.id) {
-              const required = requiredSchemas[`flowwow:${flow.category.id}:0`];
-              if (!required || required === "error")
-                fields.push("Справочник характеристик Flowwow");
-              else
-                for (const field of required) {
-                  const [key, name, alternatives] = JSON.parse(field) as [string, string, string[]];
-                  if (
-                    ![key, ...alternatives].some((k) => {
-                      const value = flow.attributes?.[k];
-                      return (
-                        value != null && value !== "" && (!Array.isArray(value) || value.length > 0)
-                      );
-                    })
-                  )
-                    fields.push(`${name} · Flowwow`);
-                }
-            }
-          }
-        }
-        return fields.map((field) => `${field} (${row.label})`);
-      })
-    : [];
-  const gettingStarted = !product && tab === "product";
-  const missingFields = [...productMissing, ...(!gettingStarted ? channelMissing : [])];
-
+      ["ozon", "Ozon"],
+      ["wb", "Wildberries"],
+    ] as const
+  ).filter(([channel]) => !linkedMarketplaces[channel] && marketplace[channel].mode === "create");
   const sabyEditor = sabyOf(variant);
   const changeMarketplace = (value: MarketplaceCommon) => {
     changeVariant({ marketplace: value, marketplaceInitialized: true });
@@ -1666,7 +1454,7 @@ export function ProductCreationPage({
   };
   const changeSaby = (value: SabyEditorConfig, field: SabyEditorField) => {
     const current = latest.current;
-    update({
+    editDraft({
       sabyDefaults: {
         ...current.sabyDefaults,
         ...(field === "category" ? { category: value.category } : {}),
@@ -1678,151 +1466,21 @@ export function ProductCreationPage({
               ...row,
               sabyEditor: {
                 ...sabyOf(row),
+                ...(field === "existingCode" && {
+                  category: blankCategory(),
+                  folder: blankCategory(),
+                }),
                 [field]: value[field],
-                ...(field === "existingCode" && { mode: value.mode }),
               },
               sabyEditorTouched: {
                 ...row.sabyEditorTouched,
+                ...(field === "existingCode" && { category: true, folder: true }),
                 [field]: true,
-                ...(field === "existingCode" && { mode: true as const }),
               },
             }
           : row,
       ),
     });
-  };
-  const wbNeedsInitialPrice = (variantId: number) => {
-    const link = channelLinks[String(variantId)]?.wb;
-    return Boolean(link && unpricedWBLinks.current.get(variantId) === link);
-  };
-  const initialPriceKey = variant.serverId + "/" + marketplaceWBLink;
-  const initialPriceMinor = positivePriceMinor(marketplacePricing.result?.wb);
-  const initialSitePriceMinor = positivePriceMinor(variant.price);
-  const canSendInitialWBPrice = Boolean(
-    product &&
-      variant.serverId &&
-      marketplaceWBLink &&
-      wbNeedsInitialPrice(variant.serverId) &&
-      canManage &&
-      !variant.archived &&
-      !variant.removePending &&
-      !variant.marketplace?.wb.replaceLink &&
-      !manualMarketplacePrices &&
-      savedPrices.current.get(variant.serverId)?.mode !== "manual" &&
-      initialPriceMinor &&
-      initialSitePriceMinor &&
-      serverVariants.current.find((item) => item.id === variant.serverId)?.price ===
-        Number(variant.price),
-  );
-  const sendInitialWBPrice = async () => {
-    if (!canSendInitialWBPrice || saving || !product) return;
-    setSaving(true);
-    setRemoteError("");
-    try {
-      await api(`/api/v1/admin/products/${product.id}/editor-prices/confirm`, {
-        method: "POST",
-        body: JSON.stringify({
-          variants: [
-            {
-              variantId: variant.serverId,
-              sitePriceMinor: initialSitePriceMinor,
-              prices: [
-                {
-                  channel: "wb",
-                  priceMinor: initialPriceMinor,
-                  formula: true,
-                  initialWbTargetId: marketplaceWBLink,
-                },
-              ],
-            },
-          ],
-        }),
-      });
-      setSubmittedInitialPrice((current) => ({ ...current, [initialPriceKey]: true }));
-      setCollectionsRevision((current) => current + 1);
-    } catch (cause) {
-      setRemoteError((cause as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
-  const openPriceConfirmation = async (lines: PriceConfirmationLine[]) => {
-    const autoPriced = lines.filter(
-      (line) => line.formula && ("wb" in line.amounts || "ozon" in line.amounts),
-    );
-    setRemoteError("");
-    setPriceError("");
-    setCheckingPrices(true);
-    try {
-      const signal = AbortSignal.timeout(12000);
-      const existing = product
-        ? api<{
-            prices: Array<{
-              id: number;
-              variantId: number;
-              channel: string;
-              targetId: string;
-              status: string;
-              priceMinor: number;
-            }>;
-          }>(`/api/v1/admin/products/${product.id}/editor-prices`, { signal }).catch(() => null)
-        : null;
-      const calculated = await Promise.all(
-        autoPriced.map(async (line) => {
-          const row = latest.current.variants?.find((item) => item.serverId === line.variantId);
-          if (!row) return line;
-          const quote = await readRetailMarketplacePrices(row.price, row.attributes, signal);
-          const amounts = { ...line.amounts };
-          for (const channel of ["wb", "ozon"] as const) {
-            if (!(channel in amounts)) continue;
-            amounts[channel] = quote[channel];
-          }
-          return { ...line, amounts };
-        }),
-      );
-      const byId = new Map(calculated.map((line) => [line.variantId, line]));
-      const recorded = (await existing)?.prices || [];
-      const changed = lines
-        .map((line) => {
-          const calculated = byId.get(line.variantId) ?? line;
-          const amounts = { ...calculated.amounts };
-          for (const channel of ["wb", "ozon", "flowwow"] as const) {
-            if (!(channel in amounts)) continue;
-            const initialWBPrice = channel === "wb" && Boolean(line.initialWbTargetId);
-            const history = recorded
-              .filter(
-                (price) =>
-                  price.variantId === line.variantId &&
-                  price.channel === channel &&
-                  (!initialWBPrice ||
-                    (price.targetId === line.initialWbTargetId && price.status !== "synced")) &&
-                  ["synced", "queued", "processing", "failed", "needs_attention"].includes(
-                    price.status,
-                  ),
-              )
-              .sort((a, b) => b.id - a.id)[0];
-            const baseline = savedPrices.current.get(line.variantId);
-            const comparison = history
-              ? ["synced", "queued", "processing"].includes(history.status)
-                ? history.priceMinor
-                : undefined
-              : channel === "flowwow"
-                ? baseline?.flowwow
-                : initialWBPrice
-                  ? undefined
-                  : positivePriceMinor(baseline?.[channel]);
-            const proposed = positivePriceMinor(amounts[channel]);
-            if ((proposed && proposed === comparison) || (initialWBPrice && !proposed))
-              delete amounts[channel];
-          }
-          return { ...calculated, amounts };
-        })
-        .filter((line) => Object.keys(line.amounts).length);
-      if (changed.length) setConfirmPrices(changed);
-      else void apply();
-    } finally {
-      setCheckingPrices(false);
-    }
   };
   const marketplacePriceField = (provider: "wb" | "ozon", label: string) => {
     return (
@@ -1846,12 +1504,11 @@ export function ProductCreationPage({
                 ? "Нет расчёта"
                 : "Рассчитываем…"
           }
-          onChange={(event) => {
-            earlyManualEdits.current.get(variant.id)?.add(provider);
+          onChange={(event) =>
             changeVariant({
               [provider]: { ...(variant[provider] || draft[provider]), price: event.target.value },
-            });
-          }}
+            })
+          }
         />
       </label>
     );
@@ -1879,6 +1536,40 @@ export function ProductCreationPage({
       />
     </label>
   );
+  if (conflict)
+    return (
+      <div className="product-creation-page">
+        <p role="alert">Карточка уже изменилась. Откройте актуальную версию.</p>
+        <button
+          onClick={() =>
+            product
+              ? location.reload()
+              : location.assign(`/admin?section=products&product=${conflict}`)
+          }
+        >
+          Открыть актуальную
+        </button>
+      </div>
+    );
+  if (pending)
+    return (
+      <div className="product-creation-page editor-page">
+        <p role="alert">
+          {remoteError || "Ожидаем подтверждения сохранения. Можно нажать «Сохранить» ещё раз."}
+        </p>
+        <button
+          type="button"
+          className="admin-primary"
+          disabled={saving}
+          onClick={() => void submitPending(pending)}
+        >
+          Сохранить
+        </button>
+        <button type="button" className="admin-action" disabled={saving} onClick={onClose}>
+          Закрыть редактор
+        </button>
+      </div>
+    );
   if (migrationBlocked)
     return (
       <div className="product-creation-page editor-page">
@@ -1891,48 +1582,32 @@ export function ProductCreationPage({
   return (
     <EditorSaveLock
       saving={saving}
-      checkingPrices={checkingPrices}
-      blocked={saving || checkingPrices || mediaBusy || !!saveError}
-      overlay={
-        confirmPrices ? (
-          <MarketplacePriceConfirm
-            editor
-            lines={confirmPrices}
-            enabled={priceChannels
-              .filter(([id]) => confirmPrices.some((row) => id in row.amounts))
-              .map(([id]) => id)}
-            busy={saving}
-            error={priceError || remoteError}
-            onCancel={() => {
-              setConfirmPrices(null);
-              if (priceError) setRemoteError(priceError);
-            }}
-            onConfirm={(_, prices) => {
-              const amounts = new Map(
-                prices.flatMap((row) =>
-                  row.prices
-                    .filter((choice) => choice.channel === "flowwow")
-                    .map((choice) => [row.variantId, choice.priceMinor] as const),
-                ),
-              );
-              if (amounts.size)
-                update({
-                  variants: latest.current.variants?.map((row) => {
-                    const priceMinor = amounts.get(row.serverId ?? 0);
-                    return priceMinor
-                      ? { ...row, flowwow: { ...(row.flowwow || blankFlowwow()), priceMinor } }
-                      : row;
-                  }),
-                });
-              setRemoteError("");
-              setPriceError("");
-              void apply(undefined, prices);
-            }}
-          />
-        ) : null
+      blocked={saving || mediaBusy || !!saveError || !!pricePreview || mergeOpen}
+      dialogs={
+        <>
+          {mergeOpen && product && mergeCandidates && onMerged && (
+            <EditorMergeCards
+              target={product}
+              candidates={mergeCandidates}
+              onClose={() => setMergeOpen(false)}
+              onMerged={onMerged}
+            />
+          )}
+          {pricePreview && (
+            <EditorPriceConfirmation
+              preview={pricePreview}
+              labels={new Map(variants.map((row) => [row.serverId || 0, row.label]))}
+              onCancel={() => setPricePreview(undefined)}
+              onConfirm={() => {
+                setPricePreview(undefined);
+                void apply(undefined, pricePreview);
+              }}
+            />
+          )}
+        </>
       }
     >
-      <header className="editor-heading" ref={heading}>
+      <header className="editor-heading">
         <div>
           <h1>{product ? draft.name || "Редактирование товара" : "Новый товар"}</h1>
           <p>
@@ -1947,8 +1622,9 @@ export function ProductCreationPage({
               ? "Не сохранено"
               : mediaBusy
                 ? "Сохраняем файлы…"
-                : staleDraftNotice ||
-                  (draft.updatedAt ? "Черновик сохранён" : "Автосохранение включено")}
+                : draft.updatedAt
+                  ? "Черновик сохранён"
+                  : "Автосохранение включено"}
           </span>
           <button
             type="button"
@@ -1972,43 +1648,6 @@ export function ProductCreationPage({
           </button>
         </div>
       </header>
-      {legacyAvailable && (
-        <details>
-          <summary>Черновик из предыдущей версии редактора</summary>
-          <p>У него не указан автор. Перенести его в историю черновиков этого аккаунта?</p>
-          <button
-            type="button"
-            onClick={() => {
-              const recovered = loadProductDraft(legacyKey);
-              if (recovered.error) {
-                setSaveError(recovered.error);
-                return;
-              }
-              if (!recovered.stored) {
-                setLegacyAvailable(false);
-                return;
-              }
-              try {
-                saveProductDraft(recovered.draft, storageKey + ":conflict:legacy");
-                localStorage.removeItem(legacyKey);
-                setLegacyAvailable(false);
-              } catch {
-                setSaveError("Не удалось перенести старый черновик.");
-              }
-            }}
-          >
-            Перенести черновик
-          </button>
-        </details>
-      )}
-      {(product || accountId) && (
-        <EditorDraftRecovery
-          current={draft}
-          storageKey={storageKey}
-          key={storageKey + (draft.baseSaveId || "") + staleDraftNotice + legacyAvailable}
-          restore={update}
-        />
-      )}
       {(saveError || remoteError) && (
         <p role="alert" className="editor-alert">
           {saveError || remoteError}
@@ -2027,150 +1666,132 @@ export function ProductCreationPage({
           )}
         </p>
       )}
-      {!product ? (
-        <nav className="editor-tabs editor-steps" aria-label="Шаги создания товара">
-          <button
-            type="button"
-            aria-current={tab === "product" ? "step" : undefined}
-            onClick={() => selectTab("product")}
-          >
-            Товар
-          </button>
-          <span aria-hidden="true">›</span>
-          <span aria-current={tab === "channels" ? "step" : undefined}>Маркетплейсы</span>
-        </nav>
-      ) : (
-        <div className="editor-tabs" role="tablist" aria-label="Разделы товара">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "product"}
-            onClick={() => selectTab("product")}
-          >
-            Товар
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "channels"}
-            onClick={() => selectTab("channels")}
-          >
-            Маркетплейсы
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "faq"}
-            onClick={() => selectTab("faq")}
-          >
-            Вопросы и ответы
-          </button>
-        </div>
-      )}
+      <div className="editor-tabs" role="tablist" aria-label="Разделы товара">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "product"}
+          onClick={() => selectTab("product")}
+        >
+          Товар
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "channels"}
+          onClick={() => selectTab("channels")}
+        >
+          Маркетплейсы
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "faq"}
+          onClick={() => selectTab("faq")}
+        >
+          Вопросы и ответы
+        </button>
+      </div>
       <section className="editor-variants" aria-label="Варианты товара">
         <div>
           <h2>
-            Варианты товара <span>{variants.length}</span>
+            Варианты товара <span>{variants.filter((row) => !row.archived).length}</span>
           </h2>
           <span>Размер, фасовка или исполнение</span>
         </div>
         <div className="editor-variant-buttons">
-          {variants.map((item) => (
-            <div
-              className="editor-variant-card"
-              key={item.id}
-              data-removable={
-                (canManage && !item.archived && (Boolean(item.serverId) || variants.length > 1)) ||
-                undefined
-              }
-            >
-              <button
-                type="button"
-                aria-pressed={variant.id === item.id}
-                onClick={() => update({ selectedVariantId: item.id })}
+          {variants
+            .filter((item) => !item.archived)
+            .map((item) => (
+              <div
+                className="editor-variant-card"
+                key={item.id}
+                data-removable={
+                  (canManage &&
+                    !item.archived &&
+                    (Boolean(item.serverId) || variants.length > 1)) ||
+                  undefined
+                }
               >
-                <strong>
-                  {item.label || "Диаметр не указан"}
-                  {item.removePending
-                    ? " · будет удалён или архивирован"
-                    : item.archived
-                      ? " · архив"
-                      : ""}
-                </strong>
-                <small>
-                  {money.format(Number(item.price) || 0)}
-                  {item.sku ? ` · ${item.sku}` : ""}
-                </small>
-              </button>
-              {canManage && !item.archived && (Boolean(item.serverId) || variants.length > 1) && (
                 <button
                   type="button"
-                  className="editor-remove-variant"
-                  aria-label={`${item.removePending ? "Отменить удаление варианта" : "Удалить вариант"} ${item.label || "без названия"}`}
-                  title={
-                    item.removePending
-                      ? "Отменить удаление"
-                      : "Удалить или архивировать при сохранении"
-                  }
-                  disabled={saving || mediaBusy}
-                  onClick={() =>
-                    update({
-                      variants: item.serverId
-                        ? variants.map((row) =>
-                            row.id === item.id
-                              ? {
-                                  ...row,
-                                  removePending: !row.removePending,
-                                  removalCoverId: row.removePending
-                                    ? undefined
-                                    : serverVariantMedia.current
-                                        .get(row.serverId!)
-                                        ?.find((photo) => photo.primary)?.id,
-                                }
-                              : row,
-                          )
-                        : variants.filter((row) => row.id !== item.id),
-                      selectedVariantId:
-                        variant.id === item.id
-                          ? variants.find(
-                              (row) => row.id !== item.id && !row.removePending && !row.archived,
-                            )?.id || item.id
-                          : variant.id,
-                    })
-                  }
+                  aria-pressed={variant.id === item.id}
+                  onClick={() => update({ selectedVariantId: item.id })}
                 >
-                  {item.removePending ? (
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M9 10H4V5m0 5 4-4a7 7 0 1 1-1 11" />
-                    </svg>
-                  ) : (
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      aria-hidden="true"
-                    >
-                      <path d="m6 6 12 12M18 6 6 18" />
-                    </svg>
-                  )}
+                  <strong>
+                    {item.label || "Диаметр не указан"}
+                    {item.removePending
+                      ? " · будет удалён или архивирован"
+                      : item.archived
+                        ? " · архив"
+                        : ""}
+                  </strong>
+                  <small>
+                    {money.format(Number(item.price) || 0)}
+                    {item.sku ? ` · ${item.sku}` : ""}
+                  </small>
                 </button>
-              )}
-            </div>
-          ))}
+                {canManage && !item.archived && (Boolean(item.serverId) || variants.length > 1) && (
+                  <button
+                    type="button"
+                    className="editor-remove-variant"
+                    aria-label={`${item.removePending ? "Отменить удаление варианта" : "Удалить вариант"} ${item.label || "без названия"}`}
+                    title={
+                      item.removePending
+                        ? "Отменить удаление"
+                        : "Удалить или архивировать при сохранении"
+                    }
+                    disabled={saving || mediaBusy}
+                    onClick={() =>
+                      editDraft({
+                        variants: item.serverId
+                          ? variants.map((row) =>
+                              row.id === item.id
+                                ? { ...row, removePending: !row.removePending }
+                                : row,
+                            )
+                          : variants.filter((row) => row.id !== item.id),
+                        selectedVariantId:
+                          variant.id === item.id
+                            ? variants.find(
+                                (row) => row.id !== item.id && !row.removePending && !row.archived,
+                              )?.id || item.id
+                            : variant.id,
+                      })
+                    }
+                  >
+                    {item.removePending ? (
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M9 10H4V5m0 5 4-4a7 7 0 1 1-1 11" />
+                      </svg>
+                    ) : (
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m6 6 12 12M18 6 6 18" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+              </div>
+            ))}
           <button
             type="button"
             className="editor-add-variant"
@@ -2179,73 +1800,56 @@ export function ProductCreationPage({
           >
             + Добавить вариант
           </button>
-          {product?.status === "published" &&
-            product.catalogSection === "plants" &&
-            attachCandidates && (
-              <button
-                type="button"
-                className="editor-add-variant"
-                disabled={saving || mediaBusy || loading}
-                onClick={() => setPickingVariant(!pickingVariant)}
-              >
-                Добавить из существующей карточки
-              </button>
-            )}
+          {product && mergeCandidates && product.status !== "archived" && (
+            <button
+              type="button"
+              className="editor-add-variant"
+              disabled={!remoteLoaded}
+              onClick={() => {
+                if (latest.current.hasUserChanges) {
+                  setRemoteError("Сохраните изменения перед объединением карточек.");
+                  return;
+                }
+                setMergeOpen(true);
+              }}
+            >
+              Объединить с карточкой
+            </button>
+          )}
         </div>
-        {pickingVariant && product && attachCandidates && (
-          <AdminProductSearch
-            label="Карточка для добавления размера"
-            value=""
-            options={attachCandidates
-              .filter(
-                (p) =>
-                  p.id !== product.id && p.status === "published" && p.catalogSection === "plants",
-              )
-              .map((p) => ({
-                value: String(p.id),
-                name: p.name,
-                detail: [p.variantLabel, p.sku, p.sabyCode].filter(Boolean).join(" · "),
-                search: [
-                  p.productCode,
-                  p.latinName,
-                  ...(p.externalIds || []).map((link) => link.externalId),
-                ].join(" "),
-              }))}
-            onChange={(id) => {
-              const source = attachCandidates.find((p) => String(p.id) === id);
-              if (source) setMergePair([product, source]);
-            }}
-          />
-        )}
-        {mergePair && (
-          <PublishedMergePreviewDialog
-            products={mergePair}
-            attachVariant
-            onClose={() => setMergePair(null)}
-            onError={setRemoteError}
-            onMerged={() => window.location.reload()}
-          />
-        )}
       </section>
-      <div className="editor-layout" data-tab={tab}>
-        {tab === "product" && (
-          <ProductPhotoGallery
-            items={gallery}
-            cover={commonCover(draft)}
-            variantLabel={variant.label || "Диаметр не указан"}
-            inherited={!ownGallery && gallery.length > 0}
-            busy={mediaBusy || saving}
-            disabled={loading || (Boolean(product) && !remoteLoaded)}
-            canRemove={(item) => canManage || !item.serverId}
-            error={mediaError}
-            onChange={changeGallery}
-            onRemove={removeMedia}
-            onUpload={(files) => void upload(files)}
-          />
-        )}
+      {variants.some((row) => row.archived) && (
+        <details className="editor-archived-sizes">
+          <summary>Архив размеров</summary>
+          <ul>
+            {variants
+              .filter((row) => row.archived)
+              .map((row) => (
+                <li key={row.id}>
+                  {row.label} · {row.sku}
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
+      <div className="editor-layout">
+        <ProductPhotoGallery
+          items={gallery}
+          cover={commonCover(draft)}
+          variantLabel={variant.label || "Диаметр не указан"}
+          inherited={!ownGallery && gallery.length > 0}
+          busy={mediaBusy || saving}
+          disabled={loading || (Boolean(product) && !remoteLoaded)}
+          canRemove={(item) => canManage || !item.serverId}
+          error={mediaError}
+          onChange={changeGallery}
+          onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
+          onRemove={removeMedia}
+          onUpload={(files) => void upload(files)}
+        />
         <div
           className="editor-information"
-          key={`${tab}:${draft.baseSaveId ?? ""}`}
+          key={tab}
           role="tabpanel"
           aria-label={
             tab === "product" ? "Товар" : tab === "faq" ? "Вопросы и ответы" : "Маркетплейсы"
@@ -2255,154 +1859,140 @@ export function ProductCreationPage({
             <>
               <section className="editor-section">
                 <h2>Основное</h2>
-                <div className="editor-product-basics">
-                  <div className="editor-fields editor-main-fields">
-                    <label className="wide">
-                      Название товара *
-                      <input
-                        className="editor-product-name"
-                        value={draft.name}
-                        onChange={(event) => update({ name: event.target.value })}
-                        placeholder="Название товара"
-                      />
-                    </label>
-                    <div className="wide admin-field">
-                      <span className="admin-field-label">Категория на сайте *</span>
-                      {categoryLoadMessage && (
-                        <p role="alert">
-                          {categoryLoadMessage}{" "}
-                          <button
-                            type="button"
-                            className="admin-action"
-                            onClick={() => {
-                              setCatalogLoading(true);
-                              setCatalogError("");
-                              setRemoteError("");
-                              setCatalogRevision((value) => value + 1);
-                            }}
-                          >
-                            Повторить загрузку категорий
-                          </button>
-                        </p>
-                      )}
-                      <CategoryPicker
-                        categories={categories}
-                        value={draft.categoryId}
-                        onChange={(categoryId) => {
-                          if (categoryId === draft.categoryId) return;
-                          setSchema([]);
-                          setSchemaCategoryId(undefined);
-                          setSchemaError("");
-                          update({ categoryId });
-                        }}
-                      />
-                    </div>
-                    <label className="wide">
-                      {plant ? "О растении" : "Описание"}
-                      <AutoTextarea
-                        rows={5}
-                        value={draft.description}
-                        onChange={(event) => update({ description: event.target.value })}
-                      />
-                    </label>
-                    {plant && (
-                      <label>
-                        Латинское название
-                        <input
-                          value={draft.latinName}
-                          onChange={(event) => update({ latinName: event.target.value })}
-                        />
-                      </label>
+                <div className="editor-fields editor-main-fields">
+                  <label className="wide">
+                    Название товара *
+                    <input
+                      className="editor-product-name"
+                      value={content.name}
+                      onChange={(event) => changeContent({ name: event.target.value })}
+                      placeholder="Название товара"
+                    />
+                  </label>
+                  <div className="wide admin-field">
+                    <span className="admin-field-label">Категория на сайте *</span>
+                    {categoryLoadMessage && (
+                      <p role="alert">
+                        {categoryLoadMessage}{" "}
+                        <button
+                          type="button"
+                          className="admin-action"
+                          onClick={() => {
+                            setCatalogLoading(true);
+                            setCatalogError("");
+                            setRemoteError("");
+                            setCatalogRevision((value) => value + 1);
+                          }}
+                        >
+                          Повторить загрузку категорий
+                        </button>
+                      </p>
                     )}
+                    <CategoryPicker
+                      categories={categories}
+                      value={draft.categoryId}
+                      onChange={(categoryId) => {
+                        if (categoryId === draft.categoryId) return;
+                        setSchema([]);
+                        setSchemaCategoryId(undefined);
+                        setSchemaError("");
+                        editDraft({ categoryId });
+                      }}
+                    />
                   </div>
-                  <section className="editor-saby-panel" aria-labelledby="editor-saby-title">
-                    <h3 id="editor-saby-title">СБИС</h3>
-                    {product && !remoteLoaded ? (
-                      <div className="editor-saby-fields" role="status" aria-busy={loading}>
-                        <p className="editor-secondary">
-                          {loading
-                            ? "Загружаем данные связи СБИС…"
-                            : "Данные связи СБИС пока не загружены."}
-                        </p>
-                      </div>
-                    ) : (
-                      <fieldset
-                        className="editor-protected-fields"
-                        disabled={!canManage}
-                        aria-label="СБИС"
-                      >
-                        <SabyEditorFields
-                          productId={productId}
-                          variantId={variant.serverId}
-                          onMatch={(code, category, folder) => {
-                            const rows = latest.current.variants || [];
-                            const row = rows.find((item) => item.id === variant.id);
-                            if (!row || sabyOf(row).existingCode.trim() !== code) return;
+                  {product && !remoteLoaded ? (
+                    <div className="editor-saby-fields wide" role="status" aria-busy={loading}>
+                      <p className="editor-secondary">
+                        {loading
+                          ? "Загружаем данные связи СБИС…"
+                          : "Данные связи СБИС пока не загружены."}
+                      </p>
+                    </div>
+                  ) : (
+                    <fieldset
+                      className="editor-protected-fields wide"
+                      disabled={!canManage}
+                      aria-label="Связь с СБИС"
+                    >
+                      <SabyEditorFields
+                        key={variant.id}
+                        productId={productId}
+                        variantId={variant.serverId}
+                        onMatch={(code, category, folder) => {
+                          const current = latest.current.variants || [];
+                          const row = current.find((r) => r.id === variant.id);
+                          if (
+                            !row ||
+                            row.sabyEditor.existingCode.trim().toUpperCase() !== code.toUpperCase()
+                          )
+                            return;
+                          const config = {
+                            ...row.sabyEditor,
+                            ...(category?.id && { category }),
+                            ...(folder?.id && { folder }),
+                          };
+                          if (JSON.stringify(config) !== JSON.stringify(row.sabyEditor))
                             update({
-                              variants: rows.map((item) =>
-                                item === row
-                                  ? {
-                                      ...row,
-                                      sabyEditor: {
-                                        ...sabyOf(row),
-                                        ...(category &&
-                                          !row.sabyEditorTouched?.category && { category }),
-                                        ...(folder && !row.sabyEditorTouched?.folder && { folder }),
-                                      },
-                                    }
-                                  : item,
+                              variants: current.map((r) =>
+                                r.id === row.id ? { ...r, sabyEditor: config } : r,
                               ),
                             });
-                          }}
-                          value={sabyEditor}
-                          onChange={changeSaby}
-                          linked={
-                            sabyLinks[String(variant.serverId)] ||
-                            (variant.sabyId ? { id: variant.sabyId, code: "" } : undefined)
-                          }
-                        />
-                      </fieldset>
-                    )}
-                  </section>
+                        }}
+                        value={sabyEditor}
+                        onChange={changeSaby}
+                        linked={
+                          sabyLinks[String(variant.serverId)] ||
+                          (variant.sabyId ? { id: variant.sabyId, code: "" } : undefined)
+                        }
+                        barcode={channelBarcodes[String(variant.serverId)]}
+                      />
+                    </fieldset>
+                  )}
+                  <label className="wide">
+                    {plant ? "О растении" : "Описание"}
+                    <AutoTextarea
+                      rows={5}
+                      value={content.description}
+                      onChange={(event) => changeContent({ description: event.target.value })}
+                    />
+                  </label>
+                  {plant && (
+                    <label>
+                      Латинское название
+                      <input
+                        value={content.latinName}
+                        onChange={(event) => changeContent({ latinName: event.target.value })}
+                      />
+                    </label>
+                  )}
                 </div>
               </section>
               <section className="editor-section">
-                <h2>Цены</h2>
+                <h2>Цена и вариант</h2>
                 <div className="editor-fields">
-                  <div className="wide editor-site-price">{priceField}</div>
-                  <div className="wide editor-channel-prices">
-                    {marketplacePriceField("ozon", "Цена Ozon, ₽")}
-                    {marketplacePriceField("wb", "Цена Wildberries, ₽")}
+                  {!plant && (
                     <label>
-                      Цена Flowwow, ₽
-                      <NumericInput
-                        disabled={!canManage || variant.removePending || variant.archived}
-                        readOnly={!manualMarketplacePrices}
-                        min="0.01"
-                        step="0.01"
-                        value={displayedFlowwowPrice ? displayedFlowwowPrice / 100 : ""}
-                        placeholder={manualMarketplacePrices ? "Укажите цену" : "По цене сайта"}
-                        onChange={(event) =>
-                          changeFlowwow({
-                            ...flowwow,
-                            priceMinor: positivePriceMinor(event.target.value) || undefined,
-                          })
-                        }
+                      Название варианта
+                      <input
+                        value={variant.label}
+                        onChange={(event) => changeVariant({ label: event.target.value })}
+                        placeholder="Например, пакет 5 л"
                       />
                     </label>
-                  </div>
-                  {canSendInitialWBPrice &&
-                    (submittedInitialPrice[initialPriceKey] ? (
-                      <p role="status">Цена WB поставлена в очередь.</p>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => void sendInitialWBPrice()}
-                      >
-                        Отправить первую цену WB
-                      </button>
-                    ))}
+                  )}
+                  {priceField}
+                  <label>
+                    Оптовый минимум, шт.
+                    <NumericInput
+                      disabled={!canManage}
+                      min="1"
+                      step="1"
+                      value={variant.wholesaleMinQty}
+                      onChange={(event) => changeVariant({ wholesaleMinQty: event.target.value })}
+                    />
+                  </label>
+                  {marketplacePriceField("wb", "Цена Wildberries, ₽")}
+                  {marketplacePriceField("ozon", "Цена Ozon, ₽")}
                   <div
                     className="editor-marketplace-price-mode"
                     role="group"
@@ -2419,15 +2009,7 @@ export function ProductCreationPage({
                         key={mode}
                         disabled={!canManage}
                         aria-pressed={(variant.marketplacePriceMode || "auto") === mode}
-                        onClick={() => {
-                          if (
-                            !planLoaded.current &&
-                            mode === "manual" &&
-                            variant.marketplacePriceMode === undefined
-                          )
-                            earlyManualEdits.current.set(variant.id, new Set());
-                          changeVariant({ marketplacePriceMode: mode });
-                        }}
+                        onClick={() => changeVariant({ marketplacePriceMode: mode })}
                       >
                         {label}
                       </button>
@@ -2466,37 +2048,11 @@ export function ProductCreationPage({
                   </div>
                 </div>
               </section>
-              <details className="editor-variant-settings">
-                <summary>Настройки варианта</summary>
-                <div className="editor-fields">
-                  {!plant && (
-                    <label>
-                      Название варианта
-                      <input
-                        value={variant.label}
-                        onChange={(event) => changeVariant({ label: event.target.value })}
-                        placeholder="Например, пакет 5 л"
-                      />
-                    </label>
-                  )}
-                  <label>
-                    Оптовый минимум, шт.
-                    <NumericInput
-                      disabled={!canManage}
-                      min="1"
-                      step="1"
-                      value={variant.wholesaleMinQty}
-                      onChange={(event) => changeVariant({ wholesaleMinQty: event.target.value })}
-                    />
-                  </label>
-                </div>
-              </details>
               <section className="editor-section">
                 <h2>Габариты упаковки</h2>
                 {packagingSchema.length ? (
                   <ProductPackagingEditor
                     schema={packagingSchema}
-                    required={!product}
                     values={variant.attributes}
                     onChange={changeAttributes}
                   />
@@ -2534,23 +2090,23 @@ export function ProductCreationPage({
                         field.code,
                         field.scope === "variant"
                           ? variant.attributes[field.code]
-                          : draft.attributes[field.code],
+                          : content.attributes[field.code],
                       ]),
                     )}
                     onChange={(code, value) =>
                       editorSchema.find((field) => field.code === code)?.scope === "variant"
                         ? changeAttributes(code, value)
-                        : update({ attributes: { ...draft.attributes, [code]: value } })
+                        : changeContent({ attributes: { ...content.attributes, [code]: value } })
                     }
                   />
                 ) : (
                   <AttributeFields
                     schema={[...productSchema, ...variantSchema]}
-                    values={{ ...draft.attributes, ...variant.attributes }}
+                    values={{ ...content.attributes, ...variant.attributes }}
                     onChange={(code, value) =>
                       variantSchema.some((item) => item.code === code)
                         ? changeAttributes(code, value)
-                        : update({ attributes: { ...draft.attributes, [code]: value } })
+                        : changeContent({ attributes: { ...content.attributes, [code]: value } })
                     }
                   />
                 )}
@@ -2559,25 +2115,25 @@ export function ProductCreationPage({
                 <section className="editor-section">
                   <h2>Уход</h2>
                   <PlantCareEditor
-                    passport={draft.passport || {}}
-                    onChange={(passport) => update({ passport })}
+                    passport={content.passport || {}}
+                    onChange={(passport) => changeContent({ passport })}
                   />
                   <div className="editor-fields">
-                    <CareFieldDisclosure title="На заметку" filled={Boolean(draft.care.trim())}>
+                    <CareFieldDisclosure title="На заметку" filled={Boolean(content.care.trim())}>
                       <AutoTextarea
                         aria-label="На заметку"
                         rows={6}
-                        value={draft.care}
-                        onChange={(event) => update({ care: event.target.value })}
+                        value={content.care}
+                        onChange={(event) => changeContent({ care: event.target.value })}
                       />
                     </CareFieldDisclosure>
                     <CareFieldDisclosure
                       title="Важно перед началом"
-                      filled={Boolean((draft.warnings || "").replace(/[•●▪\s]/g, ""))}
+                      filled={Boolean((content.warnings || "").replace(/[•●▪\s]/g, ""))}
                     >
                       <PlantWarningsEditor
-                        value={draft.warnings || ""}
-                        onChange={(warnings) => update({ warnings })}
+                        value={content.warnings || ""}
+                        onChange={(warnings) => changeContent({ warnings })}
                       />
                     </CareFieldDisclosure>
                   </div>
@@ -2588,7 +2144,7 @@ export function ProductCreationPage({
                 <ProductCollectionsEditor
                   productId={productId}
                   membership={draft.collectionMemberships || {}}
-                  onChange={(collectionMemberships) => update({ collectionMemberships })}
+                  onChange={(collectionMemberships) => editDraft({ collectionMemberships })}
                   revision={collectionsRevision}
                   disabled={saving}
                 />
@@ -2597,7 +2153,7 @@ export function ProductCreationPage({
           ) : tab === "faq" ? (
             <section className="editor-section">
               <h2>Вопросы и ответы</h2>
-              {draft.faq.map((item, i) => (
+              {content.faq.map((item, i) => (
                 <fieldset className="editor-faq" key={item.id}>
                   <legend>Вопрос {i + 1}</legend>
                   <label>
@@ -2605,8 +2161,8 @@ export function ProductCreationPage({
                     <input
                       value={item.question}
                       onChange={(event) =>
-                        update({
-                          faq: draft.faq.map((row) =>
+                        changeContent({
+                          faq: content.faq.map((row) =>
                             row.id === item.id ? { ...row, question: event.target.value } : row,
                           ),
                         })
@@ -2619,8 +2175,8 @@ export function ProductCreationPage({
                       rows={3}
                       value={item.answer}
                       onChange={(event) =>
-                        update({
-                          faq: draft.faq.map((row) =>
+                        changeContent({
+                          faq: content.faq.map((row) =>
                             row.id === item.id ? { ...row, answer: event.target.value } : row,
                           ),
                         })
@@ -2631,7 +2187,9 @@ export function ProductCreationPage({
                     type="button"
                     aria-label={`Удалить вопрос ${i + 1}`}
                     title="Удалить вопрос"
-                    onClick={() => update({ faq: draft.faq.filter((row) => row.id !== item.id) })}
+                    onClick={() =>
+                      changeContent({ faq: content.faq.filter((row) => row.id !== item.id) })
+                    }
                   >
                     <svg
                       width="20"
@@ -2652,8 +2210,8 @@ export function ProductCreationPage({
                 type="button"
                 className="admin-action"
                 onClick={() =>
-                  update({
-                    faq: [...draft.faq, { id: crypto.randomUUID(), question: "", answer: "" }],
+                  changeContent({
+                    faq: [...content.faq, { id: crypto.randomUUID(), question: "", answer: "" }],
                   })
                 }
               >
@@ -2695,7 +2253,6 @@ export function ProductCreationPage({
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor
-                  key={variant.id}
                   productId={productId || undefined}
                   variantId={variant.serverId}
                   linked={linkedMarketplaces}
@@ -2717,24 +2274,22 @@ export function ProductCreationPage({
                       ),
                     });
                   }}
-                  name={draft.name}
-                  description={draft.description}
-                  sku={variant.sku}
-                  flowwow={
-                    <ProductFlowwow
-                      key={variant.id}
-                      value={flowwow}
-                      linked={linkedMarketplaces.flowwow}
-                      sku={variant.sku}
-                      name={draft.name}
-                      description={draft.description}
-                      stock={
-                        serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
-                        0
-                      }
-                      onChange={changeFlowwow}
-                    />
+                  name={content.name}
+                  description={content.description}
+                  prices={{
+                    ozon: variant.ozon.price,
+                    wb: variant.wb.price,
+                  }}
+                />
+                <ProductFlowwow
+                  key={variant.id}
+                  value={variant.flowwow || blankFlowwow()}
+                  linked={linkedMarketplaces.flowwow}
+                  price={variant.price}
+                  stock={
+                    serverVariants.current.find((row) => row.id === variant.serverId)?.stock ?? 0
                   }
+                  onChange={(flowwow) => changeVariant({ flowwow })}
                 />
               </fieldset>
               {typeof productId === "number" && productId > 0 && (
@@ -2748,30 +2303,8 @@ export function ProductCreationPage({
                 />
               )}
 
-              {productId &&
-                variant.serverId &&
-                (() => {
-                  const channels = ["wb", "ozon", "flowwow", "saby"].filter((c) =>
-                    c === "saby"
-                      ? !!sabyLinks[String(variant.serverId)]
-                      : !!linkedMarketplaces[c as "wb" | "ozon" | "flowwow"],
-                  );
-                  return (
-                    <EditorReconciliation
-                      key={productId + "-" + variant.serverId + "-" + channels.join(",")}
-                      productId={productId}
-                      variantId={variant.serverId}
-                      channels={channels}
-                      manage={canManage && !saving}
-                    />
-                  );
-                })()}
               {channelStatuses
-                .filter(
-                  (status) =>
-                    status.variantId === variant.serverId &&
-                    !["linked", "synced", "created", "simulated"].includes(status.status),
-                )
+                .filter((status) => status.variantId === variant.serverId)
                 .map((status) => (
                   <p className="editor-secondary" role="status" key={status.channel}>
                     {status.channel === "wb"
@@ -2785,41 +2318,6 @@ export function ProductCreationPage({
                     {status.channel === "saby"
                       ? status.externalIds?.offerId && <> · Код {status.externalIds.offerId}</>
                       : status.externalIds?.productId && <> · ID {status.externalIds.productId}</>}
-                    {canManage &&
-                      (status.status === "failed" ||
-                        (status.status === "needs_attention" &&
-                          (status.channel !== "saby" || status.externalIds?.productId))) && (
-                        <button
-                          className="admin-action"
-                          type="button"
-                          disabled={saving}
-                          onClick={async () => {
-                            if (!variant.serverId) return;
-                            setSaving(true);
-                            setRemoteError("");
-                            try {
-                              await api(
-                                `/api/v1/admin/products/${product?.id || draft.remoteCreatedProductId}/editor-publications/${status.channel}/retry`,
-                                {
-                                  method: "POST",
-                                  body: JSON.stringify({ variantId: variant.serverId }),
-                                },
-                              );
-                              setCollectionsRevision((v) => v + 1);
-                            } catch (e) {
-                              setRemoteError((e as Error).message);
-                            } finally {
-                              setSaving(false);
-                            }
-                          }}
-                        >
-                          {status.channel === "saby"
-                            ? status.status === "failed"
-                              ? "Повторить обмен"
-                              : "Проверить состояние"
-                            : "Повторить проверку"}
-                        </button>
-                      )}
                   </p>
                 ))}
             </>
@@ -2827,130 +2325,58 @@ export function ProductCreationPage({
         </div>
       </div>
       <footer className="editor-save-actions">
-        {remoteLoaded && ozonPhotoEstimate !== undefined && ozonPhotoEstimate > 15 && (
-          <p role="status" id="editor-ozon-photo-limit" className="editor-required-summary">
-            В Ozon сейчас {ozonPhotos} фото. После добавления может быть {ozonPhotoEstimate} из 15.
-            Карточка сохранится на сайте. Превышение лимита остановит отправку в Ozon.
-          </p>
-        )}
         {!metadataReady && !categoryLoadMessage && !schemaError && draft.categoryId && (
           <span className="editor-secondary" role="status">
             Готовим поля выбранной категории…
           </span>
         )}
-        {missingFields.length > 0 && !loading && (
-          <p className="editor-required-summary" id="editor-required-summary" role="status">
-            Заполните обязательные поля: {[...new Set(missingFields)].join(", ")}.
-            {!gettingStarted &&
-              (JSON.parse(requiredReferences) as string[]).some(
-                (key) => requiredSchemas[key] === "error",
-              ) && (
-                <button
-                  type="button"
-                  className="admin-action"
-                  onClick={() => setSchemaRetry((value) => value + 1)}
-                >
-                  Повторить загрузку справочников
-                </button>
-              )}
-          </p>
+        {canManage && (!product || creationChannels.length > 0) && (
+          <div className="editor-destinations" role="group" aria-label="Где создать товар">
+            {!product && (
+              <>
+                <label>
+                  <input type="checkbox" checked disabled />
+                  Сайт
+                </label>
+                <label>
+                  <input type="checkbox" checked disabled />
+                  СБИС
+                </label>
+              </>
+            )}
+            {creationChannels.map(([id, title]) => (
+              <label key={id}>
+                <input
+                  type="checkbox"
+                  checked={marketplace[id].enabled}
+                  onChange={(e) =>
+                    changeMarketplace({
+                      ...marketplace,
+                      [id]: { ...marketplace[id], enabled: e.target.checked },
+                    })
+                  }
+                />
+                {title}
+              </label>
+            ))}
+          </div>
         )}
         <button
           type="button"
           className="admin-primary"
-          aria-describedby={
-            [
-              missingFields.length && "editor-required-summary",
-              remoteLoaded &&
-                ozonPhotoEstimate !== undefined &&
-                ozonPhotoEstimate > 15 &&
-                "editor-ozon-photo-limit",
-            ]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
-          disabled={
-            loading ||
-            !remoteLoaded ||
-            saving ||
-            mediaBusy ||
-            !metadataReady ||
-            missingFields.length > 0
-          }
+          disabled={saveDisabled}
           onClick={() => {
-            if (gettingStarted) {
-              selectTab("channels");
+            if (product && canManage && planState === "failed") {
+              retrySaveAfterPlan.current = true;
+              setPlanState("loading");
               setRemoteError("");
+              setCollectionsRevision((v) => v + 1);
               return;
             }
-            if (!product) {
-              void createProduct();
-              return;
-            }
-            const changes = variants.flatMap((row) => {
-              const id = row.serverId;
-              const old = serverVariants.current.find((candidate) => candidate.id === id);
-              if (!canManage || !id || !old || row.archived || row.removePending) return [];
-              const baseline = savedPrices.current.get(id);
-              const sitePriceMinor = Math.round(Number(row.price) * 100);
-              const siteChanged = sitePriceMinor !== Math.round(old.price * 100);
-              const links = channelLinks[String(id)] || {};
-              const initialWbTargetId =
-                wbNeedsInitialPrice(id) && !row.marketplace?.wb.replaceLink ? links.wb : undefined;
-              const amounts: PriceConfirmationLine["amounts"] = {};
-              const manual = row.marketplacePriceMode === "manual";
-              const modeChanged =
-                (row.marketplacePriceMode || "auto") !== (baseline?.mode || "auto");
-              const packagingChanged = Object.keys(row.attributes).some(
-                (key) => key.startsWith("package_") && row.attributes[key] !== old.attributes[key],
-              );
-              for (const channel of ["wb", "ozon"] as const) {
-                if (!links[channel] || links[channel] === "!ambiguous") continue;
-                if (channel === "wb" && row.marketplace?.wb.replaceLink) continue;
-                if (
-                  (channel === "wb" && initialWbTargetId) ||
-                  (manual
-                    ? positivePriceMinor(baseline?.[channel]) !==
-                      positivePriceMinor(row[channel].price)
-                    : siteChanged || packagingChanged || modeChanged)
-                ) {
-                  amounts[channel] = row[channel].price;
-                }
-              }
-              const flow = manual ? row.flowwow?.priceMinor : automaticFlowwowPrice(row.price);
-              const beforeFlow = baseline?.flowwow ?? automaticFlowwowPrice(String(old.price));
-              if (
-                links.flowwow &&
-                links.flowwow !== "!ambiguous" &&
-                (manual || siteChanged || modeChanged) &&
-                flow !== beforeFlow
-              ) {
-                amounts.flowwow = flow ? String(flow / 100) : "";
-              }
-              return Object.keys(amounts).length
-                ? [
-                    {
-                      variantId: id,
-                      sitePriceMinor,
-                      name: row.label || row.sku || draft.name,
-                      amounts,
-                      formula: row.marketplacePriceMode !== "manual",
-                      initialWbTargetId,
-                    },
-                  ]
-                : [];
-            });
-            if (changes.length) void openPriceConfirmation(changes);
-            else void apply();
+            submitEditor();
           }}
         >
-          {saving
-            ? "Сохраняем…"
-            : gettingStarted
-              ? "Далее"
-              : product
-                ? "Сохранить"
-                : "Создать товар"}
+          {saving ? "Сохраняем…" : product ? "Сохранить" : "Создать товар"}
         </button>
       </footer>
     </EditorSaveLock>

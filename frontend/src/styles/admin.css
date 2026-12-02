@@ -2742,20 +2742,3 @@
     flex: 1 1 100%;
   }
 }
-
-.admin-page .admin-dialog.attach-size-dialog {
-  width: min(30rem, calc(100vw - 2rem));
-  max-width: 100%;
-}
-.admin-page .attach-size-dialog .attach-choice {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-}
-.admin-page .attach-size-dialog .attach-choice input {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  min-height: 1rem;
-  margin: 0;
-}

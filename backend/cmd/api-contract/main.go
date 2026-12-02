@@ -186,6 +186,9 @@ func (inv *inventory) walk(node ast.Node, env map[string]string, file string) {
 					receiver = id.Name
 				}
 			}
+			if name == "editorVersionResponse" {
+				return true
+			}
 			for _, candidate := range inv.functions[name] {
 				if candidate.pkg != "httpapi" {
 					continue
@@ -279,12 +282,16 @@ func (inv *inventory) describe(r *route, fn function) {
 		decode := false
 		switch f := call.Fun.(type) {
 		case *ast.Ident:
-			decode = f.Name == "decodeJSON"
+			decode = f.Name == "decodeJSON" || f.Name == "decodeJSONWithLimit"
 		case *ast.SelectorExpr:
 			decode = f.Sel.Name == "Decode"
 		}
 		if decode && len(call.Args) > 0 {
-			if unary, ok := call.Args[len(call.Args)-1].(*ast.UnaryExpr); ok {
+			arg := call.Args[len(call.Args)-1]
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "decodeJSONWithLimit" && len(call.Args) == 3 {
+				arg = call.Args[1]
+			}
+			if unary, ok := arg.(*ast.UnaryExpr); ok {
 				if id, ok := unary.X.(*ast.Ident); ok {
 					if t, ok := vars[id.Name]; ok {
 						r.Request = append(r.Request, inv.schema(t, fn.pkg))

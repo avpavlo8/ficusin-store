@@ -1,6 +1,5 @@
 import { useId, useState } from "react";
 import { money } from "./adminShared";
-import type { PriceChannel } from "./marketplacePriceConfirmation";
 import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
 
 const channels = [
@@ -206,7 +205,6 @@ export default function ProcurementChangesTable({
   saving,
   notices,
   onPublish,
-  onConfirmPrices,
   onEditPrice,
   threshold,
 }: {
@@ -214,7 +212,6 @@ export default function ProcurementChangesTable({
   saving: boolean;
   notices: Record<string, PublicationNotice>;
   onPublish: (channel: string) => void;
-  onConfirmPrices: (channels: PriceChannel[]) => void;
   onEditPrice: (line: ProcurementOrderLine) => void;
   threshold: number;
 }) {
@@ -241,12 +238,6 @@ export default function ProcurementChangesTable({
             detail.unifiedPreview?.units &&
               detail.unifiedPreview.units === detail.unifiedPreview.pricedUnits,
           ));
-  const publishable = (channel: Channel) =>
-    canPublish(channel) &&
-    !priceJobs.some(
-      (item) => item.channel === channel && ["queued", "processing"].includes(item.status),
-    );
-  const marketplaces = (["wb", "ozon"] as const).filter(publishable);
   return (
     <section className="procurement-price-review" aria-labelledby={heading}>
       <div className="procurement-changes-heading">
@@ -265,26 +256,23 @@ export default function ProcurementChangesTable({
         )}
       </div>
       <div className="procurement-price-channels">
-        <button
-          type="button"
-          className="admin-primary"
-          disabled={saving || (ready && !detail.validation.canPrepareActions)}
-          onClick={() => onConfirmPrices(marketplaces)}
-        >
-          Подтвердить новые цены
-        </button>
-        {channels
-          .filter(({ id }) => id === "site" || id === "saby_price")
-          .map(({ id, action }) => (
-            <button
-              key={id}
-              type="button"
-              disabled={saving || !publishable(id)}
-              onClick={() => onPublish(id)}
-            >
-              {action}
-            </button>
-          ))}
+        {channels.map(({ id, action }) => (
+          <button
+            key={id}
+            type="button"
+            className={id === "site" ? "admin-primary" : undefined}
+            disabled={
+              saving ||
+              !canPublish(id) ||
+              priceJobs.some(
+                (item) => item.channel === id && ["queued", "processing"].includes(item.status),
+              )
+            }
+            onClick={() => onPublish(id)}
+          >
+            {action}
+          </button>
+        ))}
         {ready && (
           <button
             type="button"

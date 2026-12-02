@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -21,7 +20,7 @@ type EditorSyncResult struct {
 
 // SyncExistingEditorPlan never consumes an editor draft. Only an established
 // publication supplies vendor configuration; only saved content is refreshed.
-func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor Actor, productID int64, flowwowVariantIDs ...int64) (EditorSyncResult, error) {
+func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor Actor, productID int64) (EditorSyncResult, error) {
 	out := EditorSyncResult{Warnings: []string{}}
 	if !Can(actor.Role, PermissionProductsEdit) {
 		return out, ErrForbidden
@@ -31,6 +30,22 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 		return out, err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return out, err
+	}
+	out, err = r.syncExistingEditorPlanTx(ctx, tx, actor, productID, false)
+	if err != nil {
+		return out, err
+	}
+	if err = commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, resumeFailed bool) (EditorSyncResult, error) {
+	out := EditorSyncResult{Warnings: []string{}}
+	var err error
 	var name, description string
 	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&name, &description); err != nil {
 		return out, err
@@ -53,11 +68,6 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 	if err != nil {
 		return out, err
 	}
-	for _, variant := range flowwowVariantIDs {
-		if !slices.Contains(variants, variant) {
-			return out, ErrInvalidInput
-		}
-	}
 	skip := func(channel, reason string) {
 		out.Skipped++
 		out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %s", channel, reason))
@@ -74,15 +84,30 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 		}
 		links["saby"] = sabyID
 		for _, channel := range []string{"saby", "wb", "ozon", "flowwow"} {
-			if channel == "flowwow" && !slices.Contains(flowwowVariantIDs, variant) {
-				continue
-			}
 			linked := strings.TrimSpace(links[channel])
-			if linked == "" {
+			if linked == "" && !resumeFailed {
 				continue
 			}
 			if linked == "!ambiguous" {
 				skip(channel, "несколько связей; владелец должен проверить настройку")
+				continue
+			}
+			var status, mode, oldHash string
+			var raw, pending []byte
+			var progress ce.Progress
+			err = tx.QueryRow(ctx, `SELECT status,execution_mode,fingerprint,payload,pending_payload,progress FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variant, channel).Scan(&status, &mode, &oldHash, &raw, &pending, &progress)
+			if err == pgx.ErrNoRows {
+				if linked == "" {
+					continue
+				}
+				skip(channel, "настройка обмена отсутствует; контент сохранён, настройку должен завершить владелец")
+				continue
+			}
+			if err != nil {
+				return out, err
+			}
+			retry := resumeFailed && (status == "failed" || status == "needs_attention")
+			if linked == "" && !retry {
 				continue
 			}
 			if priceErr := ce.GuardContentPriceConflict(ctx, tx, variant, r.editorPublicationMode); priceErr != nil {
@@ -91,17 +116,6 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 				}
 				skip(channel, "подтверждённая цена ещё проверяется; контент сохранён на сайте, повторите синхронизацию после завершения цены")
 				continue
-			}
-			var status, mode, oldHash string
-			var raw, pending []byte
-			var progress ce.Progress
-			err = tx.QueryRow(ctx, `SELECT status,execution_mode,fingerprint,payload,pending_payload,progress FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variant, channel).Scan(&status, &mode, &oldHash, &raw, &pending, &progress)
-			if err == pgx.ErrNoRows {
-				skip(channel, "настройка обмена отсутствует; контент сохранён, настройку должен завершить владелец")
-				continue
-			}
-			if err != nil {
-				return out, err
 			}
 			if mode != r.editorPublicationMode || (mode != "live" && mode != "mock") {
 				skip(channel, "режим обмена не совпадает с сохранённой настройкой")
@@ -115,14 +129,30 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 				skip(channel, "сохранённая настройка не принадлежит этому варианту")
 				continue
 			}
+			if prior.ProcurementMeasurements {
+				skip(channel, "выполняется отдельная сверка размеров")
+				continue
+			}
+			if retry && prior.Action != "update" {
+				if linked != "" && progress.IDs.ProductID != linked && progress.IDs.OfferID != linked {
+					skip(channel, "связь изменилась; проверьте соответствие карточек")
+					continue
+				}
+				// Resume only the owner's previously saved immutable publication.
+				if err = resumeEditorPublication(ctx, tx, variant, channel, status, progress, raw); err != nil {
+					return out, err
+				}
+				out.Queued++
+				continue
+			}
 			finished := status == "created" || status == "synced" || status == "linked" || status == "simulated"
 			// A nonterminal creation/link or an ambiguous failure belongs to its
 			// original owner operation. Content saving must not restart it.
-			if !finished && (prior.Action != "update" || status == "failed" || status == "needs_attention" || progress.Ambiguous) {
+			if !retry && !finished && (prior.Action != "update" || status == "failed" || status == "needs_attention" || progress.Ambiguous) {
 				skip(channel, "предыдущая отправка требует проверки; новые данные сохранены на сайте")
 				continue
 			}
-			if !editorSyncTargetMatches(channel, linked, prior, progress, finished) {
+			if linked == "" || !editorSyncTargetMatches(channel, linked, prior, progress, finished) {
 				skip(channel, "связь изменилась; владелец должен проверить настройку")
 				continue
 			}
@@ -140,6 +170,13 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 				return out, e
 			}
 			hash := editorPublicationFingerprint(channel, updated)
+			if retry {
+				if err = resumeEditorPublication(ctx, tx, variant, channel, status, progress, raw); err != nil {
+					return out, err
+				}
+				out.Queued++
+				status = "queued"
+			}
 			if hash == oldHash && len(pending) == 0 {
 				continue
 			}
@@ -156,13 +193,12 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 			if err != nil {
 				return out, err
 			}
-			out.Queued++
+			if !retry {
+				out.Queued++
+			}
 		}
 	}
 	if err = insertAudit(ctx, tx, actor, "catalog.editor.sync-existing", "product", fmt.Sprint(productID), nil, out); err != nil {
-		return out, err
-	}
-	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -182,6 +218,9 @@ func editorSyncTargetMatches(channel, linked string, request ce.Request, progres
 }
 
 func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any) ([]byte, error) {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, variant, name, description, productID).Scan(&name, &description); err != nil {
+		return nil, err
+	}
 	var payload map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -228,13 +267,6 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		return nil, err
 	}
 	payload["images"] = images
-	if channel == "flowwow" {
-		flowwowImages, err := editorFlowwowGallery(ctx, tx, productID, variant)
-		if err != nil {
-			return nil, err
-		}
-		payload["images"] = flowwowImages
-	}
 	if channel != "saby" {
 		var season string
 		var length, width, height, weight float64

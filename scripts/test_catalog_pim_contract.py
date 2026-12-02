@@ -62,9 +62,7 @@ class CatalogPIMContractTest(unittest.TestCase):
         self.assertIn("cart[product.sku]", storefront)
         self.assertIn("[product.sku]", storefront)
         self.assertIn("cart[variant.sku]", pdp)
-        self.assertIn("variant?.images?.length", pdp)
-        self.assertIn("...variant.images", pdp)
-        self.assertIn(": product.images", pdp)
+        self.assertIn("variant?.images?.length ? variant.images : product.images", pdp)
         self.assertIn("setActiveImage(0)", pdp)
 
 

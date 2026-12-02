@@ -49,17 +49,15 @@ func (r *PostgresRepository) cleanEditorUpload(ctx context.Context, storage edit
 	defer tx.Rollback(ctx)
 	var id, actor int64
 	var token string
-	var published bool
-	err = tx.QueryRow(ctx, `SELECT product_id,actor_id,token,published FROM catalog_editor_uploads WHERE created_at<NOW()-INTERVAL '30 days' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &actor, &token, &published)
+
+	err = tx.QueryRow(ctx, `SELECT product_id,actor_id,token FROM catalog_editor_uploads WHERE NOT published AND created_at<NOW()-INTERVAL '30 days' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &actor, &token)
 	if err != nil {
 		return err
 	}
-	if !published {
-		prefix := fmt.Sprintf("products/%d/%s", id, token)
-		for _, suffix := range []string{"-card.jpg", "-large.jpg"} {
-			if err = storage.Delete(ctx, prefix+suffix); err != nil {
-				return err
-			}
+	prefix := fmt.Sprintf("products/%d/%s", id, token)
+	for _, suffix := range []string{"-card.jpg", "-large.jpg"} {
+		if err = storage.Delete(ctx, prefix+suffix); err != nil {
+			return err
 		}
 	}
 	if _, err = tx.Exec(ctx, `DELETE FROM catalog_editor_uploads WHERE product_id=$1 AND actor_id=$2 AND token=$3`, id, actor, token); err != nil {

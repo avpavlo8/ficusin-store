@@ -11,16 +11,18 @@ export function SabyEditorFields({
   value,
   onChange,
   linked,
+  barcode,
   productId,
   variantId,
   onMatch,
 }: {
   value: SabyEditorConfig;
   onChange: (v: SabyEditorConfig, field: SabyEditorField) => void;
+  linked?: Pick<SabyReadLink, "id" | "code" | "name">;
   productId?: number;
   variantId?: number;
   onMatch: (code: string, category?: ChannelCategory, folder?: ChannelCategory) => void;
-  linked?: Pick<SabyReadLink, "id" | "code">;
+  barcode?: string;
 }) {
   const [refs, setRefs] = useState<{ categories: ChannelCategory[]; folders: ChannelCategory[] }>({
     categories: [],
@@ -38,31 +40,35 @@ export function SabyEditorFields({
     };
   }, []);
   const code = value.existingCode.trim();
+  const exactLinked =
+    !!linked?.id && !!linked.code && code.toUpperCase() === linked.code.toUpperCase();
   const [lookup, setLookup] = useState({ code: "", message: "" });
   const matched = useEffectEvent(onMatch);
   useEffect(() => {
-    if (code.length < 2 || code === linked?.code) return;
+    if (value.mode !== "link" || code.length < 2 || exactLinked) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
         const { candidates } = await api<{
-          candidates: {
+          candidates: Array<{
+            id: string;
             code: string;
             name: string;
             missing: boolean;
             linkedVariantId?: number;
             linkedProductId?: number;
+            mappedVariantId?: number;
             mappedProductId?: number;
             category?: ChannelCategory;
             folder?: ChannelCategory;
             channels?: string[];
-          }[];
-        }>("/api/v1/admin/saby/link-candidates?q=" + encodeURIComponent(code), {
+          }>;
+        }>(`/api/v1/admin/saby/link-candidates?q=${encodeURIComponent(code)}`, {
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        const matches = candidates.filter(
-          (item) => !item.missing && item.code.toLowerCase() === code.toLowerCase(),
+        const matches = (candidates || []).filter(
+          (row) => !row.missing && row.code.toUpperCase() === code.toUpperCase(),
         );
         const item = matches[0];
         let message = "Код не найден в справочнике СБИС.";
@@ -70,22 +76,25 @@ export function SabyEditorFields({
         else if (item) {
           if (
             (item.linkedVariantId && item.linkedVariantId !== variantId) ||
+            (item.mappedVariantId && item.mappedVariantId !== variantId) ||
             (item.linkedProductId && item.linkedProductId !== productId) ||
             (item.mappedProductId && item.mappedProductId !== productId)
           )
             message = "Код уже связан с другим товаром или вариантом.";
+          else if (linked?.id && linked.id !== item.id)
+            message = "У этого варианта уже есть другая связь СБИС.";
           else {
             matched(code, item.category, item.folder);
-            const names: Record<string, string> = {
-              wb: "Wildberries",
-              ozon: "Ozon",
-              flowwow: "Flowwow",
-            };
             message = [
               item.name,
-              ...(item.channels || []).map((c) => names[c] || c),
+              ...(item.channels || []).map(
+                (channel) =>
+                  ({ wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" })[channel] || channel,
+              ),
               "Связь применится при сохранении.",
-            ].join(" · ");
+            ]
+              .filter(Boolean)
+              .join(" · ");
           }
         }
         setLookup({ code, message });
@@ -93,57 +102,75 @@ export function SabyEditorFields({
         if (!controller.signal.aborted)
           setLookup({ code, message: "Не удалось проверить код СБИС." });
       }
-    }, 350);
+    }, 300);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [code, linked?.code, variantId, productId]);
+  }, [code, exactLinked, linked?.id, productId, variantId, value.mode]);
   return (
-    <div className="editor-saby-fields">
-      <label>
-        Код товара в СБИС
-        <input
-          value={value.existingCode}
-          placeholder="X…"
-          onChange={(event) => {
-            const existingCode = event.target.value.replace(/^[Ххx]/, "X");
-            onChange(
-              {
-                ...value,
-                existingCode,
-                mode: existingCode.trim() || linked?.id ? "link" : "create",
-              },
-              "existingCode",
-            );
-          }}
-          onBlur={() => {
-            const code = value.existingCode.trim();
-            if (!code && linked?.code) {
-              onChange({ ...value, existingCode: linked.code, mode: "link" }, "existingCode");
-            } else if (/^\d+$/.test(code) && code !== linked?.code) {
-              onChange({ ...value, existingCode: `X${code}`, mode: "link" }, "existingCode");
-            }
-          }}
+    <div className="editor-saby-fields wide">
+      <div className="editor-fields">
+        <ChannelReferencePicker
+          label="Категория в СБИС"
+          channel="saby"
+          value={value.category}
+          items={refs.categories}
+          onChange={(category) => onChange({ ...value, category }, "category")}
         />
-      </label>
-      {code.length >= 2 && code !== linked?.code && (
+        <ChannelReferencePicker
+          label="Раздел в СБИС"
+          channel="saby"
+          value={value.folder}
+          items={refs.folders}
+          onChange={(folder) => onChange({ ...value, folder }, "folder")}
+        />
+      </div>
+      <div className="editor-channel-mode" role="group" aria-label="Создание или связь СБИС">
+        <button
+          type="button"
+          className="admin-action"
+          aria-pressed={value.mode === "create"}
+          onClick={() => onChange({ ...value, mode: "create" }, "mode")}
+        >
+          Создать в СБИС
+        </button>
+        <button
+          type="button"
+          className="admin-action"
+          aria-pressed={value.mode === "link"}
+          onClick={() => onChange({ ...value, mode: "link" }, "mode")}
+        >
+          Уже создан в СБИС
+        </button>
+      </div>
+      {value.mode === "link" && (
+        <label>
+          Код товара в СБИС
+          <input
+            value={value.existingCode}
+            placeholder="X…"
+            onChange={(e) =>
+              onChange(
+                { ...value, existingCode: e.target.value.replace(/^[Ххx]/, "X") },
+                "existingCode",
+              )
+            }
+          />
+        </label>
+      )}
+      {value.mode === "link" && code.length >= 2 && !exactLinked && (
         <p role="status">{lookup.code === code ? lookup.message : "Проверяем код СБИС…"}</p>
       )}
-      <ChannelReferencePicker
-        label="Категория в СБИС"
-        channel="saby"
-        value={value.category}
-        items={refs.categories}
-        onChange={(category) => onChange({ ...value, category }, "category")}
-      />
-      <ChannelReferencePicker
-        label="Раздел в СБИС"
-        channel="saby"
-        value={value.folder}
-        items={refs.folders}
-        onChange={(folder) => onChange({ ...value, folder }, "folder")}
-      />
+      {exactLinked && linked?.name && <p role="status">{linked.name}</p>}
+      {barcode && <small className="editor-secondary">Штрихкод: {barcode}</small>}
+      {linked?.id && (
+        <small className="editor-secondary">
+          {linked.code
+            ? `Связь СБИС: ${linked.code}`
+            : "Связь с СБИС есть. Код товара пока не найден."}
+        </small>
+      )}
     </div>
   );
 }

@@ -1,22 +1,8 @@
 # Product editor: marketplace publication
 
-The editor stores a separate seller article and editable fields per marketplace. Existing plans with shared name, brand, annotation and TN VED use those values as defaults. Model name and units per item are Ozon-specific. Each marketplace has its own category/type, enabled flag, create/link mode and typed category attributes. Category schemas come from the vendor APIs; dictionary values retain vendor IDs, numeric values remain numbers, and multi-value attributes retain their values. Brand/TN VED work for WB without an Ozon category. Required attributes are validated on the server against a fresh category schema and cached dictionary selections.
+The editor stores common name, brand, annotation and TN VED once per variant, with a separate seller article per marketplace. Model name and units per item are Ozon-specific. Each marketplace has its own category/type, enabled flag, create/link mode and typed category attributes. Category schemas come from the vendor APIs; dictionary values retain vendor IDs, numeric values remain numbers, and multi-value attributes retain their values. Brand/TN VED work for WB without an Ozon category. Required attributes are validated on the server against a fresh category schema and cached dictionary selections.
 
 Creation and editing of site variants use the same category-scoped attribute validation, including summer and winter packaging. `GET/PUT /api/v1/admin/products/{id}/editor-plan` persists channel settings. Incomplete drafts use `submit:false`. `submit:true` freezes category schemas, current prices, the active packaging season/dimensions/weight, resolved image URLs and stable generated EAN-13 into a durable fingerprinted publication request. Uploaded/mirrored photos resolve through `media_mirror`; videos are not sent as images. Live publication rejects local/private/non-HTTPS photo URLs.
-
-## Сохранение существующего товара
-
-Редактор фиксирует версию сайта и регистрирует фоновый обмен одним запросом
-`editor-sync` с `finishSiteSave: true`. Запись версии и регистрация задания
-проходят в одной транзакции. Предшествующие операции с вариантами, подборками
-и медиа выполняются отдельно. Действие `editor-save/finish` доступно ранее
-открытым клиентам до завершения их сессий.
-
-Новые браузерные черновики привязаны к аккаунту. При конфликте редактор сначала
-сохраняет копию локальных полей и ссылки на файлы IndexedDB, затем загружает
-актуальную версию. Предыдущий текст доступен для переноса в форму, файлы можно
-скачать. Черновики без автора из старой версии переносятся по выбору менеджера.
-Артикул связанной карточки берётся из подтверждённых данных соответствующей площадки.
 
 ## Modes and local testing
 
@@ -41,7 +27,7 @@ Unexpected database/service errors retain the generic response.
 - Ozon: build `/v3/product/import` with offer ID, category/type, attribute/dictionary IDs, VAT, price, ordered photos, millimetres and grams; persist `task_id`; poll `/v1/product/import/info`; surface item errors even on HTTP 200; read back `/v3/product/info/list`, external IDs, photo availability and remote status.
 - WB: build `/content/v2/cards/upload` with subject, article, characteristics, barcode, centimetres and kilograms; reconcile asynchronous creation through the exact article, checking paginated `/content/v2/cards/error/list` batches; attach the complete photo set through `/content/v3/media/save`; submit the price and read it back before reporting completion. Check that the photo set appeared on the card.
 - A later content save for a card already created by this editor updates its verified ID. WB updates preserve existing sizes, barcodes, documents and unmanaged characteristics. Repeated unchanged saves retain the receipt and do not recreate cards.
-- Link mode only reads the seller catalogue, accepts exact WB nmID/vendorCode or Ozon seller offer ID (`sku:...` and `id:...` are explicit alternatives), and verifies ownership of the local link. A lookup loads the current category, editable content and attributes of the exact card. The first save verifies ownership, attaches that card and applies the edited fields without a creation checkbox. It preserves the existing marketplace price and gallery. On subsequent saves, established editor or canonical catalogue links always receive updates, regardless of creation checkboxes or link/create mode. The UI offers a read-only “Проверить товар” action before saving.
+- Link mode only reads the seller catalogue, accepts exact WB nmID/vendorCode or Ozon seller offer ID (`sku:...` and `id:...` are explicit alternatives), and verifies ownership of the local link. The first binding is read-only and does not require a creation checkbox. On subsequent saves, established editor or canonical catalogue links always receive updates, regardless of creation checkboxes or link/create mode. The UI offers a read-only “Проверить товар” action before saving.
 
 The bottom checkboxes only select new destinations and are hidden for established links. Site/Saby creation badges only appear for a new site product. The explanatory photo/packaging hint has been removed. WB pot diameter is mapped from the selected variant’s canonical `pot_diameter_cm`, not entered a second time.
 
@@ -107,22 +93,9 @@ Vendor references: [Ozon import flow](https://dev.ozon.ru/start/294-Avtomatiches
 Each channel now stores `article` separately. Omitting it keeps legacy shared-article compatibility; an explicitly empty article never falls back. Existing-card imports initialize channel articles from their actual remote identities, not the old shared draft article. Explicit changes set `replaceLink`; the worker resolves the exact new seller article before any write. An existing target is hydrated and updated; a free target gets a new card and a fresh barcode, leaving the previous card intact. A target owned by another local variant fails before updates and retains the previous link. Same-article saves keep the receipt. Link replacements retain history in `catalog_editor_link_history`; live canonical links retire previous identities to legacy and update the procurement mirror. Read-only exact-article preview uses optional `channel` and `article` query parameters on the marketplace-cards endpoint. New links apply on Save, never on typing.
 
 
-Exact article selection replaces the selected channel's name, description, brand, dictionary IDs, TN VED, category and attributes. Ozon selection also replaces model and units. Missing remote values clear old values; imported empty descriptions do not restore old site text. Site photos, packaging and calculated prices keep their existing source. A changed article response is applied to the latest draft only if its offer still matches. Returning to the original article reloads its content as well. The green check and NEW status sit outside the input on its right.
-
-При обновлении связанной карточки Wildberries контент отправляется отдельно от
-цен. Если Wildberries возвращает карточку без цены, редактор предлагает первую
-доступную сумму при сохранении. Отправка начинается после подтверждения.
-
-Редактор предупреждает о возможном превышении 15 фото Ozon по известному
-количеству на площадке. Перед отправкой Ozon сравнивает новые фото с галереей
-площадки по содержимому. При превышении лимита в статусе видны исходное
-количество, добавления, удаления и итог. Карточка сайта сохраняется.
+Exact article selection now replaces the editor's common name/description, brand and dictionary IDs, TN VED and dictionary ID, plus the selected channel's category and entire attribute set. Ozon selection also replaces model and units. Missing remote values clear old values; imported empty descriptions do not restore old site text. Site photos, packaging and calculated prices keep their existing source. A changed article response is applied to the latest draft only if its offer still matches. Returning to the original article reloads its content as well. The green check and NEW status sit outside the input on its right.
 
 ## Flowwow
-
-Flowwow получает первые шесть фото в порядке сайта с обложкой первой.
-При сверке принимаются квадратные копии в порядке, который вернул API.
-Каждому отправленному фото должна соответствовать отдельная запись галереи.
 
 Flowwow uses a separate site-authoritative channel in the same editor plan and
 durable publication worker. Its fields/categories are independent of shared
@@ -131,53 +104,30 @@ Flowwow service. See [flowwow.md](flowwow.md) for setup, supported product types
 full-update rules, duplicate protection, database and browser validation, and
 remaining order/reservation scope.
 
-Владелец, администратор и менеджер могут удалить отдельную карточку из строки каталога (право `products.manage`). Свободный черновик удаляется; опубликованная карточка или черновик с остатками, заказами, внешними связями либо историей сохраняются в архиве. Архив исключён из активного списка, фотографии и ссылки заказов остаются. Внешние карточки СБИС и маркетплейсов не удаляются. Во время сохранения редактор блокирует поля, переключатели и изменение фотографий; при ошибке снова разрешает редактирование. Связи Авито, снимки синхронизации Flowwow и история перепривязок сохраняются при одиночном и массовом удалении. При редактировании существующего товара подтверждение записи на сайте закрывает редактор. Каталог показывает «Обновляем» на время фонового обмена. Рядом с логотипом каждого канала виден индикатор, пока канал обрабатывает текущие изменения. Ошибка обмена остаётся в строке карточки с площадкой, вариантом и причиной. Ошибка записи на сайте оставляет редактор открытым.
+Владелец, администратор и менеджер могут удалить отдельную карточку из строки каталога (право `products.manage`). Свободный черновик удаляется; опубликованная карточка или черновик с остатками, заказами, внешними связями либо историей сохраняются в архиве. Архив исключён из активного списка, фотографии и ссылки заказов остаются. Внешние карточки СБИС и маркетплейсов не удаляются. Во время сохранения редактор блокирует поля, переключатели и изменение фотографий; при ошибке снова разрешает редактирование. Связи Авито, снимки синхронизации Flowwow и история перепривязок сохраняются при одиночном и массовом удалении. Явное успешное сохранение полностью завершает все шаги редактора, закрывает его и показывает результат и предупреждения обмена в каталоге; ошибка оставляет редактор и черновик открытыми.
 
+Черновик редактора товара хранится в браузере для текущего менеджера. При открытии редактор сверяет версию карточки. Если другой менеджер сохранил изменения, открывается актуальная карточка. Сервер также проверяет версию при сохранении из открытой вкладки.
 
-Очередь фонового обмена в PostgreSQL сохраняет новое задание после записи
-карточки на сайте. Уже отправленную операцию проверяют по её исходному
-подтверждению. Следом передают последнюю версию. При редактировании фотографий
-сервер снимает исходный состав галереи до локальных изменений. Если
-подтверждённого состава от прошлой публикации ещё нет, удаление сверяется с
-этим снимком. Категории каждой площадки берутся из её настроек и карточки.
-Wildberries и Flowwow показывают причину при попытке сменить категорию через
-маршрут, который не поддерживает это изменение. В СБИС диаметр входит в
-название товара, а высота добавляется в описание.
+### Привязка размера, объединение и цена
 
+Поиск по X-коду читает импортированный справочник СБИС. Категорию и раздел для единственного точного совпадения редактор дополняет метаданными, проверяя ID, код и известные UUID. Каждый размер хранит собственные коды и артикулы. Поля `articles[variantId]` и `sabyLinks[variantId]` возвращаются при повторном открытии карточки.
 
-## Создание, цены и сезон упаковки
+Менеджер предварительно проверяет пару карточек через `merge-published/preview`. Сохранение проверяет ревизии обеих карточек и подтверждение различий видов. При переносе последнего размера исходная карточка архивируется, её адрес ведёт на основную. История и архивные размеры сохраняют исходные идентификаторы. Значения `contentOverrides` задают собственные тексты варианта. В `attributes` и `passport` они применяются по ключу.
 
-Новая карточка проходит шаги «Товар» и «Маркетплейсы». На первом шаге требуются название и категория сайта, цена, вес, летние и зимние габариты каждого варианта. Для СБИС требуются категория и раздел при создании либо существующий код при привязке. На втором шаге кнопка учитывает обязательные поля выбранных площадок и правила их категорий. Для точной привязки Ozon, Wildberries и Flowwow сначала проверяется существующая карточка. Отдельные значения, загруженные при проверке, сохраняются за выбранной площадкой.
+При изменении розницы `editor-price-preview` читает текущие цены продавца и рассчитывает будущие цены. Расчёт WB учитывает целочисленную скидку площадки. Ozon и WB используют действующий калькулятор магазина и сезонные размеры упаковки. Для Flowwow нужен подтверждённый тариф `flowwow_item_tariffs` по магазину и категории площадки с указанием WowPass, источника и даты проверки. Ставки хранятся в базисных пунктах. Плановая цена товара без скидок и доставки округляется вверх до целого рубля. Комиссии с доставки, бонусы и скидки конкретного заказа учитываются в финансовой сверке. До подтверждения тарифа редактор показывает предупреждение и сохраняет действующую цену Flowwow.
 
-В режиме «Авто» цена Flowwow равна цене сайта. При сохранении связанного товара редактор показывает суммы, которые изменились, и отправляет только подтверждённые цены. Каталог выделяет ошибки обмена отдельно от подсказок о заполнении карточки. Владелец, администратор и менеджер пользуются тем же путём сохранения. При обрыве запроса редактор сохраняет черновик и показывает, на каком шаге пропал ответ.
+Квитанция расчёта действует 30 минут для данного пользователя, карточки и её ревизии. Одно сохранение записывает розничную цену и подтверждённые задания. При повторном сохранении после отказа возобновляется последнее задание этого канала. Если площадка могла принять команду, сначала проверяется её результат. Выбранные цены для Flowwow обрабатываются отдельно от обмена остатками.
 
-Смена сезона в настройках ставит фоновое обновление габаритов связанных вариантов Ozon, Wildberries и Flowwow с доступными полями почтовой доставки. Обмен сверяет действующий сезон, существующую карточку и подтверждение размеров. Отсутствующие размеры и ограничения категории Flowwow видны в каталоге. СБИС не участвует в смене транспортной упаковки.
+Для магазина «Фикусин», Рязань (Flowwow shop 255831), в подкатегории 14 «Цветы в горшках» цена равна розничной цене сайта с наценкой 20% и округлением вверх до целого рубля. Например, 1 000,01 ₽ дают 1 201 ₽. Та же формула используется перед отправкой подтверждённой цены.
 
+### Смена сезона упаковки
 
-В редакторе сведения сайта и блок СБИС расположены рядом с фотографиями.
-Код СБИС выбирает связь с найденной записью. Пустое поле у нового варианта
-вместе с категорией и разделом даёт команду создать запись. Смена кода
-проходит с проверкой владельца цели и активных резервов. Подтверждённая
-смена сохраняет старые идентификаторы в истории и сбрасывает доступный
-остаток до следующей выгрузки.
+При изменении настройки `cdek.packaging_season` PostgreSQL в той же транзакции ставит задания для карточек со связями. Фоновый обработчик выбирает из `catalog_editor_sync_jobs` только задания `packaging_only`, рассчитывает длину, ширину, высоту и вес каждого размера и передаёт их через очередь публикаций. Повторный выбор того же сезона заданий не создаёт. Перед отправкой обработчик проверяет текущий сезон, габариты и связь. Для Flowwow обновляются почтовые габариты карточек с включённой почтовой доставкой. Результат подготовки или причина отказа сохраняются в строке задания.
 
-На вкладке «Маркетплейсы» отдельная форма каждой площадки начинается
-с артикула и категории. При пустом артикуле команда создания использует
-артикул варианта на сайте. Данные площадок и признак выбора создания
-сохраняются через общую кнопку редактора. В каталоге «?» открывает список
-рекомендаций, а «!» показывает последнюю ошибку обмена. Полные названия
-подключённых каналов доступны у однобуквенных обозначений.
+Если обе очереди заполнены, три шага публикации из четырёх отводятся сохранениям карточек, один — сезонным габаритам. Свободный шаг получает другая очередь. В режиме live обработчик выполняет один шаг за двухсекундный такт, продолжение той же карточки ожидает не менее 20 секунд. В mock за такт выполняется до 16 готовых шагов. Для сезонного обмена в mock учитываются только привязки эмулятора.
 
-При пустом ответе текстового поиска по числовому идентификатору WB редактор читает каталог страницами до точного совпадения nmID. Обычный поиск по артикулу остаётся адресным. При проверке перед ценой должны совпасть и nmID, и артикул продавца.
+### Переключение между версиями редактора
 
-Редактор существующего товара предварительно загружает файлы через `editor-uploads`. До подтверждения загрузка принадлежит аккаунту и товару и отсутствует в галерее витрины. Команда `editor-commit` проверяет базовую версию, записывает сайт, снимок галереи для сравнения и задание обмена в одной транзакции. Совпадающий номер операции и содержимое возвращают сохранённый результат. Конфликт возвращает HTTP 409. В редакторе можно открыть предыдущий черновик, сравнить текст и фотографии и перенести выбранные значения. Подтверждение коммерческих цен остаётся отдельной операцией.
+Миграция `20261204_z_editor_legacy_write_fence.sql` ждёт завершения пишущих транзакций и проверяет очередь и активные сохранения старого редактора. Если остались обычные задания или активное сохранение, миграция завершится с ошибкой. Оставьте прежний экземпляр обрабатывать очередь и повторите выпуск после её опустошения. При успешной миграции попытка старого экземпляра поставить новое сохранение в очередь отклоняется целиком. Менеджер сможет открыть обновлённый редактор и повторить сохранение. Смена сезона продолжает работать.
 
-Подготовленный файл хранится 30 дней. Очистка проверяет признак успешной публикации. Для неиспользованного файла удаляются обе копии, для опубликованного сохраняются URL, которые ещё может читать площадка.
-
-При переносе последнего активного размера исходная карточка исчезает из каталога, старый адрес ведёт на основную карточку, архивные варианты сохраняют статус. Менеджер подтверждает показанное различие видов перед переносом.
-
-Во вкладке площадок «Сверить с площадкой» сравнивает сохранённый размер с привязанной карточкой. Для различий доступны принятие артикула или описания площадки, отправка описания СБИС и отдельные исправления фотографий WB/Ozon при полной галерее. Flowwow сравнивается по первым шести фотографиям. Операция повторно проверяет версию перед изменением одного поля.
-
-При выборе существующего размера проверка загружает текущие версии обеих карточек. Менеджер подтверждает перенос одной кнопкой. Для создания карточки WB в автоматическом режиме сервер рассчитывает цену по действующей формуле от розницы и габаритов упаковки.
-
-Если у связанной карточки WB отсутствует цена, кнопка «Отправить первую цену WB» в блоке цен отправляет рассчитанную сумму отдельно. Перед записью проверяются розничная цена, формула, связь и отсутствие цены на WB.
+При возврате на версию до этого переключения сначала остановите приём сохранений и дождитесь завершения запросов нового редактора. До направления трафика на прежний экземпляр выполните из каталога выпуска `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f timeweb/rollback/20261204_z_editor_legacy_write_fence.sql`. Скрипт открывает старую очередь, обновляет метки версий изменённых товаров для старых черновиков и снимает отметку только этой миграции. При следующем выпуске миграция заново проверит очередь и закроет запись. Возврат на версию с тем же механизмом сохранения этого шага не требует.

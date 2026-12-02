@@ -96,7 +96,7 @@ func uploadVariantMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 		}
 		card, large, err := photos.ProductCopies(raw)
 		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
+			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось подготовить фотографию"})
 			return
 		}
 		tokenBytes := make([]byte, 16)
@@ -201,6 +201,12 @@ func copyVariantMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 		var body struct {
 			MediaID int64 `json:"mediaId"`
 		}
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
+		}
 		request.Body = http.MaxBytesReader(response, request.Body, 1024)
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.MediaID < 1 {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректная фотография"})
@@ -238,6 +244,12 @@ func copyProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 		}
 		var body struct {
 			MediaID int64 `json:"mediaId"`
+		}
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
 		}
 		request.Body = http.MaxBytesReader(response, request.Body, 1024)
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.MediaID < 1 {

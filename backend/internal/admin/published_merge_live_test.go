@@ -204,17 +204,6 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM launch_hidden_extra_plant_variants WHERE variant_id=$1`, sourceVariantID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,queued_at)
-		VALUES($1,gen_random_uuid(),$2,'owner',NOW())`, sourceID, ownerID); err != nil {
-		t.Fatal(err)
-	}
-	if preview, err := repository.PreviewPublishedMerge(ctx, actor, request); err != nil || preview.Ready ||
-		len(preview.Blockers) != 1 || !strings.Contains(preview.Blockers[0], "завершения обмена") {
-		t.Fatalf("active marketplace exchange must block merge: %+v, %v", preview, err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE catalog_editor_sync_jobs SET prepared=TRUE WHERE product_id=$1`, sourceID); err != nil {
-		t.Fatal(err)
-	}
 	readyPreview, err := repository.PreviewPublishedMerge(ctx, actor, request)
 	if err != nil || !readyPreview.Ready || len(readyPreview.Blockers) != 0 {
 		t.Fatalf("distinct pot sizes with matching botanical data should pass read-only preview: %+v, %v", readyPreview, err)
@@ -229,7 +218,7 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM product_variants WHERE product_id=$1`, targetID).Scan(&variantCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM products WHERE id=$1`, sourceID).Scan(&sourceCount); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM products WHERE id=$1 AND status='archived' AND saby_id IS NULL`, sourceID).Scan(&sourceCount); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM product_url_aliases WHERE product_id=$1 AND alias IN ($2,$3)`, targetID, fmt.Sprint(sourceCode), sourceSlug).Scan(&aliasCount); err != nil {
@@ -257,7 +246,7 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM admin_audit_log WHERE action='product.published.merge' AND entity_id=$1`, fmt.Sprint(targetID)).Scan(&auditCount); err != nil {
 		t.Fatal(err)
 	}
-	if variantCount != 2 || sourceCount != 0 || aliasCount != 2 || collectionCount != 1 || avitoCount != 1 || photoCount != 1 || externalCount != 1 || auditCount != 1 {
+	if variantCount != 2 || sourceCount != 1 || aliasCount != 2 || collectionCount != 1 || avitoCount != 1 || photoCount != 1 || externalCount != 1 || auditCount != 1 {
 		t.Fatalf("lost merged data: variants=%d source=%d aliases=%d collection=%d avito=%d photo=%d external=%d audit=%d", variantCount, sourceCount, aliasCount, collectionCount, avitoCount, photoCount, externalCount, auditCount)
 	}
 	for _, size := range []struct {
@@ -323,130 +312,4 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if preservedCode != targetCode {
 		t.Fatalf("target public code changed: %d -> %d", targetCode, preservedCode)
 	}
-}
-
-func TestManagerTransfersExistingSize(t *testing.T) {
-	dsn := os.Getenv("CRM_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("requires migrated CRM database")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	tag := fmt.Sprint(time.Now().UnixNano())
-	id := func(query string, args ...any) int64 {
-		t.Helper()
-		var n int64
-		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cat := id("SELECT id FROM categories WHERE slug='plants'")
-	makeProduct := func(k string) int64 {
-		return id("INSERT INTO products(name,latin_name,slug,status,catalog_section,category_id) VALUES('Самшит вечнозелёный','Buxus sempervirens',$1,'published','plants',$2) RETURNING id", "attach-"+tag+k, cat)
-	}
-	a, b := makeProduct("a"), makeProduct("b")
-	defer func() {
-		exec("DELETE FROM admin_audit_log WHERE action='product.published.merge' AND entity_id=$1", fmt.Sprint(a))
-		exec("DELETE FROM products WHERE id=ANY($1)", []int64{a, b})
-		exec("DELETE FROM saby_nomenclature WHERE saby_id LIKE $1", "attach-"+tag+"%")
-	}()
-	makeSize := func(product int64, label, k string) int64 {
-		var saby any
-		if k != "4" {
-			saby = "attach-" + tag + k
-			exec("INSERT INTO saby_nomenclature(saby_id,code,name) VALUES($1,$2,'Самшит')", saby, "X"+tag+k)
-		}
-		return id("INSERT INTO product_variants(product_id,saby_id,sku,label,base_price_minor,is_active) VALUES($1,$2,$3,$4,10000,1) RETURNING id", product, saby, tag+k, label)
-	}
-	makeSize(a, "D10", "1")
-	kept := makeSize(b, "D15", "2")
-	move := makeSize(b, "D20", "3")
-	empty := makeSize(a, "Вариант 2", "4")
-	exec("INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,status,is_primary) VALUES($1,$2,'ozon','offer_id',$3,'active',TRUE)", b, move, "attach-"+tag)
-	exec("INSERT INTO product_media(product_id,variant_id,object_key) VALUES($1,$2,$3)", b, move, "attach-"+tag)
-	exec(`INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,jsonb_build_object('variants',jsonb_build_array(jsonb_build_object('variantId',$2::bigint),jsonb_build_object('variantId',$3::bigint))))`, b, kept, move)
-	staffID := id("INSERT INTO customers(email,phone,full_name,consent_at) VALUES($1,$2,'Attach manager',NOW()) RETURNING id", "attach-"+tag+"@example.invalid", "+79"+tag[len(tag)-9:])
-	defer func() {
-		exec("DELETE FROM admin_audit_log WHERE actor_customer_id=$1", staffID)
-		exec("DELETE FROM customers WHERE id=$1", staffID)
-	}()
-	actor := Actor{Role: RoleManager, CustomerID: staffID}
-	r := NewPostgresRepository(pool)
-	req := PublishedMergeRequest{TargetProductID: a, SourceProductIDs: []int64{b}, ReviewedIdentity: "Самшит вечнозелёный", ExpectedSKUs: []string{tag + "1", tag + "2", tag + "3", tag + "4"}, SourceVariantID: move, ReplaceVariantID: empty}
-	exec("INSERT INTO product_media(product_id,variant_id,object_key) VALUES($1,$2,$3)", a, empty, "placeholder-"+tag)
-	if err = r.MergePublishedProducts(ctx, actor, req); err == nil {
-		t.Fatal("removed placeholder with media")
-	}
-	exec("DELETE FROM product_media WHERE variant_id=$1", empty)
-	preview, err := r.PreviewPublishedMerge(ctx, actor, req)
-	if err != nil || !preview.Ready {
-		t.Fatalf("preview %+v: %v", preview, err)
-	}
-	if err = r.MergePublishedProducts(ctx, actor, req); err != nil {
-		t.Fatal(err)
-	}
-	if id("SELECT product_id FROM product_variants WHERE id=$1", kept) != b || id("SELECT product_id FROM product_variants WHERE id=$1", move) != a || id("SELECT count(*) FROM product_variants WHERE id=$1", empty) != 0 {
-		t.Fatal("variant ownership")
-	}
-	for _, q := range []string{"SELECT product_id FROM product_media WHERE variant_id=$1", "SELECT product_id FROM product_external_ids WHERE variant_id=$1", "SELECT product_id FROM catalog_editor_plans WHERE config->'variants' @> jsonb_build_array(jsonb_build_object('variantId',$1::bigint))"} {
-		if id(q, move) != a {
-			t.Fatal(q)
-		}
-	}
-	if id("SELECT count(*) FROM catalog_editor_sync_jobs WHERE product_id=ANY($1) AND site_saved_at IS NOT NULL AND queued_at IS NULL", []int64{a, b}) != 2 {
-		t.Fatal("local revisions")
-	}
-	if err = r.MergePublishedProducts(ctx, actor, req); err == nil {
-		t.Fatal("stale request accepted")
-	}
-	// Now attach the last visible size from the source with a historical sibling.
-	archived := makeSize(b, "D11", "5")
-	exec("UPDATE product_variants SET archived_at=NOW(),is_active=0,saby_id=NULL WHERE id=$1", archived)
-	exec("UPDATE products SET latin_name='Buxus harlandii',name='Самшит Харланда',description='Исходное описание' WHERE id=$1", b)
-	exec("UPDATE products SET description='Основное описание' WHERE id=$1", a)
-	req.SourceVariantID, req.ReplaceVariantID = kept, 0
-	req.ExpectedSKUs = []string{tag + "1", tag + "2", tag + "3"}
-	revision := func(product int64) string {
-		var rev string
-		if e := pool.QueryRow(ctx, "SELECT save_id::text FROM ("+latestEditorSiteSave+") saved", product).Scan(&rev); e != nil {
-			t.Fatal(e)
-		}
-		return rev
-	}
-	req.TargetRevision, req.SourceRevision = revision(a), revision(b)
-	req.TargetRevision = "stale-catalog-list"
-	preview, err = r.PreviewPublishedMerge(ctx, actor, req)
-	if preview.TargetRevision == req.TargetRevision || preview.TargetRevision == "" {
-		t.Fatal("preview failed to refresh stale revision")
-	}
-	req.TargetRevision = preview.TargetRevision
-	if err != nil || preview.IdentityWarning == "" || !preview.Ready {
-		t.Fatalf("missing warning: %+v %v", preview, err)
-	}
-	if err = r.MergePublishedProducts(ctx, actor, req); err == nil {
-		t.Fatal("merged without confirmation")
-	}
-	req.IdentityConfirmation = preview.IdentityWarning
-	preview, err = r.PreviewPublishedMerge(ctx, actor, req)
-	if err != nil || !preview.Ready {
-		t.Fatalf("last active size preview %+v: %v", preview, err)
-	}
-	if err = r.MergePublishedProducts(ctx, actor, req); err != nil {
-		t.Fatal(err)
-	}
-	if id("SELECT count(*) FROM products WHERE id=$1", b) != 0 || id("SELECT product_id FROM product_variants WHERE id=$1 AND archived_at IS NOT NULL", archived) != a || id("SELECT product_id FROM product_variants WHERE id=$1 AND archived_at IS NULL", kept) != a || id("SELECT product_id FROM product_url_aliases WHERE alias=$1", "attach-"+tag+"b") != a {
-		t.Fatal("last size, archive or redirect lost")
-	}
-
 }

@@ -62,7 +62,7 @@ func validateEditorDictionaries(ctx context.Context, tx pgx.Tx, v EditorVariantP
 				raw = siteAttributes[code]
 			}
 			if a.Role(channel) != "" {
-				raw = ce.CommonValue(a, v.Marketplace.WithChannelContent(ch.Content), channel, "Название из карточки", "Описание из карточки")
+				raw = ce.CommonValue(a, v.Marketplace, channel, "Название из карточки", "Описание из карточки")
 			}
 			values, e := ce.AttributeValues(a, raw, channel)
 			if e != nil {

@@ -18,7 +18,7 @@ func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 		return nil
 	}
 	var id, product, variant int64
-	err := pool.QueryRow(ctx, `SELECT job.id,v.product_id,job.variant_id FROM catalog_editor_price_publications job JOIN product_variants v ON v.id=job.variant_id WHERE execution_mode=$1 AND approved_at IS NOT NULL AND ((status='queued' AND next_attempt_at<=NOW()) OR(status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,job.id LIMIT 1`, mode).Scan(&id, &product, &variant)
+	err := pool.QueryRow(ctx, `SELECT job.id,v.product_id,job.variant_id FROM catalog_editor_price_publications job JOIN product_variants v ON v.id=job.variant_id WHERE EXISTS(SELECT 1 FROM products p WHERE p.id=v.product_id AND p.status<>'archived') AND v.archived_at IS NULL AND execution_mode=$1 AND approved_at IS NOT NULL AND ((status='queued' AND next_attempt_at<=NOW()) OR(status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,job.id LIMIT 1`, mode).Scan(&id, &product, &variant)
 	if err == pgx.ErrNoRows {
 		return nil
 	}
@@ -80,15 +80,6 @@ func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 		busy, err := PriceContentBusy(ctx, tx, variant, channel, mode)
 		if err != nil {
 			return err
-		}
-		if !busy && req.Price.AfterContent {
-			err = tx.QueryRow(ctx, `SELECT COALESCE((
-				SELECT NOT prepared FROM catalog_editor_sync_jobs WHERE product_id=$1 AND queued_at IS NOT NULL
-				ORDER BY queued_at DESC,id DESC LIMIT 1
-			),FALSE)`, product).Scan(&busy)
-			if err != nil {
-				return err
-			}
 		}
 		if busy {
 			_, err = tx.Exec(ctx, "UPDATE catalog_editor_price_publications SET next_attempt_at=NOW()+INTERVAL '10 seconds' WHERE id=$1", id)

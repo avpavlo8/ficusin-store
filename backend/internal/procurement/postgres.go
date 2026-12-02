@@ -825,19 +825,10 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 
 	// A Saby card may have been selected before its site SKU was imported.
 	// Resolve only a single active SKU; never replace an explicit variant choice.
-	if _, err := tx.Exec(ctx, `
-		UPDATE procurement_supplier_aliases alias SET canonical_variant_id=resolved.variant_id,
-			updated_at=CURRENT_TIMESTAMP
-		FROM (SELECT saby_id,MIN(variant_id) AS variant_id FROM canonical_product_directory
-			WHERE active AND saby_id<>'' GROUP BY saby_id HAVING COUNT(*)=1) resolved
-		WHERE alias.match_status='confirmed' AND alias.canonical_variant_id IS NULL
-			AND alias.matched_saby_id=resolved.saby_id AND EXISTS (
-				SELECT 1 FROM procurement_order_lines line WHERE line.procurement_order_id=$1
-				AND line.supplier_alias_id=alias.id AND line.receiving_mode='catalog'
-				AND NOT line.invoice_excluded AND line.reconciliation_status<>'superseded')
-	`, orderID); err != nil {
+	if err := resolveNewlyImportedProcurementVariants(ctx, tx, orderID); err != nil {
 		return OrderDetail{}, fmt.Errorf("resolve newly imported procurement variants: %w", err)
 	}
+
 	// The confirmed supplier alias is the operator's explicit identity decision.
 	// Older imports can still carry the pre-match Saby id on the order line
 	// (notably when a Saby-only product was created after the invoice arrived).
@@ -1394,4 +1385,18 @@ func (store *PostgresStore) ImportDocument(
 func (store *PostgresStore) WithFileStorage(storage fileassets.Storage) *PostgresStore {
 	store.fileStorage = storage
 	return store
+}
+
+func resolveNewlyImportedProcurementVariants(ctx context.Context, tx pgx.Tx, orderID int64) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE procurement_supplier_aliases alias SET canonical_variant_id=resolved.variant_id,
+			updated_at=CURRENT_TIMESTAMP
+		FROM (`+uniquePricingSabyVariants+`) resolved
+		WHERE alias.match_status='confirmed' AND alias.canonical_variant_id IS NULL
+			AND alias.matched_saby_id=resolved.saby_id AND EXISTS (
+				SELECT 1 FROM procurement_order_lines line WHERE line.procurement_order_id=$1
+				AND line.supplier_alias_id=alias.id AND line.receiving_mode='catalog'
+				AND NOT line.invoice_excluded AND line.reconciliation_status<>'superseded')
+	`, orderID)
+	return err
 }

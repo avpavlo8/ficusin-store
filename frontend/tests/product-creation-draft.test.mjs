@@ -68,5 +68,5 @@ test("current drafts and old Saby journals retain useful content and canonical I
     media: [{ id: "new-photo", name: "new.jpg", type: "image/jpeg" }],
   };
   saveProductDraft(current);
-  assert.deepEqual(loadProductDraft(), { draft: current, error: "", stored: true });
+  assert.deepEqual(loadProductDraft(), { draft: current, error: "" });
 });

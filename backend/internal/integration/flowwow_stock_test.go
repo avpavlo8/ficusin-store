@@ -73,6 +73,7 @@ func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
 		zero, success        bool
 	}{
 		{"active zero", activeZero, hidden, true, true},
+		{"remote read still active", activeZero, hidden, false, false},
 		{"active with unsynced quantity", `{"offerId":"SITE-1","productId":10,"isActive":true,"stock":2}`, hidden, false, true},
 		{"already hidden", `{"offerId":"SITE-1","productId":10,"isActive":false,"stock":0}`, "", true, true},
 		{"visibility absent", `{"offerId":"SITE-1","productId":10,"stock":0}`, "", false, false},
@@ -92,6 +93,9 @@ func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
 				switch {
 				case r.Method == http.MethodPost && r.URL.Path == "/apiseller/products":
 					body = `{"items":[` + tc.card + `]}`
+					if len(paths) > 2 && tc.name != "remote read still active" {
+						body = strings.Replace(body, `"isActive":true`, `"isActive":false`, 1)
+					}
 				case r.Method == http.MethodPost && r.URL.Path == "/apiseller/products/hide" && tc.response != "":
 					if !recorded {
 						t.Fatal("hide was attempted before recording the exact card")
@@ -112,6 +116,9 @@ func TestFlowwowHideOutOfStockChecksCardAndResponse(t *testing.T) {
 			})
 			calls := 1
 			if tc.response != "" {
+				calls++
+			}
+			if tc.response != "" && (tc.success || tc.name == "remote read still active") {
 				calls++
 			}
 			if len(paths) != calls || zero != tc.zero || (err == nil) != tc.success {

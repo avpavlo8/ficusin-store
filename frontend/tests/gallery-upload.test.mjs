@@ -5,6 +5,7 @@ import {
   replaceVariantGallery,
   variantGallery,
   commonCover,
+  selectGalleryCover,
 } from "../src/galleryOrder.ts";
 
 const photo = (id, source) => ({
@@ -39,13 +40,19 @@ test("upload keeps inherited photos but only changes the selected variant", () =
 test("cover changes are shared while variant photos stay separate after reload", () => {
   const draft = initial();
   const uploaded = { ...draft, ...appendGalleryMedia(draft, "one", added) };
-  const changed = { ...uploaded, ...replaceVariantGallery(uploaded, "one", [added, ...shared]) };
+  const changed = { ...uploaded, ...selectGalleryCover(uploaded, added) };
   assert.equal(commonCover(changed).id, "upload");
-  assert.equal(variantGallery(changed, "one")[0].id, "upload");
-  assert.equal(variantGallery(changed, "two")[0].id, "upload");
+  assert.deepEqual(
+    variantGallery(changed, "one").map((p) => p.id),
+    ["cover", "second", "upload"],
+  );
+  assert.deepEqual(
+    variantGallery(changed, "two").map((p) => p.id),
+    ["cover", "second", "upload"],
+  );
   const restored = JSON.parse(JSON.stringify(changed));
   assert.equal(commonCover(restored).id, "upload");
-  assert.equal(variantGallery(restored, "two")[0].id, "upload");
+  assert.deepEqual(variantGallery(restored, "two"), variantGallery(changed, "two"));
 });
 
 test("deleting a variant photo leaves the common cover and other variants intact", () => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { variantGallery, variantMediaToPersist } from "../src/galleryOrder.ts";
 
-test("shared cover appears in every gallery but is persisted once at product scope", () => {
+test("shared cover is inherited; existing variant entries keep their identity and position", () => {
   const cover = {
     id: "cover",
     serverId: 7,
@@ -36,9 +36,9 @@ test("shared cover appears in every gallery but is persisted once at product sco
     ],
   };
   assert.deepEqual(variantGallery(draft, "first"), [cover, first]);
-  assert.deepEqual(variantGallery(draft, "second"), [cover, second]);
+  assert.deepEqual(variantGallery(draft, "second"), draft.variants[1].media);
   assert.deepEqual(variantMediaToPersist(draft, "first"), [first]);
-  assert.deepEqual(variantMediaToPersist(draft, "second"), [second]);
+  assert.deepEqual(variantMediaToPersist(draft, "second"), draft.variants[1].media);
   assert.deepEqual(
     variantMediaToPersist(
       { ...draft, variants: [{ id: "first", media: [], mediaCustomized: true }] },

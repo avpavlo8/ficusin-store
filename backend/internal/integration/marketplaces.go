@@ -532,15 +532,7 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 	if err != nil || uploadID <= 0 {
 		return sameOutcome(items, procurement.ActionExecution{}, errors.New("повреждён идентификатор загрузки Wildberries"))
 	}
-	endpoint := executor.wbBase + "/api/v2/history/tasks?" + url.Values{"uploadID": {strconv.FormatInt(uploadID, 10)}}.Encode()
-	var response struct {
-		Data struct {
-			Status int `json:"status"`
-		} `json:"data"`
-		Error     bool   `json:"error"`
-		ErrorText string `json:"errorText"`
-	}
-	err = executor.request(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &response)
+	status, err := executor.wbPriceTaskStatus(ctx, uploadID)
 	if err != nil {
 		var remote *remoteError
 		if errors.As(err, &remote) && remote.Status == http.StatusNotFound {
@@ -552,20 +544,38 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 		result.ExternalOperationID = items[0].ExternalOperationID
 		return sameOutcome(items, result, err)
 	}
-	if response.Error {
-		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries не подтвердил загрузку: %s", safeRemoteMessage(response.ErrorText)))
-	}
-	switch response.Data.Status {
+	switch status {
 	case 3:
 		return executor.verifyWBPrices(ctx, items)
 	case 4, 5, 6:
-		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries завершил загрузку со статусом %d", response.Data.Status))
+		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries завершил загрузку со статусом %d", status))
 	default:
 		// History can remain pending after the seller price is already live.
 		// Bounded readback also makes missing/deleted cards a visible error
 		// instead of blocking the procurement indefinitely.
 		return executor.verifyWBPrices(ctx, items)
 	}
+}
+
+// A task status is a read. A missing history entry can still be resolved
+// from the actual seller price, even when the upload acknowledgement was lost.
+func (executor *MarketplaceExecutor) wbPriceTaskStatus(ctx context.Context, uploadID int64) (int, error) {
+	endpoint := executor.wbBase + "/api/v2/history/tasks?" + url.Values{"uploadID": {strconv.FormatInt(uploadID, 10)}}.Encode()
+	var response struct {
+		Data struct {
+			Status int `json:"status"`
+		} `json:"data"`
+		Error     bool   `json:"error"`
+		ErrorText string `json:"errorText"`
+	}
+	err := executor.request(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &response)
+	if err != nil {
+		return 0, err
+	}
+	if response.Error {
+		return 0, fmt.Errorf("Wildberries не подтвердил загрузку: %s", safeRemoteMessage(response.ErrorText))
+	}
+	return response.Data.Status, nil
 }
 
 // A processed WB upload is not enough: a task may contain product errors, and
@@ -604,29 +614,7 @@ func (executor *MarketplaceExecutor) verifyWBPrices(ctx context.Context, items [
 	return outcomes
 }
 
-type wbSizePrice struct {
-	Base       marketplaceNumber `json:"price"`
-	Discounted marketplaceNumber `json:"discountedPrice"`
-}
-
 func (executor *MarketplaceExecutor) readWBProductPrices(ctx context.Context, article string) ([]float64, error) {
-	sizes, err := executor.readWBSizePrices(ctx, article)
-	if len(sizes) == 0 {
-		return nil, err
-	}
-	prices := make([]float64, 0, len(sizes))
-	for _, size := range sizes {
-		if size.Discounted <= 0 {
-			return nil, err
-		}
-		prices = append(prices, float64(size.Discounted))
-	}
-	return prices, err
-}
-
-// A nil slice denotes unavailable price data. A non-nil slice may contain
-// zeros, which lets the editor distinguish unpriced cards from partial prices.
-func (executor *MarketplaceExecutor) readWBSizePrices(ctx context.Context, article string) ([]wbSizePrice, error) {
 	nmID, err := strconv.ParseInt(strings.TrimSpace(article), 10, 64)
 	if err != nil || nmID <= 0 {
 		return nil, errors.New("для проверки цены Wildberries нужен числовой nmID")
@@ -637,8 +625,10 @@ func (executor *MarketplaceExecutor) readWBSizePrices(ctx context.Context, artic
 	var response struct {
 		Data struct {
 			ListGoods []struct {
-				NmID  int64         `json:"nmID"`
-				Sizes []wbSizePrice `json:"sizes"`
+				NmID  int64 `json:"nmID"`
+				Sizes []struct {
+					DiscountedPrice marketplaceNumber `json:"discountedPrice"`
+				} `json:"sizes"`
 			} `json:"listGoods"`
 		} `json:"data"`
 	}
@@ -647,23 +637,19 @@ func (executor *MarketplaceExecutor) readWBSizePrices(ctx context.Context, artic
 		return nil, err
 	}
 	for _, product := range response.Data.ListGoods {
-		if product.NmID == nmID {
-			return product.Sizes, nil
+		if product.NmID != nmID {
+			continue
 		}
-	}
-	if response.Data.ListGoods != nil && len(response.Data.ListGoods) == 0 {
-		return []wbSizePrice{}, nil
+		prices := make([]float64, 0, len(product.Sizes))
+		for _, size := range product.Sizes {
+			if size.DiscountedPrice <= 0 {
+				return nil, nil
+			}
+			prices = append(prices, float64(size.DiscountedPrice))
+		}
+		return prices, nil
 	}
 	return nil, nil
-}
-
-func wbHasAnyPrice(sizes []wbSizePrice) bool {
-	for _, size := range sizes {
-		if size.Base > 0 || size.Discounted > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func pendingPriceReadback(item procurement.ActionItem, message string) procurement.ActionOutcome {

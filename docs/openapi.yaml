@@ -67,28 +67,6 @@ paths:
           description: Proposal is stale or publication is unavailable.
         default:
           $ref: "#/components/responses/ValidationError"
-  /admin/products/{productId}/editor-prices/confirm:
-    post:
-      operationId: post_admin_marketplace_price_confirmation
-      x-source: backend/internal/httpapi/admin_editor_prices.go#marketplacePriceConfirmationHandler
-      tags: [Administration]
-      security:
-        - Session: []
-      x-permissions: [products.manage]
-      parameters:
-        - in: path
-          name: productId
-          required: true
-          schema: { type: integer }
-      description: Queue exactly the confirmed prices for linked marketplace cards after saving the site price.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MarketplacePriceConfirmation" }
-      responses:
-        "202": { $ref: "#/components/responses/MarketplacePricesQueued" }
-        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{productId}/editor-prices/{priceId}/approve:
     post:
       operationId: post_admin_editor_prices_approve
@@ -601,10 +579,10 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read-only Flowwow category references or an active card looked up by seller offer ID or explicit product ID. Credentials stay in server environment.
+      description: Read-only Flowwow references. Credentials stay in server environment. No seller writes.
       parameters:
-        - { in: query, name: kind, required: true, schema: { type: string, enum: [categories, attributes, existing] } }
-        - { in: query, name: category, description: Subcategory ID for attributes or seller offer ID / explicit product ID for existing., schema: { type: string } }
+        - { in: query, name: kind, required: true, schema: { type: string, enum: [categories, attributes] } }
+        - { in: query, name: category, schema: { type: string } }
       responses:
         2XX: { description: Current Flowwow data. }
         default: { $ref: "#/components/responses/ValidationError" }
@@ -620,40 +598,6 @@ paths:
         - { in: query, name: page, required: true, schema: { type: integer, minimum: 0 } }
       responses:
         2XX: { description: Current Flowwow data. }
-        default: { $ref: "#/components/responses/ValidationError" }
-  /admin/flowwow/links:
-    post:
-      operationId: post_admin_flowwow_links
-      x-source: backend/internal/httpapi/flowwow_attach.go#flowwowAttachHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [integrations.edit, products.manage]
-      description: Attach an exact current Flowwow card from the configured shop to a site variant. Repeating an identical pair is safe. The request preserves seller content and price and assigns the site SKU only if the Flowwow card has no offer ID. It does not queue a content update.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [variantId, remoteId]
-              additionalProperties: false
-              properties:
-                variantId: { type: integer, format: int64, minimum: 1 }
-                remoteId: { type: integer, format: int64, minimum: 1 }
-                expectedSku: { type: string, minLength: 1, description: If supplied, must equal the current site variant SKU exactly. }
-      responses:
-        200:
-          description: Verified Flowwow link, including an existing identical link.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [variantId, remoteId, offerId, executionMode]
-                properties:
-                  variantId: { type: integer, format: int64 }
-                  remoteId: { type: integer, format: int64 }
-                  offerId: { type: string }
-                  executionMode: { type: string, enum: [mock, live] }
         default: { $ref: "#/components/responses/ValidationError" }
   /admin/avito:
     get:
@@ -1669,6 +1613,7 @@ paths:
         - Session: []
       x-permissions: [products.edit]
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - name: id
           in: path
           required: true
@@ -1696,6 +1641,7 @@ paths:
         - Session: []
       x-permissions: [products.edit]
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - name: id
           in: path
           required: true
@@ -1724,6 +1670,7 @@ paths:
       x-permissions: [products.edit]
       x-source: backend/internal/httpapi/admin_product_collection.go#productCollectionHandler
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - name: id
           in: path
           required: true
@@ -3344,56 +3291,6 @@ paths:
           required: true
           schema:
             type: string
-  /admin/procurement/orders/{id}/flowwow-prices:
-    parameters:
-      - in: path
-        name: id
-        required: true
-        schema: { type: integer }
-    get:
-      operationId: get_admin_procurement_flowwow_prices
-      x-source: backend/internal/httpapi/admin_editor_prices.go#marketplacePriceConfirmationHandler
-      tags: [Procurement]
-      security:
-        - Session: []
-      x-permissions: [procurement.read]
-      responses:
-        "200":
-          description: Confirmed order variants linked to Flowwow and their saved Flowwow prices, when available.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [variants]
-                properties:
-                  variants:
-                    type: array
-                    items:
-                      type: object
-                      required: [variantId, productId, name, sitePriceMinor, priceMinor]
-                      properties:
-                        variantId: { type: integer }
-                        productId: { type: integer }
-                        name: { type: string }
-                        sitePriceMinor: { type: integer, minimum: 0 }
-                        priceMinor: { type: integer, minimum: 0 }
-        default: { $ref: "#/components/responses/ValidationError" }
-    post:
-      operationId: post_admin_procurement_flowwow_prices
-      x-source: backend/internal/httpapi/admin_editor_prices.go#marketplacePriceConfirmationHandler
-      tags: [Procurement]
-      security:
-        - Session: []
-      x-permissions: [procurement.edit]
-      description: Queue explicitly entered Flowwow prices for eligible order variants. Accepts only the flowwow channel.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MarketplacePriceConfirmation" }
-      responses:
-        "202": { $ref: "#/components/responses/MarketplacePricesQueued" }
-        default: { $ref: "#/components/responses/ValidationError" }
   /admin/procurement/orders/{id}/batches:
     post:
       operationId: post_admin_procurement_orders_id_batches
@@ -4225,6 +4122,11 @@ paths:
               $ref: "#/components/schemas/admin.DeleteDraftProductsRequest"
     get:
       operationId: get_admin_products
+      parameters:
+        - name: id
+          in: query
+          description: Return the current editor card and its editorRevision.
+          schema: { type: integer, minimum: 1 }
       responses:
         2XX:
           description: Successful response. Payload and business rules are implemented by the source handler.
@@ -4263,17 +4165,18 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/admin.ProductCreate"
-  /admin/products/editor-sync:
+  /admin/products/exchange-status:
     get:
-      operationId: get_admin_products_editor_sync
-      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSyncJobHandler
+      operationId: get_admin_editor_exchange_status
+      x-source: backend/internal/httpapi/admin_editor_exchange_status.go#editorExchangeStatusHandler
       tags: [Administration]
-      security: [{ Session: [] }]
+      security:
+        - Session: []
       x-permissions: [products.read]
-      description: Lists the latest pending or failed save for each product. Fully confirmed saves are omitted.
+      description: Outstanding content deliveries and errors for active variants in the configured publication environment.
       responses:
         "200":
-          description: Current publication status for the catalogue.
+          description: Products with pending work or a marketplace error.
           content:
             application/json:
               schema:
@@ -4284,191 +4187,20 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [productId, saveId, updating, updatingChannels, errors]
+                      required: [productId, pending, errors]
                       properties:
-                        productId: { type: integer }
-                        saveId: { type: string, format: uuid }
-                        updating: { type: boolean }
-                        updatingChannels:
-                          type: array
-                          uniqueItems: true
-                          description: Channels with pending content or price work for the latest save.
-                          items: { type: string, enum: [saby, ozon, wb, flowwow] }
+                        productId: {type: integer, format: int64}
+                        pending: {type: boolean}
                         errors:
                           type: array
                           items:
                             type: object
-                            required: [message]
+                            required: [variantId, variant, channel, message]
                             properties:
-                              channel: { type: string, enum: [saby, ozon, wb, flowwow] }
-                              variantId: { type: integer }
-                              variant: { type: string }
-                              message: { type: string }
-        default:
-          $ref: "#/components/responses/ValidationError"
-  /admin/products/{id}/editor-uploads:
-    post:
-      operationId: stageAdminEditorPhoto
-      x-source: backend/internal/httpapi/admin_catalog_tools.go#productPhotoHandler
-      security: [{ Session: [] }]
-      x-permissions: [products.edit]
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
-      responses:
-        "201":
-          description: Photo prepared for this product and account
-          content:
-            application/json:
-              schema: { type: object, required: [token], properties: { token: { type: string } } }
-        default: { $ref: "#/components/responses/ValidationError" }
-  /admin/products/{id}/editor-commit:
-    post:
-      operationId: commitAdminEditorProduct
-      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorCommitHandler
-      security: [{ Session: [] }]
-      x-permissions: [products.edit]
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [saveId, baseSaveId, product]
-              properties:
-                saveId: { type: string, format: uuid }
-                baseSaveId: { type: string }
-                product: { $ref: "#/components/schemas/admin.ProductUpdate" }
-                remove: { type: array, items: { type: integer } }
-                collections: { type: object, additionalProperties: { type: boolean } }
-                config: { type: object }
-                galleries:
-                  type: array
-                  items:
-                    type: object
-                    required: [variantId, before, photos]
-                    properties:
-                      variantId: { type: integer, description: Zero for shared photos or a variant ID from the product patch }
-                      before: { type: array, items: { type: integer } }
-                      photos:
-                        type: array
-                        items:
-                          oneOf:
-                            - { type: object, required: [mediaId], properties: { mediaId: { type: integer } } }
-                            - { type: object, required: [upload], properties: { upload: { type: string } } }
-      responses:
-        "200":
-          description: Committed revision or receipt for an identical retry
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  product: { type: object }
-                  variantIds: { type: object, additionalProperties: { type: integer } }
-                  archived: { type: array, nullable: true, items: { type: integer } }
-                  saveId: { type: string, format: uuid }
-        "409": { description: "Draft revision or gallery changed, or save ID reused with a different command" }
-        default: { $ref: "#/components/responses/ValidationError" }
-  /admin/products/{id}/editor-save:
-    put:
-      operationId: put_admin_products_id_editor_save
-      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSiteSaveHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.edit]
-      description: Serialize UI edits of this card. Begin compares baseSaveId, finish records the completed site revision independently from marketplace exchange, and release ends the edit lease.
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [saveId, action]
-              properties:
-                saveId: { type: string, format: uuid }
-                action: { type: string, enum: [begin, finish, release] }
-                baseSaveId: { type: string, description: Required for begin. Empty for a card without an editor revision. }
-      responses:
-        "204": { description: The requested site save step succeeded. }
-        "409": { description: Another editor has changed the card or is currently saving. }
-        default: { $ref: "#/components/responses/ValidationError" }
-  /admin/products/{id}/editor-sync:
-    post:
-      operationId: post_admin_products_id_editor_sync
-      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSyncJobHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.edit, products.manage]
-      description: Accepts a committed site save for background preparation. Config requires products.manage. Before local media edits, captureGallery records the server gallery under the same saveId without starting exchange. Repeating the same request with the same saveId is safe.
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema: { type: integer }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [saveId]
-              properties:
-                saveId: { type: string, format: uuid }
-                finishSiteSave: { type: boolean, description: Commit the acquired site revision and enqueue exchange in the same transaction. }
-                captureGallery: { type: boolean }
-                galleryChanged: { type: boolean }
-                measurementChanges:
-                  type: object
-                  description: Site measurement fields edited on this save, by variant ID.
-                  additionalProperties:
-                    type: array
-                    maxItems: 2
-                    items: { type: string, enum: [height_cm, pot_diameter_cm] }
-                config:
-                  type: object
-                  required: [variants]
-                  properties:
-                    flowwowOnly: { type: boolean, description: Explicit Flowwow-only send without site edits. }
-                    variants:
-                      type: array
-                      maxItems: 100
-                      items:
-                        type: object
-                        required: [variantId]
-                        properties:
-                          variantId: { type: integer }
-                          saby: { type: object, additionalProperties: true }
-                          marketplace: { type: object, additionalProperties: true }
-                          flowwow: { $ref: "#/components/schemas/FlowwowChannel" }
-                          ozonPrice: { type: string }
-                          wbPrice: { type: string }
-                          priceMode: { type: string, enum: [auto, manual] }
-      responses:
-        "202":
-          description: Gallery snapshot recorded or background work durably accepted.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [saveId]
-                properties:
-                  saveId: { type: string, format: uuid }
-        "409":
-          description: The save ID already belongs to a different request.
+                              variantId: {type: integer, format: int64}
+                              variant: {type: string}
+                              channel: {type: string}
+                              message: {type: string}
         default:
           $ref: "#/components/responses/ValidationError"
   /admin/products/{id}/editor-plan:
@@ -4514,6 +4246,7 @@ paths:
         default:
           $ref: "#/components/responses/ValidationError"
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4531,9 +4264,6 @@ paths:
                   type: object
                   required: [variants]
                   properties:
-                    flowwowOnly:
-                      type: boolean
-                      description: With submit enabled, prepare only the checked Flowwow variants. Other channel publications and price drafts are preserved.
                     variants:
                       type: array
                       maxItems: 100
@@ -4559,8 +4289,9 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.edit]
-      description: Refresh saved product content, photos, attributes and seasonal packaging for already linked channels using their established publication payload. Flowwow is included only for the listed variants of this product. For photos, the worker applies site additions and confirmed removals to the vendor gallery. Preserves seller configuration and never creates or relinks a vendor card. Missing configuration or unresolved operations are reported as skipped warnings while site content remains saved. In-flight updates retain their receipts and coalesce the latest content snapshot.
+      description: Refresh saved product content, photos, attributes and seasonal packaging for already linked channels using their established publication payload. For photos, the worker applies site additions and confirmed removals to the vendor gallery. Accepts no configuration. Preserves prices, seller articles, categories, links and draft plans; never creates or relinks a vendor card. Missing configuration or unresolved operations are reported as skipped warnings while site content remains saved. In-flight updates retain their receipts and coalesce the latest content snapshot.
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4569,14 +4300,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                flowwowVariantIds:
-                  type: array
-                  maxItems: 100
-                  items: { type: integer, format: int64, minimum: 1 }
+            schema: { type: object, additionalProperties: false }
       responses:
         2XX:
           description: Existing-channel synchronization outcome. Queued counts newly staged updates, not completed vendor writes.
@@ -4593,45 +4317,6 @@ paths:
                     items: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
-  /admin/products/{id}/reconcile/{channel}:
-    get:
-      operationId: get_admin_products_id_reconcile_channel
-      x-source: backend/internal/httpapi/admin_editor_reconcile.go#editorReconciliationHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.read]
-      description: Compare the selected linked variant or apply one reviewed field.
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer } }
-        - { in: path, name: channel, required: true, schema: { type: string, enum: [wb, ozon, saby, flowwow] } }
-        - { in: query, name: variantId, required: true, schema: { type: integer } }
-      responses:
-        2XX: { description: Comparison or acknowledged field operation. }
-        default: { $ref: "#/components/responses/ValidationError" }
-    post:
-      operationId: post_admin_products_id_reconcile_channel
-      x-source: backend/internal/httpapi/admin_editor_reconcile.go#editorReconciliationHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.manage]
-      description: Compare the selected linked variant or apply one reviewed field.
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer } }
-        - { in: path, name: channel, required: true, schema: { type: string, enum: [wb, ozon, saby, flowwow] } }
-        - { in: query, name: variantId, required: true, schema: { type: integer } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [field, version]
-              properties:
-                field: { type: string }
-                version: { type: string }
-      responses:
-        2XX: { description: Comparison or acknowledged field operation. }
-        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/marketplace-cards:
     get:
       operationId: get_admin_products_id_marketplace_cards
@@ -4639,7 +4324,7 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. The WB card includes wbPriceMissing=true when Wildberries reports no price on any size. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. Optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
+      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. Optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer } }
         - {
@@ -4723,18 +4408,6 @@ paths:
         default:
           $ref: "#/components/responses/ValidationError"
   /admin/products/{id}:
-    get:
-      operationId: get_admin_products_id
-      x-source: backend/internal/httpapi/admin_catalog_tools.go#readAdminProductHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.read]
-      description: Read a product and the latest accepted editor save revision for draft recovery.
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
-      responses:
-        "200": { description: Current product with optional editorSaveId and editorSavedAt. }
-        default: { $ref: "#/components/responses/ValidationError" }
     delete:
       operationId: delete_admin_products_id
       x-source: backend/internal/httpapi/admin_product_removal.go#removeProduct
@@ -4799,34 +4472,12 @@ paths:
             schema:
               $ref: "#/components/schemas/admin.ProductUpdate"
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
           schema:
             type: string
-  /admin/products/{id}/media/order:
-    put:
-      operationId: put_admin_products_id_media_order
-      x-source: backend/internal/httpapi/admin_catalog_tools.go#mediaOrderHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.edit]
-      description: Set the ordered IDs and optional cover of the current media collection. A changed set is rejected with HTTP 409.
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [mediaIds]
-              properties:
-                mediaIds: { type: array, items: { type: integer, minimum: 1 }, uniqueItems: true, maxItems: 500 }
-                primaryId: { type: integer, minimum: 1 }
-      responses:
-        "204": { description: Order and cover saved. }
-        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/media:
     get:
       operationId: get_admin_products_id_media
@@ -4869,6 +4520,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4893,6 +4545,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.manage."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4922,6 +4575,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -5053,6 +4707,143 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/admin.MergeProductsRequest"
+  /admin/products/{id}/editor-commit:
+    post:
+      operationId: editorCommitHandler
+      tags:
+        - Administration
+      x-source: backend/internal/httpapi/admin_editor_commit.go#editorCommitHandler
+      security:
+        - Session: []
+      x-permissions:
+        - products.edit
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Successful authenticated operation.
+        default:
+          $ref: "#/components/responses/ValidationError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/admin.EditorCommit"
+  /admin/products/{id}/editor-commits/{saveId}:
+    get:
+      operationId: editorReceiptHandler
+      tags:
+        - Administration
+      x-source: backend/internal/httpapi/admin_editor_commit.go#editorReceiptHandler
+      security:
+        - Session: []
+      x-permissions:
+        - products.edit
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: saveId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Successful authenticated operation.
+        default:
+          $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/editor-uploads:
+    post:
+      operationId: productPhotoHandler
+      tags:
+        - Administration
+      x-source: backend/internal/httpapi/admin_catalog_tools.go#productPhotoHandler
+      security:
+        - Session: []
+      x-permissions:
+        - products.edit
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Successful authenticated operation.
+        default:
+          $ref: "#/components/responses/ValidationError"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                clientId:
+                  type: string
+                  format: uuid
+  /admin/products/{id}/editor-price-preview:
+    post:
+      operationId: previewEditorPrices
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.manage]
+      x-source: backend/internal/httpapi/admin_editor_commit.go#editorPricePreviewHandler
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variants]
+              properties:
+                variants:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [variantId, sitePriceMinor]
+                    properties:
+                      variantId: { type: integer }
+                      sitePriceMinor: { type: integer, minimum: 0 }
+                      attributes: { type: object, description: Modified package dimensions by code }
+      responses:
+        '200':
+          description: Seller prices in minor currency units. Supply the returned fingerprint in priceApproval when committing the reviewed retail changes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prices, fingerprint]
+                properties:
+                  fingerprint: { type: string }
+                  warnings: { type: array, items: { type: string } }
+                  prices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        variantId: { type: integer }
+                        channel: { type: string, enum: [wb, ozon, flowwow] }
+                        previousMinor: { type: integer }
+                        nextMinor: { type: integer }
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/products/merge-published:
     post:
       operationId: post_admin_products_merge_published
@@ -5067,10 +4858,10 @@ paths:
       security:
         - Session: []
       x-permissions:
-        - products.variants.attach
+        - products.manage
       description:
         "Requires an authenticated administrator. Permission checks in the handler depend on
-        the operation: products.variants.attach."
+        the operation: products.manage."
       requestBody:
         required: true
         content:
@@ -5091,10 +4882,10 @@ paths:
       security:
         - Session: []
       x-permissions:
-        - products.variants.attach
+        - products.manage
       description:
         "Requires an authenticated administrator. Permission checks in the handler depend on
-        the operation: products.variants.attach."
+        the operation: products.manage."
       requestBody:
         required: true
         content:
@@ -5799,7 +5590,7 @@ paths:
       operationId: get_admin_saby_link_candidates
       responses:
         2XX:
-          description: Candidates from the Saby mirror, with known channels and folder. A unique current business code also includes verified category and folder when available.
+          description: Successful response. Payload and business rules are implemented by the source handler.
         default:
           $ref: "#/components/responses/ValidationError"
       x-source: backend/internal/httpapi/admin_saby_links.go#sabyLinkCandidatesHandler
@@ -5887,29 +5678,6 @@ paths:
           required: true
           schema:
             type: string
-  /admin/variants/{id}/media/order:
-    put:
-      operationId: put_admin_variants_id_media_order
-      x-source: backend/internal/httpapi/admin_catalog_tools.go#mediaOrderHandler
-      tags: [Administration]
-      security: [{ Session: [] }]
-      x-permissions: [products.edit]
-      description: Set the ordered IDs and optional cover of the current media collection. A changed set is rejected with HTTP 409.
-      parameters:
-        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [mediaIds]
-              properties:
-                mediaIds: { type: array, items: { type: integer, minimum: 1 }, uniqueItems: true, maxItems: 500 }
-                primaryId: { type: integer, minimum: 1 }
-      responses:
-        "204": { description: Order and cover saved. }
-        default: { $ref: "#/components/responses/ValidationError" }
   /admin/variants/{id}/media:
     get:
       operationId: get_admin_variants_id_media
@@ -5952,6 +5720,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -5976,6 +5745,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.manage."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -6005,6 +5775,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -7467,18 +7238,13 @@ paths:
       x-permissions:
         - payments.refund
 components:
+  parameters:
+    EditorRevision:
+      name: X-Editor-Revision
+      in: header
+      description: Version read from editorRevision. A stale write returns 409. Successful guarded writes return the resulting version in this header.
+      schema: { type: integer, format: int64, minimum: 0 }
   responses:
-    MarketplacePricesQueued:
-      description: Exact selected price publications queued or already pending.
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [jobs]
-            properties:
-              jobs:
-                type: array
-                items: { type: integer }
     PrivateFileStorageUnavailable:
       description: Private object storage is not configured or available. No new file reference is committed; text-only operations remain available.
       content:
@@ -7569,40 +7335,14 @@ components:
               sabyId: { type: string }
               quantity: { type: integer, minimum: 1 }
               unitPrice: { type: string, description: Exact original RUB decimal, not binary floating point. }
-    MarketplacePriceConfirmation:
-      type: object
-      required: [variants]
-      properties:
-        variants:
-          type: array
-          minItems: 1
-          maxItems: 500
-          items:
-            type: object
-            required: [variantId, sitePriceMinor, prices]
-            properties:
-              variantId: { type: integer, minimum: 1 }
-              sitePriceMinor: { type: integer, minimum: 0 }
-              prices:
-                type: array
-                minItems: 1
-                maxItems: 3
-                items:
-                  type: object
-                  required: [channel, priceMinor]
-                  properties:
-                    channel: { type: string, enum: [wb, ozon, flowwow] }
-                    priceMinor: { type: integer, minimum: 1 }
-                    formula: { type: boolean, description: Revalidate a WB or Ozon retail calculation. }
-                    initialWbTargetId: { type: string, description: Exact WB nmID for an initial price when the item has no size prices. }
     EditorPricePublication:
       type: object
       required: [id, variantId, channel, targetId, priceMinor, compareAtMinor, expectedSitePriceMinor, status, message, fingerprint, executionMode, canApprove, canRetry, blockReason, createdAt]
       properties:
         id: { type: integer }
         variantId: { type: integer }
-        channel: { type: string, enum: [wb, ozon, saby, avito, flowwow] }
-        targetId: { type: string, description: "Exact WB nmID, Ozon offer ID, Saby business code, Avito listing ID or Flowwow product ID." }
+        channel: { type: string, enum: [wb, ozon, saby, avito] }
+        targetId: { type: string, description: "Exact WB nmID, Ozon offer ID, Saby business code or Avito listing ID." }
         priceMinor: { type: integer, minimum: 1, description: "Frozen calculated target in kopecks. WB receives whole-ruble base and integer discount; the UI shows the effective rounded price before approval." }
         compareAtMinor: { type: [integer, "null"], description: "Frozen compare-at amount in kopecks; WB base/discount or Ozon old_price." }
         expectedSitePriceMinor: { type: integer }
@@ -7827,9 +7567,6 @@ components:
           type: array
           items:
             type: string
-        coverImage:
-          type: string
-          description: Shared product cover, when the product has its own gallery.
         variants:
           type: array
           items:
@@ -8222,7 +7959,6 @@ components:
         enabled: { type: boolean }
         mode: { type: string, enum: [create, link] }
         existingId: { type: string, description: Numeric Flowwow product ID for initial binding. }
-        priceMinor: { type: integer, minimum: 1, description: Separate Flowwow price in kopecks. }
         article: { type: string, maxLength: 50 }
         category:
           type: object
@@ -8525,6 +8261,7 @@ components:
       type: object
     admin.VariantEdit:
       properties:
+        contentOverrides: { type: object }
         active:
           anyOf:
             - type: boolean
@@ -8562,16 +8299,500 @@ components:
             - type: "null"
       type: object
       additionalProperties: false
+    admin.EditorChannel:
+      $ref: "#/components/schemas/catalogeditor.Channel"
+    admin.EditorCommit:
+      properties:
+        baseRevision:
+          anyOf:
+            - type: integer
+            - type: "null"
+        collections:
+          additionalProperties:
+            type: boolean
+          type: object
+        config:
+          anyOf:
+            - $ref: "#/components/schemas/admin.EditorPlan"
+            - type: "null"
+        galleries:
+          items:
+            $ref: "#/components/schemas/admin.EditorGallery"
+          type: array
+        priceApproval:
+          type: string
+        product:
+          $ref: "#/components/schemas/admin.ProductUpdate"
+        remove:
+          items:
+            type: integer
+          type: array
+        saveId:
+          type: string
+      type: object
+    admin.EditorGallery:
+      properties:
+        before:
+          items:
+            type: integer
+          type: array
+        photos:
+          items:
+            $ref: "#/components/schemas/admin.EditorPhotoRef"
+          type: array
+        variantId:
+          type: integer
+      type: object
+    admin.EditorMarketplace:
+      $ref: "#/components/schemas/catalogeditor.Marketplace"
+    admin.EditorPhotoRef:
+      properties:
+        mediaId:
+          type: integer
+        primary:
+          type: boolean
+        source:
+          type: string
+        upload:
+          type: string
+      type: object
+    admin.EditorPlan:
+      properties:
+        variants:
+          items:
+            $ref: "#/components/schemas/admin.EditorVariantPlan"
+          type: array
+      type: object
+    admin.EditorSaby:
+      $ref: "#/components/schemas/catalogeditor.Saby"
+    admin.EditorVariantPlan:
+      properties:
+        flowwow:
+          $ref: "#/components/schemas/admin.EditorChannel"
+        marketplace:
+          $ref: "#/components/schemas/admin.EditorMarketplace"
+        ozonPrice:
+          type: string
+        priceMode:
+          type: string
+        saby:
+          $ref: "#/components/schemas/admin.EditorSaby"
+        variantId:
+          type: integer
+        wbPrice:
+          type: string
+      type: object
+    admin.RetailPriceChange:
+      properties:
+        attributes:
+          additionalProperties: {}
+          type: object
+        sitePriceMinor:
+          type: integer
+        variantId:
+          type: integer
+      type: object
+    analytics.Attribution:
+      properties:
+        analyticsAllowed:
+          type: boolean
+        campaign:
+          type: string
+        content:
+          type: string
+        medium:
+          type: string
+        metrikaClientId:
+          type: string
+        metrikaCounterId:
+          type: string
+        metrikaServer:
+          type: boolean
+        referrer:
+          type: string
+        sessionId:
+          type: string
+        source:
+          type: string
+        term:
+          type: string
+        visitorId:
+          type: string
+      type: object
+    analytics.Event:
+      properties:
+        campaign:
+          type: string
+        content:
+          type: string
+        eventId:
+          type: string
+        medium:
+          type: string
+        name:
+          type: string
+        occurredAt:
+          format: date-time
+          type: string
+        pagePath:
+          type: string
+        pageTitle:
+          type: string
+        productCode:
+          type: string
+        properties:
+          additionalProperties: {}
+          type: object
+        quantity:
+          type: integer
+        referrer:
+          type: string
+        sessionId:
+          type: string
+        sku:
+          type: string
+        source:
+          type: string
+        term:
+          type: string
+        value:
+          type: number
+        visitorId:
+          type: string
+      type: object
+    catalogeditor.Category:
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        typeId:
+          type: integer
+      type: object
+    catalogeditor.Channel:
+      properties:
+        article:
+          anyOf:
+            - type: string
+            - type: "null"
+        attributes:
+          additionalProperties: {}
+          type: object
+        category:
+          $ref: "#/components/schemas/catalogeditor.Category"
+        description:
+          anyOf:
+            - type: string
+            - type: "null"
+        enabled:
+          type: boolean
+        existingId:
+          type: string
+        mode:
+          type: string
+        name:
+          anyOf:
+            - type: string
+            - type: "null"
+        replaceLink:
+          type: boolean
+      type: object
+    catalogeditor.Marketplace:
+      properties:
+        article:
+          type: string
+        brand:
+          type: string
+        brandId:
+          type: integer
+        contentFromMarketplace:
+          type: boolean
+        description:
+          type: string
+        model:
+          type: string
+        name:
+          type: string
+        ozon:
+          $ref: "#/components/schemas/catalogeditor.Channel"
+        tnved:
+          type: string
+        tnvedId:
+          type: integer
+        units:
+          type: integer
+        wb:
+          $ref: "#/components/schemas/catalogeditor.Channel"
+      type: object
+    catalogeditor.Saby:
+      properties:
+        category:
+          $ref: "#/components/schemas/catalogeditor.Category"
+        existingCode:
+          type: string
+        folder:
+          $ref: "#/components/schemas/catalogeditor.Category"
+        mode:
+          type: string
+      type: object
+    chat.AttachmentInput:
+      properties:
+        data:
+          type: string
+        name:
+          type: string
+      type: object
+    chat.Input:
+      properties:
+        attachment:
+          anyOf:
+            - $ref: "#/components/schemas/chat.AttachmentInput"
+            - type: "null"
+        clientId:
+          type: string
+        consent:
+          type: boolean
+        contextLabel:
+          type: string
+        contextUrl:
+          type: string
+        image:
+          type: string
+        reference:
+          anyOf:
+            - $ref: "#/components/schemas/chat.ReferenceInput"
+            - type: "null"
+        text:
+          type: string
+      type: object
+    chat.ReferenceInput:
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+      type: object
+    httpapi.avatarBody:
+      properties:
+        image:
+          type: string
+      type: object
+    httpapi.createOrderBody:
+      properties:
+        attribution:
+          $ref: "#/components/schemas/analytics.Attribution"
+        cdek:
+          properties:
+            cityCode:
+              type: integer
+            cityName:
+              type: string
+            officeCode:
+              type: string
+            repack:
+              type: boolean
+            tariffCode:
+              type: integer
+          type: object
+        consent:
+          type: boolean
+        customer:
+          properties:
+            address:
+              type: string
+            comment:
+              type: string
+            email:
+              type: string
+            name:
+              type: string
+            phone:
+              type: string
+          type: object
+        delivery:
+          type: string
+        items:
+          items:
+            properties:
+              id:
+                type: string
+              quantity:
+                type: integer
+            type: object
+          type: array
+        offerAccepted:
+          type: boolean
+        paymentMethod:
+          type: string
+      type: object
+    httpapi.requestCodeBody:
+      properties:
+        flow:
+          type: string
+        phone:
+          type: string
+      type: object
+    httpapi.verifyCodeBody:
+      properties:
+        accountType:
+          type: string
+        checkId:
+          type: string
+        companyName:
+          type: string
+        consent:
+          type: boolean
+        deliveryAddress:
+          type: string
+        email:
+          type: string
+        flow:
+          type: string
+        fullName:
+          type: string
+        inn:
+          type: string
+        kpp:
+          type: string
+        lastName:
+          type: string
+        legalAddress:
+          type: string
+        patronymic:
+          type: string
+        phone:
+          type: string
+      type: object
+    ordersale.PrepareInput:
+      properties:
+        events:
+          items:
+            $ref: "#/components/schemas/ordersale.Selection"
+          type: array
+        warehouseId:
+          type: integer
+      type: object
+    ordersale.Selection:
+      properties:
+        fingerprint:
+          type: string
+        orderId:
+          type: integer
+        shipmentOfferId:
+          type: integer
+      type: object
+    procurement.SabyFirstPrice:
+      properties:
+        priceRub:
+          type: integer
+        sabyId:
+          type: string
+      type: object
+    reviews.Input:
+      properties:
+        photos:
+          items:
+            $ref: "#/components/schemas/reviews.MediaInput"
+          type: array
+        rating:
+          type: integer
+        text:
+          type: string
+      type: object
+    reviews.MediaInput:
+      properties:
+        contentType:
+          type: string
+        data:
+          type: string
+      type: object
+    saby.CatalogBarcode:
+      properties:
+        code: {}
+        codeType: {}
+      type: object
+    saby.CatalogItem:
+      properties:
+        article: {}
+        attributes: {}
+        balance: {}
+        barcode: {}
+        barcodes:
+          items:
+            $ref: "#/components/schemas/saby.CatalogBarcode"
+          type: array
+        code: {}
+        cost: {}
+        description:
+          type: string
+        externalId: {}
+        hierarchicalId: {}
+        id: {}
+        images:
+          items:
+            type: string
+          type: array
+        isParent:
+          type: boolean
+        name:
+          type: string
+        nomNumber: {}
+        parentFolderId: {}
+        published:
+          anyOf:
+            - type: boolean
+            - type: "null"
+        sectionPath:
+          items:
+            type: string
+          type: array
+        uuid: {}
+      type: object
+    saby.SalesItem:
+      properties:
+        article:
+          type: string
+        crossSourceKey:
+          type: string
+        date:
+          type: string
+        eventStatus:
+          type: string
+        eventType:
+          type: string
+        grossRub:
+          type: number
+        name:
+          type: string
+        sabyId:
+          type: string
+        sourceDocumentId:
+          type: string
+        sourceEventId:
+          type: string
+        sourceLineId:
+          type: string
+        units:
+          type: integer
+      type: object
+    saby.SalesUpload:
+      properties:
+        from:
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/saby.SalesItem"
+          type: array
+        to:
+          type: string
+      type: object
     admin.PublishedMergeRequest:
       properties:
-        identityConfirmation:
-          type: string
-        sourceRevision:
-          type: string
-        targetRevision:
-          type: string
-        replaceVariantId:
-          type: integer
+        mergeCards: { type: boolean, description: Move all active sizes of one source }
+        sourceVariantId: { type: integer, description: Move one selected size }
+        targetRevision: { type: string }
+        sourceRevision: { type: string }
+        identityConfirmation: { type: string, description: Exact warning from preview }
         expectedSkus:
           items:
             type: string
@@ -8582,8 +8803,6 @@ components:
           items:
             type: integer
           type: array
-        sourceVariantId:
-          type: integer
         targetProductId:
           type: integer
       type: object

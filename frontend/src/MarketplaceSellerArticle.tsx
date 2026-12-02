@@ -23,8 +23,11 @@ export function MarketplaceSellerArticle({
   onResolved: (card: RemoteMarketplaceCard) => void;
 }) {
   const title = channel === "wb" ? "Wildberries" : "Ozon";
-  const linkedArticle = value.linkedArticle || fallback;
-  const article = value.article ?? linkedArticle;
+  const article = value.replaceLink
+    ? value.article || ""
+    : linked
+      ? value.linkedArticle || fallback || value.article || ""
+      : value.article || "";
   const [status, setStatus] = useState<{
     article: string;
     message: string;
@@ -32,20 +35,12 @@ export function MarketplaceSellerArticle({
     found?: boolean;
   }>({ article: "", message: "", error: false });
   const generation = useRef(0);
-  const [typedArticle, setTypedArticle] = useState<string>();
   const resolved = useRef(onResolved);
   useEffect(() => {
     resolved.current = onResolved;
   });
   useEffect(() => {
-    if (
-      !linked ||
-      (!value.replaceLink && typedArticle !== article) ||
-      !article.trim() ||
-      !productId ||
-      !variantId
-    )
-      return;
+    if (!linked || !value.replaceLink || !article.trim() || !productId || !variantId) return;
     let active = true;
     const requestGeneration = ++generation.current;
     const timer = setTimeout(() => {
@@ -74,10 +69,10 @@ export function MarketplaceSellerArticle({
       active = false;
       clearTimeout(timer);
     };
-  }, [article, typedArticle, value.replaceLink, productId, variantId, channel, linked]);
+  }, [article, value.replaceLink, productId, variantId, channel, linked]);
   const found =
     !value.replaceLink && linked ? true : status.article === article ? status.found : undefined;
-  const fresh = (!linked && !value.replaceLink) || found === false;
+  const fresh = (!linked && value.enabled && !value.replaceLink) || found === false;
   return (
     <div className="editor-existing-card">
       <label>
@@ -88,11 +83,10 @@ export function MarketplaceSellerArticle({
             value={article}
             onChange={(e) => {
               generation.current++;
-              setTypedArticle(e.target.value);
               onChange({
                 ...value,
                 article: e.target.value,
-                replaceLink: linked && e.target.value.trim() !== linkedArticle,
+                replaceLink: linked && e.target.value.trim() !== (value.linkedArticle || ""),
               });
             }}
           />
@@ -125,7 +119,7 @@ export function MarketplaceSellerArticle({
               aria-label={`Будет создана новая карточка ${title}`}
               title="Будет создана новая карточка"
             >
-              NEW
+              Новая
             </span>
           )}
           {article.trim() && value.replaceLink && found === undefined && !status.error && (
@@ -135,7 +129,10 @@ export function MarketplaceSellerArticle({
           )}
         </span>
       </label>
-      {value.replaceLink && status.article === article && status.error && (
+      {linked && !value.replaceLink && (
+        <p className="editor-secondary">Редактирование связанной карточки</p>
+      )}
+      {value.replaceLink && status.article === article && (
         <p className="editor-secondary" role={status.error ? "alert" : "status"}>
           {status.message}
         </p>

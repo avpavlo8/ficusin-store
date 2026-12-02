@@ -20,7 +20,6 @@ type PricePublication = {
 const names: Record<string, string> = {
   wb: "Wildberries",
   ozon: "Ozon",
-  flowwow: "Flowwow",
   avito: "Авито",
   saby: "СБИС",
 };
@@ -98,15 +97,13 @@ export function EditorPricePublications({
       setReload((current) => current + 1);
     }
   };
-  const selected = prices.filter(
-    (price) => price.variantId === variantId && price.status !== "synced",
-  );
-  if (!selected.length && !error && !actionError) return null;
+  const selected = prices.filter((price) => price.variantId === variantId);
   return (
     <section className="editor-section" aria-label="Подтверждение цен площадок">
-      <h3>Согласование цен</h3>
+      <h3>Цены площадок</h3>
       <p className="editor-secondary">
-        Здесь видны цены, ожидающие подтверждения, и результаты отправки по площадкам.
+        Изменение цены сайта готовит отдельные предложения. Каждую цену площадки нужно подтвердить
+        явно; сохранение карточки её не отправляет.
       </p>
       {mode === "disabled" && (
         <p role="status">
@@ -131,6 +128,9 @@ export function EditorPricePublications({
             Обновить цены
           </button>
         </p>
+      )}
+      {!selected.length && (
+        <p className="editor-secondary">Для этого варианта нет предложений цен.</p>
       )}
       {selected.map((price) => {
         const wbPrice =

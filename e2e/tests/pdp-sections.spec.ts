@@ -5,13 +5,12 @@ import { mockApi } from "./helpers";
 test("@desktop @phone карточка из HTML работает при недоступном API товара", async ({ page }) => {
   await mockApi(page);
   const product = {
-    id: "161", name: "Фаленопсис", catalogSection: "plants", images: ["/assets/photo<front>.svg"], coverImage: "/assets/photo<front>.svg",
+    id: "161", name: "Фаленопсис", catalogSection: "plants", images: ["/assets/photo<front>.svg"],
     description: "Орхидея с тремя цветоносами.", passport: { watering: "Полив после подсыхания" },
     recommendations: [{ id: "related/example", name: "Другая орхидея", price: 600, stock: 1 }],
     variants: [
       { id: 1, sku: "small", label: "D12", potDiameterCm: 12, price: 750, stock: 2 },
-      { id: 2, sku: "large", label: "D14", potDiameterCm: 14, price: 1290, stock: 3,
-        images: ["/assets/hero-monstera.webp?position=2", "/assets/hero-monstera.webp?position=3"] },
+      { id: 2, sku: "large", label: "D14", potDiameterCm: 14, price: 1290, stock: 3 },
     ],
   };
   await page.route("**/product/161?sku=large", async route => {
@@ -34,11 +33,6 @@ test("@desktop @phone карточка из HTML работает при нед�
   await page.goto("/product/161?sku=large#plant-watering");
   await expect(page.getByRole("heading", { level: 1, name: "Фаленопсис" })).toBeVisible();
   await expect(page.locator(".pdp-photo-track img").first()).toHaveAttribute("src", "/assets/photo%3Cfront%3E.svg");
-  expect(await page.locator(".pdp-photo-track img").evaluateAll(images => images.map(img => img.getAttribute("src")))).toEqual([
-    "/assets/photo%3Cfront%3E.svg",
-    "/assets/hero-monstera.webp?position=2",
-    "/assets/hero-monstera.webp?position=3",
-  ]);
   await expect(page.getByRole("link", { name: /Другая орхидея/ })).toHaveAttribute("href", "/product/related%2Fexample");
   await expect(page.locator(".pdp-price-row > strong")).toHaveText("1 290 ₽");
   await expect(page.getByRole("tabpanel")).toContainText("Полив после подсыхания");

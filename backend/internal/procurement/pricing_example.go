@@ -47,12 +47,17 @@ func (store *PostgresStore) PreviewUnitPrice(ctx context.Context, input UnitPric
 // EditorRetailMarketplacePrice uses the same retail preview as the product form.
 // Purchase-cost quotes belong to procurement and cannot validate a retail edit.
 func EditorRetailMarketplacePrice(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64) (int64, int64, bool, error) {
+	return EditorRetailPriceWithPackage(ctx, db, variantID, channel, retailMinor, nil)
+}
+func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64, patch map[string]any) (int64, int64, bool, error) {
 	settings, err := loadPricingSettings(ctx, db)
 	if err != nil {
 		return 0, 0, false, err
 	}
 	var box PricingPackage
-	if err = db.QueryRow(ctx, `SELECT COALESCE(shipping_package_dimension($1,'package_length_cm'),0)::float8,COALESCE(shipping_package_dimension($1,'package_width_cm'),0)::float8,COALESCE(shipping_package_dimension($1,'package_height_cm'),0)::float8`, variantID).Scan(&box.LengthCM, &box.WidthCM, &box.HeightCM); err != nil {
+	if err = db.QueryRow(ctx, `WITH active AS (SELECT CASE WHEN (SELECT value FROM settings WHERE key='cdek.packaging_season')='winter' THEN 'package_winter_' ELSE 'package_' END prefix),
+ dimensions AS (SELECT suffix,CASE WHEN $2::jsonb ? (prefix||suffix) THEN NULLIF($2::jsonb->>(prefix||suffix),'')::numeric ELSE variant_numeric_attribute($1,prefix||suffix) END val FROM active CROSS JOIN unnest(ARRAY['length_cm','width_cm','height_cm']) suffix)
+ SELECT COALESCE(max(val) FILTER(WHERE suffix='length_cm'),0)::float8,COALESCE(max(val) FILTER(WHERE suffix='width_cm'),0)::float8,COALESCE(max(val) FILTER(WHERE suffix='height_cm'),0)::float8 FROM dimensions`, variantID, patch).Scan(&box.LengthCM, &box.WidthCM, &box.HeightCM); err != nil {
 		return 0, 0, false, err
 	}
 	if !box.valid() || retailMinor <= 0 {

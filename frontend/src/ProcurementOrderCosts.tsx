@@ -1,12 +1,6 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 import { NumericInput } from "./NumericInput";
-import {
-  type PriceChannel,
-  type PriceConfirmationLine,
-  type MarketplacePriceSelection,
-} from "./marketplacePriceConfirmation";
-import { MarketplacePriceConfirm } from "./MarketplacePriceConfirm";
-import { api, money } from "./adminShared";
+import { money } from "./adminShared";
 import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
 import UnifiedPricingPreview from "./UnifiedPricingPreview";
 import ProcurementChangesTable, { type PublicationNotice } from "./ProcurementChangesTable";
@@ -30,8 +24,6 @@ export default function ProcurementOrderCosts({
   onOpenReview,
   onCalculate,
   onPublish,
-  onPriceSaving,
-  onFlowwowNotice,
   onEditPrice,
   publicationNotices,
   priceChangeThreshold,
@@ -46,75 +38,11 @@ export default function ProcurementOrderCosts({
   onCostsChange: (value: OrderCosts) => void;
   onOpenReview: () => void;
   onCalculate: () => void;
-  onPublish: (channel: string, grouped?: boolean) => Promise<void>;
-  onPriceSaving: (saving: boolean) => void;
-  onFlowwowNotice: (notice: PublicationNotice) => void;
+  onPublish: (channel: string) => void;
   publicationNotices: Record<string, PublicationNotice>;
   priceChangeThreshold: number;
   onEditPrice: (line: ProcurementOrderLine) => void;
 }) {
-  const [priceConfirmation, setPriceConfirmation] = useState<{
-    lines: PriceConfirmationLine[];
-    enabled: PriceChannel[];
-    error?: string;
-  } | null>(null);
-  const orderFlowwowPricesURL = `/api/v1/admin/procurement/orders/${detail.order.id}/flowwow-prices`;
-  const openPriceConfirmation = async (available: PriceChannel[]) => {
-    onPriceSaving(true);
-    try {
-      const { variants = [] } = await api<{
-        variants: Array<{
-          variantId: number;
-          sitePriceMinor: number;
-          priceMinor: number;
-          name: string;
-        }>;
-      }>(orderFlowwowPricesURL);
-      setPriceConfirmation({
-        enabled: variants.length ? [...available, "flowwow"] : available,
-        lines: variants.map(({ priceMinor, ...variant }) => ({
-          ...variant,
-          amounts: { flowwow: priceMinor ? String(priceMinor / 100) : "" },
-        })),
-      });
-    } catch (cause) {
-      setPriceConfirmation({
-        enabled: available,
-        lines: [],
-        error: `Flowwow · ${(cause as Error).message}`,
-      });
-    } finally {
-      onPriceSaving(false);
-    }
-  };
-  const confirmMarketplacePrices = async (
-    channels: PriceChannel[],
-    prices: MarketplacePriceSelection[],
-  ) => {
-    setPriceConfirmation(null);
-    onPriceSaving(true);
-    try {
-      for (const channel of channels) {
-        if (channel !== "flowwow") {
-          await onPublish(channel, true);
-          continue;
-        }
-        try {
-          const { jobs } = await api<{ jobs: number[] }>(orderFlowwowPricesURL, {
-            method: "POST",
-            body: JSON.stringify({ variants: prices }),
-          });
-          onFlowwowNotice({
-            text: `Flowwow · На обновление цен поставлено в очередь: ${jobs.length}.`,
-          });
-        } catch (cause) {
-          onFlowwowNotice({ text: `Flowwow · ${(cause as Error).message}`, error: true });
-        }
-      }
-    } finally {
-      onPriceSaving(false);
-    }
-  };
   const fieldId = useId();
   const isReady = detail.order.status === "ready_to_receive";
   const showChanges = isReady || detail.order.status === "received";
@@ -139,7 +67,6 @@ export default function ProcurementOrderCosts({
           notices={publicationNotices}
           threshold={priceChangeThreshold}
           onPublish={onPublish}
-          onConfirmPrices={(channels) => void openPriceConfirmation(channels)}
           onEditPrice={onEditPrice}
         />
       )}
@@ -271,16 +198,6 @@ export default function ProcurementOrderCosts({
             </p>
           </section>
         )}
-      {priceConfirmation && (
-        <MarketplacePriceConfirm
-          lines={priceConfirmation.lines}
-          enabled={priceConfirmation.enabled}
-          busy={saving}
-          error={priceConfirmation.error}
-          onCancel={() => setPriceConfirmation(null)}
-          onConfirm={(channels, prices) => void confirmMarketplacePrices(channels, prices)}
-        />
-      )}
     </section>
   );
 }

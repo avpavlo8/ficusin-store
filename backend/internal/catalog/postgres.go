@@ -107,7 +107,7 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id = $1 AND media.variant_id IS NULL
-		ORDER BY media.is_primary DESC, media.sort_order, media.id
+		ORDER BY media.sort_order, media.id
 	`, productID)
 	if err != nil {
 		return ProductDetail{}, fmt.Errorf("query product media: %w", err)
@@ -126,9 +126,6 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 		return ProductDetail{}, fmt.Errorf("read product media: %w", err)
 	}
 	mediaRows.Close()
-	if len(detail.Images) > 0 {
-		detail.CoverImage = detail.Images[0]
-	}
 	// During the transition existing photos can still be attached without a
 	// variant marker. If the common gallery is empty, include all product media.
 	if len(detail.Images) == 0 {
@@ -137,7 +134,7 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 			FROM product_media media
 			LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 			WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id = $1
-			ORDER BY media.is_primary DESC, media.sort_order, media.id
+			ORDER BY media.sort_order, media.id
 		`, productID)
 		if mediaErr == nil {
 			for rows.Next() {
@@ -162,7 +159,7 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 					AND i.synced_at>=CURRENT_TIMESTAMP-INTERVAL '2 hours'),0)::INTEGER,
 			variant_numeric_attribute(pv.id, 'height_cm')::INTEGER,
 			variant_numeric_attribute(pv.id, 'pot_diameter_cm')::INTEGER, pv.wholesale_min_qty,
-			COALESCE((SELECT jsonb_agg(COALESCE(mirror.large_url,media.object_key) ORDER BY media.is_primary DESC,media.sort_order,media.id)
+			COALESCE((SELECT jsonb_agg(COALESCE(mirror.large_url,media.object_key) ORDER BY media.sort_order,media.id)
 				FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
 				WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.variant_id=pv.id),'[]'::jsonb),
 			COALESCE((
@@ -186,10 +183,14 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 					'showInCharacteristics',e.show_in_characteristics
 				) ORDER BY e.sort_order,e.code)
 				FROM effective e
-				JOIN variant_attribute_values v ON v.attribute_id=e.id AND v.variant_id=pv.id
-				WHERE e.audience='customer' AND e.value_scope='variant' AND NOT e.is_excluded
+				JOIN LATERAL (
+                    SELECT av.value FROM variant_attribute_values av WHERE e.value_scope='variant' AND av.attribute_id=e.id AND av.variant_id=pv.id
+                    UNION ALL SELECT pv.content_overrides->'attributes'->e.code WHERE e.value_scope='product' AND (pv.content_overrides->'attributes') ? e.code
+                ) v ON TRUE
+                WHERE e.audience='customer'  AND NOT e.is_excluded
 				  AND (e.show_in_summary OR e.show_in_characteristics OR e.is_badge OR e.is_filterable)
-			), '[]'::jsonb), arrival.variant_id IS NOT NULL, COALESCE(arrival.arrival_date::TEXT,'')
+			), '[]'::jsonb), arrival.variant_id IS NOT NULL, COALESCE(arrival.arrival_date::TEXT,''), COALESCE((SELECT jsonb_object_agg(k,val) FROM jsonb_each(pv.content_overrides) AS override(k,val)
+             WHERE k IN ('name','latinName','description','shortDescription','careInstructions','passport','importantWarnings','plantKind','lightLevel','watering','heightClass','careLevel','placement','petSafety','growthHabit')), '{}'::jsonb)
 		FROM product_variants pv
 		JOIN products product ON product.id=pv.product_id
 		LEFT JOIN procurement_catalog_arrivals arrival ON arrival.variant_id=pv.id
@@ -207,7 +208,7 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 		var attributes, images []byte
 		if err := variantRows.Scan(&variant.ID, &variant.SKU, &variant.Label, &priceMinor,
 			&variant.Stock, &variant.HeightCM, &variant.PotDiameterCM,
-			&variant.WholesaleMinQty, &images, &attributes, &variant.HasIncomingStock, &variant.ExpectedArrivalDate); err != nil {
+			&variant.WholesaleMinQty, &images, &attributes, &variant.HasIncomingStock, &variant.ExpectedArrivalDate, &variant.ContentOverrides); err != nil {
 			variantRows.Close()
 			return ProductDetail{}, err
 		}

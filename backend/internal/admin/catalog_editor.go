@@ -11,15 +11,16 @@ import (
 // VariantEdit is a patch, including for managers: omitted commercial fields
 // stay unchanged. Non-positive IDs identify new local drafts.
 type VariantEdit struct {
-	Remove          bool           `json:"remove,omitempty"`
-	ID              int64          `json:"id"`
-	Label           *string        `json:"label"`
-	PriceMinor      *int64         `json:"priceMinor"`
-	WholesaleMinQty *int           `json:"wholesaleMinQty"`
-	Archived        *bool          `json:"archived"`
-	Active          *bool          `json:"active"`
-	Attributes      map[string]any `json:"attributes"`
-	ExternalIDs     *[]ExternalID  `json:"externalIds"`
+	ContentOverrides map[string]any `json:"contentOverrides,omitempty"`
+	Remove           bool           `json:"remove,omitempty"`
+	ID               int64          `json:"id"`
+	Label            *string        `json:"label"`
+	PriceMinor       *int64         `json:"priceMinor"`
+	WholesaleMinQty  *int           `json:"wholesaleMinQty"`
+	Archived         *bool          `json:"archived"`
+	Active           *bool          `json:"active"`
+	Attributes       map[string]any `json:"attributes"`
+	ExternalIDs      *[]ExternalID  `json:"externalIds"`
 }
 
 func validateVariantEdits(actor Actor, edits []VariantEdit) error {
@@ -61,8 +62,7 @@ func validateVariantEdits(actor Actor, edits []VariantEdit) error {
 func saveVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, edits []VariantEdit) error {
 	return applyVariantEdits(ctx, tx, actor, productID, edits, nil)
 }
-
-func applyVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, edits []VariantEdit, newIDs map[int64]int64) error {
+func applyVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, edits []VariantEdit, ids map[int64]int64) error {
 	for _, edit := range edits {
 		if edit.Remove {
 			if err := removeProductVariant(ctx, tx, actor, productID, edit.ID); err != nil {
@@ -84,8 +84,8 @@ func applyVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID in
 			if err != nil {
 				return err
 			}
-			if newIDs != nil {
-				newIDs[edit.ID] = id
+			if ids != nil {
+				ids[edit.ID] = id
 			}
 			// No stock is created or copied: only the Saby inventory exchange owns it.
 		} else {
@@ -93,6 +93,14 @@ func applyVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID in
 				return fmt.Errorf("%w: размер не принадлежит этой карточке", ErrInvalidInput)
 			}
 			if _, err := tx.Exec(ctx, `UPDATE product_variants SET label=COALESCE(BTRIM($2),label),base_price_minor=COALESCE($3,base_price_minor),wholesale_min_qty=COALESCE($4,wholesale_min_qty),is_active=COALESCE($5,is_active<>0)::int,archived_at=CASE WHEN $6 THEN CURRENT_TIMESTAMP WHEN $5 THEN NULL WHEN $6=FALSE THEN NULL ELSE archived_at END,updated_at=CURRENT_TIMESTAMP WHERE id=$1`, id, edit.Label, edit.PriceMinor, edit.WholesaleMinQty, edit.Active, edit.Archived); err != nil {
+				return err
+			}
+		}
+		if edit.ContentOverrides != nil {
+			if err := validateMergedContent(edit.ContentOverrides); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE product_variants SET content_overrides=$2 WHERE id=$1", id, edit.ContentOverrides); err != nil {
 				return err
 			}
 		}

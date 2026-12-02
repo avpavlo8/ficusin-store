@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./adminShared";
 import { WorkspaceState, WorkspaceTable } from "./WorkspaceUI";
-import { FlowwowAttachBatch } from "./FlowwowAttachBatch";
 type Item = {
   variantId: number;
   productId: number;
   name: string;
   sku: string;
   priceMinor: number;
-  stock: number;
+  stock: number | null;
   remoteId: string;
   offerId: string;
   status: string;
@@ -24,7 +23,7 @@ type Remote = {
   stock: number;
   type: number;
 };
-export default function AdminFlowwow({ canAttach }: { canAttach: boolean }) {
+export default function AdminFlowwow() {
   const [data, setData] = useState<State | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -80,7 +79,10 @@ export default function AdminFlowwow({ canAttach }: { canAttach: boolean }) {
       <div className="admin-section-head">
         <div>
           <h2>Flowwow</h2>
-          <p>Связи карточек, остатки и статусы отправки в Flowwow.</p>
+          <p>
+            Каталог сайта — источник названий, описаний, фото и цен. Связи настраиваются в редакторе
+            товара.
+          </p>
         </div>
         <button className="admin-action" disabled={busy} onClick={() => void load()}>
           Обновить
@@ -137,9 +139,6 @@ export default function AdminFlowwow({ canAttach }: { canAttach: boolean }) {
               Карточки в Flowwow
             </button>
           </div>
-          {canAttach && data.configured && data.publicationMode === "live" && (
-            <FlowwowAttachBatch onComplete={load} />
-          )}
           {items.length ? (
             <WorkspaceTable label="Связанные товары Flowwow">
               <thead>
@@ -165,7 +164,7 @@ export default function AdminFlowwow({ canAttach }: { canAttach: boolean }) {
                       <small>{i.offerId}</small>
                     </td>
                     <td>{(i.priceMinor / 100).toLocaleString("ru-RU")} ₽</td>
-                    <td>{i.stock} шт.</td>
+                    <td>{i.stock === null ? "Нет свежего остатка" : `${i.stock} шт.`}</td>
                     <td>
                       <span role="status">{i.lastError || i.message}</span>
                       {["failed", "needs_attention"].includes(i.status) && (
@@ -217,8 +216,8 @@ export default function AdminFlowwow({ canAttach }: { canAttach: boolean }) {
             <section>
               <h3>Карточки магазина Flowwow</h3>
               <p>
-                Чтобы обновить существующую карточку данными сайта, выберите «Уже есть на Flowwow» в
-                редакторе товара и укажите её ID и артикул.
+                Чтобы сохранить существующую карточку, выберите «Связать существующую» в редакторе
+                товара и укажите её ID и артикул.
               </p>
               <WorkspaceTable label="Каталог Flowwow">
                 <thead>

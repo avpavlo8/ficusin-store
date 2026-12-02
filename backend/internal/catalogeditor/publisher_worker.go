@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log/slog"
-	"strings"
 	"time"
 )
 
@@ -22,10 +21,28 @@ func RunPublisher(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, 
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	// Reserve every fourth claim for season-wide packaging. Each lane can
+	// borrow the other lane's slot when its preferred work is not due.
+	slot := 0
+	limit := 1
+	if mode == "mock" {
+		limit = 16
+	}
 	for {
 		logPriceStep(ctx, pool, publisher, mode, logger)
-		if err := PublicationStep(ctx, pool, publisher, mode); err != nil && ctx.Err() == nil {
-			logger.Error("catalog publication worker", "error", err)
+		for i := 0; i < limit && ctx.Err() == nil; i++ {
+			seasonFirst := slot == 3
+			slot = (slot + 1) % 4
+			err := publicationStep(ctx, pool, publisher, mode, seasonFirst)
+			if errors.Is(err, errNoPublication) {
+				break
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Error("catalog publication worker", "error", err)
+				}
+				break
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -34,7 +51,18 @@ func RunPublisher(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, 
 		}
 	}
 }
+
+var errNoPublication = errors.New("no due catalog publication")
+
 func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string) error {
+	err := publicationStep(ctx, pool, publisher, mode, false)
+	if errors.Is(err, errNoPublication) {
+		return nil
+	}
+	return err
+}
+
+func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string, seasonFirst bool) error {
 	if publisher == nil || mode != "mock" && mode != "live" {
 		return nil
 	}
@@ -47,24 +75,24 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	var channel, status string
 	var raw, stateRaw []byte
 	var attempts int
-	e = tx.QueryRow(ctx, `SELECT variant_id,channel,payload,progress,status,attempts FROM catalog_editor_publications pub WHERE NOT EXISTS(SELECT 1 FROM editor_field_repairs repair WHERE repair.variant_id=pub.variant_id AND repair.channel=pub.channel AND repair.outcome='sending' AND repair.created_at>NOW()-INTERVAL '2 minutes') AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1 AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,variant_id,channel FOR UPDATE SKIP LOCKED LIMIT 1`, mode).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
+	e = tx.QueryRow(ctx, `SELECT variant_id,channel,payload,progress,status,attempts
+		FROM catalog_editor_publications pub
+		WHERE EXISTS(SELECT 1 FROM product_variants v JOIN products p ON p.id=v.product_id
+			WHERE v.id=pub.variant_id AND v.archived_at IS NULL AND p.status<>'archived')
+		AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1
+		AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW()))
+		ORDER BY ((COALESCE(payload->>'packagingOnly','false')='true'
+			AND (pending_payload IS NULL OR COALESCE(pending_payload->>'packagingOnly','false')='true'))=$2) DESC,
+			next_attempt_at,variant_id,channel
+		FOR UPDATE SKIP LOCKED LIMIT 1`, mode, seasonFirst).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
 	if e == pgx.ErrNoRows {
-		return nil
+		return errNoPublication
 	}
 	if e != nil {
 		return e
 	}
-	// Prices confirmed during a save yield to its content until their price
-	// write starts. Independently approved prices retain their existing priority.
 	var priceBusy bool
-	if e = tx.QueryRow(ctx, `SELECT EXISTS(
-		SELECT 1 FROM catalog_editor_price_publications
-		WHERE variant_id=$1 AND execution_mode=$2 AND status IN ('queued','processing','needs_attention')
-			AND (COALESCE(payload#>>'{price,afterContent}','')<>'true'
-				OR channel=$3 AND (status<>'queued' OR
-					COALESCE(progress->>'stage','') NOT IN ('','price-send','price-native-send')
-					OR progress->>'ambiguous'='true'))
-	)`, variant, mode, channel).Scan(&priceBusy); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND status IN('queued','processing','needs_attention') AND (COALESCE(payload#>>'{price,afterContent}','false')<>'true' OR status='processing' OR progress->>'stage'='price-verify'))`, variant, mode).Scan(&priceBusy); e != nil {
 		return e
 	}
 	if priceBusy {
@@ -80,12 +108,6 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
-	}
-	if request.SavedContent && progress.SitePhotos == nil {
-		progress.SitePhotos = request.GalleryBefore
-		if progress.SitePhotos == nil {
-			progress.SitePhotos = &SitePhotoBaseline{Before: request.Images}
-		}
 	}
 	if request.ProcurementMeasurements || request.PackagingOnly {
 		// An Ozon content import includes a readback copy of the current price.
@@ -144,11 +166,10 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			AND shipping_package_dimension(v.id,'package_width_cm')=$4
 			AND shipping_package_dimension(v.id,'package_height_cm')=$5
 			AND variant_numeric_attribute(v.id,'package_weight_grams')=$6
-			AND NOT EXISTS (
-				SELECT 1 FROM catalog_editor_remote_links l
-				WHERE l.variant_id=v.id AND l.channel=$7 AND l.execution_mode=$8
-				AND (CASE WHEN l.channel='wb' THEN l.remote_id ELSE l.offer_id END)<>$9
-			))`, variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width,
+			AND COALESCE(
+                (SELECT (CASE WHEN l.channel='wb' THEN l.remote_id ELSE l.offer_id END)=$9 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=$7 AND l.execution_mode=$8),
+                CASE WHEN $8='live' THEN (SELECT CASE WHEN $7='wb' THEN CASE WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END=ARRAY[$9] WHEN $7='ozon' THEN ozon_articles=ARRAY[$9] ELSE false END FROM canonical_product_directory WHERE variant_id=v.id) ELSE false END
+            ))`, variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width,
 			request.Packaging.Height, request.Packaging.Weight, channel, mode, request.ExistingID).Scan(&current); e != nil {
 			return e
 		}
@@ -188,7 +209,31 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		progress.Stage = "ozon-reapply-unknown"
 		progress.Ambiguous = true
 	}
-	if status == "processing" && request.Action == "update" {
+	if status == "processing" && channel == "flowwow" {
+		switch progress.Stage {
+		case "mapping":
+			progress.Stage = "mapping-verify"
+		case "update":
+			progress.Stage = "verify"
+		}
+	}
+	if status == "processing" && channel == "wb" {
+		switch progress.Stage {
+		case "update":
+			if (progress.UpdateRequest != nil || request.Action != "update") && !request.ProcurementMeasurements && !request.PackagingOnly {
+				progress.Stage = "wb-content-readback"
+				progress.Ambiguous = true
+			}
+		case "media":
+			if request.Action != "update" && (progress.UpdateRequest == nil || progress.UpdateRequest.Action != "updating") {
+				progress.Stage = "wb-media-readback"
+				progress.Ambiguous = true
+			}
+		case "price":
+			progress.Stage = "price-readback"
+		}
+	}
+	if status == "processing" && (request.Action == "update" || progress.UpdateRequest != nil && progress.UpdateRequest.Action == "updating") {
 		switch {
 		case request.PackagingOnly && channel == "flowwow" && progress.Stage == "update":
 			progress.Stage = "verify"
@@ -200,8 +245,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.Stage = "measurements-readback"
 			progress.Ambiguous = true
 		case channel == "ozon" && progress.Stage == "update" && progress.UpdateRequest != nil,
-			channel == "wb" && progress.Stage == "media",
-			channel == "flowwow" && progress.Stage == "update":
+			channel == "wb" && progress.Stage == "media":
 			progress.Stage = "gallery-update-unknown"
 			progress.Ambiguous = true
 		}
@@ -239,33 +283,23 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress = result.Progress
 		}
 		result = Result{Progress: progress, Status: "failed", Message: callErr.Error()}
-		var remote interface{ HTTPStatus() int }
-		if errors.As(callErr, &remote) {
-			if remote.HTTPStatus() == 429 || remote.HTTPStatus() >= 500 {
-				result.Status = "queued"
-			}
-		} else if errors.Is(callErr, context.DeadlineExceeded) {
+		// Only stages that read an existing receipt may run again without
+		// another explicit Save. HTTP status alone cannot make a write idempotent.
+		var code interface{ HTTPStatus() int }
+		if progress.Stage == "create" && progress.CreateAttempted && (!errors.As(callErr, &code) || code.HTTPStatus() >= 500) {
+			result.Progress.Stage, result.Progress.Ambiguous = "reconcile", true
 			result.Status = "queued"
 		}
-		// A leased create may have reached the vendor. Reconcile instead of sending
-		// it again after any unclassified transport error.
-		if progress.Stage == "create" && progress.CreateAttempted {
-			result.Progress.Stage = "reconcile"
-			result.Progress.Ambiguous = true
-			result.Status = "queued"
+		if publicationPollStage(progress.Stage) {
+			var remote interface{ HTTPStatus() int }
+			if errors.Is(callErr, context.DeadlineExceeded) || errors.As(callErr, &remote) && (remote.HTTPStatus() == 429 || remote.HTTPStatus() >= 500) {
+				result.Status = "queued"
+			}
 		}
 	}
 	if attempts > 250 && result.Status == "queued" {
 		result.Status = "needs_attention"
 		result.Message = "Площадка долго не подтверждает операцию. Отправка повторной карточки не выполнялась."
-	}
-	if request.SavedContent && (result.Status == "failed" || result.Status == "needs_attention") {
-		stage := result.Progress.Stage
-		isPhotoStage := stage == "media" || stage == "media-unknown" || stage == "gallery-update-unknown" ||
-			channel == "wb" && (stage == "price" || stage == "price-readback")
-		if isPhotoStage && !strings.Contains(strings.ToLower(result.Message), "фото") {
-			result.Message = "Фотографии не обновлены. " + result.Message
-		}
 	}
 	if mode == "mock" {
 		result.Message = "Локальная проверка: " + result.Message + " Реальная площадка не изменялась."
@@ -282,35 +316,22 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		return e
 	}
 	defer tx.Rollback(ctx)
-	// Saby completion updates the product as well as its variant. Match the
-	// editor's product -> variant -> publication order before taking either
-	// dependent row lock, otherwise a concurrent Save can deadlock completion.
+	// Link completion can touch the product revision for any channel. Lock the
+	// product before its variant, matching the editor's acquisition order.
 	var product int64
-	if channel == "saby" {
-		if e = tx.QueryRow(ctx, `SELECT product_id FROM product_variants WHERE id=$1`, variant).Scan(&product); e != nil {
-			return e
-		}
-		var lockedProduct int64
-		if e = tx.QueryRow(ctx, `SELECT id FROM products WHERE id=$1 FOR UPDATE`, product).Scan(&lockedProduct); e != nil {
-			return e
-		}
-		var currentProduct int64
-		if e = tx.QueryRow(ctx, `SELECT product_id FROM product_variants WHERE id=$1 FOR UPDATE`, variant).Scan(&currentProduct); e != nil {
-			return e
-		}
-		if currentProduct != product {
-			// A concurrent merge moved the variant while we waited. Roll back;
-			// lease recovery reconciles the durable native receipt without replay.
-			return errors.New("publication variant changed product during completion")
-		}
-	} else {
-		if e = tx.QueryRow(ctx, `SELECT product_id FROM product_variants WHERE id=$1 FOR UPDATE`, variant).Scan(&product); e != nil {
-			return e
-		}
+	if e = tx.QueryRow(ctx, `SELECT p.id FROM products p JOIN product_variants v ON v.product_id=p.id WHERE v.id=$1 FOR UPDATE OF p`, variant).Scan(&product); e != nil {
+		return e
+	}
+	var currentProduct int64
+	if e = tx.QueryRow(ctx, `SELECT product_id FROM product_variants WHERE id=$1 FOR UPDATE`, variant).Scan(&currentProduct); e != nil {
+		return e
+	}
+	if currentProduct != product {
+		return errors.New("publication variant changed product during completion")
 	}
 	linkConflict := false
 	if result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" {
-		occupied, err := RemoteCardOccupied(ctx, tx, variant, channel, mode, result.Progress.IDs)
+		occupied, err := remoteCardOccupied(ctx, tx, variant, channel, mode, result.Progress.IDs)
 		if err != nil {
 			return err
 		}
@@ -367,17 +388,10 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if mode == "mock" {
 		delay = 0
 	}
-	waitingForFlowwowStock := channel == "flowwow" && result.Status == "prepared"
-	if waitingForFlowwowStock {
-		delay = time.Minute
-	}
-	if result.Status == "queued" {
-		delay = max(delay, result.RetryAfter)
-	}
-	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,attempts=CASE WHEN $7 THEN 0 ELSE attempts END,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String(), waitingForFlowwowStock); e != nil {
+	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
 	}
-	if waitingForFlowwowStock || result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
+	if result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
 		var pendingRaw []byte
 		err := tx.QueryRow(ctx, `SELECT pending_payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND pending_fingerprint IS NOT NULL`, variant, channel).Scan(&pendingRaw)
 		if err != nil && err != pgx.ErrNoRows {
@@ -415,7 +429,7 @@ func decodePublicationRequest(channel string, raw []byte, request *Request) erro
 	return nil
 }
 
-func RemoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, mode string, ids RemoteIDs) (bool, error) {
+func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, mode string, ids RemoteIDs) (bool, error) {
 	if channel == "saby" {
 		var occupied bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$2 AND id<>$1) OR EXISTS(SELECT 1 FROM products WHERE saby_id=$2 AND id<>(SELECT product_id FROM product_variants WHERE id=$1)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND status='active' AND (product_id<>(SELECT product_id FROM product_variants WHERE id=$1) OR (variant_id IS NOT NULL AND variant_id<>$1)) AND ((id_type='id' AND external_id=$2) OR (id_type='code' AND external_id=$3) OR (id_type='alias' AND external_id=$5 AND $5<>''))) OR EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel='saby' AND execution_mode=$4 AND variant_id<>$1 AND (remote_id=$2 OR offer_id=$3))`, variant, ids.ProductID, ids.OfferID, mode, ids.UUID).Scan(&occupied)
@@ -429,9 +443,7 @@ func RemoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, 
 	if channel == "ozon" {
 		provider = "ozon"
 	}
-	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (remote_id=$4 OR offer_id=$5)) OR EXISTS(SELECT 1 FROM product_external_ids e WHERE provider=$6 AND variant_id IS DISTINCT FROM $1
- AND NOT (variant_id IS NULL AND product_id=(SELECT product_id FROM product_variants WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM product_variants sibling WHERE sibling.product_id=e.product_id AND sibling.id<>$1))
- AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
+	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (remote_id=$4 OR offer_id=$5)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider=$6 AND variant_id IS DISTINCT FROM $1 AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
 	return occupied, e
 }
 func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, channel string, ids RemoteIDs) error {
@@ -466,9 +478,7 @@ func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, 
 		if _, e = tx.Exec(ctx, `UPDATE product_external_ids SET status='legacy',is_primary=FALSE,updated_at=NOW() WHERE variant_id=$1 AND provider=$2 AND (id_type=$3 OR ($3='sku' AND id_type='nm_id')) AND external_id<>$4`, variant, provider, typ, external); e != nil {
 			return e
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,source,status,is_primary) VALUES($1,$2,$3,$4,$5,'catalog-editor','active',TRUE) ON CONFLICT(provider,id_type,external_id) DO UPDATE SET variant_id=EXCLUDED.variant_id,status='active',is_primary=TRUE,source='catalog-editor',updated_at=NOW()
- WHERE product_external_ids.variant_id=EXCLUDED.variant_id OR (product_external_ids.variant_id IS NULL AND product_external_ids.product_id=$1
- AND NOT EXISTS(SELECT 1 FROM product_variants sibling WHERE sibling.product_id=$1 AND sibling.id<>$2))`, product, variant, provider, typ, external)
+		tag, err := tx.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,source,status,is_primary) VALUES($1,$2,$3,$4,$5,'catalog-editor','active',TRUE) ON CONFLICT(provider,id_type,external_id) DO UPDATE SET status='active',is_primary=TRUE,source='catalog-editor',updated_at=NOW() WHERE product_external_ids.variant_id=EXCLUDED.variant_id`, product, variant, provider, typ, external)
 		if err != nil {
 			return err
 		}
@@ -477,4 +487,13 @@ func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, 
 		}
 	}
 	return nil
+}
+
+func publicationPollStage(stage string) bool {
+	switch stage {
+	case "reconcile", "ozon-poll", "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
+		"measurements-readback", "wb-content-readback", "wb-media-readback", "price-readback", "verify", "mapping-verify", "move-verify":
+		return true
+	}
+	return false
 }

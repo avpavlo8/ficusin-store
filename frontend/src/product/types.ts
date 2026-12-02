@@ -24,6 +24,25 @@ export type ProductAttribute = {
   showInCharacteristics?: boolean;
 };
 export type ProductVariant = {
+  contentOverrides?: Partial<
+    Pick<
+      ProductDetail,
+      | "name"
+      | "description"
+      | "shortDescription"
+      | "careInstructions"
+      | "plantKind"
+      | "lightLevel"
+      | "watering"
+      | "heightClass"
+      | "careLevel"
+      | "placement"
+      | "petSafety"
+      | "growthHabit"
+      | "importantWarnings"
+      | "passport"
+    >
+  > & { latinName?: string };
   id: number;
   sku: string;
   label: string;
@@ -37,6 +56,14 @@ export type ProductVariant = {
   images: string[];
   attributes: ProductAttribute[];
 };
+export function selectedAttributes(product: ProductDetail, variant?: ProductVariant) {
+  const values = new Map(product.attributes.map((field) => [field.code, field]));
+  for (const field of variant?.attributes || []) {
+    if (field.value == null) values.delete(field.code);
+    else values.set(field.code, field);
+  }
+  return [...values.values()];
+}
 export type FAQItem = { question: string; answer: string };
 export type PlantPassportData = {
   origin?: string;
@@ -74,7 +101,6 @@ export type ProductDetail = {
   description: string;
   careInstructions: string;
   images: string[];
-  coverImage?: string;
   variants: ProductVariant[];
   recommendations: CatalogProduct[];
   catalogSection: string;

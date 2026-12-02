@@ -29,7 +29,6 @@ type readinessChecker interface {
 }
 
 type Dependencies struct {
-	EditorReconciler    editorReconcileSource
 	StagingMedia        stagingPublicMedia
 	StaticAssetsBaseURL string
 	EditorReferences    editorReferenceSource
@@ -95,15 +94,11 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		dependencies.Admin,
 		dependencies.Refunds,
 	)
-	mux.HandleFunc("GET /api/v1/admin/products/editor-sync", editorSyncJobHandler(adminAPI))
-	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-sync", editorSyncJobHandler(adminAPI))
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/editor-plan", editorPlanHandler(adminAPI))
-	reconcileSlots := make(chan struct{}, 1)
-	mux.HandleFunc("GET /api/v1/admin/products/{id}/reconcile/{channel}", editorReconciliationHandler(adminAPI, dependencies.EditorReconciler, reconcileSlots))
-	mux.HandleFunc("POST /api/v1/admin/products/{id}/reconcile/{channel}", editorReconciliationHandler(adminAPI, dependencies.EditorReconciler, reconcileSlots))
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-cards", editorMarketplaceCardsHandler(adminAPI, dependencies.EditorReferences))
-	mux.HandleFunc("PUT /api/v1/admin/products/{id}/editor-plan", editorPlanHandler(adminAPI))
-	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-plan/sync-existing", editorSyncExistingHandler(adminAPI))
+	mux.HandleFunc("GET /api/v1/admin/products/exchange-status", editorExchangeStatusHandler(adminAPI))
+	mux.HandleFunc("PUT /api/v1/admin/products/{id}/editor-plan", editorVersionResponse(editorPlanHandler(adminAPI)))
+	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-plan/sync-existing", editorVersionResponse(editorSyncExistingHandler(adminAPI)))
 	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-publications/{channel}/retry", editorPublicationRetryHandler(adminAPI))
 	mux.HandleFunc("GET /api/v1/admin/catalog-editor/references", editorReferencesHandler(adminAPI, dependencies.EditorReferences))
 
@@ -113,7 +108,6 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		mux.HandleFunc("GET /api/v1/admin/flowwow", flowwowHandler(adminAPI, dependencies.Flowwow, "list"))
 		mux.HandleFunc("GET /api/v1/admin/flowwow/references", flowwowHandler(adminAPI, dependencies.Flowwow, "references"))
 		mux.HandleFunc("GET /api/v1/admin/flowwow/products", flowwowHandler(adminAPI, dependencies.Flowwow, "products"))
-		mux.HandleFunc("POST /api/v1/admin/flowwow/links", flowwowAttachHandler(adminAPI, dependencies.Flowwow))
 	}
 
 	if dependencies.Avito != nil {
@@ -322,7 +316,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/products/merge", adminAPI.mergeProducts)
 	mux.HandleFunc("POST /api/v1/admin/products/merge-published", adminAPI.mergePublishedProducts)
 	mux.HandleFunc("POST /api/v1/admin/products/merge-published/preview", adminAPI.previewPublishedMerge)
-	mux.HandleFunc("PATCH /api/v1/admin/products/{id}", adminAPI.updateProduct)
+	mux.HandleFunc("PATCH /api/v1/admin/products/{id}", editorVersionResponse(adminAPI.updateProduct))
 	mux.HandleFunc("DELETE /api/v1/admin/products/{id}", adminAPI.removeProduct)
 	registerAdminCatalogToolRoutes(mux, adminAPI, dependencies.ProductPhotos)
 	if dependencies.Reviews != nil {
@@ -358,8 +352,6 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("DELETE /api/v1/admin/procurement/plan-drafts/{id}", procurementAPI.deleteNamedPlanDraft)
 	mux.HandleFunc("POST /api/v1/admin/procurement/plans/preview", procurementAPI.previewPlan)
 	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}", procurementAPI.orderDetail)
-	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}/flowwow-prices", marketplacePriceConfirmationHandler(adminAPI, true))
-	mux.HandleFunc("POST /api/v1/admin/procurement/orders/{id}/flowwow-prices", marketplacePriceConfirmationHandler(adminAPI, true))
 	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}/saby-prices.xlsx", procurementAPI.sabyPriceXLSX)
 	mux.HandleFunc("POST /api/v1/admin/procurement/orders/{id}/saby-prices.xlsx", procurementAPI.sabyPriceXLSX)
 	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}/receiving.pdf", procurementAPI.receivingPDF)

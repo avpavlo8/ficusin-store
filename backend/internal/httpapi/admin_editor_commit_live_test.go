@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/avpavlo8/ficusin-store/backend/internal/catalog"
 	"image"
 	"image/png"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,12 +22,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type editorTestStorage map[string][]byte
+type editorTestStorage struct {
+	writes int
+	files  map[string][]byte
+}
 
 func (editorTestStorage) Configured() bool            { return true }
 func (editorTestStorage) PublicURL(key string) string { return "https://images.example.test/" + key }
-func (s editorTestStorage) Put(_ context.Context, key string, body []byte, _ string) error {
-	s[key] = body
+func (s *editorTestStorage) Put(_ context.Context, key string, body []byte, _ string) error {
+	s.files[key] = body
+	s.writes++
 	return nil
 }
 
@@ -63,7 +69,7 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 			}
 		}
 	}()
-	storage := editorTestStorage{}
+	storage := &editorTestStorage{files: map[string][]byte{}}
 	deps := adminDependencies(repo, actor.Role, "test@example.invalid")
 	deps.Auth = adminAuthStub{user: &auth.User{ID: actor.CustomerID, AdminRole: actor.Role, FullName: "Editor"}}
 	deps.ProductPhotos = storage
@@ -82,7 +88,7 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := adminRequest(http.MethodPost, path+"/editor-uploads", "")
-	req.Body = io.NopCloser(&data)
+	req.Body = io.NopCloser(bytes.NewReader(data.Bytes()))
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)
@@ -90,8 +96,18 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	var upload struct{ Token string }
-	if err = json.Unmarshal(response.Body.Bytes(), &upload); err != nil || upload.Token == "" || len(storage) != 2 {
+	if err = json.Unmarshal(response.Body.Bytes(), &upload); err != nil || upload.Token == "" || len(storage.files) != 2 || storage.writes != 2 {
 		t.Fatal(upload, err)
+	}
+	req = adminRequest(http.MethodPost, path+"/editor-uploads", "")
+	req.Body = io.NopCloser(bytes.NewReader(data.Bytes()))
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	var repeated struct{ Token string }
+	json.Unmarshal(response.Body.Bytes(), &repeated)
+	if response.Code != 201 || repeated.Token != upload.Token || len(storage.files) != 2 || storage.writes != 2 {
+		t.Fatal(response.Code, repeated)
 	}
 	before, err := repo.ListProductMedia(ctx, product.ID)
 	if err != nil || len(before) != 0 {
@@ -101,20 +117,87 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	if err = pool.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&saveID); err != nil {
 		t.Fatal(err)
 	}
-	payload := fmt.Sprintf(`{"saveId":%q,"baseSaveId":"","product":{"description":"Published"},"galleries":[{"variantId":0,"before":[],"photos":[{"upload":%q}]}]}`, saveID, upload.Token)
+	// The third image becomes the cover while its display position stays third.
+	var first, second int64
+	if err = pool.QueryRow(ctx, `INSERT INTO product_media(product_id,object_key,sort_order,is_primary) VALUES($1,'first',0,1) RETURNING id`, product.ID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if err = pool.QueryRow(ctx, `INSERT INTO product_media(product_id,object_key,sort_order) VALUES($1,'second',1) RETURNING id`, product.ID).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE products SET status='published' WHERE id=$1`, product.ID); err != nil {
+		t.Fatal(err)
+	}
+	products, err := repo.ListEditorProducts(ctx, product.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nextID string
+	if err = pool.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&nextID); err != nil {
+		t.Fatal(err)
+	}
+	payload := fmt.Sprintf(`{"saveId":%q,"baseRevision":%d,"product":{"description":"Published"},"galleries":[{"variantId":0,"before":[%d,%d],"photos":[{"mediaId":%d},{"mediaId":%d},{"upload":%q,"primary":true}]}]}`, saveID, products[0].EditorRevision, first, second, first, second, upload.Token)
+	serve := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, adminRequest(method, path, body))
+		return w
+	}
+	// Fail after the product patch was executed; verify the row and its revision were rolled back.
+	broken := strings.Replace(payload, upload.Token, "missing-upload", 1)
+	if w := serve("POST", path+"/editor-commit", broken); w.Code != 400 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	beforeFailure, err := repo.ListEditorProducts(ctx, product.ID)
+	if err != nil || beforeFailure[0].Description == "Published" || beforeFailure[0].EditorRevision != products[0].EditorRevision {
+		t.Fatal(beforeFailure, err)
+	}
+	var success []byte
 	for range 2 {
-		response = httptest.NewRecorder()
-		router.ServeHTTP(response, adminRequest(http.MethodPost, path+"/editor-commit", payload))
-		if response.Code != 200 {
-			t.Fatal(response.Code, response.Body.String())
+		w := serve("POST", path+"/editor-commit", payload)
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
 		}
 		var result admin.EditorCommitResult
-		if err = json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Product.Description != "Published" || result.Product.EditorSaveID != saveID {
+		if err = json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Product.Description != "Published" || result.SaveID != saveID {
 			t.Fatal(result, err)
 		}
+		if success != nil && !bytes.Equal(success, w.Body.Bytes()) {
+			t.Fatal("different receipt on replay")
+		}
+		success = append([]byte(nil), w.Body.Bytes()...)
+	}
+	if w := serve("GET", path+"/editor-commits/"+saveID, ""); w.Code != 200 || !bytes.Equal(success, w.Body.Bytes()) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := serve("POST", path+"/editor-commit", strings.Replace(payload, "Published", "Different", 1)); w.Code != 409 {
+		t.Fatal(w.Code)
+	}
+	if w := serve("POST", path+"/editor-commit", strings.Replace(payload, saveID, nextID, 1)); w.Code != 409 {
+		t.Fatal(w.Code)
 	}
 	after, err := repo.ListProductMedia(ctx, product.ID)
-	if err != nil || len(after) != 1 || !after[0].Primary {
+	if err != nil || len(after) != 3 || after[0].ID != first || after[1].ID != second || !after[2].Primary || after[0].Primary {
 		t.Fatal(after, err)
 	}
+	detail, err := catalog.NewPostgresRepository(pool).DetailBySlug(ctx, product.ProductCode)
+	if err != nil || len(detail.Images) != 3 || detail.Images[0] != "first" || detail.Images[2] != after[2].URL {
+		t.Fatal(detail.Images, err)
+	}
+	var revision int64
+	if err = pool.QueryRow(ctx, "SELECT editor_revision FROM products WHERE id=$1", product.ID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	// An obsolete ID can be recovered only from a matching durable URL in this card.
+	recover := fmt.Sprintf(`{"saveId":%q,"baseRevision":%d,"product":{},"galleries":[{"variantId":0,"before":[214748364700,%d,%d],"photos":[{"mediaId":214748364700,"source":"first"},{"mediaId":%d},{"upload":%q,"primary":true}]}]}`, nextID, revision, second, after[2].ID, second, upload.Token)
+	if w := serve("POST", path+"/editor-commit", strings.Replace(recover, `"source":"first"`, `"source":"other product"`, 1)); w.Code != 409 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := serve("POST", path+"/editor-commit", recover); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	final, err := repo.ListProductMedia(ctx, product.ID)
+	if err != nil || len(final) != 3 || final[0].ID != first || final[2].ID != after[2].ID || !final[2].Primary {
+		t.Fatal(final, err)
+	}
+
 }
