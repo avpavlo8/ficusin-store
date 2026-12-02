@@ -347,6 +347,7 @@ export function MergeProductsDialog({
 }
 
 type PublishedMergePreview = {
+  identityWarning?: string;
   ready: boolean;
   targetProductCode?: string;
   sourceProductCodes?: string[];
@@ -373,6 +374,7 @@ export function PublishedMergePreviewDialog({
   const [expectedSKUs, setExpectedSKUs] = useState("");
   const [mergeSizes, setMergeSizes] = useState<AdminVariant[]>([]);
   const [replaceVariantId, setReplaceVariantId] = useState(0);
+  const [identityConfirmation, setIdentityConfirmation] = useState("");
   const [sourceVariantId, setSourceVariantId] = useState(0);
   const [operationError, setOperationError] = useState("");
   const [sizeError, setSizeError] = useState("");
@@ -441,6 +443,7 @@ export function PublishedMergePreviewDialog({
     }
   };
   const requestBody = () => ({
+    identityConfirmation: identityConfirmation || undefined,
     targetRevision: attachVariant ? (products[0]?.editorSaveId ?? "") : undefined,
     sourceRevision: attachVariant ? (products[1]?.editorSaveId ?? "") : undefined,
     replaceVariantId: replaceVariantId || undefined,
@@ -507,7 +510,7 @@ export function PublishedMergePreviewDialog({
       {operationError && <p role="alert">{operationError}</p>}
       <p>
         {attachVariant ? (
-          "Перед переносом сохраните нужные правки в редакторе. Выберите размер для переноса в открытую карточку. Остальные размеры исходного товара останутся на месте. Если это единственный размер, старый адрес будет вести на основную карточку."
+          "Перед переносом сохраните нужные правки в редакторе. Выберите размер для переноса в открытую карточку. Если это последний активный размер, исходная карточка исчезнет из каталога, её архивные размеры перейдут в архив основной карточки, а старый адрес будет вести на основную."
         ) : (
           <>
             Проверка только читает базу. Выберите основную карточку. Все её размеры и размеры
@@ -568,8 +571,9 @@ export function PublishedMergePreviewDialog({
             {mergeSizes.map((x) => (
               <li key={x.id}>
                 {attachVariant && x.productId !== targetId && (
-                  <label>
+                  <label style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                     <input
+                      style={{ width: 16, height: 16, minHeight: 16, flex: "none", margin: 0 }}
                       type="radio"
                       name="sourceVariant"
                       checked={sourceVariantId === x.id}
@@ -665,6 +669,24 @@ export function PublishedMergePreviewDialog({
             Основная карточка: {preview.targetProductCode || "—"}; исходные:{" "}
             {preview.sourceProductCodes?.join(", ") || "—"}
           </span>
+          {preview.identityWarning && (
+            <label>
+              <strong>{preview.identityWarning}</strong>
+              <span>
+                <input
+                  type="checkbox"
+                  style={{ width: 16, height: 16, minHeight: 16 }}
+                  checked={identityConfirmation === preview.identityWarning}
+                  onChange={(e) => {
+                    setIdentityConfirmation(e.target.checked ? preview.identityWarning! : "");
+                    setPreview({ ...preview, ready: false });
+                    setConfirmation("");
+                  }}
+                />{" "}
+                Подтверждаю перенос этого размера
+              </span>
+            </label>
+          )}
           {preview.blockers.map((blocker) => (
             <p className="admin-inline-error" key={blocker}>
               {blocker}

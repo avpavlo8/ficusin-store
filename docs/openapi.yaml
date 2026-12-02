@@ -8525,6 +8525,8 @@ components:
       additionalProperties: false
     admin.PublishedMergeRequest:
       properties:
+        identityConfirmation:
+          type: string
         sourceRevision:
           type: string
         targetRevision:
