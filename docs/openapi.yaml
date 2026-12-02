@@ -4593,6 +4593,45 @@ paths:
                     items: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/reconcile/{channel}:
+    get:
+      operationId: get_admin_products_id_reconcile_channel
+      x-source: backend/internal/httpapi/admin_editor_reconcile.go#editorReconciliationHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Compare the selected linked variant or apply one reviewed field.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: path, name: channel, required: true, schema: { type: string, enum: [wb, ozon, saby, flowwow] } }
+        - { in: query, name: variantId, required: true, schema: { type: integer } }
+      responses:
+        2XX: { description: Comparison or acknowledged field operation. }
+        default: { $ref: "#/components/responses/ValidationError" }
+    post:
+      operationId: post_admin_products_id_reconcile_channel
+      x-source: backend/internal/httpapi/admin_editor_reconcile.go#editorReconciliationHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.manage]
+      description: Compare the selected linked variant or apply one reviewed field.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: path, name: channel, required: true, schema: { type: string, enum: [wb, ozon, saby, flowwow] } }
+        - { in: query, name: variantId, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [field, version]
+              properties:
+                field: { type: string }
+                version: { type: string }
+      responses:
+        2XX: { description: Comparison or acknowledged field operation. }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/marketplace-cards:
     get:
       operationId: get_admin_products_id_marketplace_cards

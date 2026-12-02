@@ -284,11 +284,13 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		}
 		var out struct {
 			Items []struct {
-				ID           int64    `json:"id"`
-				OfferID      string   `json:"offer_id"`
-				Barcodes     []string `json:"barcodes"`
-				Images       any      `json:"images"`
-				PrimaryImage any      `json:"primary_image"`
+				ID           int64           `json:"id"`
+				OfferID      string          `json:"offer_id"`
+				Barcodes     []string        `json:"barcodes"`
+				Images       any             `json:"images"`
+				PrimaryImage any             `json:"primary_image"`
+				ColorImage   json.RawMessage `json:"color_image"`
+				Images360    json.RawMessage `json:"images360"`
 				Statuses     struct {
 					StatusName string `json:"status_name"`
 					IsCreated  *bool  `json:"is_created"`
@@ -324,6 +326,14 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.OfferID,
 			ImageCount: len(primary), Gallery: &ce.RemoteGallery{Photos: primary, Incomplete: !imagesOK || !primaryOK},
 			RemoteStatus: v.Statuses.StatusName, IsCreated: v.Statuses.IsCreated}
+		var colors, rotations []string
+		if json.Unmarshal(v.ColorImage, &colors) == nil && len(colors) <= 1 && json.Unmarshal(v.Images360, &rotations) == nil {
+			ids.Gallery.OzonAuxKnown = true
+			ids.Gallery.Ozon360 = rotations
+			if len(colors) == 1 {
+				ids.Gallery.OzonColor = colors[0]
+			}
+		}
 		if len(v.Barcodes) > 0 {
 			ids.Barcode = v.Barcodes[0]
 		}
@@ -412,6 +422,12 @@ func (p *CatalogPublisher) searchWBCards(ctx context.Context, identifier string,
 	return nil, errors.New("достигнут предел страниц каталога WB, поиск не завершён")
 }
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
+	if ch == "wb" && s.InitialWBPrice != "" {
+		r.WBPrice = s.InitialWBPrice
+		if s.UpdateRequest != nil && s.UpdateRequest.Action == "creating" {
+			s.UpdateRequest.WBPrice = s.InitialWBPrice
+		}
+	}
 	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
@@ -529,7 +545,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		matcher.wildberries = true
 		legacyPhotoWrite := !s.WBPhotoMatching && s.PhotoCount != nil && s.SitePhotos != nil
 		check := s
-		if legacyPhotoWrite {
+		if legacyPhotoWrite || s.PhotoCount != nil && len(ids.Gallery.Photos) > *s.PhotoCount && len(s.PhotoWrite)+len(s.PhotoRemoved) > 0 {
 			count := len(ids.Gallery.Photos)
 			check.PhotoCount = &count
 		}

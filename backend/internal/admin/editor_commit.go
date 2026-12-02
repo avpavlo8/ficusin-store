@@ -92,7 +92,7 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	}
 	var current string
 	var busy bool
-	err = tx.QueryRow(ctx, "SELECT COALESCE((SELECT save_id::text FROM ("+latestEditorSiteSave+") rev),''), EXISTS(SELECT 1 FROM catalog_editor_sync_jobs WHERE product_id=$1 AND site_save_started_at>NOW()-INTERVAL '10 minutes')", id).Scan(&current, &busy)
+	err = tx.QueryRow(ctx, "SELECT COALESCE((SELECT save_id::text FROM ("+latestEditorSiteSave+") rev),''), EXISTS(SELECT 1 FROM catalog_editor_sync_jobs WHERE product_id=$1 AND site_save_started_at>NOW()-INTERVAL '10 minutes') OR EXISTS(SELECT 1 FROM editor_field_repairs repair JOIN product_variants v ON v.id=repair.variant_id WHERE v.product_id=$1 AND repair.outcome='sending' AND repair.created_at>now()-interval '2 minutes')", id).Scan(&current, &busy)
 	if err != nil {
 		return result, err
 	}

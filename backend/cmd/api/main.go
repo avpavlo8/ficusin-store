@@ -341,6 +341,7 @@ func main() {
 		StaticAssetsBaseURL: cfg.StaticAssetsBaseURL,
 		Environment:         cfg.Environment,
 		EditorReferences:    editorReferences,
+		EditorReconciler:    &integration.EditorReconciler{Markets: editorReferences, Flowwow: flowwowService.Client, Saby: sabyProcurementClient},
 		Catalog:             catalogRepository,
 		Auth:                authService,
 		Orders:              orderRepository,

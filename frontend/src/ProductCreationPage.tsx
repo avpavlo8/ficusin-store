@@ -1,3 +1,4 @@
+import { EditorReconciliation } from "./EditorReconciliation";
 import { PublishedMergePreviewDialog } from "./AdminCatalogDialogs";
 import { AdminProductSearch } from "./AdminProductSearch";
 import { stageEditorPhoto } from "./editorPhotoUpload";
@@ -2683,6 +2684,24 @@ export function ProductCreationPage({
                 />
               )}
 
+              {productId &&
+                variant.serverId &&
+                (() => {
+                  const channels = ["wb", "ozon", "flowwow", "saby"].filter((c) =>
+                    c === "saby"
+                      ? !!sabyLinks[String(variant.serverId)]
+                      : !!linkedMarketplaces[c as "wb" | "ozon" | "flowwow"],
+                  );
+                  return (
+                    <EditorReconciliation
+                      key={productId + "-" + variant.serverId + "-" + channels.join(",")}
+                      productId={productId}
+                      variantId={variant.serverId}
+                      channels={channels}
+                      manage={canManage && !saving}
+                    />
+                  );
+                })()}
               {channelStatuses
                 .filter(
                   (status) =>

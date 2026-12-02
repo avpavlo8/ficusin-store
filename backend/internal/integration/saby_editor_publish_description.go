@@ -31,34 +31,9 @@ func sabyEditorDescriptionMatches(actual, expected json.RawMessage) bool {
 	if sabyEditorJSONEqual(actual, expected) {
 		return true
 	}
-	read := func(raw json.RawMessage) (string, bool) {
-		var value any
-		if json.Unmarshal(raw, &value) != nil {
-			return "", false
-		}
-		if encoded, ok := value.(string); ok {
-			var nested any
-			if json.Unmarshal([]byte(encoded), &nested) == nil {
-				if _, ok := nested.([]any); ok {
-					value = nested
-				}
-			}
-		}
-		var text strings.Builder
-		if !appendSabyDescriptionText(&text, value) {
-			return "", false
-		}
-		rendered := strings.Map(func(r rune) rune {
-			switch r {
-			case '\u00ad', '\u200b', '\ufeff':
-				return -1 // Rich-editor formatting and empty-line markers.
-			}
-			return r
-		}, text.String())
-		return strings.Join(strings.Fields(rendered), " "), true
-	}
-	got, ok := read(actual)
-	want, valid := read(expected)
+
+	got, ok := sabyDescriptionText(actual)
+	want, valid := sabyDescriptionText(expected)
 	return ok && valid && got == want
 }
 
@@ -102,4 +77,31 @@ func appendSabyDescriptionText(text *strings.Builder, value any) bool {
 		return false
 	}
 	return true
+}
+
+func sabyDescriptionText(raw json.RawMessage) (string, bool) {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return "", false
+	}
+	if encoded, ok := value.(string); ok {
+		var nested any
+		if json.Unmarshal([]byte(encoded), &nested) == nil {
+			if _, ok := nested.([]any); ok {
+				value = nested
+			}
+		}
+	}
+	var text strings.Builder
+	if !appendSabyDescriptionText(&text, value) {
+		return "", false
+	}
+	rendered := strings.Map(func(r rune) rune {
+		switch r {
+		case '\u00ad', '\u200b', '\ufeff':
+			return -1 // Rich-editor formatting and empty-line markers.
+		}
+		return r
+	}, text.String())
+	return strings.Join(strings.Fields(rendered), " "), true
 }

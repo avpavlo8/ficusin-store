@@ -364,13 +364,18 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return fmt.Errorf("%w: код СБИС не найден в загруженном справочнике", ErrInvalidInput)
 				}
 			}
-			var occupied bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$1 AND id<>$2) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND id_type='id' AND external_id=$1 AND (variant_id IS DISTINCT FROM $2) AND product_id<>$3)`, id, v.VariantID, productID).Scan(&occupied); err != nil {
+			var owner string
+			if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT string_agg(DISTINCT p.name||' (карточка '||p.product_code::text||COALESCE(', '||v.label,'')||')',', ') FROM (
+              SELECT product_id,id AS variant_id FROM product_variants WHERE saby_id=$1 AND id<>$2
+              UNION SELECT product_id,variant_id FROM product_external_ids WHERE provider='saby' AND id_type='id' AND external_id=$1 AND (product_id<>$3 OR variant_id IS NOT NULL AND variant_id<>$2)
+              UNION SELECT id,NULL FROM products WHERE saby_id=$1 AND id<>$3
+            ) other JOIN products p ON p.id=other.product_id LEFT JOIN product_variants v ON v.id=other.variant_id),'')`, id, v.VariantID, productID).Scan(&owner); err != nil {
 				return err
 			}
-			if occupied {
-				return fmt.Errorf("%w: код уже связан с другим товаром СБИС", ErrInvalidInput)
+			if owner != "" {
+				return fmt.Errorf("%w: код СБИС %s уже связан с %s. Проверьте владельца связи или добавьте существующий размер", ErrInvalidInput, code, owner)
 			}
+
 			if sabyID != "" && sabyID != id {
 				if err = rebindVariantToSabyTx(ctx, tx, actor, v.VariantID, sabyID, id, true); err != nil {
 					return err
@@ -488,6 +493,12 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return err
 				}
 				continue
+			}
+			if channel == "wb" && (action == "create" || action == "resolve") && (v.PriceMode == "auto" || v.PriceMode == "" && strings.TrimSpace(v.WBPrice) == "") {
+				v.WBPrice, err = automaticWBPrice(ctx, tx, v.VariantID, price)
+				if err != nil {
+					return err
+				}
 			}
 			if channel != "saby" && action == "create" {
 				if price <= 0 || len(images) == 0 {
@@ -721,4 +732,15 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 	fingerprintRaw, _ := json.Marshal(fingerprintPayload)
 	sum := sha256.Sum256(fingerprintRaw)
 	return hex.EncodeToString(sum[:])
+}
+
+func automaticWBPrice(ctx context.Context, tx pgx.Tx, variant, retail int64) (string, error) {
+	amount, _, available, err := catalogeditor.PriceFormula(ctx, tx, variant, "wb", retail)
+	if err != nil {
+		return "", err
+	}
+	if !available || amount <= 0 {
+		return "", fmt.Errorf("%w: для расчёта цены WB проверьте розничную цену, габариты упаковки и настройки тарифа", ErrInvalidInput)
+	}
+	return fmt.Sprintf("%d.%02d", amount/100, amount%100), nil
 }

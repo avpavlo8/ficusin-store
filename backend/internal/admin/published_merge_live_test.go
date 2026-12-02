@@ -425,8 +425,13 @@ func TestManagerTransfersExistingSize(t *testing.T) {
 		return rev
 	}
 	req.TargetRevision, req.SourceRevision = revision(a), revision(b)
+	req.TargetRevision = "stale-catalog-list"
 	preview, err = r.PreviewPublishedMerge(ctx, actor, req)
-	if err != nil || preview.IdentityWarning == "" || preview.Ready {
+	if preview.TargetRevision == req.TargetRevision || preview.TargetRevision == "" {
+		t.Fatal("preview failed to refresh stale revision")
+	}
+	req.TargetRevision = preview.TargetRevision
+	if err != nil || preview.IdentityWarning == "" || !preview.Ready {
 		t.Fatalf("missing warning: %+v %v", preview, err)
 	}
 	if err = r.MergePublishedProducts(ctx, actor, req); err == nil {
