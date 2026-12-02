@@ -307,7 +307,12 @@ func (handlers adminHandlers) products(response http.ResponseWriter, request *ht
 	}
 	var products []admin.Product
 	var err error
-	if raw := request.URL.Query().Get("id"); raw != "" {
+	raw := request.PathValue("id")
+	single := raw != ""
+	if !single {
+		raw = request.URL.Query().Get("id")
+	}
+	if raw != "" {
 		id, e := strconv.ParseInt(raw, 10, 64)
 		if e != nil || id < 1 {
 			writeJSON(response, 400, errorResponse{Error: "Некорректный товар"})
@@ -326,6 +331,15 @@ func (handlers adminHandlers) products(response http.ResponseWriter, request *ht
 	}
 	if err != nil {
 		handlers.failed(response, "list admin products", err)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	if single {
+		if len(products) == 0 {
+			writeJSON(response, http.StatusNotFound, errorResponse{Error: "Товар не найден"})
+			return
+		}
+		writeJSON(response, http.StatusOK, map[string]any{"product": products[0]})
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"products": products})

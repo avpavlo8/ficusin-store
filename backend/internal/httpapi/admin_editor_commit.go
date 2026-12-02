@@ -20,7 +20,11 @@ func editorCommitHandler(h adminHandlers) http.HandlerFunc {
 			return
 		}
 		var in admin.EditorCommit
-		if decodeJSONWithLimit(r, &in, 4<<20) != nil {
+		if err := decodeJSONWithLimit(r, &in, 4<<20); err != nil {
+			if err.Error() == `json: unknown field "baseSaveId"` {
+				writeJSON(w, http.StatusConflict, errorResponse{Error: "Редактор обновился. Обновите страницу и откройте товар заново."})
+				return
+			}
 			writeJSON(w, 400, errorResponse{Error: "Некорректные данные карточки"})
 			return
 		}

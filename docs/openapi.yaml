@@ -4411,6 +4411,27 @@ paths:
         default:
           $ref: "#/components/responses/ValidationError"
   /admin/products/{id}:
+    get:
+      operationId: get_admin_products_id
+      x-source: backend/internal/httpapi/admin.go#products
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Returns a single current product and its editor revision for open catalog editors.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The requested product.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [product]
+                properties:
+                  product: { type: object }
+        default:
+          $ref: "#/components/responses/ValidationError"
     delete:
       operationId: delete_admin_products_id
       x-source: backend/internal/httpapi/admin_product_removal.go#removeProduct
