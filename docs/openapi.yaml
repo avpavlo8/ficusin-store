@@ -17,10 +17,10 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read only the packaging season used for automatic marketplace pricing in the product editor. Does not expose or change other runtime settings.
+      description: Read the packaging season and marketplace publication mode for the product editor.
       responses:
         "200":
-          description: Current shared packaging season.
+          description: Packaging season and configured publication mode.
           content:
             application/json:
               schema:
@@ -28,6 +28,9 @@ paths:
                 required: [values]
                 additionalProperties: false
                 properties:
+                  publicationMode:
+                    type: string
+                    enum: [disabled, mock, live]
                   values:
                     type: object
                     required: [cdek.packaging_season]

@@ -7,7 +7,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/settings"
 )
 
-// The product editor needs packaging season, not access to the global settings.
+// The product editor reads its packaging season and outbound mode with products.read.
 func editorSettingsHandler(h adminHandlers, config settingsService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
@@ -22,8 +22,12 @@ func editorSettingsHandler(h adminHandlers, config settingsService) http.Handler
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "Не удалось определить сезон упаковки"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		result := map[string]any{
 			"values": map[string]string{settings.CDEKPackagingSeason: season},
-		})
+		}
+		if publisher, ok := h.repository.(interface{ EditorPricePublicationMode() string }); ok {
+			result["publicationMode"] = publisher.EditorPricePublicationMode()
+		}
+		writeJSON(w, http.StatusOK, result)
 	}
 }

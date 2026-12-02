@@ -214,7 +214,21 @@ export function ProductCreationPage({
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   const loadedMarketplaceCards = useRef(new Set<string>());
-  const [publicationMode, setPublicationMode] = useState("disabled");
+  const [publicationMode, setPublicationMode] = useState<string>();
+  useEffect(() => {
+    if (productId || tab !== "channels" || publicationMode) return;
+    const controller = new AbortController();
+    void api<{ publicationMode?: string }>("/api/v1/admin/catalog-editor/settings", {
+      signal: controller.signal,
+    })
+      .then((settings) => {
+        if (!controller.signal.aborted) setPublicationMode(settings.publicationMode);
+      })
+      .catch(() => {
+        // Only a confirmed server mode can describe whether outbound writes are enabled.
+      });
+    return () => controller.abort();
+  }, [productId, tab, publicationMode]);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
   const [mergeOpen, setMergeOpen] = useState(false);
   const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
@@ -488,7 +502,7 @@ export function ProductCreationPage({
           setPlanState("ready");
           setChannelLinks(data.links || {});
           setSabyLinks(data.sabyLinks || {});
-          setPublicationMode(data.publicationMode || "disabled");
+          setPublicationMode(data.publicationMode);
           setChannelStatuses(data.publications || []);
           setChannelBarcodes(data.barcodes || {});
           const current = latest.current;
@@ -2227,7 +2241,7 @@ export function ProductCreationPage({
             </section>
           ) : (
             <>
-              {publicationMode !== "live" && (
+              {(publicationMode === "disabled" || publicationMode === "mock") && (
                 <p className="editor-publication-mode" role="status">
                   {publicationMode === "mock"
                     ? "Локальная проверка API. Реальные товары на площадках не создаются."

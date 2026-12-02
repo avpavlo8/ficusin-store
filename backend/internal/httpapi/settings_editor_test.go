@@ -22,15 +22,16 @@ func TestEditorSettingsExposeOnlyPackagingSeason(t *testing.T) {
 	for _, role := range []string{admin.RoleOwner, admin.RoleManager, admin.RoleAdministrator} {
 		for _, season := range []string{"summer", "winter"} {
 			t.Run(role+"/"+season, func(t *testing.T) {
-				deps := adminDependencies(&adminRepositoryStub{}, role, "editor@example.com")
+				deps := adminDependencies(&editorPriceStub{}, role, "editor@example.com")
 				deps.Settings = &editorSettingsStore{season: season}
 				response := httptest.NewRecorder()
 				NewRouter(discardLogger(), deps).ServeHTTP(response, adminRequest(http.MethodGet, "/api/v1/admin/catalog-editor/settings?include=all", ""))
 				var result struct {
-					Values map[string]string `json:"values"`
+					Values          map[string]string `json:"values"`
+					PublicationMode string            `json:"publicationMode"`
 				}
 				err := json.Unmarshal(response.Body.Bytes(), &result)
-				if response.Code != http.StatusOK || err != nil || len(result.Values) != 1 || result.Values["cdek.packaging_season"] != season {
+				if response.Code != http.StatusOK || err != nil || result.PublicationMode != "mock" || len(result.Values) != 1 || result.Values["cdek.packaging_season"] != season {
 					t.Fatalf("status=%d body=%s err=%v", response.Code, response.Body.String(), err)
 				}
 			})
