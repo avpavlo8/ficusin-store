@@ -297,6 +297,9 @@ func (e *MarketplaceExecutor) ReadEditorCard(ctx context.Context, channel, ident
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.
 func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, channel, article string) (*ce.RemoteCard, error) {
+	if !e.Configured(channel) {
+		return nil, errors.New("Подключение площадки не настроено")
+	}
 	p := &CatalogPublisher{Executor: e}
 	ids, err := p.lookup(ctx, channel, article, true)
 	if err != nil {
@@ -310,5 +313,11 @@ func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, chann
 		identifier = ids.ProductID
 	}
 	card, err := e.ReadEditorCard(ctx, channel, identifier)
-	return &card, err
+	if err != nil {
+		return nil, err
+	}
+	if card.ExternalIDs.ProductID != ids.ProductID || card.ExternalIDs.OfferID != article {
+		return nil, errors.New("Связь карточки изменилась во время поиска")
+	}
+	return &card, nil
 }

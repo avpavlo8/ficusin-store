@@ -268,3 +268,10 @@ func (s *Service) checkShop(ctx context.Context) error {
 	}
 	return nil
 }
+
+func (s *Service) ReadEditorCardByArticle(ctx context.Context, channel, article string) (*ce.RemoteCard, error) {
+	if s.Mode != "live" && s.Mode != "mock" {
+		return nil, errors.New("Подключение Flowwow выключено")
+	}
+	return s.Client.ReadEditorCardByArticle(ctx, channel, article)
+}

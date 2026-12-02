@@ -27,7 +27,8 @@ export function mergeMarketplaceCards(
   const untouchedOzon = !current.ozon.category.id && !current.model;
   for (const channel of ["ozon", "wb"] as const) {
     const remote = cards[channel];
-    if (!remote) continue;
+    if (!remote?.externalIds?.offerId || !remote.card?.channel || !remote.card.marketplace)
+      continue;
     const source = remote.card.marketplace,
       local = merged[channel];
     const remoteArticle = remote.externalIds.offerId;
@@ -72,7 +73,13 @@ export function replaceMarketplaceCard(
   remote: RemoteMarketplaceCard,
 ): MarketplaceCommon {
   const local = current[channel];
-  if (local.article?.trim() !== remote.externalIds.offerId) return current;
+  if (
+    !remote?.externalIds?.offerId ||
+    !remote.card?.channel ||
+    !remote.card.marketplace ||
+    local.article?.trim() !== remote.externalIds.offerId
+  )
+    return current;
   const source = remote.card.marketplace;
   return {
     ...current,
@@ -83,10 +90,14 @@ export function replaceMarketplaceCard(
     ...(channel === "ozon" ? { model: source.model || "", units: source.units || 0 } : {}),
     [channel]: {
       ...local,
+      articleCheck: "found",
+      enabled: true,
+      mode: "link",
       name: remote.card.channel.name ?? (source.name || remote.card.name || ""),
       description:
         remote.card.channel.description ?? (source.description || remote.card.description || ""),
-      existingId: channel === "wb" ? remote.externalIds.productId : remote.externalIds.offerId,
+      existingId:
+        channel === "wb" ? remote.externalIds.productId : `id:${remote.externalIds.productId}`,
       category: { ...remote.card.channel.category },
       attributes: { ...remote.card.channel.attributes },
     },

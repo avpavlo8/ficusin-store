@@ -1,78 +1,76 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./adminShared";
-import type { MarketplaceChannel } from "./catalogEditorChannels";
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 
+export type ArticleCheck = "pending" | "failed" | "found" | "absent";
 export function MarketplaceSellerArticle({
   channel,
-  value,
-  fallback,
-  linked,
+  article,
+  check,
   productId,
   variantId,
-  onChange,
-  onResolved,
+  onInput,
+  onResult,
+  onFailure,
+  linked = false,
+  readOnly = false,
 }: {
-  channel: "wb" | "ozon";
-  value: MarketplaceChannel;
-  fallback: string;
-  linked: boolean;
+  channel: "wb" | "ozon" | "flowwow";
+  article: string;
+  check?: ArticleCheck;
   productId?: number;
   variantId?: number;
-  onChange: (value: MarketplaceChannel) => void;
-  onResolved: (card: RemoteMarketplaceCard) => void;
+  linked?: boolean;
+  readOnly?: boolean;
+  onInput: (article: string) => void;
+  onResult: (card: RemoteMarketplaceCard | null) => void;
+  onFailure: () => void;
 }) {
-  const title = channel === "wb" ? "Wildberries" : "Ozon";
-  const article = value.replaceLink
-    ? value.article || ""
-    : linked
-      ? value.linkedArticle || fallback || value.article || ""
-      : value.article || "";
-  const [status, setStatus] = useState<{
-    article: string;
-    message: string;
-    error: boolean;
-    found?: boolean;
-  }>({ article: "", message: "", error: false });
-  const generation = useRef(0);
-  const resolved = useRef(onResolved);
+  const title = { wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel];
+  const callbacks = useRef({ onResult, onFailure });
+  callbacks.current = { onResult, onFailure };
+  const [failure, setFailure] = useState("");
   useEffect(() => {
-    resolved.current = onResolved;
-  });
-  useEffect(() => {
-    if (!linked || !value.replaceLink || !article.trim() || !productId || !variantId) return;
+    if (check !== "pending" || !article.trim()) return;
     let active = true;
-    const requestGeneration = ++generation.current;
-    const timer = setTimeout(() => {
-      setStatus({ article, message: "Проверяем артикул…", error: false });
-      api<{ found: boolean; card: RemoteMarketplaceCard | null }>(
-        `/api/v1/admin/products/${productId}/marketplace-cards?variantId=${variantId}&channel=${channel}&article=${encodeURIComponent(article.trim())}`,
-      )
-        .then((data) => {
-          if (!active || requestGeneration !== generation.current) return;
-          if (data.card) resolved.current(data.card);
-          setStatus({
-            article,
-            found: data.found,
-            error: false,
-            message: data.found
-              ? "Карточка найдена. Новая связь применится при сохранении."
-              : "Артикул свободен. При сохранении создадим новую карточку.",
-          });
-        })
-        .catch((e) => {
-          if (active && requestGeneration === generation.current)
-            setStatus({ article, message: (e as Error).message, error: true });
-        });
-    }, 600);
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const path =
+          productId && variantId && variantId > 0
+            ? `/api/v1/admin/products/${productId}/marketplace-cards?variantId=${variantId}&`
+            : "/api/v1/admin/catalog-editor/article?";
+        const result = await api<{ found: boolean; card: RemoteMarketplaceCard | null }>(
+          path + new URLSearchParams({ channel, article: article.trim() }),
+          { signal: controller.signal },
+        );
+        if (!active) return;
+        if (
+          !(result.found === false && result.card === null) &&
+          !(
+            result.found === true &&
+            result.card?.externalIds?.offerId === article.trim() &&
+            result.card.externalIds.productId &&
+            result.card.card?.channel?.category &&
+            (channel === "flowwow" || result.card.card.marketplace)
+          )
+        ) {
+          throw new Error("Площадка вернула неполную карточку. Повторите поиск.");
+        }
+        callbacks.current.onResult(result.card);
+      } catch (e) {
+        if (active) {
+          setFailure((e as Error).message);
+          callbacks.current.onFailure();
+        }
+      }
+    }, 350);
     return () => {
       active = false;
       clearTimeout(timer);
+      controller.abort();
     };
-  }, [article, value.replaceLink, productId, variantId, channel, linked]);
-  const found =
-    !value.replaceLink && linked ? true : status.article === article ? status.found : undefined;
-  const fresh = (!linked && value.enabled && !value.replaceLink) || found === false;
+  }, [article, channel, check, productId, variantId]);
   return (
     <div className="editor-existing-card">
       <label>
@@ -81,60 +79,32 @@ export function MarketplaceSellerArticle({
           <input
             aria-label={`Артикул ${title}`}
             value={article}
-            onChange={(e) => {
-              generation.current++;
-              onChange({
-                ...value,
-                article: e.target.value,
-                replaceLink: linked && e.target.value.trim() !== (value.linkedArticle || ""),
-              });
-            }}
+            readOnly={readOnly}
+            onChange={(e) => onInput(e.target.value)}
           />
-          {article.trim() && found === true && (
+          {article.trim() && (check === "found" || (linked && !check)) && (
             <span
               className="editor-article-linked"
               role="status"
               aria-label={`Карточка ${title} найдена`}
-              title="Карточка найдена"
             >
-              <svg
-                width="22"
-                height="22"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m5 12 4 4L19 6" />
-              </svg>
+              ✓
             </span>
           )}
-          {article.trim() && fresh && (
-            <span
-              className="editor-article-new"
-              role="status"
-              aria-label={`Будет создана новая карточка ${title}`}
-              title="Будет создана новая карточка"
-            >
+          {check === "absent" && (
+            <span className="editor-article-new" role="status">
               Новая
-            </span>
-          )}
-          {article.trim() && value.replaceLink && found === undefined && !status.error && (
-            <span className="editor-article-pending" role="status" aria-label="Проверяем артикул">
-              …
             </span>
           )}
         </span>
       </label>
-      {linked && !value.replaceLink && (
-        <p className="editor-secondary">Редактирование связанной карточки</p>
-      )}
-      {value.replaceLink && status.article === article && (
-        <p className="editor-secondary" role={status.error ? "alert" : "status"}>
-          {status.message}
+      {check === "pending" && <p role="status">Проверяем артикул…</p>}
+      {check === "failed" && (
+        <p role="alert">
+          {failure || "Не удалось проверить артикул."}{" "}
+          <button type="button" className="admin-action" onClick={() => onInput(article)}>
+            Повторить поиск
+          </button>
         </p>
       )}
     </div>

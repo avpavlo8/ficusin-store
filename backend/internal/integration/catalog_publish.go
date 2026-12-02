@@ -282,6 +282,9 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		if e := p.read(ctx, ch, "/v3/product/info/list", body, &out); e != nil {
 			return ce.RemoteIDs{}, e
 		}
+		if out.Items == nil {
+			return ce.RemoteIDs{}, errors.New("Ozon вернул неполный ответ поиска")
+		}
 		if len(out.Items) == 0 {
 			return ce.RemoteIDs{}, nil
 		}
@@ -289,6 +292,9 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 			return ce.RemoteIDs{}, errors.New("найдено несколько товаров Ozon, уточните идентификатор")
 		}
 		v := out.Items[0]
+		if v.ID <= 0 {
+			return ce.RemoteIDs{}, errors.New("Ozon не вернул идентификатор карточки")
+		}
 		if byArticle && v.OfferID != identifier {
 			return ce.RemoteIDs{}, errors.New("Ozon вернул товар с другим артикулом")
 		}
@@ -333,12 +339,19 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 	cursor := map[string]any{"limit": 100}
 	var found []ce.RemoteIDs
 	for page := 0; page < 100; page++ {
+		out.Cards = nil
 		if e := p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
 			return ce.RemoteIDs{}, e
+		}
+		if out.Cards == nil {
+			return ce.RemoteIDs{}, errors.New("WB вернул неполный ответ поиска")
 		}
 		for _, v := range out.Cards {
 			if v.Article != identifier && (byArticle || strconv.FormatInt(v.ID, 10) != identifier) {
 				continue
+			}
+			if v.ID <= 0 {
+				return ce.RemoteIDs{}, errors.New("WB не вернул идентификатор карточки")
 			}
 			photos, ok := catalogPhotoURLs(v.Photos)
 			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,

@@ -162,9 +162,12 @@ func (c *FlowwowClient) find(ctx context.Context, offer, product string) (*Floww
 	} else {
 		filter["offerIds"] = []string{offer}
 	}
-	items, _, e := c.Products(ctx, filter)
+	items, total, e := c.Products(ctx, filter)
 	if e != nil {
 		return nil, e
+	}
+	if items == nil || total > len(items) {
+		return nil, errors.New("Flowwow вернул неполный результат поиска")
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -272,6 +275,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			return ce.Result{}, e
 		}
 		if remote != nil {
+			if remote.IsArchived {
+				return result("", "failed", "Карточка Flowwow в архиве. Создание дубликата остановлено."), nil
+			}
 			if remote.Type != 1 {
 				return result("", "failed", "Через API можно связать только обычный товар Flowwow"), nil
 			}
@@ -332,7 +338,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
+			if remote == nil || remote.IsArchived || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
 				return result("update", "needs_attention", "Связь карточки Flowwow изменилась; проверьте её перед обновлением"), nil
 			}
 		}
@@ -745,3 +751,17 @@ func (c *FlowwowClient) setStockVisibility(ctx context.Context, card flowwowStoc
 type FlowwowValidationError struct{ Message string }
 
 func (e *FlowwowValidationError) Error() string { return e.Message }
+
+func (c *FlowwowClient) ReadEditorCardByArticle(ctx context.Context, channel, article string) (*ce.RemoteCard, error) {
+	if channel != "flowwow" {
+		return nil, errors.New("Неизвестная площадка")
+	}
+	card, err := c.find(ctx, article, "")
+	if err != nil || card == nil {
+		return nil, err
+	}
+	if card.ProductID <= 0 || card.IsArchived || card.Type != 1 || card.SubCategoryID <= 0 {
+		return nil, errors.New("Карточка Flowwow найдена, но недоступна для привязки")
+	}
+	return &ce.RemoteCard{ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
+}

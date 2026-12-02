@@ -207,7 +207,7 @@ test('@desktop @phone category picker supports keyboard selection after retainin
 test('@desktop @phone creation destinations have native accessible checkboxes and stay near Save',async({page})=>{
  await fixture(page);await open(page);await page.getByRole('button',{name:'Добавить товар',exact:true}).click();const e=page.locator('.editor-page'),dest=e.getByRole('group',{name:'Где создать товар'});
  await expect(dest.getByLabel('Сайт',{exact:true})).toBeChecked();await expect(dest.getByLabel('СБИС',{exact:true})).toBeDisabled();
- const wb=dest.getByLabel('Wildberries',{exact:true});await expect(wb).not.toBeChecked();await wb.check();await expect(wb).toBeChecked();await expect(dest.getByLabel('Ozon',{exact:true})).not.toBeChecked();
+ await expect(dest.getByLabel('Wildberries',{exact:true})).toHaveCount(0);await expect(dest.getByLabel('Ozon',{exact:true})).toHaveCount(0);
  const box=await wb.boundingBox();expect(box!.width).toBeGreaterThanOrEqual(16);expect(box!.height).toBeGreaterThanOrEqual(16);await expect(e.locator('.editor-save-actions').getByRole('button',{name:'Создать товар',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
 
@@ -483,15 +483,23 @@ for (const role of ['administrator', 'manager'] as const) {
     await editor.getByRole('button', {name: 'Уже создан в СБИС', exact: true}).click();
     await editor.getByLabel('Код товара в СБИС', {exact: true}).fill('X100');
     await editor.getByRole('tab', {name: 'Маркетплейсы', exact: true}).click();
+    await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+      const q = new URL(route.request().url()).searchParams;
+      const offerId = q.get('article'), channel=q.get('channel');
+      if(!offerId) return route.fulfill({json:{cards:{},errors:{}}});
+      expect(q.get('variantId')).toBe('10');
+      return route.fulfill({json:{found:true,card:{externalIds:{offerId,productId:channel==='wb'?'510':'610'},card:{name:'Найден '+offerId,description:'Описание площадки',marketplace:{},channel:{category:{id:'10',name:'Растения'}}}}}});
+    });
     for (const [channel, article] of [['Ozon', 'ozon-card'], ['Wildberries', 'wb-card']]) {
-      await editor.getByRole('button', {name: `Уже есть на ${channel}`, exact: true}).click();
       await editor.getByLabel(`Артикул ${channel}`, {exact: true}).fill(article);
+      await expect(editor.getByRole('status',{name:`Карточка ${channel} найдена`})).toBeVisible();
+      await expect(editor.getByLabel(`Название ${channel}`,{exact:true})).toHaveValue('Найден '+article);
     }
     await saveEditor(editor);
     const plan = f.plans.get(1).variants.find((variant: {variantId: number}) => variant.variantId === 10);
     expect(plan.saby).toMatchObject({mode: 'link', existingCode: 'X100'});
-    expect(plan.marketplace.ozon).toMatchObject({mode: 'link', existingId: 'ozon-card'});
-    expect(plan.marketplace.wb).toMatchObject({mode: 'link', existingId: 'wb-card'});
+    expect(plan.marketplace.ozon).toMatchObject({mode: 'link', existingId: 'id:610', article:'ozon-card'});
+    expect(plan.marketplace.wb).toMatchObject({mode: 'link', existingId: '510', article:'wb-card'});
   });
 }
 
@@ -1009,6 +1017,34 @@ test('@desktop две выделенные карточки позволяют �
  const first=previews[0];await d.getByRole('button',{name:'Поменять местами'}).click();await expect(d.getByRole('button',{name:'Объединить',exact:true})).toBeEnabled();
  expect(previews).toEqual([first,first===1?2:1]);
  await d.getByRole('button',{name:'Отмена'}).click();expect(f.mutations).toHaveLength(0);
+});
+
+test('@desktop article lookup separates missing, refused and incomplete remote results',async({page})=>{
+ const f=await fixture(page);await open(page);const editor=await edit(page);
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(!q.has('article'))return route.fulfill({json:{cards:{},errors:{}}});
+   expect(q.get('variantId')).toBe('10');
+   if(q.get('article')==='missing')return route.fulfill({json:{found:false,card:null}});
+   if(q.get('article')==='broken')return route.fulfill({json:{found:true,card:{}}});
+   return route.fulfill({status:502,json:{error:'Неоднозначная связь'}});
+ });
+ await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const fw=editor.getByLabel('Артикул Flowwow',{exact:true});
+ await expect(editor.getByText('Подкатегория Flowwow',{exact:true})).toBeHidden();
+ await fw.fill('missing');
+ await expect(editor.getByText('Новая',{exact:true})).toBeVisible();
+ await expect(editor.getByLabel('Подкатегория Flowwow',{exact:true})).toBeVisible();
+ await fw.fill('ambiguous');
+ await expect(editor.getByText('Неоднозначная связь',{exact:false})).toBeVisible();
+ await expect(editor.getByText('Новая',{exact:true})).toBeHidden();
+ await fw.fill('broken');
+ await expect(editor.getByText(/Площадка вернула неполную карточку/)).toBeVisible();
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ expect(f.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
+ await fw.fill('');
+ await expect(editor.getByLabel('Подкатегория Flowwow',{exact:true})).toBeHidden();
+ await saveEditor(editor);
 });
 
 test('@desktop @phone архивный размер со старой ценой и черновиком не участвует в сохранении',async({page})=>{

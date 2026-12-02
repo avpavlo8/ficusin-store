@@ -1,6 +1,5 @@
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
-import { MarketplaceExistingProductField } from "./MarketplaceExistingProductField";
 import { attributeRole } from "./marketplaceAttributes";
 import { useEffect, useState } from "react";
 import { AutoTextarea } from "./AutoTextarea";
@@ -167,7 +166,14 @@ export function MarketplaceEditor({
 }) {
   const patch = (p: Partial<MarketplaceCommon>) => onChange({ ...value, ...p });
   const showFields = (channel: "wb" | "ozon") =>
-    !!linked[channel] || value[channel].mode === "create";
+    value[channel].articleCheck !== "pending" &&
+    value[channel].articleCheck !== "failed" &&
+    linked[channel] !== "!ambiguous" &&
+    Boolean(
+      linked[channel] ||
+        value[channel].article?.trim() ||
+        (value[channel].mode === "link" && value[channel].existingId),
+    );
   const hasCreate = showFields("wb") || showFields("ozon");
   return (
     <>
@@ -192,56 +198,46 @@ export function MarketplaceEditor({
                       каталоге.
                     </p>
                   )}
-                  {!linked[channel] && (
-                    <div
-                      className="editor-channel-mode"
-                      role="group"
-                      aria-label={`Создание или связь ${title}`}
-                    >
-                      <button
-                        type="button"
-                        className="admin-action"
-                        aria-pressed={ch.mode === "create"}
-                        onClick={() => change({ ...ch, mode: "create" })}
-                      >
-                        Создать новый
-                      </button>
-                      <button
-                        type="button"
-                        className="admin-action"
-                        aria-pressed={ch.mode === "link"}
-                        onClick={() => change({ ...ch, mode: "link" })}
-                      >
-                        Уже есть на {title}
-                      </button>
-                    </div>
-                  )}
-                  {showFields(channel) && linked[channel] !== "!ambiguous" && (
+                  {linked[channel] !== "!ambiguous" && (
                     <MarketplaceSellerArticle
                       key={`${channel}:${variantId}`}
                       channel={channel}
-                      value={ch}
-                      fallback={
-                        ch.linkedArticle ||
-                        (channel === "ozon" && linked.ozon !== "!ambiguous"
-                          ? linked.ozon || ""
-                          : "")
+                      article={
+                        ch.article ?? ch.linkedArticle ?? (ch.mode === "link" ? ch.existingId : "")
                       }
-                      linked={!!linked[channel]}
+                      check={ch.articleCheck}
+                      linked={Boolean(linked[channel])}
                       productId={productId}
                       variantId={variantId}
-                      onChange={change}
-                      onResolved={(remote) => onCardResolved(channel, remote)}
+                      onInput={(article) => {
+                        const same =
+                          Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
+                        change({
+                          ...ch,
+                          article,
+                          mode: "create",
+                          enabled: Boolean(article.trim()) && !same,
+                          existingId: "",
+                          replaceLink: Boolean(linked[channel]) && !same && Boolean(article.trim()),
+                          articleCheck: article.trim() ? "pending" : undefined,
+                        });
+                      }}
+                      onFailure={() => change({ ...ch, articleCheck: "failed" })}
+                      onResult={(remote) => {
+                        if (remote) onCardResolved(channel, remote);
+                        else
+                          change({
+                            ...ch,
+                            mode: "create",
+                            enabled: true,
+                            existingId: "",
+                            articleCheck: "absent",
+                            category: { id: "", name: "" },
+                            attributes: {},
+                          });
+                      }}
                     />
                   )}
-                  {!linked[channel] && ch.mode === "link" ? (
-                    <MarketplaceExistingProductField
-                      key={`${channel}:${variantId}`}
-                      channel={channel}
-                      value={ch.existingId}
-                      onChange={(existingId) => change({ ...ch, existingId })}
-                    />
-                  ) : null}
                 </td>
               );
             })}

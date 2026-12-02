@@ -257,7 +257,8 @@ test("switching an article replaces populated common fields and channel attribut
   assert.deepEqual(next.ozon.attributes, { country: "Нидерланды" });
   assert.equal(next.ozon.linkedArticle, "old-ozon");
   assert.equal(next.ozon.replaceLink, true);
-  assert.equal(next.ozon.existingId, "new-ozon");
+  assert.equal(next.ozon.existingId, "id:99");
+  assert.equal(next.ozon.mode, "link");
   assert.deepEqual(next.wb, current.wb);
   assert.equal(next.wb.name, current.wb.name);
   const empty = replaceMarketplaceCard(current, "ozon", {

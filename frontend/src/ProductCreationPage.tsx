@@ -1,7 +1,7 @@
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { ProductFlowwow } from "./ProductFlowwow";
-import { blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
+import { flowwowPlan, blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
   mergeMarketplaceCards,
   replaceMarketplaceCard,
@@ -530,7 +530,7 @@ export function ProductCreationPage({
             const marketplace = { ...localMarketplace };
             for (const channel of ["ozon", "wb"] as const) {
               const ch = { ...localMarketplace[channel] };
-              const ids = row.externalIds
+              const ids = (Array.isArray(row.externalIds) ? row.externalIds : [])
                 .filter(
                   (id) =>
                     id.provider === (channel === "wb" ? "wildberries" : "ozon") &&
@@ -543,9 +543,11 @@ export function ProductCreationPage({
                 link !== "!ambiguous" &&
                 (data.articles?.[String(row.serverId)]?.[channel] ||
                   (new Set(ids).size === 1 ? ids[0] : channel === "ozon" ? link : ""));
-              if (article && !ch.replaceLink) {
+              if (article && (!row.marketplaceInitialized || !ch.articleCheck || !ch.replaceLink)) {
+                ch.replaceLink = false;
                 ch.article = article;
                 ch.linkedArticle = article;
+                if (!row.marketplaceInitialized) ch.existingId = link || "";
               }
               marketplace[channel] = ch;
             }
@@ -565,7 +567,13 @@ export function ProductCreationPage({
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
               marketplace,
               marketplaceInitialized: row.marketplaceInitialized || Boolean(saved?.marketplace),
-              flowwow: row.flowwow || saved?.flowwow,
+              flowwow: (() => {
+                const local = row.flowwow || saved?.flowwow;
+                const article = data.links?.[String(row.serverId)]?.flowwow;
+                return article && !local?.articleCheck
+                  ? { ...(local || blankFlowwow()), article, replaceLink: false }
+                  : local;
+              })(),
 
               sabyEditor,
             };
@@ -1299,7 +1307,7 @@ export function ProductCreationPage({
           marketplace: marketplaceOf(row),
           ozonPrice: row.ozon.price,
           wbPrice: row.wb.price,
-          flowwow: row.flowwow || blankFlowwow(),
+          flowwow: flowwowPlan(row.flowwow || blankFlowwow()),
         }));
       const baseRevision = latest.current.baseRevision ?? created?.editorRevision;
       if (!Number.isSafeInteger(baseRevision))
@@ -1422,6 +1430,10 @@ export function ProductCreationPage({
       ? variants
           .filter((row) => !row.removePending && !row.archived)
           .flatMap((row) => {
+            const pending = [row.marketplace.wb, row.marketplace.ozon, row.flowwow].find(
+              (c) => c?.articleCheck === "pending" || c?.articleCheck === "failed",
+            );
+            if (pending) return [`проверка артикула «${pending.article}»`];
             const m = marketplaceOf(row),
               links = channelLinks[String(row.serverId)] || {};
             return marketplaceMissing(m, links);
@@ -1462,12 +1474,6 @@ export function ProductCreationPage({
   }, [planState, saveDisabled]);
   const marketplace = variant.marketplace;
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
-  const creationChannels = (
-    [
-      ["ozon", "Ozon"],
-      ["wb", "Wildberries"],
-    ] as const
-  ).filter(([channel]) => !linkedMarketplaces[channel] && marketplace[channel].mode === "create");
   const sabyEditor = sabyOf(variant);
   const changeMarketplace = (value: MarketplaceCommon) => {
     changeVariant({ marketplace: value, marketplaceInitialized: true });
@@ -2304,6 +2310,8 @@ export function ProductCreationPage({
                 />
                 <ProductFlowwow
                   key={variant.id}
+                  productId={productId || undefined}
+                  variantId={variant.serverId}
                   value={variant.flowwow || blankFlowwow()}
                   linked={linkedMarketplaces.flowwow}
                   price={variant.price}
@@ -2351,35 +2359,16 @@ export function ProductCreationPage({
             Готовим поля выбранной категории…
           </span>
         )}
-        {canManage && (!product || creationChannels.length > 0) && (
+        {canManage && !product && (
           <div className="editor-destinations" role="group" aria-label="Где создать товар">
-            {!product && (
-              <>
-                <label>
-                  <input type="checkbox" checked disabled />
-                  Сайт
-                </label>
-                <label>
-                  <input type="checkbox" checked disabled />
-                  СБИС
-                </label>
-              </>
-            )}
-            {creationChannels.map(([id, title]) => (
-              <label key={id}>
-                <input
-                  type="checkbox"
-                  checked={marketplace[id].enabled}
-                  onChange={(e) =>
-                    changeMarketplace({
-                      ...marketplace,
-                      [id]: { ...marketplace[id], enabled: e.target.checked },
-                    })
-                  }
-                />
-                {title}
-              </label>
-            ))}
+            <label>
+              <input type="checkbox" checked disabled />
+              Сайт
+            </label>
+            <label>
+              <input type="checkbox" checked disabled />
+              СБИС
+            </label>
           </div>
         )}
         <button

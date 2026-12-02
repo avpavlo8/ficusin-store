@@ -290,6 +290,34 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			replacing[channel] = article != strings.TrimSpace(*ch.Article)
 		}
+		if ch := v.Flowwow; ch.ReplaceLink && ch.Article != nil {
+			replacing["flowwow"] = linked["flowwow"] != "" && linked["flowwow"] != strings.TrimSpace(*ch.Article)
+		}
+		// If a seller reused an article, the ID chosen by the manager must win
+		// over an older receipt for the same offer. Recheck it through link.
+		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon, "flowwow": v.Flowwow} {
+			if linked[channel] == "" || ch.Mode != "link" || ch.Article == nil || *ch.Article == "" {
+				continue
+			}
+			target := ch.ExistingID
+			if channel == "ozon" {
+				var stable bool
+				target, stable = strings.CutPrefix(target, "id:")
+				if !stable {
+					continue
+				}
+			}
+			if id, e := strconv.ParseInt(target, 10, 64); e != nil || id <= 0 {
+				continue
+			}
+			var current string
+			if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT remote_id FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3),'')`, v.VariantID, channel, r.editorPublicationMode).Scan(&current); err != nil {
+				return err
+			}
+			if current != target {
+				replacing[channel] = true
+			}
+		}
 		validation := v
 		if linked["wb"] == "" && validation.Marketplace.WB.Mode == "link" {
 			validation.Marketplace.WB.Enabled = true
@@ -426,7 +454,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				action = "resolve"
 				existing = ""
 				ch.Enabled = true
-				ch.Mode = "create"
+				if ch.Mode == "link" && ch.ExistingID != "" {
+					action = "link"
+				} else {
+					ch.Mode = "create"
+				}
 			} else if existing != "" {
 				action = "update"
 				ch.Enabled = true
