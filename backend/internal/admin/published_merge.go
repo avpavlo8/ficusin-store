@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,10 +17,22 @@ import (
 // caller must review the exact botanical identity and every SKU before any
 // published card can be absorbed. Matching names are not evidence by itself.
 type PublishedMergeRequest struct {
+	TargetRevision   string   `json:"targetRevision,omitempty"`
+	SourceRevision   string   `json:"sourceRevision,omitempty"`
+	ReplaceVariantID int64    `json:"replaceVariantId,omitempty"`
+	SourceVariantID  int64    `json:"sourceVariantId,omitempty"`
 	TargetProductID  int64    `json:"targetProductId"`
 	SourceProductIDs []int64  `json:"sourceProductIds"`
 	ExpectedSKUs     []string `json:"expectedSkus"`
 	ReviewedIdentity string   `json:"reviewedIdentity"`
+}
+
+// Allowed keeps bulk catalogue merges owner-only. Editors may attach one reviewed size.
+func (r PublishedMergeRequest) Allowed(role string) bool {
+	if r.SourceVariantID == 0 {
+		return role == RoleOwner && r.ReplaceVariantID == 0
+	}
+	return r.SourceVariantID > 0 && len(r.SourceProductIDs) == 1 && Can(role, PermissionVariantAttach)
 }
 
 type PublishedMergePreview struct {
@@ -34,7 +47,7 @@ type PublishedMergePreview struct {
 // database-enforced read-only transaction. A preview can become stale after
 // it returns; MergePublishedProducts therefore repeats every check under locks.
 func (repository *PostgresRepository) PreviewPublishedMerge(ctx context.Context, actor Actor, request PublishedMergeRequest) (PublishedMergePreview, error) {
-	if actor.Role != RoleOwner {
+	if !request.Allowed(actor.Role) {
 		return PublishedMergePreview{}, ErrForbidden
 	}
 	ids, err := validatePublishedMergeRequest(request)
@@ -94,7 +107,7 @@ type mergeProduct struct {
 // All checks and writes run in one serializable transaction. Any uncertainty
 // rejects the entire merge; no source is deleted on a partial result.
 func (repository *PostgresRepository) MergePublishedProducts(ctx context.Context, actor Actor, request PublishedMergeRequest) error {
-	if actor.Role != RoleOwner {
+	if !request.Allowed(actor.Role) {
 		return ErrForbidden
 	}
 	ids, err := validatePublishedMergeRequest(request)
@@ -133,8 +146,26 @@ func (repository *PostgresRepository) MergePublishedProducts(ctx context.Context
 		before["sources"].(map[string]any)[fmt.Sprint(sourceID)] = snapshot
 	}
 
+	if request.ReplaceVariantID != 0 {
+		if err = removeEditorPlanVariant(ctx, tx, target.ID, request.ReplaceVariantID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `DELETE FROM product_variants WHERE product_id=$1 AND id=$2`, target.ID, request.ReplaceVariantID); err != nil {
+			return err
+		}
+	}
+
 	for _, sourceID := range request.SourceProductIDs {
 		source := products[sourceID]
+		if request.SourceVariantID != 0 && len(source.VariantIDs) > 1 {
+			if err = transferPublishedVariant(ctx, tx, target.ID, source.ID, request.SourceVariantID); err != nil {
+				return err
+			}
+			if err = recordVariantMergeRevision(ctx, tx, source.ID, actor); err != nil {
+				return err
+			}
+			continue
+		}
 		// Carry complementary editorial content forward. Conflicting nonempty
 		// descriptions and care advice are rejected during preflight below.
 		if _, err = tx.Exec(ctx, `UPDATE products target SET
@@ -242,13 +273,6 @@ func (repository *PostgresRepository) MergePublishedProducts(ctx context.Context
 		if err = moveMergedEditorPlan(ctx, tx, target.ID, sourceID); err != nil {
 			return fmt.Errorf("move catalog editor plan: %w", err)
 		}
-		var priceBusy bool
-		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id IN(SELECT id FROM product_variants WHERE product_id=ANY($1::bigint[])) AND status IN('queued','processing','needs_attention'))", append(request.SourceProductIDs, target.ID)).Scan(&priceBusy); err != nil {
-			return err
-		}
-		if priceBusy {
-			return fmt.Errorf("%w: дождитесь завершения изменения цены", ErrInvalidInput)
-		}
 		if _, err = tx.Exec(ctx, `UPDATE catalog_product_creation_requests SET product_id=$1 WHERE product_id=$2`, target.ID, sourceID); err != nil {
 			return fmt.Errorf("move creation receipts: %w", err)
 		}
@@ -270,11 +294,15 @@ func (repository *PostgresRepository) MergePublishedProducts(ctx context.Context
 		updated_at=CURRENT_TIMESTAMP WHERE id=$1`, target.ID, canonicalName); err != nil {
 		return fmt.Errorf("normalize merged title: %w", err)
 	}
+	// Record a local revision so a draft opened before the merge cannot replace the variant list.
+	if err = recordVariantMergeRevision(ctx, tx, target.ID, actor); err != nil {
+		return err
+	}
 	if err = insertAudit(ctx, tx, actor, "product.published.merge", "product", fmt.Sprint(target.ID), before,
 		map[string]any{"targetProductId": target.ID, "sourceProductIds": request.SourceProductIDs,
 			"targetProductCode": target.Code, "sourceProductCodes": sourceCodes(products, request.SourceProductIDs),
 			"skus": request.ExpectedSKUs, "reviewedIdentity": strings.TrimSpace(request.ReviewedIdentity),
-			"canonicalName": canonicalName}); err != nil {
+			"canonicalName": canonicalName, "sourceVariantId": request.SourceVariantID, "replaceVariantId": request.ReplaceVariantID}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -394,6 +422,41 @@ func loadMergeProducts(ctx context.Context, tx pgx.Tx, ids []int64, lock bool) (
 
 func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*mergeProduct, request PublishedMergeRequest) error {
 	target := products[request.TargetProductID]
+	if request.SourceVariantID != 0 {
+		source := products[request.SourceProductIDs[0]]
+		for _, rev := range []struct {
+			id   int64
+			want string
+		}{{target.ID, request.TargetRevision}, {source.ID, request.SourceRevision}} {
+			var current string
+			if err := tx.QueryRow(ctx, "SELECT COALESCE((SELECT save_id::text FROM ("+latestEditorSiteSave+") saved),'')", rev.id).Scan(&current); err != nil {
+				return err
+			}
+			if current != rev.want {
+				return fmt.Errorf("%w: карточка изменилась, заново откройте редактор и проверьте размеры", ErrInvalidInput)
+			}
+		}
+		var unavailable bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE id=$1 AND archived_at IS NOT NULL)
+          OR (EXISTS(SELECT 1 FROM product_variants WHERE product_id=$2 AND id<>$1)
+          AND NOT EXISTS(SELECT 1 FROM product_variants WHERE product_id=$2 AND id<>$1 AND archived_at IS NULL))`, request.SourceVariantID, source.ID).Scan(&unavailable); err != nil {
+			return err
+		}
+		if unavailable {
+			return fmt.Errorf("%w: проверьте архивные размеры исходной карточки", ErrInvalidInput)
+		}
+		if !slices.Contains(source.VariantIDs, request.SourceVariantID) {
+			return fmt.Errorf("%w: выбранный вариант больше не принадлежит исходной карточке", ErrInvalidInput)
+		}
+	}
+	if request.ReplaceVariantID != 0 {
+		if len(target.VariantIDs) < 2 || !slices.Contains(target.VariantIDs, request.ReplaceVariantID) {
+			return fmt.Errorf("%w: выберите пустой вариант основной карточки", ErrInvalidInput)
+		}
+		if err := checkEmptyReplacement(ctx, tx, request.ReplaceVariantID); err != nil {
+			return err
+		}
+	}
 	if target.Status != "published" || target.Section != "plants" || target.CategoryID == nil {
 		return fmt.Errorf("%w: основная карточка должна быть опубликованным растением с категорией", ErrInvalidInput)
 	}
@@ -421,12 +484,21 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 			return fmt.Errorf("%w: у карточки %s нет вариантов", ErrInvalidInput, item.Code)
 		}
 		for index, sabyID := range item.VariantSabyIDs {
+			if item.VariantIDs[index] == request.ReplaceVariantID {
+				continue
+			}
 			if strings.TrimSpace(sabyID) == "" {
 				return fmt.Errorf("%w: SKU %s карточки %s не связан со СБИС", ErrInvalidInput, item.VariantSKUs[index], item.Code)
 			}
 		}
 		allSKUs = append(allSKUs, item.VariantSKUs...)
-		for _, label := range item.VariantLabels {
+		for index, label := range item.VariantLabels {
+			if item.VariantIDs[index] == request.ReplaceVariantID {
+				continue
+			}
+			if request.SourceVariantID != 0 && item.ID != target.ID && item.VariantIDs[index] != request.SourceVariantID {
+				continue
+			}
 			key := strings.ToLower(strings.TrimSpace(label))
 			if labels[key] {
 				return fmt.Errorf("%w: размер %q повторяется в нескольких SKU", ErrInvalidInput, label)
@@ -443,6 +515,9 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 		source := products[sourceID]
 		if source.SabyID != "" && !containsString(source.VariantSabyIDs, source.SabyID) {
 			return fmt.Errorf("%w: СБИС %s карточки %s не привязан ни к одному SKU", ErrInvalidInput, source.SabyID, source.Code)
+		}
+		if request.SourceVariantID != 0 && len(source.VariantIDs) > 1 && source.SabyID != "" && source.SabyID == source.VariantSabyIDs[slices.Index(source.VariantIDs, request.SourceVariantID)] {
+			return fmt.Errorf("%w: выбранный размер связан с основным кодом СБИС исходной карточки", ErrInvalidInput)
 		}
 		if len(source.VariantIDs) > 1 {
 			var count int
@@ -464,6 +539,13 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 	for id := range products {
 		ids = append(ids, id)
 	}
+	var priceBusy bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id IN(SELECT id FROM product_variants WHERE product_id=ANY($1::bigint[])) AND status IN('queued','processing','needs_attention'))", ids).Scan(&priceBusy); err != nil {
+		return err
+	}
+	if priceBusy {
+		return fmt.Errorf("%w: дождитесь завершения изменения цены", ErrInvalidInput)
+	}
 	// Preserve the identity of every in-flight request. Completed jobs can
 	// be removed with their source PRODUCT once recorded in the merge audit.
 	var syncBusy bool
@@ -474,7 +556,11 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 			WHERE product_id=ANY($1) AND queued_at IS NOT NULL
 			ORDER BY product_id,queued_at DESC,id DESC
 		)
-		SELECT EXISTS(SELECT 1 FROM latest WHERE NOT prepared) OR EXISTS(
+		SELECT EXISTS(SELECT 1 FROM catalog_editor_sync_jobs WHERE product_id=ANY($1)
+                   AND site_save_started_at>NOW()-INTERVAL '10 minutes')
+                OR EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN product_variants v ON v.id=pub.variant_id
+                    WHERE v.product_id=ANY($1) AND (pub.status IN ('queued','processing','prepared') OR pub.pending_fingerprint IS NOT NULL AND pub.pending_fingerprint<>''))
+                OR EXISTS(SELECT 1 FROM latest WHERE NOT prepared) OR EXISTS(
 			SELECT 1 FROM latest
 			CROSS JOIN LATERAL jsonb_to_recordset(latest.publications) ref("variantId" bigint,channel text,fingerprint text)
 			JOIN catalog_editor_publications pub ON pub.variant_id=ref."variantId" AND pub.channel=ref.channel
@@ -484,7 +570,7 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 		return err
 	}
 	if syncBusy {
-		return fmt.Errorf("%w: дождитесь завершения обмена карточек с площадками", ErrInvalidInput)
+		return fmt.Errorf("%w: дождитесь завершения обмена карточек с площадками. Если обмен требует внимания, откройте его и проверьте привязки", ErrInvalidInput)
 	}
 	// This launch rollback table is for non-plants only. A stale row on one
 	// of these plants would be deleted by cascade, so reject it explicitly.
@@ -511,9 +597,9 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1 FROM product_variants variant
 		LEFT JOIN saby_nomenclature nomenclature ON nomenclature.saby_id=variant.saby_id
-		WHERE variant.product_id=ANY($1)
+		WHERE variant.product_id=ANY($1) AND variant.id<>$2
 		  AND (nomenclature.code IS NULL OR nomenclature.code !~ '^X[0-9]+$')
-	)`, ids).Scan(&missingSabyCode); err != nil {
+	)`, ids, request.ReplaceVariantID).Scan(&missingSabyCode); err != nil {
 		return err
 	}
 	if missingSabyCode {

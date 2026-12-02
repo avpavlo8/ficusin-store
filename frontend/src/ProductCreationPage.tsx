@@ -1,3 +1,5 @@
+import { PublishedMergePreviewDialog } from "./AdminCatalogDialogs";
+import { AdminProductSearch } from "./AdminProductSearch";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { EditorDraftRecovery } from "./EditorDraftRecovery";
 import { ProductFlowwow } from "./ProductFlowwow";
@@ -143,6 +145,7 @@ function sharedPhotoToDraft(photo: ProductMedia): DraftMedia {
 export function ProductCreationPage({
   onClose,
   accountId,
+  attachCandidates,
   product,
   onSaved,
   canManage,
@@ -150,9 +153,12 @@ export function ProductCreationPage({
   onClose: () => void;
   product?: Product;
   accountId: number;
+  attachCandidates?: Product[];
   onSaved: (product: Product, message: string, sync?: EditorSyncSummary) => void;
   canManage: boolean;
 }) {
+  const [pickingVariant, setPickingVariant] = useState(false);
+  const [mergePair, setMergePair] = useState<Product[] | null>(null);
   const productId = product?.id;
   const legacyKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
   const storageKey = accountId ? legacyKey + ":account:" + accountId : legacyKey;
@@ -234,6 +240,7 @@ export function ProductCreationPage({
   const unpricedWBLinks = useRef(new Map<number, string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
   const planLoaded = useRef(false);
+  const earlyManualEdits = useRef(new Map<string, Set<"wb" | "ozon">>());
   const [saving, setSaving] = useState(false);
   const [confirmPrices, setConfirmPrices] = useState<PriceConfirmationLine[] | null>(null);
   const [priceError, setPriceError] = useState("");
@@ -640,14 +647,17 @@ export function ProductCreationPage({
             const savedPriceMode = saved?.priceMode;
             // Formula previews may have filled a fresh draft before the plan
             // arrives. Later polls must preserve local edits, including zero.
+            const edits = earlyManualEdits.current.get(row.id);
             const restoreManualPrices =
-              row.marketplacePriceMode === undefined && savedPriceMode === "manual";
+              savedPriceMode === "manual" &&
+              (row.marketplacePriceMode === undefined ||
+                (row.marketplacePriceMode === "manual" && edits));
             const next = {
               ...row,
-              ...(restoreManualPrices && typeof saved?.ozonPrice === "string"
+              ...(restoreManualPrices && !edits?.has("ozon") && typeof saved?.ozonPrice === "string"
                 ? { ozon: { ...row.ozon, price: saved.ozonPrice } }
                 : {}),
-              ...(restoreManualPrices && typeof saved?.wbPrice === "string"
+              ...(restoreManualPrices && !edits?.has("wb") && typeof saved?.wbPrice === "string"
                 ? { wb: { ...row.wb, price: saved.wbPrice } }
                 : {}),
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
@@ -661,6 +671,7 @@ export function ProductCreationPage({
             };
             return JSON.stringify(next) === JSON.stringify(row) ? row : next;
           });
+          earlyManualEdits.current.clear();
           if (hydrated?.some((row, index) => row !== current.variants?.[index]))
             update({ variants: hydrated });
           if (
@@ -1782,11 +1793,12 @@ export function ProductCreationPage({
                 ? "Нет расчёта"
                 : "Рассчитываем…"
           }
-          onChange={(event) =>
+          onChange={(event) => {
+            earlyManualEdits.current.get(variant.id)?.add(provider);
             changeVariant({
               [provider]: { ...(variant[provider] || draft[provider]), price: event.target.value },
-            })
-          }
+            });
+          }}
         />
       </label>
     );
@@ -2114,7 +2126,53 @@ export function ProductCreationPage({
           >
             + Добавить вариант
           </button>
+          {product?.status === "published" &&
+            product.catalogSection === "plants" &&
+            attachCandidates && (
+              <button
+                type="button"
+                className="editor-add-variant"
+                disabled={saving || mediaBusy || loading}
+                onClick={() => setPickingVariant(!pickingVariant)}
+              >
+                Добавить из существующей карточки
+              </button>
+            )}
         </div>
+        {pickingVariant && product && attachCandidates && (
+          <AdminProductSearch
+            label="Карточка для добавления размера"
+            value=""
+            options={attachCandidates
+              .filter(
+                (p) =>
+                  p.id !== product.id && p.status === "published" && p.catalogSection === "plants",
+              )
+              .map((p) => ({
+                value: String(p.id),
+                name: p.name,
+                detail: [p.variantLabel, p.sku, p.sabyCode].filter(Boolean).join(" · "),
+                search: [
+                  p.productCode,
+                  p.latinName,
+                  ...(p.externalIds || []).map((link) => link.externalId),
+                ].join(" "),
+              }))}
+            onChange={(id) => {
+              const source = attachCandidates.find((p) => String(p.id) === id);
+              if (source) setMergePair([product, source]);
+            }}
+          />
+        )}
+        {mergePair && (
+          <PublishedMergePreviewDialog
+            products={mergePair}
+            attachVariant
+            onClose={() => setMergePair(null)}
+            onError={setRemoteError}
+            onMerged={() => window.location.reload()}
+          />
+        )}
       </section>
       <div className="editor-layout" data-tab={tab}>
         {tab === "product" && (
@@ -2296,7 +2354,15 @@ export function ProductCreationPage({
                         key={mode}
                         disabled={!canManage}
                         aria-pressed={(variant.marketplacePriceMode || "auto") === mode}
-                        onClick={() => changeVariant({ marketplacePriceMode: mode })}
+                        onClick={() => {
+                          if (
+                            !planLoaded.current &&
+                            mode === "manual" &&
+                            variant.marketplacePriceMode === undefined
+                          )
+                            earlyManualEdits.current.set(variant.id, new Set());
+                          changeVariant({ marketplacePriceMode: mode });
+                        }}
                       >
                         {label}
                       </button>

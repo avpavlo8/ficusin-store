@@ -5028,10 +5028,10 @@ paths:
       security:
         - Session: []
       x-permissions:
-        - products.manage
+        - products.variants.attach
       description:
         "Requires an authenticated administrator. Permission checks in the handler depend on
-        the operation: products.manage."
+        the operation: products.variants.attach."
       requestBody:
         required: true
         content:
@@ -5052,10 +5052,10 @@ paths:
       security:
         - Session: []
       x-permissions:
-        - products.manage
+        - products.variants.attach
       description:
         "Requires an authenticated administrator. Permission checks in the handler depend on
-        the operation: products.manage."
+        the operation: products.variants.attach."
       requestBody:
         required: true
         content:
@@ -8525,6 +8525,12 @@ components:
       additionalProperties: false
     admin.PublishedMergeRequest:
       properties:
+        sourceRevision:
+          type: string
+        targetRevision:
+          type: string
+        replaceVariantId:
+          type: integer
         expectedSkus:
           items:
             type: string
@@ -8535,6 +8541,8 @@ components:
           items:
             type: integer
           type: array
+        sourceVariantId:
+          type: integer
         targetProductId:
           type: integer
       type: object

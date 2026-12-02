@@ -541,12 +541,8 @@ type publishedProductMergePreviewer interface {
 }
 
 func (handlers adminHandlers) previewPublishedMerge(response http.ResponseWriter, request *http.Request) {
-	_, actor, ok := handlers.authorize(response, request, admin.PermissionProductsManage)
+	_, actor, ok := handlers.authorize(response, request, admin.PermissionVariantAttach)
 	if !ok {
-		return
-	}
-	if actor.Role != admin.RoleOwner {
-		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Проверка объединения опубликованных карточек доступна владельцу"})
 		return
 	}
 	var body admin.PublishedMergeRequest
@@ -554,6 +550,11 @@ func (handlers adminHandlers) previewPublishedMerge(response http.ResponseWriter
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Неверный запрос проверки объединения"})
 		return
 	}
+	if !body.Allowed(actor.Role) {
+		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Недостаточно прав для этой операции"})
+		return
+	}
+
 	previewer, ok := handlers.repository.(publishedProductMergePreviewer)
 	if !ok {
 		writeJSON(response, http.StatusNotImplemented, errorResponse{Error: "Проверка объединения недоступна"})
@@ -568,12 +569,8 @@ func (handlers adminHandlers) previewPublishedMerge(response http.ResponseWriter
 }
 
 func (handlers adminHandlers) mergePublishedProducts(response http.ResponseWriter, request *http.Request) {
-	_, actor, ok := handlers.authorize(response, request, admin.PermissionProductsManage)
+	_, actor, ok := handlers.authorize(response, request, admin.PermissionVariantAttach)
 	if !ok {
-		return
-	}
-	if actor.Role != admin.RoleOwner {
-		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Объединение опубликованных карточек доступно владельцу"})
 		return
 	}
 	var body admin.PublishedMergeRequest
@@ -581,6 +578,11 @@ func (handlers adminHandlers) mergePublishedProducts(response http.ResponseWrite
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Неверный запрос объединения"})
 		return
 	}
+	if !body.Allowed(actor.Role) {
+		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Недостаточно прав для этой операции"})
+		return
+	}
+
 	merger, ok := handlers.repository.(publishedProductMerger)
 	if !ok {
 		writeJSON(response, http.StatusNotImplemented, errorResponse{Error: "Объединение недоступно"})
@@ -754,7 +756,7 @@ func permissionsFor(role string) []string {
 		admin.PermissionOrdersEdit, admin.PermissionPaymentsRefund, admin.PermissionPaymentsManage, admin.PermissionProductsRead, admin.PermissionProductsEdit,
 		admin.PermissionProcurementRead,
 		admin.PermissionProcurementEdit, admin.PermissionIntegrationsEdit,
-		admin.PermissionAnalyticsRead, admin.PermissionProductsManage, admin.PermissionDelete,
+		admin.PermissionAnalyticsRead, admin.PermissionProductsManage, admin.PermissionVariantAttach, admin.PermissionDelete,
 		admin.PermissionReturnsRead, admin.PermissionReturnsEdit, admin.PermissionReturnsReceipt, admin.PermissionReturnsDelete,
 	}
 	result := make([]string, 0, len(all))
