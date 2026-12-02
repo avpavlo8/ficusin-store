@@ -1,8 +1,14 @@
+import type { ArticleCheck } from "./MarketplaceSellerArticle";
 export type FlowwowChannel = {
   enabled: boolean;
   mode: "create" | "link";
   existingId: string;
   article?: string;
+  name?: string;
+  description?: string;
+  articleCheck?: ArticleCheck;
+  publicationPaused?: boolean;
+  replaceLink?: boolean;
   category: { id: string; name: string };
   attributes?: Record<string, unknown>;
 };
@@ -24,3 +30,9 @@ export type FlowwowField = {
   values?: Array<{ id: number | string; name: string }>;
   measure?: Array<{ id: number }>;
 };
+
+export function flowwowPlan(value: FlowwowChannel) {
+  const copy = { ...value };
+  delete copy.articleCheck;
+  return copy;
+}

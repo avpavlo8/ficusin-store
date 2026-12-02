@@ -9,6 +9,7 @@ import (
 	"math"
 	urlpkg "net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,22 @@ type EditorVariantPlan struct {
 	OzonPrice   string            `json:"ozonPrice"`
 	WBPrice     string            `json:"wbPrice"`
 }
+
+// A retained external identity is still used by stock and order history after
+// a manager clears this destination in the editor.
+func (v EditorVariantPlan) PublicationPaused(channel string) bool {
+	switch channel {
+	case "wb":
+		return v.Marketplace.WB.PublicationPaused
+	case "ozon":
+		return v.Marketplace.Ozon.PublicationPaused
+	case "flowwow":
+		return v.Flowwow.PublicationPaused
+	default:
+		return false
+	}
+}
+
 type EditorPlan struct {
 	Variants []EditorVariantPlan `json:"variants"`
 }
@@ -53,13 +70,14 @@ type EditorPublication struct {
 	Message       string                  `json:"message"`
 }
 type EditorPlanView struct {
-	Articles        map[int64]map[string]string `json:"articles"`
-	SabyLinks       map[int64]EditorSabyLink    `json:"sabyLinks"`
-	Links           map[int64]map[string]string `json:"links"`
-	Config          EditorPlan                  `json:"config"`
-	Publications    []EditorPublication         `json:"publications"`
-	Barcodes        map[int64]string            `json:"barcodes"`
-	PublicationMode string                      `json:"publicationMode"`
+	ArticleCandidates map[int64]map[string][]string `json:"articleCandidates,omitempty"`
+	Articles          map[int64]map[string]string   `json:"articles"`
+	SabyLinks         map[int64]EditorSabyLink      `json:"sabyLinks"`
+	Links             map[int64]map[string]string   `json:"links"`
+	Config            EditorPlan                    `json:"config"`
+	Publications      []EditorPublication           `json:"publications"`
+	Barcodes          map[int64]string              `json:"barcodes"`
+	PublicationMode   string                        `json:"publicationMode"`
 }
 
 func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64) (EditorPlanView, error) {
@@ -73,7 +91,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil && err != pgx.ErrNoRows {
 		return view, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT p.variant_id,p.channel,p.status,p.message,COALESCE(p.progress->'ids','{}'::jsonb),p.execution_mode FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id WHERE v.product_id=$1 ORDER BY p.variant_id,p.channel`, productID)
+	rows, err := r.pool.Query(ctx, `SELECT p.variant_id,p.channel,p.status,p.message,COALESCE(p.progress->'ids','{}'::jsonb),p.execution_mode FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id WHERE v.product_id=$1 AND v.archived_at IS NULL ORDER BY p.variant_id,p.channel`, productID)
 	if err != nil {
 		return view, err
 	}
@@ -90,7 +108,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil {
 		return view, err
 	}
-	rows, err = r.pool.Query(ctx, `SELECT id,generated_barcode FROM product_variants WHERE product_id=$1 AND generated_barcode IS NOT NULL`, productID)
+	rows, err = r.pool.Query(ctx, `SELECT id,generated_barcode FROM product_variants WHERE product_id=$1 AND archived_at IS NULL AND generated_barcode IS NOT NULL`, productID)
 	if err != nil {
 		return view, err
 	}
@@ -112,7 +130,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		return view, err
 	}
 	defer tx.Rollback(ctx)
-	ids, err := tx.Query(ctx, `SELECT id FROM product_variants WHERE product_id=$1`, productID)
+	ids, err := tx.Query(ctx, `SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL`, productID)
 	if err != nil {
 		return view, err
 	}
@@ -138,7 +156,25 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		view.Links[id] = links
 		articles := map[string]string{}
 		for _, channel := range []string{"wb", "ozon"} {
-			if links[channel] == "" || links[channel] == "!ambiguous" {
+			if links[channel] == "!ambiguous" {
+				var wb, ozon []string
+				if err := tx.QueryRow(ctx, `SELECT wb_articles,ozon_articles FROM canonical_product_directory WHERE variant_id=$1`, id).Scan(&wb, &ozon); err != nil {
+					return view, err
+				}
+				if view.ArticleCandidates == nil {
+					view.ArticleCandidates = map[int64]map[string][]string{}
+				}
+				if view.ArticleCandidates[id] == nil {
+					view.ArticleCandidates[id] = map[string][]string{}
+				}
+				if channel == "ozon" {
+					view.ArticleCandidates[id][channel] = ozon
+				} else {
+					view.ArticleCandidates[id][channel] = wb
+				}
+				continue
+			}
+			if links[channel] == "" {
 				continue
 			}
 			article, err := editorLinkedArticle(ctx, tx, id, channel, r.editorPublicationMode)
@@ -151,6 +187,10 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		}
 		view.Articles[id] = articles
 	}
+	view.Config.Variants = slices.DeleteFunc(view.Config.Variants, func(v EditorVariantPlan) bool {
+		_, active := view.Links[v.VariantID]
+		return !active
+	})
 	return view, nil
 }
 func ValidateEditorPlan(plan EditorPlan, submit bool) error {
@@ -271,11 +311,6 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if err != nil {
 			return err
 		}
-		for channel, id := range linked {
-			if id == "!ambiguous" {
-				return fmt.Errorf("%w: у варианта несколько связей %s; проверьте соответствие карточек", ErrInvalidInput, channel)
-			}
-		}
 		replacing := map[string]bool{}
 		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon} {
 			if !ch.ReplaceLink || ch.Article == nil {
@@ -290,6 +325,34 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			replacing[channel] = article != strings.TrimSpace(*ch.Article)
 		}
+		if ch := v.Flowwow; ch.ReplaceLink && ch.Article != nil {
+			replacing["flowwow"] = linked["flowwow"] != "" && linked["flowwow"] != strings.TrimSpace(*ch.Article)
+		}
+		// If a seller reused an article, the ID chosen by the manager must win
+		// over an older receipt for the same offer. Recheck it through link.
+		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon, "flowwow": v.Flowwow} {
+			if linked[channel] == "" || ch.Mode != "link" || ch.Article == nil || *ch.Article == "" {
+				continue
+			}
+			target := ch.ExistingID
+			if channel == "ozon" {
+				var stable bool
+				target, stable = strings.CutPrefix(target, "id:")
+				if !stable {
+					continue
+				}
+			}
+			if id, e := strconv.ParseInt(target, 10, 64); e != nil || id <= 0 {
+				continue
+			}
+			var current string
+			if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT remote_id FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3),'')`, v.VariantID, channel, r.editorPublicationMode).Scan(&current); err != nil {
+				return err
+			}
+			if current != target {
+				replacing[channel] = true
+			}
+		}
 		validation := v
 		if linked["wb"] == "" && validation.Marketplace.WB.Mode == "link" {
 			validation.Marketplace.WB.Enabled = true
@@ -298,10 +361,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			validation.Marketplace.Ozon.Enabled = true
 		}
 		if linked["wb"] != "" {
-			validation.Marketplace.WB.Enabled = false
+			validation.Marketplace.WB.Enabled = linked["wb"] == "!ambiguous" && v.Marketplace.WB.CreatesConfirmedArticle()
 		}
 		if linked["ozon"] != "" {
-			validation.Marketplace.Ozon.Enabled = false
+			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.Marketplace.Ozon.CreatesConfirmedArticle()
 		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
 			return err
@@ -417,16 +480,51 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			newFromConflict := linked[channel] == "!ambiguous" && ch.CreatesConfirmedArticle()
+			if newFromConflict {
+				var known bool
+				if err := tx.QueryRow(ctx, `SELECT $3=ANY(CASE WHEN $2='ozon' THEN ozon_articles ELSE wb_articles END) FROM canonical_product_directory WHERE variant_id=$1`, v.VariantID, channel, ch.ConfirmedNewArticle).Scan(&known); err != nil {
+					return err
+				}
+				if known {
+					return fmt.Errorf("%w: этот артикул уже значится у размера; проверьте связь или введите новый", ErrInvalidInput)
+				}
+			}
+			if linked[channel] == "!ambiguous" && !ch.PublicationPaused {
+				if !newFromConflict && (ch.ConfirmedArticleID(channel) == "" || !ch.ReplaceLink) {
+					continue
+				}
+				replacing[channel] = true
+			}
+			if ch.PublicationPaused {
+				// Drop follow-up payloads and cancel unclaimed writes. An already
+				// claimed request retains its receipt for verification.
+				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications
+ SET pending_payload=NULL,pending_fingerprint=NULL,
+ status=CASE WHEN attempts=0 AND status IN ('queued','prepared') THEN 'cancelled' ELSE status END,
+ message=CASE WHEN attempts=0 AND status IN ('queued','prepared') THEN 'Артикул очищен до отправки' ELSE message END,
+ updated_at=now() WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3
+ AND (pending_payload IS NOT NULL OR (attempts=0 AND status IN ('queued','prepared')))`, v.VariantID, channel, mode); err != nil {
+					return err
+				}
+				continue
+			}
 			action := "create"
 			existing := linked[channel]
 			if channel == "saby" {
 				existing = sabyID
 			}
-			if replacing[channel] {
+			if newFromConflict {
+				existing = ""
+			} else if replacing[channel] {
 				action = "resolve"
 				existing = ""
 				ch.Enabled = true
-				ch.Mode = "create"
+				if ch.Mode == "link" && ch.ExistingID != "" {
+					action = "link"
+				} else {
+					ch.Mode = "create"
+				}
 			} else if existing != "" {
 				action = "update"
 				ch.Enabled = true
@@ -479,9 +577,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			channelBarcode := barcode
-			if action == "resolve" {
+			if action == "resolve" || newFromConflict {
 				// A replacement card cannot reuse a barcode still owned by the old card.
-				e := tx.QueryRow(ctx, `SELECT payload->>'barcode' FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND payload->>'action'='resolve' AND payload->'channel'->>'article'=$3`, v.VariantID, channel, v.Marketplace.SellerArticle(channel)).Scan(&channelBarcode)
+				e := tx.QueryRow(ctx, `SELECT payload->>'barcode' FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND payload->>'action'=$4 AND payload->'channel'->>'article'=$3`, v.VariantID, channel, v.Marketplace.SellerArticle(channel), action).Scan(&channelBarcode)
 				if e == pgx.ErrNoRows {
 					e = tx.QueryRow(ctx, `SELECT catalog_editor_barcode()`).Scan(&channelBarcode)
 				}
@@ -631,6 +729,11 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 		if c, ok := fingerprintPayload["channel"].(map[string]any); ok {
 			delete(c, "enabled")
 			delete(c, "replaceLink")
+			// A repeated choice of the same article can identify a different
+			// remote card. Keep an explicitly selected target in its receipt.
+			if c["mode"] == "link" && c["article"] != nil && (channel == "ozon" || channel == "wb") {
+				fingerprintPayload["confirmedLink"] = c["existingId"]
+			}
 			delete(c, "existingId")
 		}
 		if m, ok := fingerprintPayload["marketplace"].(map[string]any); ok {

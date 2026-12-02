@@ -1,6 +1,12 @@
 export type Role = "owner" | "administrator" | "manager" | "";
 
-export type ProductMedia = { id: number; url: string; primary: boolean; sortOrder: number };
+export type ProductMedia = {
+  variantId?: number | null;
+  id: number;
+  url: string;
+  primary: boolean;
+  sortOrder: number;
+};
 
 export type Section =
   | "instructions"
@@ -248,6 +254,7 @@ export type Product = {
   categoryId?: number;
   passport: PlantPassport;
   importantWarnings: string[];
+  connectedChannels?: string[];
   externalIds: Array<{ provider: string; type: string; externalId: string }>;
   attributes: Record<string, string | number | boolean | string[]>;
   variantTasks?: string[];

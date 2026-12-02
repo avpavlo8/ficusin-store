@@ -162,9 +162,12 @@ func (c *FlowwowClient) find(ctx context.Context, offer, product string) (*Floww
 	} else {
 		filter["offerIds"] = []string{offer}
 	}
-	items, _, e := c.Products(ctx, filter)
+	items, total, e := c.Products(ctx, filter)
 	if e != nil {
 		return nil, e
+	}
+	if items == nil || total > len(items) {
+		return nil, errors.New("Flowwow вернул неполный результат поиска")
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -241,6 +244,14 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	if !c.Configured() {
 		return result(p.Stage, "failed", "Flowwow API не подключён"), nil
 	}
+	if !r.PackagingOnly && !r.ProcurementMeasurements {
+		if r.Channel.Name != nil {
+			r.Name = *r.Channel.Name
+		}
+		if r.Channel.Description != nil {
+			r.Description = *r.Channel.Description
+		}
+	}
 	offer := strings.TrimSpace(r.SKU)
 	if r.PackagingOnly {
 		offer = r.ExistingID
@@ -272,6 +283,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			return ce.Result{}, e
 		}
 		if remote != nil {
+			if remote.IsArchived {
+				return result("", "failed", "Карточка Flowwow в архиве. Создание дубликата остановлено."), nil
+			}
 			if remote.Type != 1 {
 				return result("", "failed", "Через API можно связать только обычный товар Flowwow"), nil
 			}
@@ -332,7 +346,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
+			if remote == nil || remote.IsArchived || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
 				return result("update", "needs_attention", "Связь карточки Flowwow изменилась; проверьте её перед обновлением"), nil
 			}
 		}
@@ -507,6 +521,9 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			item[f.Field] = value
 		}
 		if v, ok := r.Channel.Attributes[f.Field]; ok {
+			if n, ok := v.(float64); f.Type == "bool" && ok && (n == 0 || n == 1) {
+				v = n == 1
+			}
 			item[f.Field] = v
 		}
 		if r.ProcurementMeasurements && measurements != nil {
@@ -550,6 +567,19 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	item["name"], item["description"], item["price"], item["discount"], item["images"] = r.Name, r.Description, fmt.Sprintf("%d.%02d", r.PriceMinor/100, r.PriceMinor%100), "0", r.Images
 	if remote != nil {
 		item["price"], item["discount"] = remote.Price, remote.Discount
+	}
+	if remote != nil {
+		for field, previous := range remote.Properties {
+			if _, sent := item[field]; sent || previous == nil || allowed[field] {
+				continue
+			}
+			// These are returned product metadata, not writable properties.
+			switch field {
+			case "productId", "isArchived", "isActive", "currencyCode", "categoryId", "isDeliveryPost", "type", "minOrder":
+				continue
+			}
+			return nil, fmt.Errorf("Flowwow: в карточке есть характеристика %q, которой нет в текущей схеме подкатегории. Обновление остановлено для сохранения её значения", field)
+		}
 	}
 	if r.ProcurementMeasurements && len(measurements) == 0 {
 		return nil, errFlowwowPlantMeasurementsUnavailable
@@ -745,3 +775,17 @@ func (c *FlowwowClient) setStockVisibility(ctx context.Context, card flowwowStoc
 type FlowwowValidationError struct{ Message string }
 
 func (e *FlowwowValidationError) Error() string { return e.Message }
+
+func (c *FlowwowClient) ReadEditorCardByArticle(ctx context.Context, channel, article string) (*ce.RemoteCard, error) {
+	if channel != "flowwow" {
+		return nil, errors.New("Неизвестная площадка")
+	}
+	card, err := c.find(ctx, article, "")
+	if err != nil || card == nil {
+		return nil, err
+	}
+	if card.ProductID <= 0 || card.IsArchived || card.Type != 1 || card.SubCategoryID <= 0 {
+		return nil, errors.New("Карточка Flowwow найдена, но недоступна для привязки")
+	}
+	return &ce.RemoteCard{ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
+}

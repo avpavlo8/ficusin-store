@@ -1,13 +1,18 @@
+import type { ArticleCheck } from "./MarketplaceSellerArticle";
 import type { DraftVariant } from "./productCreationDraft";
 export type ChannelCategory = { id: string; name: string; typeId?: number };
 export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
 export type MarketplaceChannel = {
+  confirmedNewArticle?: string;
   name?: string;
   description?: string;
   article?: string;
   linkedArticle?: string;
+  articleCheck?: ArticleCheck;
+  publicationPaused?: boolean;
+  updateLinkedContent?: boolean;
   replaceLink?: boolean;
   enabled: boolean;
   mode: "create" | "link";
@@ -55,7 +60,14 @@ export function marketplaceOf(v: DraftVariant): MarketplaceCommon {
   const channel = (value: MarketplaceChannel): MarketplaceChannel => {
     const payload = { ...value };
     // This baseline belongs to the article picker, not the editor-plan API.
+    if (!payload.article?.trim() && payload.mode !== "link") {
+      payload.enabled = false;
+      payload.replaceLink = false;
+      if (!payload.publicationPaused && payload.linkedArticle)
+        payload.article = payload.linkedArticle;
+    }
     delete payload.linkedArticle;
+    delete payload.articleCheck;
     return payload;
   };
   return { ...v.marketplace, wb: channel(v.marketplace.wb), ozon: channel(v.marketplace.ozon) };
@@ -72,7 +84,9 @@ export function marketplaceMissing(
     ["Ozon", m.ozon],
     ["Wildberries", m.wb],
   ] as const) {
-    if (linked[label === "Ozon" ? "ozon" : "wb"]) {
+    const link = linked[label === "Ozon" ? "ozon" : "wb"];
+    if (ch.publicationPaused || (link === "!ambiguous" && !ch.confirmedNewArticle)) continue;
+    if (link && link !== "!ambiguous") {
       if (ch.article !== undefined && !ch.article.trim()) missing.push(`Артикул продавца ${label}`);
       continue;
     }

@@ -1,7 +1,7 @@
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { ProductFlowwow } from "./ProductFlowwow";
-import { blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
+import { flowwowPlan, blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
   mergeMarketplaceCards,
   replaceMarketplaceCard,
@@ -151,22 +151,19 @@ export function ProductCreationPage({
       variants: recovered.variants?.length ? recovered.variants : [seedVariant(recovered)],
     };
   });
-  const [tab, setTab] = useState<"product" | "channels" | "faq">(() =>
-    new URLSearchParams(location.search).get("editor") === "media"
-      ? "product"
-      : new URLSearchParams(location.search).get("editor") === "faq" ||
-          initial.draft.editorTab === "faq"
-        ? "faq"
-        : new URLSearchParams(location.search).get("editor") === "channels" ||
-            initial.draft.editorTab === "channels" ||
-            ["ozon", "wb", "saby", "relationships"].includes(
-              new URLSearchParams(location.search).get("step") ||
-                new URLSearchParams(location.search).get("tab") ||
-                "",
-            )
-          ? "channels"
-          : "product",
-  );
+  const [tab, setTab] = useState<"product" | "channels" | "faq">(() => {
+    const params = new URLSearchParams(location.search);
+    const requested = params.get("editor");
+    if (requested === "media" || requested === "product") return "product";
+    if (requested === "faq" || requested === "channels") return requested;
+    if (
+      ["ozon", "wb", "saby", "relationships"].includes(
+        params.get("step") || params.get("tab") || "",
+      )
+    )
+      return "channels";
+    return initial.draft.editorTab || "product";
+  });
   const [saveError, setSaveError] = useState(initial.error);
   const [migrationBlocked, setMigrationBlocked] = useState(Boolean(initial.blocked));
   const writeBlocked = useRef(Boolean(initial.blocked));
@@ -209,12 +206,29 @@ export function ProductCreationPage({
   const [channelLinks, setChannelLinks] = useState<
     Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>
   >({});
+  const [articleCandidates, setArticleCandidates] = useState<
+    Record<string, Partial<Record<"wb" | "ozon", string[]>>>
+  >({});
   const [sabyLinks, setSabyLinks] = useState<Record<string, SabyReadLink>>({});
   const [marketplaceCardError, setMarketplaceCardError] = useState("");
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   const loadedMarketplaceCards = useRef(new Set<string>());
-  const [publicationMode, setPublicationMode] = useState("disabled");
+  const [publicationMode, setPublicationMode] = useState<string>();
+  useEffect(() => {
+    if (productId || tab !== "channels" || publicationMode) return;
+    const controller = new AbortController();
+    void api<{ publicationMode?: string }>("/api/v1/admin/catalog-editor/settings", {
+      signal: controller.signal,
+    })
+      .then((settings) => {
+        if (!controller.signal.aborted) setPublicationMode(settings.publicationMode);
+      })
+      .catch(() => {
+        // Only a confirmed server mode can describe whether outbound writes are enabled.
+      });
+    return () => controller.abort();
+  }, [productId, tab, publicationMode]);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
   const [mergeOpen, setMergeOpen] = useState(false);
   const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
@@ -308,10 +322,17 @@ export function ProductCreationPage({
     ])
       .then(async ([rows, media]) => {
         const mediaEntries: Array<[number, ProductMedia[]]> = [];
-        for (let offset = 0; offset < (rows.variants || []).length; offset += 2) {
+        const productPhotos = media.media || [];
+        // Older APIs returned an aggregate gallery without ownership. Read all
+        // variant galleries in that case, so archive-only photos stay private.
+        const mediaHasOwners = productPhotos.every((photo) => photo.variantId !== undefined);
+        const galleryVariants = (rows.variants || []).filter(
+          (row) => !row.archived || !mediaHasOwners,
+        );
+        for (let offset = 0; offset < galleryVariants.length; offset += 2) {
           if (!active) return;
           const chunk = await Promise.all(
-            (rows.variants || []).slice(offset, offset + 2).map(async (row) => {
+            galleryVariants.slice(offset, offset + 2).map(async (row) => {
               const data = await api<{ media: ProductMedia[] }>(
                 `/api/v1/admin/variants/${row.id}/media`,
                 { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) },
@@ -326,7 +347,8 @@ export function ProductCreationPage({
         serverVariants.current = rows.variants || [];
         serverVariantMedia.current = new Map(mediaEntries);
         const ownedIds = new Set(mediaEntries.flatMap(([, items]) => items.map((item) => item.id)));
-        serverMedia.current = (media.media || []).filter((item) => !ownedIds.has(item.id));
+        for (const photo of productPhotos) if (photo.variantId) ownedIds.add(photo.id);
+        serverMedia.current = productPhotos.filter((item) => !ownedIds.has(item.id));
         const asDraft = (items: ProductMedia[]): DraftMedia[] =>
           [...items]
             .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
@@ -478,6 +500,7 @@ export function ProductCreationPage({
           externalIds?: { productId: string; offerId?: string };
         }>;
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
+        articleCandidates?: Record<string, Partial<Record<"wb" | "ozon", string[]>>>;
         articles?: Record<string, Partial<Record<"wb" | "ozon", string>>>;
         sabyLinks?: Record<string, SabyReadLink>;
         publicationMode: string;
@@ -487,8 +510,9 @@ export function ProductCreationPage({
           if (!active) return;
           setPlanState("ready");
           setChannelLinks(data.links || {});
+          setArticleCandidates(data.articleCandidates || {});
           setSabyLinks(data.sabyLinks || {});
-          setPublicationMode(data.publicationMode || "disabled");
+          setPublicationMode(data.publicationMode);
           setChannelStatuses(data.publications || []);
           setChannelBarcodes(data.barcodes || {});
           const current = latest.current;
@@ -516,7 +540,7 @@ export function ProductCreationPage({
             const marketplace = { ...localMarketplace };
             for (const channel of ["ozon", "wb"] as const) {
               const ch = { ...localMarketplace[channel] };
-              const ids = row.externalIds
+              const ids = (Array.isArray(row.externalIds) ? row.externalIds : [])
                 .filter(
                   (id) =>
                     id.provider === (channel === "wb" ? "wildberries" : "ozon") &&
@@ -524,14 +548,27 @@ export function ProductCreationPage({
                 )
                 .map((id) => id.externalId);
               const link = data.links?.[String(row.serverId)]?.[channel];
+              if (link === "!ambiguous" && !row.marketplaceInitialized && !ch.replaceLink) {
+                ch.article = "";
+                ch.linkedArticle = "";
+                ch.existingId = "";
+                ch.mode = "create";
+                ch.enabled = false;
+              }
               const article =
                 link &&
                 link !== "!ambiguous" &&
                 (data.articles?.[String(row.serverId)]?.[channel] ||
                   (new Set(ids).size === 1 ? ids[0] : channel === "ozon" ? link : ""));
-              if (article && !ch.replaceLink) {
+              if (
+                article &&
+                !ch.publicationPaused &&
+                (!row.marketplaceInitialized || !ch.articleCheck || !ch.replaceLink)
+              ) {
+                ch.replaceLink = false;
                 ch.article = article;
                 ch.linkedArticle = article;
+                if (!row.marketplaceInitialized) ch.existingId = link || "";
               }
               marketplace[channel] = ch;
             }
@@ -551,7 +588,22 @@ export function ProductCreationPage({
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
               marketplace,
               marketplaceInitialized: row.marketplaceInitialized || Boolean(saved?.marketplace),
-              flowwow: row.flowwow || saved?.flowwow,
+              flowwow: (() => {
+                const current = row.flowwow;
+                const hasLocalChoice =
+                  current &&
+                  (current.article !== undefined ||
+                    current.enabled ||
+                    current.existingId ||
+                    current.category.id ||
+                    current.publicationPaused ||
+                    Object.keys(current.attributes || {}).length > 0);
+                const local = hasLocalChoice ? current : saved?.flowwow || current;
+                const article = data.links?.[String(row.serverId)]?.flowwow;
+                return article && !local?.publicationPaused && !local?.articleCheck
+                  ? { ...(local || blankFlowwow()), article, replaceLink: false }
+                  : local;
+              })(),
 
               sabyEditor,
             };
@@ -623,7 +675,7 @@ export function ProductCreationPage({
   const variant =
     variants.find((item) => item.id === draft.selectedVariantId && !item.archived) ||
     variants.find((item) => !item.archived) ||
-    variants[0];
+    seedVariant(draft);
   const content = editorContent(draft, variant);
   const editDraft = (patch: Partial<ProductCreationDraft>) =>
     update({ ...patch, hasUserChanges: true });
@@ -747,7 +799,11 @@ export function ProductCreationPage({
   );
   const marketplacePricing = useProductMarketplacePricing(
     pricingKey,
-    !manualMarketplacePrices && !variant.removePending && !variant.archived,
+    remoteLoaded &&
+      variants.some((row) => !row.archived) &&
+      !manualMarketplacePrices &&
+      !variant.removePending &&
+      !variant.archived,
     applyCalculatedPrices,
   );
   const changeVariant = (patch: Partial<DraftVariant>) =>
@@ -823,7 +879,7 @@ export function ProductCreationPage({
     const next: DraftVariant = {
       ...seedVariant({ ...draft, price: variant.price }),
       id: crypto.randomUUID(),
-      label: `Вариант ${variants.length + 1}`,
+      label: `Вариант ${variants.filter((row) => !row.archived).length + 1}`,
       attributes: {},
       media: [],
       mediaInitialized: true,
@@ -967,15 +1023,20 @@ export function ProductCreationPage({
     const section = submissionSection();
     if (!section) return;
     const plant = section === "plants";
-    const variants = (latest.current.variants || []).map((row) => ({
-      ...row,
-      label: categoryVariantName(row, section),
-    }));
+    const archivedIds = new Set(
+      serverVariants.current.filter((row) => row.archived).map((row) => row.id),
+    );
+    const variants = (latest.current.variants || [])
+      .filter((row) => !row.archived && !archivedIds.has(row.serverId ?? 0))
+      .map((row) => ({ ...row, label: categoryVariantName(row, section) }));
     const variant =
-      variants.find((row) => row.id === latest.current.selectedVariantId && !row.archived) ||
-      variants.find((row) => !row.archived) ||
-      variants[0];
+      variants.find((row) => row.id === latest.current.selectedVariantId && !row.removePending) ||
+      variants.find((row) => !row.removePending);
     if (!targetProduct || saving || loading || !remoteLoaded || mediaBusy) return;
+    if (!variant) {
+      setRemoteError("Для сохранения нужен хотя бы один рабочий вариант товара.");
+      return;
+    }
     if (!canManage) {
       const removesSavedPhoto = (wanted: DraftMedia[], known: ProductMedia[]) =>
         known.some((photo) => !wanted.some((item) => item.serverId === photo.id));
@@ -1066,6 +1127,12 @@ export function ProductCreationPage({
             {
               variantId: old.id,
               sitePriceMinor,
+              ...(canManage && {
+                excludedChannels: (["wb", "ozon", "flowwow"] as const).filter((ch) => {
+                  const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
+                  return config?.publicationPaused || config?.replaceLink;
+                }),
+              }),
               ...(Object.keys(attributes).length && { attributes }),
             },
           ];
@@ -1280,7 +1347,7 @@ export function ProductCreationPage({
           marketplace: marketplaceOf(row),
           ozonPrice: row.ozon.price,
           wbPrice: row.wb.price,
-          flowwow: row.flowwow || blankFlowwow(),
+          flowwow: flowwowPlan(row.flowwow || blankFlowwow()),
         }));
       const baseRevision = latest.current.baseRevision ?? created?.editorRevision;
       if (!Number.isSafeInteger(baseRevision))
@@ -1403,6 +1470,10 @@ export function ProductCreationPage({
       ? variants
           .filter((row) => !row.removePending && !row.archived)
           .flatMap((row) => {
+            const pending = [row.marketplace.wb, row.marketplace.ozon, row.flowwow].find(
+              (c) => c?.articleCheck === "pending" || c?.articleCheck === "failed",
+            );
+            if (pending) return [`проверка артикула «${pending.article}»`];
             const m = marketplaceOf(row),
               links = channelLinks[String(row.serverId)] || {};
             return marketplaceMissing(m, links);
@@ -1414,7 +1485,9 @@ export function ProductCreationPage({
     }
     const invalidPrice = variants.find(
       (item) =>
-        !item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0,
+        !item.archived &&
+        !item.removePending &&
+        (!item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0),
     );
     if (invalidPrice) {
       setRemoteError(
@@ -1441,12 +1514,6 @@ export function ProductCreationPage({
   }, [planState, saveDisabled]);
   const marketplace = variant.marketplace;
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
-  const creationChannels = (
-    [
-      ["ozon", "Ozon"],
-      ["wb", "Wildberries"],
-    ] as const
-  ).filter(([channel]) => !linkedMarketplaces[channel] && marketplace[channel].mode === "create");
   const sabyEditor = sabyOf(variant);
   const changeMarketplace = (value: MarketplaceCommon) => {
     changeVariant({ marketplace: value, marketplaceInitialized: true });
@@ -1579,6 +1646,21 @@ export function ProductCreationPage({
         </button>
       </div>
     );
+  if (remoteLoaded && variants.every((row) => row.archived))
+    return (
+      <div className="product-creation-page editor-page">
+        <h1>{draft.name}</h1>
+        <p>У товара нет рабочих вариантов.</p>
+        {canManage && (
+          <button type="button" className="admin-primary" onClick={addVariant}>
+            Добавить вариант
+          </button>
+        )}
+        <button type="button" className="admin-action" onClick={onClose}>
+          Закрыть редактор
+        </button>
+      </div>
+    );
   return (
     <EditorSaveLock
       saving={saving}
@@ -1699,7 +1781,10 @@ export function ProductCreationPage({
           </h2>
           <span>Размер, фасовка или исполнение</span>
         </div>
-        <div className="editor-variant-buttons">
+        <fieldset
+          className="editor-protected-fields editor-variant-buttons"
+          disabled={!remoteLoaded}
+        >
           {variants
             .filter((item) => !item.archived)
             .map((item) => (
@@ -1816,22 +1901,8 @@ export function ProductCreationPage({
               Объединить с карточкой
             </button>
           )}
-        </div>
+        </fieldset>
       </section>
-      {variants.some((row) => row.archived) && (
-        <details className="editor-archived-sizes">
-          <summary>Архив размеров</summary>
-          <ul>
-            {variants
-              .filter((row) => row.archived)
-              .map((row) => (
-                <li key={row.id}>
-                  {row.label} · {row.sku}
-                </li>
-              ))}
-          </ul>
-        </details>
-      )}
       <div className="editor-layout">
         <ProductPhotoGallery
           items={gallery}
@@ -1969,7 +2040,10 @@ export function ProductCreationPage({
               </section>
               <section className="editor-section">
                 <h2>Цена и вариант</h2>
-                <div className="editor-fields">
+                <fieldset
+                  className="editor-protected-fields editor-fields"
+                  disabled={!remoteLoaded}
+                >
                   {!plant && (
                     <label>
                       Название варианта
@@ -2046,11 +2120,13 @@ export function ProductCreationPage({
                       "Рассчитываем цены WB и Ozon…"
                     )}
                   </div>
-                </div>
+                </fieldset>
               </section>
               <section className="editor-section">
                 <h2>Габариты упаковки</h2>
-                {packagingSchema.length ? (
+                {!remoteLoaded ? (
+                  <p role="status">Загружаем данные размера…</p>
+                ) : packagingSchema.length ? (
                   <ProductPackagingEditor
                     schema={packagingSchema}
                     values={variant.attributes}
@@ -2062,7 +2138,9 @@ export function ProductCreationPage({
               </section>
               <section className="editor-section">
                 <h2>{plant ? "Характеристики растения" : "Характеристики"}</h2>
-                {!draft.categoryId ? (
+                {!remoteLoaded ? (
+                  <p role="status">Загружаем характеристики размера…</p>
+                ) : !draft.categoryId ? (
                   <p className="editor-secondary">
                     Выберите категорию, чтобы появились характеристики товара.
                   </p>
@@ -2220,7 +2298,7 @@ export function ProductCreationPage({
             </section>
           ) : (
             <>
-              {publicationMode !== "live" && (
+              {(publicationMode === "disabled" || publicationMode === "mock") && (
                 <p className="editor-publication-mode" role="status">
                   {publicationMode === "mock"
                     ? "Локальная проверка API. Реальные товары на площадках не создаются."
@@ -2249,13 +2327,16 @@ export function ProductCreationPage({
               )}
               <fieldset
                 className="editor-protected-fields"
-                disabled={!canManage}
+                disabled={
+                  !canManage || !remoteLoaded || planState !== "ready" || marketplaceCardBusy
+                }
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor
                   productId={productId || undefined}
                   variantId={variant.serverId}
                   linked={linkedMarketplaces}
+                  candidates={articleCandidates[String(variant.serverId)]}
                   value={marketplace}
                   onChange={changeMarketplace}
                   onCardResolved={(channel, remote) => {
@@ -2283,6 +2364,10 @@ export function ProductCreationPage({
                 />
                 <ProductFlowwow
                   key={variant.id}
+                  productId={productId || undefined}
+                  variantId={variant.serverId}
+                  siteName={content.name}
+                  siteDescription={content.description}
                   value={variant.flowwow || blankFlowwow()}
                   linked={linkedMarketplaces.flowwow}
                   price={variant.price}
@@ -2330,35 +2415,16 @@ export function ProductCreationPage({
             Готовим поля выбранной категории…
           </span>
         )}
-        {canManage && (!product || creationChannels.length > 0) && (
+        {canManage && !product && (
           <div className="editor-destinations" role="group" aria-label="Где создать товар">
-            {!product && (
-              <>
-                <label>
-                  <input type="checkbox" checked disabled />
-                  Сайт
-                </label>
-                <label>
-                  <input type="checkbox" checked disabled />
-                  СБИС
-                </label>
-              </>
-            )}
-            {creationChannels.map(([id, title]) => (
-              <label key={id}>
-                <input
-                  type="checkbox"
-                  checked={marketplace[id].enabled}
-                  onChange={(e) =>
-                    changeMarketplace({
-                      ...marketplace,
-                      [id]: { ...marketplace[id], enabled: e.target.checked },
-                    })
-                  }
-                />
-                {title}
-              </label>
-            ))}
+            <label>
+              <input type="checkbox" checked disabled />
+              Сайт
+            </label>
+            <label>
+              <input type="checkbox" checked disabled />
+              СБИС
+            </label>
           </div>
         )}
         <button

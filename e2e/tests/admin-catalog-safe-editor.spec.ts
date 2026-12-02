@@ -207,8 +207,8 @@ test('@desktop @phone category picker supports keyboard selection after retainin
 test('@desktop @phone creation destinations have native accessible checkboxes and stay near Save',async({page})=>{
  await fixture(page);await open(page);await page.getByRole('button',{name:'Добавить товар',exact:true}).click();const e=page.locator('.editor-page'),dest=e.getByRole('group',{name:'Где создать товар'});
  await expect(dest.getByLabel('Сайт',{exact:true})).toBeChecked();await expect(dest.getByLabel('СБИС',{exact:true})).toBeDisabled();
- const wb=dest.getByLabel('Wildberries',{exact:true});await expect(wb).not.toBeChecked();await wb.check();await expect(wb).toBeChecked();await expect(dest.getByLabel('Ozon',{exact:true})).not.toBeChecked();
- const box=await wb.boundingBox();expect(box!.width).toBeGreaterThanOrEqual(16);expect(box!.height).toBeGreaterThanOrEqual(16);await expect(e.locator('.editor-save-actions').getByRole('button',{name:'Создать товар',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await expect(dest.getByLabel('Wildberries',{exact:true})).toHaveCount(0);await expect(dest.getByLabel('Ozon',{exact:true})).toHaveCount(0);
+ const box=await dest.getByLabel('Сайт',{exact:true}).boundingBox();expect(box!.width).toBeGreaterThanOrEqual(16);expect(box!.height).toBeGreaterThanOrEqual(16);await expect(e.locator('.editor-save-actions').getByRole('button',{name:'Создать товар',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
 
 test('@desktop route editor has product, marketplace and FAQ tabs with editable care notes',async({page})=>{
@@ -435,10 +435,16 @@ for (const width of [768, 1024, 1280]) {
 
 test('@desktop @phone Flowwow channel saves site-authoritative publication settings',async({page})=>{
  const state=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const query=new URL(route.request().url()).searchParams;
+   if(query.get('channel')==='flowwow' && query.get('article')==='FW-SITE-10')return route.fulfill({json:{found:false,card:null}});
+   return route.fallback();
+ });
  await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:[{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
  await open(page);const editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  const channel=editor.getByRole('region',{name:'Flowwow',exact:true});
- await channel.getByLabel('Отправлять в Flowwow').check();
+ await channel.getByLabel('Артикул Flowwow',{exact:true}).fill('FW-SITE-10');
+ await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
  await channel.getByLabel('Подкатегория Flowwow').selectOption('101');
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
  await saveEditor(editor);
@@ -460,7 +466,7 @@ for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${r
  await e.getByRole('button',{name:'Вручную',exact:true}).click();
  await e.getByLabel('Цена Wildberries, ₽',{exact:true}).fill('2700');await e.getByLabel('Цена Ozon, ₽',{exact:true}).fill('3150');
  await e.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
- await expect(e.getByRole('group',{name:'Настройки маркетплейсов',exact:true}).locator('button').first()).toBeEnabled();
+ for(const channel of ['Ozon','Wildberries','Flowwow']) await expect(e.getByLabel('Артикул '+channel,{exact:true})).toBeEditable();
  await e.getByRole('tab',{name:'Товар',exact:true}).click();
  await e.getByRole('button',{name:'+ Добавить вариант',exact:true}).click();
  await e.getByLabel('Диаметр горшка',{exact:true}).fill('24');await sabyFields(e);
@@ -483,15 +489,33 @@ for (const role of ['administrator', 'manager'] as const) {
     await editor.getByRole('button', {name: 'Уже создан в СБИС', exact: true}).click();
     await editor.getByLabel('Код товара в СБИС', {exact: true}).fill('X100');
     await editor.getByRole('tab', {name: 'Маркетплейсы', exact: true}).click();
+    await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+      const q = new URL(route.request().url()).searchParams;
+      const offerId = q.get('article'), channel=q.get('channel');
+      if(!offerId) return route.fulfill({json:{cards:{},errors:{}}});
+      expect(q.get('variantId')).toBe('10');
+      return route.fulfill({json:{found:true,card:{externalIds:{offerId,productId:channel==='wb'?'510':'610'},card:{name:'Найден '+offerId,description:'Описание площадки',marketplace:{},channel:{category:{id:'10',name:'Растения'},attributes:{'888':'Прежнее значение'}}}}}});
+    });
+    await page.route('**/api/v1/admin/catalog-editor/references?*',route=>{
+      const q = new URL(route.request().url()).searchParams;
+      if(q.get('kind')!=='attributes') return route.fallback();
+      const wb=q.get('channel')==='wb';
+      const attr={id:71,charcID:71,name:'Комментарий '+(wb?'WB':'Ozon'),required:true,type:'String',maxCount:1,max_value_count:1};
+      return route.fulfill({json:{data:wb?{data:[attr]}:{result:[attr]}}});
+    });
     for (const [channel, article] of [['Ozon', 'ozon-card'], ['Wildberries', 'wb-card']]) {
-      await editor.getByRole('button', {name: `Уже есть на ${channel}`, exact: true}).click();
       await editor.getByLabel(`Артикул ${channel}`, {exact: true}).fill(article);
+      await expect(editor.getByRole('status',{name:`Карточка ${channel} найдена`})).toBeVisible();
+      await expect(editor.getByLabel(`Название ${channel}`,{exact:true})).toHaveValue('Найден '+article);
+      const required=editor.getByLabel('Комментарий '+(channel==='Ozon'?'Ozon':'WB')+' *',{exact:true});
+      await expect(required).toBeEmpty();await required.fill('Дополнено');
     }
     await saveEditor(editor);
     const plan = f.plans.get(1).variants.find((variant: {variantId: number}) => variant.variantId === 10);
     expect(plan.saby).toMatchObject({mode: 'link', existingCode: 'X100'});
-    expect(plan.marketplace.ozon).toMatchObject({mode: 'link', existingId: 'ozon-card'});
-    expect(plan.marketplace.wb).toMatchObject({mode: 'link', existingId: 'wb-card'});
+    for(const c of ['ozon','wb']) expect(plan.marketplace[c]).toMatchObject({updateLinkedContent:true,attributes:{'71':'Дополнено','888':'Прежнее значение'}});
+    expect(plan.marketplace.ozon).toMatchObject({mode: 'link', existingId: 'id:610', article:'ozon-card'});
+    expect(plan.marketplace.wb).toMatchObject({mode: 'link', existingId: '510', article:'wb-card'});
   });
 }
 
@@ -638,7 +662,7 @@ test('@desktop migrated saved prices retain manual intent until explicit Auto',a
 
 test('@desktop @phone marketplace dictionary pagination retains canonical IDs in the local draft',async({page})=>{
  const f=await fixture(page);
- f.plans.set(1,{variants:[{variantId:10,saby:{mode:'link',existingCode:'fixture-code',category:{id:'fixture-category',name:'Категория'},folder:{id:'fixture-folder',name:'Раздел'}},marketplace:{name:'',article:'10',description:'',brand:'',model:'',tnved:'',units:1,ozon:{enabled:false,mode:'create',existingId:'',category:{id:'123',typeId:456,name:'Растения Ozon'}},wb:{enabled:false,mode:'create',existingId:'',category:{id:'',name:''}}}}]});
+ f.plans.set(1,{variants:[{variantId:10,saby:{mode:'link',existingCode:'fixture-code',category:{id:'fixture-category',name:'Категория'},folder:{id:'fixture-folder',name:'Раздел'}},marketplace:{name:'',article:'10',description:'',brand:'',model:'',tnved:'',units:1,ozon:{enabled:true,article:'OZON-10',mode:'create',existingId:'',category:{id:'123',typeId:456,name:'Растения Ozon'}},wb:{enabled:false,mode:'create',existingId:'',category:{id:'',name:''}}}}]});
  const reads:URLSearchParams[]=[];
  await page.route('**/api/v1/admin/catalog-editor/references?*',route=>{
   const params=new URL(route.request().url()).searchParams;
@@ -728,7 +752,7 @@ test('@desktop successful Save waits for all steps and then closes; draft autosa
 });
 
 test('@desktop stored marketplace publication warnings remain visible after successful editor close',async({page})=>{
- await fixture(page);await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фото отклонено'}]}]}}));await open(page);const e=await edit(page);await e.getByRole('textbox',{name:'О растении',exact:true}).fill('Сохранено вместе с предупреждением');await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await expect(page.locator('.catalog-product-cell').first()).toContainText('Wildberries · D11 · Фото отклонено');
+ await fixture(page);await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фото отклонено'}]}]}}));await open(page);const e=await edit(page);await e.getByRole('textbox',{name:'О растении',exact:true}).fill('Сохранено вместе с предупреждением');await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await page.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'}).click();await expect(page.locator('.catalog-error-detail:visible')).toContainText('Фото отклонено');
 });
 
 test('@desktop @phone delayed PATCH locks text, custom controls and photo changes until completed Save',async({page})=>{
@@ -833,18 +857,43 @@ test('@desktop редактор повторяет обмен на обычно�
  await open(page);const e=await edit(page);await e.getByRole('button',{name:'Сохранить',exact:true}).click();
  await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');expect(f.updates).toHaveLength(0);
  expect(f.mutations.filter(x=>x.path.endsWith('/editor-commit'))).toHaveLength(1);release();
- await expect(page.locator('.catalog-product-cell').first()).toContainText('Wildberries · D11 · Фотография отклонена');
+ await page.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'}).click();await expect(page.locator('.catalog-error-detail:visible')).toContainText('Фотография отклонена');
 });
 
-test('@desktop проверка заполненности и отказ WB показываются отдельно',async({page})=>{
+test('@desktop @phone проверка заполненности и отказ WB показываются отдельно',async({page})=>{
  const f=await fixture(page);
  f.products[0].attributes.light='diffused';
+ Object.assign(f.products[0],{connectedChannels:['flowwow','wb','wildberries']});
  await page.route('**/api/v1/admin/categories/2/attributes',route=>route.fulfill({json:{attributes:[{...schema[0],dataType:'multi_enum',required:true}]}}));
- await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фотография отклонена'}]}]}}));
- await open(page);const row=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})});
- await expect(row.locator('.catalog-exchange-error')).toHaveText('Ошибка обмена · Wildberries · D11 · Фотография отклонена');
+ await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[
+   {productId:1,pending:false,errors:[{variantId:10,variant:'D11',channel:'wb',message:'Фотография отклонена'}]},
+   {productId:2,pending:true,errors:[]},
+ ]}}));
+ await open(page);
+ const row=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})});
+ const error=row.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'});
+ const details=row.locator('.catalog-error-detail');
+ await expect(error).toHaveAttribute('aria-expanded','false');
+ await expect(details).toBeHidden();
+ const logo=row.getByRole('img',{name:'Flowwow'});
+ await expect(logo).toBeVisible();
+ await expect.poll(()=>logo.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+ await expect(row.getByRole('img',{name:'Wildberries'})).toHaveCount(1);
+ await error.click();
+ await expect(details).toBeVisible();
+ await expect(details).toContainText('Wildberries · D11');
+ await expect(details).toContainText('Фотография отклонена');
  await expect(row.locator('.catalog-task')).toHaveCount(0);
- await expect(page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Хлорофитум',exact:true})}).getByRole('button',{name:'Добавьте описание'})).toBeVisible();
+ const pending=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Хлорофитум',exact:true})});
+ await expect(pending.getByRole('button',{name:/Ошибка обмена/})).toHaveCount(0);
+ await expect(pending.getByRole('button',{name:'Добавьте описание'})).toBeVisible();
+ await details.getByRole('button',{name:'Открыть обмен'}).click();
+ const editor=page.locator('.editor-page');
+ await expect(editor.getByRole('tab',{name:'Маркетплейсы'})).toHaveAttribute('aria-selected','true');
+ const heading=editor.getByRole('heading',{name:'Flowwow',exact:true});
+ await expect(heading).toBeVisible();
+ await expect.poll(()=>heading.locator('img').evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+
 });
 
 test('@desktop @phone D13 и D17 сохраняют собственные привязки и тексты площадок, пустой вариант остаётся пустым',async({page})=>{
@@ -862,7 +911,8 @@ test('@desktop @phone D13 и D17 сохраняют собственные пр�
    await e.getByRole('button',{name:new RegExp('^'+label)}).click();
    await expect(e.getByLabel('Артикул Wildberries',{exact:true})).toHaveValue('wb-'+label);
    await expect(e.getByLabel('Артикул Ozon',{exact:true})).toHaveValue('oz-'+label);
-   await expect(e.getByRole('region',{name:'Flowwow'})).toContainText('flow-'+label);
+   await expect(e.getByLabel('Артикул Flowwow',{exact:true})).toHaveValue('flow-'+label);
+   await expect(e.getByRole('status',{name:'Карточка Flowwow найдена'})).toBeVisible();
    for(const channel of ['Ozon','Wildberries']){
      await e.getByLabel('Название '+channel,{exact:true}).fill(channel+' название '+label);
      await e.getByLabel('Описание '+channel,{exact:true}).fill(channel+' описание '+label);
@@ -945,7 +995,7 @@ test('@desktop @phone одна проверка цены выбранного в
  await d.getByRole('button',{name:'Отмена'}).click();await expect(price).toHaveValue('1750');expect(f.mutations).toHaveLength(0);
  await save.click();await d.getByRole('button',{name:'Сохранить и отправить'}).click();await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await edit(page);
  await expect.poll(()=>f.mutations.filter(x=>x.path.endsWith('/editor-commit')).length).toBe(1);const command=f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body;
- expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000,attributes:{package_length_cm:30}}]}));
+ expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000,excludedChannels:[],attributes:{package_length_cm:30}}]}));
  await saveEditor(e);expect(previews).toHaveLength(2);await expect(d).toHaveCount(0);
 });
 
@@ -984,4 +1034,203 @@ test('@desktop две выделенные карточки позволяют �
  const first=previews[0];await d.getByRole('button',{name:'Поменять местами'}).click();await expect(d.getByRole('button',{name:'Объединить',exact:true})).toBeEnabled();
  expect(previews).toEqual([first,first===1?2:1]);
  await d.getByRole('button',{name:'Отмена'}).click();expect(f.mutations).toHaveLength(0);
+});
+
+test('@desktop article lookup separates missing, refused and incomplete remote results',async({page})=>{
+ const f=await fixture(page);await open(page);const editor=await edit(page);
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(!q.has('article'))return route.fulfill({json:{cards:{},errors:{}}});
+   expect(q.get('variantId')).toBe('10');
+   if(q.get('article')==='missing')return route.fulfill({json:{found:false,card:null}});
+   if(q.get('article')==='broken')return route.fulfill({json:{found:true,card:{}}});
+   return route.fulfill({status:502,json:{error:'Неоднозначная связь'}});
+ });
+ await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const fw=editor.getByLabel('Артикул Flowwow',{exact:true});
+ await expect(editor.getByText('Подкатегория Flowwow',{exact:true})).toBeHidden();
+ await fw.fill('missing');
+ await expect(editor.getByText('Новая',{exact:true})).toBeVisible();
+ await expect(editor.getByLabel('Подкатегория Flowwow',{exact:true})).toBeVisible();
+ await fw.fill('ambiguous');
+ await expect(editor.getByText('Неоднозначная связь',{exact:false})).toBeVisible();
+ await expect(editor.getByText('Новая',{exact:true})).toBeHidden();
+ await fw.fill('broken');
+ await expect(editor.getByText(/Площадка вернула неполную карточку/)).toBeVisible();
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ expect(f.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
+ await fw.fill('');
+ await expect(editor.getByLabel('Подкатегория Flowwow',{exact:true})).toBeHidden();
+ await saveEditor(editor);
+});
+
+test('@desktop @phone архивный размер со старой ценой и черновиком не участвует в сохранении',async({page})=>{
+ const f=await fixture(page);
+ const archived=f.variants.get(1)![1];
+ archived.archived=true;
+ const archiveURL='/assets/hero-monstera.webp?archive-only';
+ f.media.push({id:9901,productId:1,variantId:archived.id,primary:true,sortOrder:0,url:archiveURL});
+ // Current API explicitly distinguishes the shared (null) and variant owners.
+ await page.route('**/api/v1/admin/products/1/media',route=>route.fulfill({json:{media:f.media.filter(x=>x.productId===1).map(x=>({...x,variantId:x.variantId??null}))}}));
+ await open(page);
+ const editor=await edit(page);
+ await expect(editor.getByText('Архив размеров',{exact:true})).toHaveCount(0);
+ await expect(editor.getByRole('button',{name:/^D17/})).toHaveCount(0);
+ await expect(editor.locator('img[src*="archive-only"]')).toHaveCount(0);
+ expect(f.calls).not.toContain('/api/v1/admin/variants/'+archived.id+'/media');
+ await page.evaluate(id=>{
+   const key='ficusin:product-edit-draft:v2:1:1';
+   const draft=JSON.parse(localStorage.getItem(key)!);
+   const item=draft.variants.find((row:{serverId:number})=>row.serverId===id);
+   Object.assign(item,{price:'',label:'Архив из старого черновика',removePending:true});
+   localStorage.setItem(key,JSON.stringify(draft));
+ },archived.id);
+ await page.reload();
+ const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+ await expect(save).toBeEnabled();
+ await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Только рабочая карточка');
+ await save.click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ const command=f.mutations.find(row=>row.path.endsWith('/editor-commit'))?.body;
+ expect(command.product.description).toBe('Только рабочая карточка');
+ expect(command.remove).not.toContain(archived.id);
+ for(const row of command.product.variants||[]) expect(row.id).not.toBe(archived.id);
+ for(const row of [...command.galleries,...command.config.variants]) expect(row.variantId).not.toBe(archived.id);
+ expect(f.calls.filter(path=>path.endsWith('/editor-price-preview'))).toHaveLength(0);
+});
+
+test('@desktop cleared linked articles stay empty after saving and reopening',async({page})=>{
+ const f=await fixture(page);
+ const links={10:{ozon:'oz-old',wb:'903',flowwow:'704'}};
+ const articles={10:{ozon:'oz-old',wb:'wb-old'}};
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articles,publicationMode:'mock',publications:[],barcodes:{}}}));
+ await open(page);let editor=await edit(page);
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ for(const [name,value] of [['Ozon','oz-old'],['Wildberries','wb-old'],['Flowwow','704']]){
+   const field=editor.getByLabel('Артикул '+name,{exact:true});
+   await expect(field).toHaveValue(value);await field.fill('');
+ }
+ await saveEditor(editor);
+ const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
+ for(const ch of [v.marketplace.ozon,v.marketplace.wb,v.flowwow]) expect(ch).toMatchObject({publicationPaused:true,enabled:false,article:''});
+ await open(page);editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ for(const name of ['Ozon','Wildberries','Flowwow']) await expect(editor.getByLabel('Артикул '+name,{exact:true})).toHaveValue('');
+});
+
+test('@desktop @phone менеджер видит оба артикула D17 и сам выбирает проверенную карточку Ozon',async({page})=>{
+ test.setTimeout(60_000);
+ const f=await fixture(page,{role:'manager'});
+ const rows=f.variants.get(1)!;
+ rows[0].label='D17';rows[0].attributes.pot_diameter_cm=17;rows[1].label='D13';rows[1].attributes.pot_diameter_cm=13;
+ const links:Record<string,{ozon:string}>={[rows[0].id]:{ozon:'!ambiguous'},[rows[1].id]:{ozon:'самшит 25'}};
+ const offers=['самшит','Самшит Харланда'];
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articleCandidates:{[rows[0].id]:{ozon:offers}},publications:[],barcodes:{},publicationMode:'mock'}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(!q.has('article'))return route.fulfill({json:{cards:{},errors:{}}});
+   expect(q.get('variantId')).toBe(String(rows[0].id));
+   const offerId=q.get('article');
+   return route.fulfill({json:offerId===offers[1]?{found:true,card:{externalIds:{productId:'851',offerId},card:{name:'Самшит',description:'D17',marketplace:{},channel:{category:{id:'10',name:'Растения'},attributes:{}}}}}:{found:false,card:null}});
+ });
+ await open(page);const e=await edit(page);
+ await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const input=e.getByLabel('Артикул Ozon',{exact:true});
+ await expect(input).toHaveValue('');
+ for(const offer of offers)await expect(e.getByRole('button',{name:offer,exact:true})).toBeVisible();
+ await e.getByRole('button',{name:/^D13/}).click();await expect(input).toHaveValue('самшит 25');
+ await expect(e.getByRole('button',{name:offers[1],exact:true})).toHaveCount(0);
+ await e.getByRole('button',{name:/^D17/}).click();
+ await input.fill('Неизвестный');await expect(e.getByText('Не найден',{exact:true})).toBeVisible();
+ const create=e.getByRole('button',{name:'Создать по этому артикулу'});
+ await expect(create).toBeVisible();
+ await create.click();await expect(e.getByText('Новая',{exact:true})).toBeVisible();await expect(create).toHaveCount(0);
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e.getByText(/Категория Ozon/).last()).toBeVisible();
+ expect(f.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
+ await e.getByRole('button',{name:offers[1],exact:true}).click();
+ await expect(e.getByRole('status',{name:'Карточка Ozon найдена'})).toBeVisible();
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0,{timeout:15000});
+ const saved=f.plans.get(1).variants;
+ expect(saved.find((v:any)=>v.variantId===rows[0].id).marketplace.ozon).toMatchObject({article:offers[1],existingId:'id:851',mode:'link',replaceLink:true});
+ expect(saved.find((v:any)=>v.variantId===rows[1].id).marketplace.ozon.article).toBe('самшит 25');
+});
+
+test('@desktop карточка только с архивными размерами позволяет начать новый размер без цен и фото архива',async({page})=>{
+ const f=await fixture(page);
+ for(const row of f.variants.get(1)!)row.archived=true;
+ f.media.push({id:9902,productId:1,variantId:11,primary:true,sortOrder:0,url:'/assets/hero-monstera.webp?archive-only'});
+ // The previous API returned an aggregate gallery without ownership metadata.
+ await page.route('**/api/v1/admin/products/1/media',route=>route.fulfill({json:{media:f.media.filter(x=>x.productId===1).map(({variantId,...photo})=>photo)}}));
+ await open(page);
+ await page.getByRole('link',{name:'Аглаонема Мария',exact:true}).click();
+ const editor=page.locator('.editor-page');
+ await expect(editor.getByText('У товара нет рабочих вариантов.')).toBeVisible();
+ await expect(editor.getByText('Архив размеров')).toHaveCount(0);
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toHaveCount(0);
+ expect(f.calls).not.toContain('/api/v1/admin/procurement/pricing/preview');
+ expect(f.calls).not.toContain('/api/v1/admin/products/1/marketplace-cards');
+ // Reading the old ownership endpoint is required to exclude its photos.
+ expect(f.calls).toContain('/api/v1/admin/variants/11/media');
+ await editor.getByRole('button',{name:'Добавить вариант',exact:true}).click();
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+ await expect(editor.getByRole('button',{name:/^D17/})).toHaveCount(0);
+ await expect(editor.locator('img[src*="archive-only"]')).toHaveCount(0);
+ expect(f.mutations).toHaveLength(0);
+});
+
+test('@desktop found Flowwow article restores its texts and category fields',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(q.get('channel')!=='flowwow') return route.fallback();
+   return route.fulfill({json:{found:true,card:{externalIds:{offerId:'fw-linked',productId:'702'},card:{name:'Самшит для Flowwow',description:'Собственное описание',channel:{category:{id:'101',name:''},attributes:{extra:{id:99}}}}}}});
+ });
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:[{field:'height',name:'Высота',type:'measure',required:true,measure:[{id:3}]}]}}));
+ await open(page);const e=await edit(page);await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const fw=e.getByRole('region',{name:'Flowwow',exact:true});await fw.getByLabel('Артикул Flowwow',{exact:true}).fill('fw-linked');
+ await expect(fw.getByLabel('Название Flowwow',{exact:true})).toHaveValue('Самшит для Flowwow');
+ await expect(fw.getByLabel('Описание Flowwow',{exact:true})).toHaveValue('Собственное описание');
+ await fw.getByRole('spinbutton',{name:'Высота: значение',exact:true}).fill('45');
+ await saveEditor(e);const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
+ expect(v.flowwow).toMatchObject({name:'Самшит для Flowwow',description:'Собственное описание',existingId:'702',attributes:{height:{val:45,measure:3},extra:{id:99}}});
+});
+
+test('@desktop @phone ранний ввод цены после открытия по ссылке сохраняет цену загруженного размера',async({page})=>{
+ const f=await fixture(page,{role:'manager'});
+ await open(page);
+ const first=await edit(page);
+ await first.getByRole('button',{name:/^D11/}).click();
+ await first.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ const cached=await page.evaluate(()=>JSON.parse(localStorage.getItem('ficusin:product-edit-draft:v2:1:1')!));
+ expect(cached).toMatchObject({remoteInitialized:false,variants:[{serverId:10}]});
+ f.mutations.length=0;
+ const previews:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-price-preview',async route=>{previews.push(route.request().postDataJSON());await route.fallback()});
+ const media=Promise.withResolvers<void>(),plan=Promise.withResolvers<void>();
+ await page.route('**/api/v1/admin/variants/10/media',async route=>{await media.promise;await route.fallback()});
+ await page.route('**/api/v1/admin/products/1/editor-plan',async route=>{await plan.promise;await route.fallback()});
+ await page.goto('/admin?section=products&product=1&editor=product');
+ const editor=page.locator('.editor-page');
+ const price=editor.getByLabel('Цена на сайте, ₽ *',{exact:true});
+ const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+ await expect(price).toBeDisabled();
+ await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Описание во время загрузки размера');
+ await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const article=editor.getByLabel('Артикул Ozon',{exact:true});
+ await expect(article).toBeDisabled();
+ media.resolve();
+ await expect(editor.getByRole('button',{name:/^D11/})).toBeEnabled();
+ await expect(article).toBeDisabled();
+ await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+ await price.fill('1000.01');
+ await expect(save).toBeDisabled();
+ plan.resolve();
+ await save.click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ expect(previews).toEqual([{variants:[{variantId:10,sitePriceMinor:100001,excludedChannels:[]}]}]);
+ const commits=f.mutations.filter(row=>row.path.endsWith('/editor-commit'));
+ expect(commits).toHaveLength(1);
+ expect(commits[0].body.product).toMatchObject({description:'Описание во время загрузки размера',variants:[{id:10,priceMinor:100001}]});
+ expect(f.variants.get(1)![0].price).toBe(1000.01);
 });

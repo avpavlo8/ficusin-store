@@ -1338,9 +1338,6 @@
   margin: 0;
   font-size: 13px;
 }
-.editor-existing-found {
-  color: #357047;
-}
 
 .editor-article-control {
   display: flex;
@@ -1353,8 +1350,7 @@
   width: 0;
 }
 .editor-article-linked,
-.editor-article-new,
-.editor-article-pending {
+.editor-article-new {
   flex-shrink: 0;
 }
 .editor-article-linked {
@@ -1371,10 +1367,6 @@
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.2;
-}
-.editor-article-pending {
-  color: #66725e;
-  font-weight: 600;
 }
 
 .editor-price-confirmation {
@@ -1411,7 +1403,4 @@
 }
 .admin-dialog.editor-merge-cards {
   width: min(32rem, calc(100vw - 2rem));
-}
-.editor-archived-sizes {
-  margin: 0.6rem 0 1rem;
 }

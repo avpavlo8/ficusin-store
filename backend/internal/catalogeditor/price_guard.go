@@ -54,7 +54,11 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 			return "Канал отключён для варианта", nil
 		}
 		var mapped bool
-		err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_product_directory d WHERE d.variant_id=$1 AND $2=ANY(CASE WHEN $3='wb' THEN d.wb_nm_ids ELSE d.ozon_articles END)) OR EXISTS(SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=$1 AND l.channel=$3 AND l.execution_mode=$4 AND $2=CASE WHEN $3='wb' THEN l.remote_id ELSE l.offer_id END)`, r.VariantID, r.Price.TargetID, channel, mode).Scan(&mapped)
+		err = q.QueryRow(ctx, `SELECT COALESCE(
+			(SELECT $2=CASE WHEN $3='wb' THEN l.remote_id ELSE l.offer_id END FROM catalog_editor_remote_links l
+			 WHERE l.variant_id=$1 AND l.channel=$3 AND l.execution_mode=$4),
+			(SELECT ARRAY[$2::text]=CASE WHEN $3='wb' THEN CASE WHEN cardinality(d.wb_nm_ids)>0 THEN d.wb_nm_ids ELSE d.wb_articles END ELSE d.ozon_articles END
+			 FROM canonical_product_directory d WHERE d.variant_id=$1),false)`, r.VariantID, r.Price.TargetID, channel, mode).Scan(&mapped)
 		if err != nil {
 			return "", err
 		}

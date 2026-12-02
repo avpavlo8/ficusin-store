@@ -327,3 +327,47 @@ func TestFlowwowDefinitiveCreateRejectionCanBeCorrected(t *testing.T) {
 		}
 	}
 }
+
+func TestFoundFlowwowArticleKeepsItsOwnTextsAndUnknownProperties(t *testing.T) {
+	c := NewMockFlowwowClient()
+	r := flowwowFixtureRequest()
+	p := ce.Progress{}
+	advance := func() {
+		t.Helper()
+		out, err := c.Advance(t.Context(), "flowwow", r, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = out.Progress
+	}
+	for range 3 {
+		advance()
+	}
+	remote, err := c.find(t.Context(), r.SKU, "")
+	if err != nil || remote == nil {
+		t.Fatal(err)
+	}
+	r.Action = "link"
+	r.Channel.ExistingID = fmt.Sprint(remote.ProductID)
+	r.Channel.Article = &r.SKU
+	name, desc := "Название на площадке", "Описание для Flowwow"
+	r.Channel.Name, r.Channel.Description = &name, &desc
+	p = ce.Progress{}
+	for range 3 {
+		advance()
+	}
+	remote, err = c.find(t.Context(), r.SKU, "")
+	if err != nil || remote.Name != name || remote.Description != desc {
+		t.Fatalf("channel content missing: %+v %v", remote, err)
+	}
+	m := c.client.Transport.(*flowwowMockTransport)
+	card := m.cards[r.SKU]
+	card.Properties["retiredProperty"] = "retained"
+	m.cards[r.SKU] = card
+	p = ce.Progress{}
+	advance()
+	_, err = c.Advance(t.Context(), "flowwow", r, p)
+	if err == nil || !strings.Contains(err.Error(), "retiredProperty") || m.cards[r.SKU].Properties["retiredProperty"] != "retained" {
+		t.Fatalf("unrecognised property lost: %v", err)
+	}
+}

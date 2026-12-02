@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -177,7 +179,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.Stage = "packaging-obsolete"
 		}
 	}
-	if progress.Stage == "" && request.Channel.Mode != "link" && request.Action != "resolve" {
+	if progress.Stage == "" && request.Channel.Mode != "link" && request.Action != "resolve" && !(request.Action == "create" && request.Channel.CreatesConfirmedArticle()) {
 		var ids RemoteIDs
 		linkErr := tx.QueryRow(ctx, `SELECT remote_id,offer_id,sku,barcode FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3`, variant, channel, mode).Scan(&ids.ProductID, &ids.OfferID, &ids.SKU, &ids.Barcode)
 		if linkErr != nil && linkErr != pgx.ErrNoRows {
@@ -265,7 +267,32 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.Ambiguous = true
 		}
 	}
-	if progress.Stage == "create" {
+	// Imported links may become ambiguous after a job was queued. Only a
+	// freshly checked explicit link can establish a destination in this state.
+	ambiguousTarget := false
+	if (channel == "ozon" || channel == "wb") && !(request.Action == "link" && request.Channel.ConfirmedArticleID(channel) != "") && !(request.Action == "create" && request.Channel.CreatesConfirmedArticle()) && !publicationPollStage(progress.Stage) {
+		if e = tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3)
+			AND EXISTS(SELECT 1 FROM canonical_product_directory WHERE variant_id=$1 AND cardinality(
+			 CASE WHEN $2='ozon' THEN ozon_articles WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END)>1)`, variant, channel, mode).Scan(&ambiguousTarget); e != nil {
+			return e
+		}
+	}
+	if !ambiguousTarget && progress.Stage == "create" && (channel == "ozon" || channel == "wb") {
+		article := request.SellerArticle(channel)
+		taken, err := remoteCardOccupied(ctx, tx, variant, channel, mode, RemoteIDs{OfferID: article})
+		if err != nil {
+			return err
+		}
+		if taken {
+			if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',lease_until=NULL,
+				message='Артикул уже закреплён за другим вариантом. Создание остановлено.',updated_at=now()
+				WHERE variant_id=$1 AND channel=$2`, variant, channel); e != nil {
+				return e
+			}
+			return tx.Commit(ctx)
+		}
+	}
+	if !ambiguousTarget && progress.Stage == "create" {
 		progress.CreateAttempted = true
 	}
 	stateRaw, _ = json.Marshal(progress)
@@ -277,7 +304,13 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
-	result, callErr := publisher.Advance(callCtx, channel, request, progress)
+	var result Result
+	var callErr error
+	if ambiguousTarget {
+		result = Result{Progress: progress, Status: "failed", Message: "У размера несколько артикулов площадки. Выберите карточку в редакторе."}
+	} else {
+		result, callErr = publisher.Advance(callCtx, channel, request, progress)
+	}
 	if callErr != nil {
 		if result.Progress.Stage != "" {
 			progress = result.Progress
@@ -351,7 +384,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			stateRaw, _ = json.Marshal(result.Progress)
 		}
 	}
-	if !linkConflict && result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" && (channel != "saby" || result.Progress.IDs.OfferID != "") {
+	if !ambiguousTarget && !linkConflict && result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" && (channel != "saby" || result.Progress.IDs.OfferID != "") {
 		ids := result.Progress.IDs
 		if _, e = tx.Exec(ctx, "SAVEPOINT remote_link"); e != nil {
 			return e
@@ -413,6 +446,35 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	return tx.Commit(ctx)
 }
 
+func (c Channel) CreatesConfirmedArticle() bool {
+	return c.Enabled && c.Mode == "create" && c.ExistingID == "" && c.ReplaceLink && c.Article != nil && c.ConfirmedNewArticle != "" && c.ConfirmedNewArticle == strings.TrimSpace(*c.Article)
+}
+
+// ConfirmedArticleID is present only for a selection pinned to both a seller
+// article and a numeric vendor ID. Legacy free-text links lack this proof.
+func (c Channel) ConfirmedArticleID(channel string) string {
+	if c.Mode != "link" || c.Article == nil || strings.TrimSpace(*c.Article) == "" {
+		return ""
+	}
+	id := strings.TrimSpace(c.ExistingID)
+	switch channel {
+	case "wb":
+	case "ozon":
+		var ok bool
+		id, ok = strings.CutPrefix(id, "id:")
+		if !ok {
+			return ""
+		}
+	default:
+		return ""
+	}
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return id
+}
+
 func decodePublicationRequest(channel string, raw []byte, request *Request) error {
 	if channel != "saby" {
 		return json.Unmarshal(raw, request)
@@ -435,6 +497,22 @@ func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, 
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$2 AND id<>$1) OR EXISTS(SELECT 1 FROM products WHERE saby_id=$2 AND id<>(SELECT product_id FROM product_variants WHERE id=$1)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND status='active' AND (product_id<>(SELECT product_id FROM product_variants WHERE id=$1) OR (variant_id IS NOT NULL AND variant_id<>$1)) AND ((id_type='id' AND external_id=$2) OR (id_type='code' AND external_id=$3) OR (id_type='alias' AND external_id=$5 AND $5<>''))) OR EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel='saby' AND execution_mode=$4 AND variant_id<>$1 AND (remote_id=$2 OR offer_id=$3))`, variant, ids.ProductID, ids.OfferID, mode, ids.UUID).Scan(&occupied)
 		return occupied, err
 	}
+	// Different variants own different queue rows. Serialize each create
+	// and link decision for this article. Once the lock is released the
+	// sending lease or confirmed link is visible to the next transaction.
+	if (channel == "wb" || channel == "ozon") && ids.OfferID != "" {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, mode+":"+channel+":"+ids.OfferID); err != nil {
+			return false, err
+		}
+		var claimed bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications
+			WHERE variant_id<>$1 AND channel=$2 AND execution_mode=$3
+			AND status IN ('processing','queued','needs_attention','failed') AND progress->>'createAttempted'='true'
+			AND btrim(COALESCE(payload#>>'{channel,article}',payload#>>ARRAY['marketplace',$2,'article'],payload#>>'{marketplace,article}'))=$4)`, variant, channel, mode, ids.OfferID).Scan(&claimed)
+		if err != nil || claimed {
+			return claimed, err
+		}
+	}
 	var occupied bool
 	provider := "wildberries"
 	if channel == "flowwow" {
@@ -443,7 +521,7 @@ func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, 
 	if channel == "ozon" {
 		provider = "ozon"
 	}
-	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (remote_id=$4 OR offer_id=$5)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider=$6 AND variant_id IS DISTINCT FROM $1 AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
+	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (($4<>'' AND remote_id=$4) OR ($5<>'' AND offer_id=$5))) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider=$6 AND variant_id IS DISTINCT FROM $1 AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
 	return occupied, e
 }
 func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, channel string, ids RemoteIDs) error {

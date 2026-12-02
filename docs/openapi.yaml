@@ -17,10 +17,10 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read only the packaging season used for automatic marketplace pricing in the product editor. Does not expose or change other runtime settings.
+      description: Read the packaging season and marketplace publication mode for the product editor.
       responses:
         "200":
-          description: Current shared packaging season.
+          description: Packaging season and configured publication mode.
           content:
             application/json:
               schema:
@@ -28,6 +28,9 @@ paths:
                 required: [values]
                 additionalProperties: false
                 properties:
+                  publicationMode:
+                    type: string
+                    enum: [disabled, mock, live]
                   values:
                     type: object
                     required: [cdek.packaging_season]
@@ -4317,6 +4320,29 @@ paths:
                     items: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/catalog-editor/article:
+    get:
+      operationId: get_admin_catalog_editor_article
+      x-source: backend/internal/httpapi/admin_marketplace_cards.go#editorArticleHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Check an exact seller article before a site product or variant exists. A successful response with found=false confirms absence. An upstream error is returned separately.
+      parameters:
+        - { in: query, name: channel, required: true, schema: { type: string, enum: [wb, ozon, flowwow] } }
+        - { in: query, name: article, required: true, schema: { type: string, minLength: 1, maxLength: 500 } }
+      responses:
+        "200":
+          description: The matching card and its remote identifiers, or a confirmed absence.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [found, card]
+                properties:
+                  found: { type: boolean }
+                  card: { type: [object, "null"] }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/marketplace-cards:
     get:
       operationId: get_admin_products_id_marketplace_cards
@@ -4324,7 +4350,7 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. Optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
+      description: Read existing WB/Ozon cards using established variant links. Returns per-channel cards and errors, resolved categories and typed attribute values. Does not create, update or bind a remote product. The editor fills missing fields while preserving local draft changes. Marketplace contentFromMarketplace=true preserves explicit imported content, including an empty existing-card description. For WB, Ozon and Flowwow, optional channel and article parameters look up an exact seller article without changing links; found=false means a new card can be prepared.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer } }
         - {
@@ -4333,7 +4359,7 @@ paths:
             required: true,
             schema: { type: integer, minimum: 1 },
           }
-        - { in: query, name: channel, schema: { type: string, enum: [wb, ozon] } }
+        - { in: query, name: channel, schema: { type: string, enum: [wb, ozon, flowwow] } }
         - { in: query, name: article, schema: { type: string, maxLength: 500 } }
       responses:
         2XX:
@@ -4408,6 +4434,27 @@ paths:
         default:
           $ref: "#/components/responses/ValidationError"
   /admin/products/{id}:
+    get:
+      operationId: get_admin_products_id
+      x-source: backend/internal/httpapi/admin.go#products
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Returns a single current product and its editor revision for open catalog editors.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The requested product.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [product]
+                properties:
+                  product: { type: object }
+        default:
+          $ref: "#/components/responses/ValidationError"
     delete:
       operationId: delete_admin_products_id
       x-source: backend/internal/httpapi/admin_product_removal.go#removeProduct
@@ -7960,6 +8007,9 @@ components:
         mode: { type: string, enum: [create, link] }
         existingId: { type: string, description: Numeric Flowwow product ID for initial binding. }
         article: { type: string, maxLength: 50 }
+        publicationPaused: { type: boolean }
+        name: { type: string }
+        description: { type: string }
         category:
           type: object
           properties:
@@ -8384,6 +8434,9 @@ components:
       type: object
     admin.RetailPriceChange:
       properties:
+        excludedChannels:
+          type: array
+          items: {type: string, enum: [wb, ozon, flowwow]}
         attributes:
           additionalProperties: {}
           type: object
@@ -8471,6 +8524,8 @@ components:
       type: object
     catalogeditor.Channel:
       properties:
+        confirmedNewArticle:
+          type: string
         article:
           anyOf:
             - type: string
@@ -8494,6 +8549,11 @@ components:
           anyOf:
             - type: string
             - type: "null"
+        publicationPaused:
+          type: boolean
+        updateLinkedContent:
+          type: boolean
+          description: The manager edited content after selecting an exact existing card.
         replaceLink:
           type: boolean
       type: object

@@ -1,3 +1,6 @@
+import { AutoTextarea } from "./AutoTextarea";
+import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
+import { CatalogChannel } from "./CatalogChannel";
 import { useEffect, useState } from "react";
 import { api } from "./adminShared";
 import type { FlowwowChannel, FlowwowField } from "./flowwowTypes";
@@ -29,12 +32,20 @@ const managed = new Set([
 export function ProductFlowwow({
   value,
   linked,
+  productId,
+  variantId,
+  siteName,
+  siteDescription,
   price,
   stock,
   onChange,
 }: {
   value: FlowwowChannel;
   linked?: string;
+  productId?: number;
+  variantId?: number;
+  siteName: string;
+  siteDescription: string;
   price: string;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
@@ -44,7 +55,17 @@ export function ProductFlowwow({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
+  const article = value.publicationPaused ? "" : (value.article ?? linked ?? "");
+  const showFields = Boolean(
+    !value.publicationPaused &&
+      article.trim() &&
+      (linked ||
+        value.articleCheck === "found" ||
+        value.articleCheck === "absent" ||
+        value.category.id),
+  );
   useEffect(() => {
+    if (!showFields) return;
     let active = true;
     const timer = setTimeout(() => {
       setLoading(true);
@@ -56,6 +77,7 @@ export function ProductFlowwow({
         }>;
       }>("/api/v1/admin/flowwow/references?kind=categories")
         .then((data) => {
+          if (!Array.isArray(data.data)) throw new Error("Flowwow не вернул справочник категорий.");
           if (active)
             setCategories(
               data.data.flatMap((group) =>
@@ -77,8 +99,9 @@ export function ProductFlowwow({
       active = false;
       clearTimeout(timer);
     };
-  }, [revision]);
+  }, [revision, showFields]);
   useEffect(() => {
+    if (!showFields) return;
     let active = true;
     const timer = setTimeout(() => {
       setFields([]);
@@ -89,6 +112,7 @@ export function ProductFlowwow({
         `/api/v1/admin/flowwow/references?kind=attributes&category=${encodeURIComponent(value.category.id)}`,
       )
         .then((data) => {
+          if (!Array.isArray(data.data)) throw new Error("Flowwow не вернул поля подкатегории.");
           if (active) setFields(data.data);
         })
         .catch((e) => {
@@ -102,7 +126,7 @@ export function ProductFlowwow({
       active = false;
       clearTimeout(timer);
     };
-  }, [value.category.id, revision]);
+  }, [value.category.id, revision, showFields]);
   const change = (patch: Partial<FlowwowChannel>) => onChange({ ...value, ...patch });
   const attribute = (field: string, v: unknown) => {
     const attributes = { ...value.attributes };
@@ -225,103 +249,132 @@ export function ProductFlowwow({
   };
   return (
     <section className="editor-channel-panel" aria-label="Flowwow">
-      <h3>Flowwow</h3>
-      <p className="editor-secondary">
-        Название, описание, фотографии и цена берутся с сайта. Остаток — из складского учёта сайта.
-      </p>
-      <p className="editor-secondary">
-        Flowwow принимает первые 6 фотографий по порядку сайта, включая обложку.
-      </p>
-      <p>
-        Цена на сайте: {price || "—"} ₽ · Остаток: {stock} шт.
-      </p>
-      {linked ? (
-        <p role="status">
-          Карточка связана · Артикул {linked}. При сохранении обновится в Flowwow.
-        </p>
-      ) : (
-        <div className="admin-form-grid">
+      <h3>
+        <CatalogChannel channel="flowwow" withName />
+      </h3>
+      <MarketplaceSellerArticle
+        channel="flowwow"
+        article={article}
+        linked={Boolean(linked)}
+        check={value.articleCheck}
+        productId={productId}
+        variantId={variantId}
+        onInput={(typed) => {
+          const same = Boolean(linked) && typed.trim() === linked;
+          change({
+            article: typed,
+            publicationPaused: !typed.trim() && (Boolean(linked) || undefined),
+            articleCheck: typed.trim() ? "pending" : undefined,
+            enabled: Boolean(typed.trim()) && !same,
+            existingId: "",
+            mode: "create",
+            replaceLink: Boolean(linked && !same && typed.trim()),
+          });
+        }}
+        onFailure={() => change({ articleCheck: "failed" })}
+        onResult={(card) =>
+          change(
+            card
+              ? {
+                  enabled: true,
+                  mode: "link",
+                  existingId: card.externalIds.productId,
+                  name: card.card.name,
+                  description: card.card.description,
+                  category: card.card.channel.category,
+                  attributes: card.card.channel.attributes,
+                  articleCheck: "found",
+                }
+              : {
+                  enabled: true,
+                  mode: "create",
+                  existingId: "",
+                  category: { id: "", name: "" },
+                  attributes: {},
+                  articleCheck: "absent",
+                  name: undefined,
+                  description: undefined,
+                },
+          )
+        }
+      />
+      {showFields && (
+        <>
           <label>
-            <input
-              type="checkbox"
-              checked={value.enabled}
-              onChange={(e) => change({ enabled: e.target.checked })}
+            Название Flowwow
+            <AutoTextarea
+              aria-label="Название Flowwow"
+              rows={1}
+              value={value.name ?? siteName}
+              onChange={(e) => change({ name: e.target.value })}
             />
-            Отправлять в Flowwow
           </label>
           <label>
-            Действие
+            Описание Flowwow
+            <AutoTextarea
+              aria-label="Описание Flowwow"
+              rows={3}
+              value={value.description ?? siteDescription}
+              onChange={(e) => change({ description: e.target.value })}
+            />
+          </label>
+          <p className="editor-secondary">
+            На Flowwow отправляются первые 6 фотографий сайта. Цена на сайте {price || "—"} ₽ ·
+            Остаток {stock} шт.
+          </p>
+          <label>
+            Подкатегория Flowwow
             <select
-              value={value.mode}
-              onChange={(e) => change({ mode: e.target.value as "create" | "link" })}
+              aria-label="Подкатегория Flowwow"
+              disabled={Boolean(
+                ((linked && !value.replaceLink) || value.articleCheck === "found") &&
+                  value.category.id,
+              )}
+              value={value.category.id}
+              onChange={(e) =>
+                change({
+                  category: categories.find((c) => c.id === e.target.value) || { id: "", name: "" },
+                  attributes: {},
+                })
+              }
             >
-              <option value="create">Создать карточку</option>
-              <option value="link">Связать существующую</option>
+              <option value="">Выберите подкатегорию</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
             </select>
           </label>
-          {value.mode === "link" && (
-            <label>
-              ID существующей карточки Flowwow
-              <input
-                inputMode="numeric"
-                value={value.existingId}
-                onChange={(e) => change({ existingId: e.target.value })}
-              />
-            </label>
+          {loading && <p role="status">Загружаем поля Flowwow…</p>}
+          {error && (
+            <p role="alert">
+              {error}{" "}
+              <button
+                type="button"
+                className="admin-action"
+                onClick={() => setRevision((v) => v + 1)}
+              >
+                Повторить загрузку
+              </button>
+            </p>
           )}
-          <label>
-            Артикул Flowwow
-            <input
-              value={value.article || ""}
-              maxLength={50}
-              onChange={(e) => change({ article: e.target.value })}
-            />
-          </label>
-        </div>
+          <div className="admin-form-grid">
+            {fields
+              .filter((f) => !managed.has(f.field))
+              .map((f) => (
+                <label key={f.field}>
+                  {f.name}
+                  {f.required ? " *" : ""}
+                  {control(f)}
+                  {f.dependsOn?.length ? (
+                    <small>Заполните это поле либо альтернативное: {f.dependsOn.join(", ")}.</small>
+                  ) : null}
+                </label>
+              ))}
+          </div>
+        </>
       )}
-      <label>
-        Подкатегория Flowwow
-        <select
-          disabled={Boolean(linked && value.category.id)}
-          value={value.category.id}
-          onChange={(e) =>
-            change({
-              category: categories.find((c) => c.id === e.target.value) || { id: "", name: "" },
-              attributes: {},
-            })
-          }
-        >
-          <option value="">Выберите подкатегорию</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {loading && <p role="status">Загружаем поля Flowwow…</p>}
-      {error && (
-        <p role="alert">
-          {error}{" "}
-          <button type="button" className="admin-action" onClick={() => setRevision((v) => v + 1)}>
-            Повторить загрузку
-          </button>
-        </p>
-      )}
-      <div className="admin-form-grid">
-        {fields
-          .filter((f) => !managed.has(f.field))
-          .map((f) => (
-            <label key={f.field}>
-              {f.name}
-              {f.required ? " *" : ""}
-              {control(f)}
-              {f.dependsOn?.length ? (
-                <small>Заполните это поле либо альтернативное: {f.dependsOn.join(", ")}.</small>
-              ) : null}
-            </label>
-          ))}
-      </div>
     </section>
   );
 }

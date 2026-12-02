@@ -144,7 +144,13 @@ func (rejectCatalogNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestCatalogLostCreateResponseNeverResends(t *testing.T) {
 	for _, ch := range []string{"ozon", "wb"} {
 		p := NewMockCatalog()
-		p.Executor.client = &http.Client{Transport: rejectCatalogNetwork{}}
+		transport := p.Executor.client.Transport
+		p.Executor.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/v3/product/import" || req.URL.Path == "/content/v2/cards/upload" {
+				return rejectCatalogNetwork{}.RoundTrip(req)
+			}
+			return transport.RoundTrip(req)
+		})}
 		result, e := p.Advance(context.Background(), ch, cardFixture(ch), ce.Progress{Stage: "create"})
 		if e != nil || result.Progress.Stage != "reconcile" || !result.Progress.CreateAttempted {
 			t.Fatalf("unsafe recovery: %+v %v", result, e)
@@ -225,6 +231,19 @@ func TestEditorReadsExistingCardWithoutCreatingOrChangingIt(t *testing.T) {
 			}
 			if card.ExternalIDs.ProductID != progress.IDs.ProductID || card.Card.Name != "Название площадки" || card.Card.Marketplace.Article != request.Marketplace.Article || len(card.Card.Channel.Attributes) == 0 || card.Card.Channel.Category.ID == "" {
 				t.Fatalf("existing card fields were not loaded: %+v", card)
+			}
+			// Tabs opened before the article-based editor use this response shape.
+			raw, err := p.Executor.ReadEditorReference(t.Context(), channel, "existing", 0, 0, 0, request.Marketplace.Article)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var legacy struct {
+				Card   ce.RemoteIDs  `json:"card"`
+				Editor ce.RemoteCard `json:"editor"`
+			}
+			if err := json.Unmarshal(raw, &legacy); err != nil || legacy.Card.ProductID != card.ExternalIDs.ProductID ||
+				legacy.Editor.ExternalIDs.OfferID != request.Marketplace.Article || legacy.Editor.Card.Channel.Category.ID == "" {
+				t.Fatalf("incomplete existing-card lookup for an open tab: %s (%v)", raw, err)
 			}
 			if transport.serial != serial {
 				t.Fatal("reading a card created another product")

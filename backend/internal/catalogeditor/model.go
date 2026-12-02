@@ -16,16 +16,20 @@ type Category struct {
 	TypeID int64  `json:"typeId,omitempty"`
 }
 type Channel struct {
-	Name        *string        `json:"name,omitempty"`
-	Description *string        `json:"description,omitempty"`
-	Article     *string        `json:"article,omitempty"`
-	ReplaceLink bool           `json:"replaceLink,omitempty"`
-	Enabled     bool           `json:"enabled"`
-	Mode        string         `json:"mode"`
-	ExistingID  string         `json:"existingId"`
-	Category    Category       `json:"category"`
-	Attributes  map[string]any `json:"attributes,omitempty"`
+	ConfirmedNewArticle string         `json:"confirmedNewArticle,omitempty"`
+	UpdateLinkedContent bool           `json:"updateLinkedContent,omitempty"`
+	PublicationPaused   bool           `json:"publicationPaused,omitempty"`
+	Name                *string        `json:"name,omitempty"`
+	Description         *string        `json:"description,omitempty"`
+	Article             *string        `json:"article,omitempty"`
+	ReplaceLink         bool           `json:"replaceLink,omitempty"`
+	Enabled             bool           `json:"enabled"`
+	Mode                string         `json:"mode"`
+	ExistingID          string         `json:"existingId"`
+	Category            Category       `json:"category"`
+	Attributes          map[string]any `json:"attributes,omitempty"`
 }
+
 type Marketplace struct {
 	ContentFromMarketplace bool    `json:"contentFromMarketplace,omitempty"`
 	Name                   string  `json:"name"`
@@ -259,30 +263,36 @@ type PriceRequest struct {
 	CompareAtMinor  *int64 `json:"compareAtMinor,omitempty"`
 }
 
+type OzonAttributeGroup struct {
+	Attributes []map[string]any `json:"attributes"`
+}
+
 type Request struct {
-	PackagingOnly           bool           `json:"packagingOnly,omitempty"`
-	ProcurementMeasurements bool           `json:"procurementMeasurements,omitempty"`
-	Price                   *PriceRequest  `json:"price,omitempty"`
-	Saby                    Saby           `json:"saby,omitempty"`
-	SabyID                  string         `json:"sabyId,omitempty"`
-	SabyUUID                string         `json:"sabyUUID,omitempty"`
-	PriceMinor              int64          `json:"priceMinor,omitempty"`
-	Action                  string         `json:"action,omitempty"`
-	ExistingID              string         `json:"existingId,omitempty"`
-	SiteAttributes          map[string]any `json:"attributes,omitempty"`
-	VariantID               int64          `json:"variantId"`
-	ProductID               int64          `json:"productId"`
-	Name                    string         `json:"name"`
-	Description             string         `json:"description"`
-	SKU                     string         `json:"sku"`
-	Barcode                 string         `json:"barcode"`
-	Images                  []string       `json:"images"`
-	Packaging               Packaging      `json:"packaging"`
-	Marketplace             Marketplace    `json:"marketplace"`
-	Channel                 Channel        `json:"channel"`
-	OzonPrice               string         `json:"ozonPrice"`
-	WBPrice                 string         `json:"wbPrice"`
-	Schema                  []Attribute    `json:"schema"`
+	OzonUnlistedAttributes  []map[string]any     `json:"ozonUnlistedAttributes,omitempty"`
+	OzonOriginalGroups      []OzonAttributeGroup `json:"ozonOriginalGroups,omitempty"`
+	PackagingOnly           bool                 `json:"packagingOnly,omitempty"`
+	ProcurementMeasurements bool                 `json:"procurementMeasurements,omitempty"`
+	Price                   *PriceRequest        `json:"price,omitempty"`
+	Saby                    Saby                 `json:"saby,omitempty"`
+	SabyID                  string               `json:"sabyId,omitempty"`
+	SabyUUID                string               `json:"sabyUUID,omitempty"`
+	PriceMinor              int64                `json:"priceMinor,omitempty"`
+	Action                  string               `json:"action,omitempty"`
+	ExistingID              string               `json:"existingId,omitempty"`
+	SiteAttributes          map[string]any       `json:"attributes,omitempty"`
+	VariantID               int64                `json:"variantId"`
+	ProductID               int64                `json:"productId"`
+	Name                    string               `json:"name"`
+	Description             string               `json:"description"`
+	SKU                     string               `json:"sku"`
+	Barcode                 string               `json:"barcode"`
+	Images                  []string             `json:"images"`
+	Packaging               Packaging            `json:"packaging"`
+	Marketplace             Marketplace          `json:"marketplace"`
+	Channel                 Channel              `json:"channel"`
+	OzonPrice               string               `json:"ozonPrice"`
+	WBPrice                 string               `json:"wbPrice"`
+	Schema                  []Attribute          `json:"schema"`
 }
 type Saby struct {
 	Category     Category `json:"category"`

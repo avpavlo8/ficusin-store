@@ -18,7 +18,7 @@ type editorCardSource interface {
 	ReadEditorCard(context.Context, string, string) (ce.RemoteCard, error)
 }
 
-func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource) http.HandlerFunc {
+func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource, flowwow flowwowService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
 			return
@@ -44,32 +44,11 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 		}
 		links, exists := view.Links[variant]
 		if !exists {
-			writeJSON(w, 404, errorResponse{Error: "Вариант не принадлежит товару"})
+			writeJSON(w, 404, errorResponse{Error: "Рабочий вариант товара не найден"})
 			return
 		}
 		if channel := r.URL.Query().Get("channel"); channel != "" {
-			article := strings.TrimSpace(r.URL.Query().Get("article"))
-			if (channel != "wb" && channel != "ozon") || article == "" || len(article) > 500 {
-				writeJSON(w, 400, errorResponse{Error: "Укажите площадку и артикул продавца"})
-				return
-			}
-			reader, ok := source.(editorArticleCardSource)
-			if !ok {
-				writeJSON(w, 503, errorResponse{Error: "Подключение площадки недоступно"})
-				return
-			}
-			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-			defer cancel()
-			card, err := reader.ReadEditorCardByArticle(ctx, channel, article)
-			if err != nil {
-				h.failed(w, "read marketplace article", err)
-				return
-			}
-			if card != nil && card.Card.Channel.Category.Name == "" {
-				raw, _ := source.ReadEditorReference(ctx, channel, "categories", 0, 0, 0, "")
-				card.Card.Channel.Category.Name = editorCategoryName(raw, channel, card.Card.Channel.Category)
-			}
-			writeJSON(w, 200, map[string]any{"card": card, "found": card != nil, "publicationMode": view.PublicationMode})
+			readExactArticle(w, r, source, flowwow, view.PublicationMode)
 			return
 		}
 		cards := map[string]ce.RemoteCard{}
@@ -84,7 +63,17 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 		}
 		pending := make(chan answer, 2)
 		count := 0
+		var saved admin.EditorVariantPlan
+		for _, item := range view.Config.Variants {
+			if item.VariantID == variant {
+				saved = item
+				break
+			}
+		}
 		for channel, identifier := range links {
+			if saved.PublicationPaused(channel) {
+				continue
+			}
 			// A receipt from another provider must never be sent to the WB/Ozon
 			// reader or reported as a marketplace credential failure.
 			if channel != "wb" && channel != "ozon" {
@@ -186,3 +175,40 @@ func jsonID(value any) string {
 	return ""
 }
 func stringField(value map[string]any, key string) string { s, _ := value[key].(string); return s }
+
+func editorArticleHandler(h adminHandlers, source editorReferenceSource, flowwow flowwowService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
+			return
+		}
+		readExactArticle(w, r, source, flowwow, "")
+	}
+}
+func readExactArticle(w http.ResponseWriter, r *http.Request, source editorReferenceSource, flowwow flowwowService, mode string) {
+	channel := r.URL.Query().Get("channel")
+	article := strings.TrimSpace(r.URL.Query().Get("article"))
+	if (channel != "wb" && channel != "ozon" && channel != "flowwow") || article == "" || len(article) > 500 {
+		writeJSON(w, 400, errorResponse{Error: "Укажите площадку и артикул продавца"})
+		return
+	}
+	reader, ok := source.(editorArticleCardSource)
+	if channel == "flowwow" {
+		reader, ok = flowwow.(editorArticleCardSource)
+	}
+	if !ok {
+		writeJSON(w, 503, errorResponse{Error: "Подключение площадки недоступно"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	card, err := reader.ReadEditorCardByArticle(ctx, channel, article)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, errorResponse{Error: err.Error()})
+		return
+	}
+	if channel != "flowwow" && card != nil && card.Card.Channel.Category.Name == "" {
+		raw, _ := source.ReadEditorReference(ctx, channel, "categories", 0, 0, 0, "")
+		card.Card.Channel.Category.Name = editorCategoryName(raw, channel, card.Card.Channel.Category)
+	}
+	writeJSON(w, 200, map[string]any{"card": card, "found": card != nil, "publicationMode": mode})
+}

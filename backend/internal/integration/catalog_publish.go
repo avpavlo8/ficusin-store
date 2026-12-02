@@ -187,7 +187,7 @@ func BuildOzonCard(r ce.Request, allowLocal bool) (map[string]any, error) {
 		return nil, errors.New("некорректная категория Ozon")
 	}
 	name, _ := catalogContent(r)
-	plain := []map[string]any{}
+	plain := append([]map[string]any{}, r.OzonUnlistedAttributes...)
 	groups := map[int64][]map[string]any{}
 	complex := []map[string]any{}
 	for _, a := range attrs {
@@ -197,10 +197,64 @@ func BuildOzonCard(r ce.Request, allowLocal bool) (map[string]any, error) {
 			plain = append(plain, a)
 		}
 	}
+	if len(r.OzonOriginalGroups) > 0 {
+		kept, err := mergeExistingOzonGroups(r.OzonOriginalGroups, groups)
+		if err != nil {
+			return nil, err
+		}
+		complex = append(complex, kept...)
+	}
 	for _, group := range groups {
-		complex = append(complex, map[string]any{"attributes": group})
+		if len(group) > 0 {
+			complex = append(complex, map[string]any{"attributes": group})
+		}
 	}
 	return map[string]any{"items": []any{map[string]any{"offer_id": r.SellerArticle("ozon"), "name": name, "description_category_id": category, "type_id": r.Channel.Category.TypeID, "attributes": plain, "complex_attributes": complex, "barcode": r.Barcode, "price": strconv.FormatFloat(price, 'f', 2, 64), "currency_code": "RUB", "vat": "0", "depth": int64(math.Ceil(r.Packaging.Length * 10)), "width": int64(math.Ceil(r.Packaging.Width * 10)), "height": int64(math.Ceil(r.Packaging.Height * 10)), "dimension_unit": "mm", "weight": int64(math.Ceil(r.Packaging.Weight)), "weight_unit": "g", "primary_image": r.Images[0], "images": r.Images[1:]}}}, nil
+}
+
+// Keep each remote complex row intact when the category schema omits a
+// characteristic. A flat editor value may replace a field in one row only.
+func mergeExistingOzonGroups(original []ce.OzonAttributeGroup, groups map[int64][]map[string]any) ([]map[string]any, error) {
+	existing := map[int64][]map[string]any{}
+	for _, group := range original {
+		for _, attr := range group.Attributes {
+			id := numberID(attr["id"])
+			existing[id] = append(existing[id], attr)
+		}
+	}
+	replacements := map[int64]map[string]any{}
+	for gid, attrs := range groups {
+		added := []map[string]any{}
+		for _, attr := range attrs {
+			id := numberID(attr["id"])
+			switch values := existing[id]; len(values) {
+			case 0:
+				added = append(added, attr)
+			case 1:
+				replacements[id] = attr
+			default:
+				desired, _ := json.Marshal(attr["values"])
+				if !slices.ContainsFunc(values, func(old map[string]any) bool {
+					raw, _ := json.Marshal(old["values"])
+					return string(raw) == string(desired)
+				}) {
+					return nil, errors.New("для изменения повторяющейся группы характеристик Ozon требуется выбрать строку в кабинете продавца")
+				}
+			}
+		}
+		groups[gid] = added
+	}
+	result := make([]map[string]any, 0, len(original))
+	for _, group := range original {
+		attrs := append([]map[string]any(nil), group.Attributes...)
+		for i, attr := range attrs {
+			if replacement := replacements[numberID(attr["id"])]; replacement != nil {
+				attrs[i] = replacement
+			}
+		}
+		result = append(result, map[string]any{"attributes": attrs})
+	}
+	return result, nil
 }
 func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e := validateCatalogRequest("wb", r, allowLocal); e != nil {
@@ -282,6 +336,9 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		if e := p.read(ctx, ch, "/v3/product/info/list", body, &out); e != nil {
 			return ce.RemoteIDs{}, e
 		}
+		if out.Items == nil {
+			return ce.RemoteIDs{}, errors.New("Ozon вернул неполный ответ поиска")
+		}
 		if len(out.Items) == 0 {
 			return ce.RemoteIDs{}, nil
 		}
@@ -289,6 +346,9 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 			return ce.RemoteIDs{}, errors.New("найдено несколько товаров Ozon, уточните идентификатор")
 		}
 		v := out.Items[0]
+		if v.ID <= 0 {
+			return ce.RemoteIDs{}, errors.New("Ozon не вернул идентификатор карточки")
+		}
 		if byArticle && v.OfferID != identifier {
 			return ce.RemoteIDs{}, errors.New("Ozon вернул товар с другим артикулом")
 		}
@@ -327,18 +387,28 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		Cursor struct {
 			UpdatedAt string `json:"updatedAt"`
 			NmID      int64  `json:"nmID"`
-			Total     int    `json:"total"`
+			Total     *int   `json:"total"`
 		} `json:"cursor"`
 	}
 	cursor := map[string]any{"limit": 100}
 	var found []ce.RemoteIDs
 	for page := 0; page < 100; page++ {
+		out.Cards = nil
+		out.Cursor.Total = nil
+		out.Cursor.UpdatedAt = ""
+		out.Cursor.NmID = 0
 		if e := p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
 			return ce.RemoteIDs{}, e
+		}
+		if out.Cards == nil {
+			return ce.RemoteIDs{}, errors.New("WB вернул неполный ответ поиска")
 		}
 		for _, v := range out.Cards {
 			if v.Article != identifier && (byArticle || strconv.FormatInt(v.ID, 10) != identifier) {
 				continue
+			}
+			if v.ID <= 0 {
+				return ce.RemoteIDs{}, errors.New("WB не вернул идентификатор карточки")
 			}
 			photos, ok := catalogPhotoURLs(v.Photos)
 			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,
@@ -348,7 +418,10 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 			}
 			found = append(found, ids)
 		}
-		if len(out.Cards) < 100 || out.Cursor.Total < 100 {
+		if (out.Cursor.Total != nil && *out.Cursor.Total > len(out.Cards)) || (len(out.Cards) == 100 && (out.Cursor.Total == nil || *out.Cursor.Total != 100)) {
+			return ce.RemoteIDs{}, errors.New("WB вернул неполную страницу поиска")
+		}
+		if len(out.Cards) < 100 {
 			break
 		}
 		if out.Cursor.UpdatedAt == "" {
@@ -444,7 +517,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		s.Stage = "check"
 		return ce.Result{Progress: s, Status: "queued", Message: "Артикул свободен. Подготовлено создание новой карточки."}, nil
 	}
-	if r.Action == "resolve" && s.UpdateRequest != nil {
+	if (r.Action == "resolve" || r.Action == "link" && r.Channel.UpdateLinkedContent) && s.UpdateRequest != nil {
 		r = *s.UpdateRequest
 	}
 	if r.Action == "update" {
@@ -482,7 +555,37 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if ids.ProductID == "" || ids.ProductID == "0" {
 			return ce.Result{}, errors.New("товар не найден в кабинете продавца")
 		}
+		// New article searches carry both the seller article and the stable
+		// external ID shown by the lookup. Neither may change before Save.
+		if r.Channel.Article != nil {
+			expectedID := strings.TrimSpace(r.Channel.ExistingID)
+			if ch == "ozon" {
+				if id, ok := strings.CutPrefix(expectedID, "id:"); ok {
+					expectedID = id
+				} else {
+					expectedID = ""
+				}
+			} else if _, err := strconv.ParseInt(expectedID, 10, 64); err != nil {
+				expectedID = ""
+			}
+			if ids.OfferID != r.SellerArticle(ch) || expectedID != "" && ids.ProductID != expectedID {
+				return ce.Result{}, errors.New("карточка площадки изменилась: проверьте артикул и выберите связь заново")
+			}
+		}
 		s.IDs = ids
+		if r.Action == "link" && r.Channel.Article != nil && r.Channel.UpdateLinkedContent {
+			r.ExistingID = r.Channel.ExistingID
+			hydrated, checked, err := p.hydrateCatalogUpdate(ctx, ch, r)
+			if err != nil {
+				return ce.Result{}, err
+			}
+			if checked.ProductID != ids.ProductID || checked.OfferID != ids.OfferID {
+				return ce.Result{}, errors.New("карточка изменилась во время проверки связи")
+			}
+			s.UpdateRequest, s.Stage, s.CreateAttempted = &hydrated, "update", true
+			s.SitePhotos = &ce.SitePhotoBaseline{Before: r.Images, Unmanaged: r.Images}
+			return result("queued", "Связь проверена. Подготовлено обновление заполненных полей.")
+		}
 		return result("linked", "Товар найден и связан. Данные площадки не изменялись.")
 	}
 	if s.Stage == "" {
@@ -597,6 +700,18 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		updating := s.Stage == "update"
 		ownedUncreatedUpdate := false
 		var live ce.RemoteIDs
+		if !updating {
+			// A save and the previous check can be separated by a lease or by
+			// minutes of queueing. In particular Ozon import is also an upsert.
+			ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+			if err != nil || ids.ProductID != "" {
+				s.Stage, s.CreateAttempted = "check", false
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				return result("failed", "Артикул уже появился на площадке. Проверьте найденную карточку перед привязкой.")
+			}
+		}
 		if updating {
 			ids, e := p.lookup(ctx, ch, s.IDs.OfferID, true)
 			if e != nil {

@@ -20,7 +20,12 @@ func editorCommitHandler(h adminHandlers) http.HandlerFunc {
 			return
 		}
 		var in admin.EditorCommit
-		if decodeJSONWithLimit(r, &in, 4<<20) != nil {
+		if err := decodeJSONWithLimit(r, &in, 4<<20); err != nil {
+			if err.Error() == `json: unknown field "baseSaveId"` {
+				// The previous frontend treats 409 as a stale edit and resets its form.
+				writeJSON(w, http.StatusPreconditionFailed, errorResponse{Error: "Редактор обновился. Скопируйте нужные правки, обновите страницу и откройте товар заново."})
+				return
+			}
 			writeJSON(w, 400, errorResponse{Error: "Некорректные данные карточки"})
 			return
 		}

@@ -47,7 +47,8 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 	out := EditorSyncResult{Warnings: []string{}}
 	var err error
 	var name, description string
-	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&name, &description); err != nil {
+	var stored EditorPlan
+	if err = tx.QueryRow(ctx, `SELECT name,description,COALESCE((SELECT config FROM catalog_editor_plans WHERE product_id=$1),'{}'::jsonb) FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&name, &description, &stored); err != nil {
 		return out, err
 	}
 	rows, err := tx.Query(ctx, `SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL ORDER BY id FOR UPDATE`, productID)
@@ -72,6 +73,10 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 		out.Skipped++
 		out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %s", channel, reason))
 	}
+	plans := make(map[int64]EditorVariantPlan, len(stored.Variants))
+	for _, v := range stored.Variants {
+		plans[v.VariantID] = v
+	}
 	for _, variant := range variants {
 		var sabyID string
 		var attrs map[string]any
@@ -84,12 +89,15 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 		}
 		links["saby"] = sabyID
 		for _, channel := range []string{"saby", "wb", "ozon", "flowwow"} {
+			if plans[variant].PublicationPaused(channel) {
+				continue
+			}
 			linked := strings.TrimSpace(links[channel])
 			if linked == "" && !resumeFailed {
 				continue
 			}
 			if linked == "!ambiguous" {
-				skip(channel, "несколько связей; владелец должен проверить настройку")
+				skip(channel, "несколько артикулов у размера; выберите артикул в редакторе товара")
 				continue
 			}
 			var status, mode, oldHash string

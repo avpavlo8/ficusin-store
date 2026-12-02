@@ -144,6 +144,35 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	}
 	configuredSchema := configuredCategory
 	r.Schema = append(schema.Result, schema.Data...)
+	if ch == "ozon" {
+		// Category dictionaries can retire a field still populated on this card.
+		// Preserve the provider's raw values, including their complex grouping.
+		known := map[string]bool{}
+		for _, field := range r.Schema {
+			known[strconv.FormatInt(field.Key(), 10)] = true
+		}
+		unlisted := func(raw any) []map[string]any {
+			var result []map[string]any
+			entries, _ := raw.([]any)
+			for _, entry := range entries {
+				a, ok := entry.(map[string]any)
+				if ok && numberID(a["id"]) > 0 && !known[numericID(a["id"])] {
+					result = append(result, a)
+				}
+			}
+			return result
+		}
+		r.OzonUnlistedAttributes = unlisted(card["attributes"])
+		if raw := card["complex_attributes"]; raw != nil {
+			data, err := json.Marshal(raw)
+			if err != nil {
+				return r, ids, err
+			}
+			if err := json.Unmarshal(data, &r.OzonOriginalGroups); err != nil {
+				return r, ids, fmt.Errorf("Ozon вернул некорректные группы характеристик: %w", err)
+			}
+		}
+	}
 	for key, value := range r.Channel.Attributes {
 		if len(ce.Values(value)) > 0 {
 			old[key] = value
@@ -269,6 +298,10 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 }
 func number(raw any) float64 {
 	switch v := raw.(type) {
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
 	case float64:
 		return v
 	case string:
@@ -297,6 +330,9 @@ func (e *MarketplaceExecutor) ReadEditorCard(ctx context.Context, channel, ident
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.
 func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, channel, article string) (*ce.RemoteCard, error) {
+	if !e.Configured(channel) {
+		return nil, errors.New("Подключение площадки не настроено")
+	}
 	p := &CatalogPublisher{Executor: e}
 	ids, err := p.lookup(ctx, channel, article, true)
 	if err != nil {
@@ -310,5 +346,11 @@ func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, chann
 		identifier = ids.ProductID
 	}
 	card, err := e.ReadEditorCard(ctx, channel, identifier)
-	return &card, err
+	if err != nil {
+		return nil, err
+	}
+	if card.ExternalIDs.ProductID != ids.ProductID || card.ExternalIDs.OfferID != article {
+		return nil, errors.New("Связь карточки изменилась во время поиска")
+	}
+	return &card, nil
 }

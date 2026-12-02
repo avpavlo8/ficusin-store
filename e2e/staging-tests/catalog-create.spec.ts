@@ -5,6 +5,9 @@ import { expect, test } from "@playwright/test";
 // must use the isolated database, mock file storage and mock MP publisher.
 test("real staging: route editor draft, photos, seasonal boxes and outbound isolation", async ({ page, context, request }, testInfo) => {
   test.setTimeout(testInfo.project.name === "staging-desktop" ? 480_000 : 240_000);
+  // The worker readbacks have separate time budgets. A missing form control or
+  // an unsent request should surface while its trace can still be uploaded.
+  page.setDefaultTimeout(30_000);
   const health = await request.get("/api/v1/ready");
   expect(health.headers()["x-ficusin-environment"]).toBe("staging");
   const categoryResponse = await context.request.get("/api/v1/admin/categories");
@@ -61,8 +64,18 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   const destinations = editor.getByRole("group", { name: "Где создать товар" });
   await expect(destinations.getByLabel("Сайт", { exact: true })).toBeChecked();
   await expect(destinations.getByLabel("СБИС", { exact: true })).toBeChecked();
-  await expect(destinations.getByLabel("Wildberries", { exact: true })).not.toBeChecked();
-  await expect(destinations.getByLabel("Ozon", { exact: true })).not.toBeChecked();
+  await expect(destinations.getByLabel("Wildberries", { exact: true })).toHaveCount(0);
+  await expect(destinations.getByLabel("Ozon", { exact: true })).toHaveCount(0);
+  await editor.getByRole("tab", {name:"Маркетплейсы",exact:true}).click();
+  for (const channel of ["Wildberries", "Ozon", "Flowwow"]) {
+    const field = editor.getByRole("textbox", {name:"Артикул " + channel, exact:true});
+    await expect(field).toHaveValue("");
+    await field.fill(`QA-${channel}-${Date.now()}`);
+    await expect(editor.getByText("Новая", {exact:true})).toBeVisible();
+    await field.fill("");
+    await expect(editor.getByText("Новая", {exact:true})).toHaveCount(0);
+  }
+  await editor.getByRole("tab", {name:"Товар",exact:true}).click();
   const createdResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/admin/products");
   const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-commit$/.test(new URL(r.url()).pathname));
   await editor.getByRole("button", { name: "Создать товар", exact: true }).click();
