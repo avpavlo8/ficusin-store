@@ -89,12 +89,21 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 		return id
 	}
 
-	first := EditorSyncJobInput{SaveID: saveID(), GalleryChanged: true, Config: &EditorPlan{
+	first := EditorSyncJobInput{SaveID: saveID(), Config: &EditorPlan{
 		Variants: []EditorVariantPlan{{VariantID: variant, Marketplace: EditorMarketplace{WB: EditorChannel{
 			Article: new(string), ReplaceLink: true,
 		}}}},
 	}}
-	queue(EditorSyncJobInput{SaveID: first.SaveID, CaptureGallery: true})
+	baseSaveID := ""
+	abandoned := EditorSiteSaveInput{SaveID: saveID(), BaseSaveID: &baseSaveID, Action: "begin"}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, abandoned); err != nil {
+		t.Fatal(err)
+	}
+	queue(EditorSyncJobInput{SaveID: abandoned.SaveID, CaptureGallery: true})
+	abandoned.Action = "release"
+	if err := r.EditorSiteSave(ctx, actor, product.ID, abandoned); err != nil {
+		t.Fatal(err)
+	}
 	if got := summary(); got != nil {
 		t.Fatalf("incomplete site save appeared in the queue: %+v", got)
 	}
@@ -105,6 +114,17 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 	exec(`DELETE FROM product_media WHERE product_id=$1 AND object_key=$2`, product.ID, oldPhoto)
 	exec(`INSERT INTO product_media(product_id,object_key,sort_order) VALUES($1,$2,2)`, product.ID, addedPhoto)
 	exec(`UPDATE products SET description='Committed on site' WHERE id=$1`, product.ID)
+	// After a reload, a new UUID from the same site revision must still use
+	// the gallery from before the first attempt, even if it captures again.
+	resumed := EditorSiteSaveInput{SaveID: first.SaveID, BaseSaveID: &baseSaveID, Action: "begin"}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, resumed); err != nil {
+		t.Fatal(err)
+	}
+	queue(EditorSyncJobInput{SaveID: resumed.SaveID, CaptureGallery: true})
+	resumed.Action = "release"
+	if err := r.EditorSiteSave(ctx, actor, product.ID, resumed); err != nil {
+		t.Fatal(err)
+	}
 	queue(first)
 	queue(first)
 	fresh, err = r.ReadProduct(ctx, product.ID)

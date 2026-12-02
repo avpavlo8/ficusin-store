@@ -1046,12 +1046,10 @@ export function ProductCreationPage({
         body.passport = passport;
       const attrs = attributeDelta(productSchema, draft.attributes, base.attributes || {});
       if (Object.keys(attrs).length) body.attributes = attrs;
+      const removed = variants.filter((item) => item.removePending && item.serverId);
       const edits = [];
       for (const item of variants) {
-        if (item.removePending && item.serverId) {
-          edits.push({ id: item.serverId, remove: true });
-          continue;
-        }
+        if (item.removePending) continue;
         const old = serverVariants.current.find((row) => row.id === item.serverId);
         if (!old) {
           if (item.serverId)
@@ -1149,6 +1147,7 @@ export function ProductCreationPage({
                   media: previous.media,
                   mediaInitialized: previous.mediaInitialized,
                   mediaCustomized: previous.mediaCustomized,
+                  removePending: previous.removePending,
                 }
               : {}),
           };
@@ -1357,6 +1356,32 @@ export function ProductCreationPage({
       }
       for (const finish of finishGalleries) await finish();
       refreshGalleryOnSave.current = false;
+      if (removed.length) {
+        saveStep = "Удаление вариантов";
+        const path = `/api/v1/admin/products/${targetProduct.id}`;
+        const readVariants = () => saveRequest<{ variants: AdminVariant[] }>(`${path}/variants`);
+        const { variants: current } = await readVariants();
+        const toRemove = removed.filter((item) =>
+          current.some((row) => row.id === item.serverId && !row.archived),
+        );
+        if (toRemove.length) {
+          const result = await saveRequest<{ product: Product }>(path, {
+            method: "PATCH",
+            body: JSON.stringify({
+              variants: toRemove.map((item) => ({ id: item.serverId, remove: true })),
+            }),
+          });
+          original.current = result.product;
+        }
+        serverVariants.current = toRemove.length ? (await readVariants()).variants : current;
+        update({
+          variants: latest.current.variants?.flatMap((item) => {
+            if (!item.removePending) return [item];
+            const row = serverVariants.current.find((entry) => entry.id === item.serverId);
+            return row ? [{ ...item, archived: row.archived, removePending: !row.archived }] : [];
+          }),
+        });
+      }
       const primary = commonCover(latest.current);
       if (original.current && primary?.source) {
         original.current = { ...original.current, image: primary.source };
@@ -1412,7 +1437,6 @@ export function ProductCreationPage({
           };
         });
       setCollectionsRevision((value) => value + 1);
-      const removed = variants.filter((item) => item.removePending && item.serverId);
       const archived = removed.filter((item) =>
         serverVariants.current.some((row) => row.id === item.serverId && row.archived),
       );

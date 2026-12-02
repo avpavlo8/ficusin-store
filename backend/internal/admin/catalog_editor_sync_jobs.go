@@ -110,7 +110,7 @@ func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, p
 
 func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor Actor, productID int64, saveID pgtype.UUID) error {
 	command, err := r.pool.Exec(ctx, `
-		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, gallery_before)
+		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, gallery_before, gallery_captured_at)
 		SELECT p.id,$2,$3,$4,COALESCE((
 			SELECT jsonb_object_agg(COALESCE(variant_id,0), images) FROM (
 				SELECT media.variant_id,jsonb_agg(COALESCE(mirror.large_url,media.object_key)
@@ -118,9 +118,9 @@ func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor
 				FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
 				WHERE media.product_id=p.id GROUP BY media.variant_id
 			) galleries
-		),'{}'::jsonb)
+		),'{}'::jsonb),clock_timestamp()
 		FROM products p WHERE p.id=$1 AND p.status <> 'archived'
-		ON CONFLICT(save_id) DO UPDATE SET gallery_before=EXCLUDED.gallery_before
+		ON CONFLICT(save_id) DO UPDATE SET gallery_before=EXCLUDED.gallery_before,gallery_captured_at=EXCLUDED.gallery_captured_at
 		WHERE catalog_editor_sync_jobs.product_id=$1 AND catalog_editor_sync_jobs.actor_id=$3
 			AND catalog_editor_sync_jobs.gallery_before IS NULL AND catalog_editor_sync_jobs.queued_at IS NULL`,
 		productID, saveID, actor.CustomerID, actor.Role)
@@ -234,10 +234,12 @@ func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
 	err = tx.QueryRow(ctx, `
 		SELECT id,product_id,actor_id,actor_role,config,gallery_changed,
 			(SELECT earlier.gallery_before FROM catalog_editor_sync_jobs earlier
-			 WHERE earlier.product_id=j.product_id AND earlier.queued_at IS NOT NULL
-				AND (earlier.queued_at,earlier.id)<=(j.queued_at,j.id)
-				AND NOT earlier.prepared AND earlier.gallery_before IS NOT NULL
-			 ORDER BY earlier.queued_at,earlier.id LIMIT 1),
+			 WHERE earlier.product_id=j.product_id AND NOT earlier.prepared AND earlier.gallery_before IS NOT NULL
+			   AND ((earlier.queued_at,earlier.id)<=(j.queued_at,j.id)
+			     OR (earlier.queued_at IS NULL AND earlier.id<j.id AND j.site_save_base_id IS NOT NULL
+			       AND (earlier.site_save_base_id=j.site_save_base_id OR
+			         (earlier.site_saved_at IS NOT NULL AND earlier.save_id::text=j.site_save_base_id))))
+			 ORDER BY COALESCE(earlier.gallery_captured_at,earlier.queued_at),earlier.id LIMIT 1),
 			measurement_changes,attempts,packaging_only
 		FROM catalog_editor_sync_jobs j
 		WHERE NOT prepared AND queued_at IS NOT NULL AND next_attempt_at<=NOW()

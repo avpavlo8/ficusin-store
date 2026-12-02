@@ -73,7 +73,11 @@ func removeProductVariant(ctx context.Context, tx pgx.Tx, actor Actor, productID
 		_, err = tx.Exec(ctx, `UPDATE product_variants SET is_active=0,archived_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=$1`, variantID)
 	} else {
 		// The shared product cover survives deletion of its former size.
-		if _, err = tx.Exec(ctx, `UPDATE product_media SET variant_id=NULL WHERE variant_id=$1 AND is_primary=1`, variantID); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE product_media source SET variant_id=NULL,is_primary=CASE WHEN EXISTS (
+			SELECT 1 FROM product_media shared WHERE shared.product_id=$2 AND shared.variant_id IS NULL AND shared.is_primary=1
+		) THEN 0 ELSE 1 END WHERE source.variant_id=$1 AND source.is_primary=1 AND NOT EXISTS (
+			SELECT 1 FROM product_media shared WHERE shared.product_id=$2 AND shared.variant_id IS NULL AND shared.object_key=source.object_key
+		)`, variantID, productID); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM product_variants WHERE id=$1`, variantID)

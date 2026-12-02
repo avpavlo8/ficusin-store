@@ -61,12 +61,12 @@ func (r *PostgresRepository) EditorSiteSave(ctx context.Context, actor Actor, pr
 		if busy {
 			return ErrEditorSiteSaveBusy
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,site_save_started_at)
-			VALUES($1,$2,$3,$4,NOW())
+		tag, err := tx.Exec(ctx, `INSERT INTO catalog_editor_sync_jobs(product_id,save_id,actor_id,actor_role,site_save_started_at,site_save_base_id)
+			VALUES($1,$2,$3,$4,NOW(),$5)
 			ON CONFLICT(save_id) DO UPDATE SET site_save_started_at=NOW()
 			WHERE catalog_editor_sync_jobs.product_id=$1 AND catalog_editor_sync_jobs.actor_id=$3
 			AND catalog_editor_sync_jobs.site_saved_at IS NULL AND catalog_editor_sync_jobs.queued_at IS NULL`,
-			productID, saveID, actor.CustomerID, actor.Role)
+			productID, saveID, actor.CustomerID, actor.Role, *input.BaseSaveID)
 		if err != nil {
 			return err
 		}

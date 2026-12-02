@@ -65,7 +65,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  if(path==='/api/v1/admin/attributes')return send({attributes:schema.map(a=>({...a,active:true,options:[{code:'diffused',label:'Рассеянный свет',active:true}]}))});
  if(path==='/api/v1/admin/catalog-filters')return send({filters:[]});if(path.endsWith('/reviews'))return send({reviews:[]});
  if(path.endsWith('/products/publish'))return send({published:[1],blocked:[{productId:2,name:'Хлорофитум',reason:'Нет активного размера'}]});
- const update=path.match(/\/products\/(\d+)$/);if(update&&method==='DELETE'){const id=Number(update[1]);if(failRemove)return send({error:'Удаление временно недоступно'},503);if(removeAction==='deleted')products=products.filter(p=>p.id!==id);else products=products.map(p=>p.id===id?{...p,status:'archived'}:p);return send({productId:id,action:removeAction})}if(update&&method==='PATCH'){const id=Number(update[1]),body=req.postDataJSON();updates.push({id,body});if(failSave)return send({error:'Ошибка сохранения'},500);for(const v of body.variants||[]){const current=variants.get(id)||[];const old=current.find(x=>x.id===v.id);if(v.remove){if(old?.sabyId||old?.externalIds?.length){Object.assign(old,{active:false,archived:true})}else if(old)current.splice(current.indexOf(old),1);continue;}if(old)Object.assign(old,v,{price:typeof v.priceMinor==='number'?v.priceMinor/100:old.price,attributes:{...old.attributes,...v.attributes}});else current.push({...size(++nextId,id,v.label),...v,id:nextId,price:v.priceMinor/100});variants.set(id,current)}const i=products.findIndex(p=>p.id===id);const {variants:_,...patch}=body;products[i]={...products[i],...patch};return send({product:products[i]})}
+ const update=path.match(/\/products\/(\d+)$/);if(update&&method==='DELETE'){const id=Number(update[1]);if(failRemove)return send({error:'Удаление временно недоступно'},503);if(removeAction==='deleted')products=products.filter(p=>p.id!==id);else products=products.map(p=>p.id===id?{...p,status:'archived'}:p);return send({productId:id,action:removeAction})}if(update&&method==='PATCH'){const id=Number(update[1]),body=req.postDataJSON();updates.push({id,body});if(failSave)return send({error:'Ошибка сохранения'},500);for(const v of body.variants||[]){const current=variants.get(id)||[];const old=current.find(x=>x.id===v.id);if(v.remove){if(old?.sabyId||old?.externalIds?.length){Object.assign(old,{active:false,archived:true})}else if(old){current.splice(current.indexOf(old),1);for(const photo of media.filter(row=>row.variantId===v.id)){if(photo.primary&&!media.some(row=>row.productId===id&&!row.variantId&&row.url===photo.url)){photo.variantId=undefined;photo.primary=!media.some(row=>row!==photo&&row.productId===id&&!row.variantId&&row.primary);}else media.splice(media.indexOf(photo),1);}}continue;}if(old)Object.assign(old,v,{price:typeof v.priceMinor==='number'?v.priceMinor/100:old.price,attributes:{...old.attributes,...v.attributes}});else current.push({...size(++nextId,id,v.label),...v,id:nextId,price:v.priceMinor/100});variants.set(id,current)}const i=products.findIndex(p=>p.id===id);const {variants:_,...patch}=body;products[i]={...products[i],...patch};return send({product:products[i]})}
  return send({});});return{updates,calls,variants,plans,mutations,creations,media,products};
 }
 async function open(page:Page){await page.goto('/admin?section=products');await expect(page.locator('table.products tbody tr').first()).toBeVisible()}
@@ -440,6 +440,26 @@ test('@desktop a retry after a copy HTTP 500 reuses the saved photo instead of c
  expect(f.mutations.filter(row=>row.path==='/api/v1/admin/products/1/media/copy')).toHaveLength(1);
  expect(f.media.filter(row=>row.productId===1&&!row.variantId).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=variant']);
  expect(f.mutations.filter(({path,body})=>path.endsWith('/editor-sync')&&!body.captureGallery)).toHaveLength(1);
+});
+
+test('@desktop preserves a cover taken from the second photo of a deleted variant',async({page})=>{
+ const f=await fixture(page,{variantGalleryPhoto:true});
+ const removing=f.variants.get(1)![0];
+ removing.sabyId='';removing.externalIds=[];
+ f.media.push({id:900002,productId:1,variantId:10,url:'/assets/hero-monstera.webp?photo=new-cover',primary:false,sortOrder:1});
+ await open(page);const e=await edit(page);
+ const cover=e.locator('.editor-gallery-cover img');
+ await e.locator('.editor-photo-thumb').nth(1).press('Alt+ArrowLeft');
+ await e.locator('.editor-photo-thumb').first().press('Alt+ArrowLeft');
+ await expect(cover).toHaveAttribute('src',/photo=new-cover/);
+ await e.getByRole('button',{name:'Удалить вариант D11',exact:true}).click();
+ await saveEditor(e);
+ expect(f.variants.get(1)!.some(row=>row.id===10)).toBe(false);
+ expect(f.media.filter(row=>row.productId===1&&!row.variantId&&row.primary).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=new-cover']);
+ const copy=f.mutations.findIndex(row=>row.path==='/api/v1/admin/products/1/media/copy');
+ const remove=f.mutations.findIndex(row=>row.path==='/api/v1/admin/products/1'&&row.method==='PATCH'&&row.body.variants?.some((variant:{remove?:boolean})=>variant.remove));
+ expect(copy).toBeGreaterThan(-1);
+ expect(remove).toBeGreaterThan(copy);
 });
 
 test('@desktop @phone seasonal packaging stays separate and survives reload',async({page})=>{
