@@ -1225,3 +1225,17 @@ test('@desktop @phone менеджер выбирает существующий
  expect(checks).toEqual([expect.objectContaining({targetProductId:1,sourceProductIds:[2],sourceVariantId:21})]);
  expect(data.mutations.filter(m=>m.path.endsWith('/merge-published'))).toHaveLength(0);
 });
+
+test('@desktop ручной режим ждёт сохранённую цену WB', async({page})=>{
+ const f=await fixture(page);
+ let release!:()=>void;
+ const wait=new Promise<void>(resolve=>{release=resolve});
+ await page.route('**/products/1/editor-plan',async route=>{
+   await wait;
+   await route.fulfill({json:{config:{variants:[{variantId:10,priceMode:'manual',wbPrice:'2400',ozonPrice:''}]},publications:[],links:{},sabyLinks:{},barcodes:{}}});
+ });
+ await open(page);const e=await edit(page);const manual=e.getByRole('button',{name:'Вручную',exact:true});
+ try{await manual.click()}finally{release()}
+ await expect(e.getByLabel('Цена Wildberries, ₽',{exact:true})).toHaveValue('2400');
+ expect(f.mutations.filter(m=>m.path.includes('/editor-prices/confirm'))).toHaveLength(0);
+});
