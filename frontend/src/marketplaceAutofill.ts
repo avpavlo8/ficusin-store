@@ -35,7 +35,18 @@ export function mergeMarketplaceCards(
     if (switching) continue;
     merged[channel] = {
       ...local,
-      article: local.replaceLink ? remoteArticle : (local.article ?? remoteArticle),
+      article: remoteArticle || local.article,
+      ...(local.name === undefined &&
+        !current.name &&
+        site.name === site.originalName && {
+          name: remote.card.channel.name ?? (source.name || remote.card.name),
+        }),
+      ...(local.description === undefined &&
+        !current.description &&
+        site.description === site.originalDescription && {
+          description:
+            remote.card.channel.description ?? (source.description || remote.card.description),
+        }),
       linkedArticle: remoteArticle,
       replaceLink: false,
       mode: "create",
@@ -45,24 +56,11 @@ export function mergeMarketplaceCards(
       category: local.category.id ? local.category : remote.card.channel.category,
       attributes: { ...remote.card.channel.attributes, ...local.attributes },
     };
-    if (!merged.article || merged.article === site.sku)
-      merged.article = source.article || remote.externalIds.offerId;
     for (const key of ["brand", "tnved", "model"] as const)
       if (!merged[key] && source[key]) merged[key] = source[key];
     if (!merged.brandId && merged.brand === source.brand) merged.brandId = source.brandId;
     if (!merged.tnvedId && merged.tnved === source.tnved) merged.tnvedId = source.tnvedId;
     if (channel === "ozon" && untouchedOzon && source.units > 0) merged.units = source.units;
-    const remoteName = source.name || remote.card.name,
-      remoteDescription = source.description || remote.card.description;
-    if (!merged.name && site.name === site.originalName && remoteName && remoteName !== site.name)
-      merged.name = remoteName;
-    if (
-      !merged.description &&
-      site.description === site.originalDescription &&
-      remoteDescription &&
-      remoteDescription !== site.description
-    )
-      merged.description = remoteDescription;
   }
   return merged;
 }
@@ -78,9 +76,6 @@ export function replaceMarketplaceCard(
   const source = remote.card.marketplace;
   return {
     ...current,
-    name: source.name || remote.card.name || "",
-    description: source.description || remote.card.description || "",
-    contentFromMarketplace: true,
     brand: source.brand || "",
     brandId: source.brandId,
     tnved: source.tnved || "",
@@ -88,6 +83,9 @@ export function replaceMarketplaceCard(
     ...(channel === "ozon" ? { model: source.model || "", units: source.units || 0 } : {}),
     [channel]: {
       ...local,
+      name: remote.card.channel.name ?? (source.name || remote.card.name || ""),
+      description:
+        remote.card.channel.description ?? (source.description || remote.card.description || ""),
       existingId: channel === "wb" ? remote.externalIds.productId : remote.externalIds.offerId,
       category: { ...remote.card.channel.category },
       attributes: { ...remote.card.channel.attributes },

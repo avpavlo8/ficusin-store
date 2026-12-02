@@ -836,3 +836,62 @@ test('@desktop проверка заполненности и отказ WB по
  await expect(row.locator('.catalog-task')).toHaveCount(0);
  await expect(page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Хлорофитум',exact:true})}).getByRole('button',{name:'Добавьте описание'})).toBeVisible();
 });
+
+test('@desktop @phone D13 и D17 сохраняют собственные привязки и тексты площадок, пустой вариант остаётся пустым',async({page})=>{
+ const f=await fixture(page);const sizes=f.variants.get(1)!;
+ sizes[0].label='D13';sizes[0].attributes.pot_diameter_cm=13;
+ sizes.push({...size(12,1,'D21'),externalIds:[],sabyId:''});
+ const links=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{ozon:'oz-'+row.label,wb:'nm-'+row.id,flowwow:'flow-'+row.label}]));
+ const articles=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{ozon:'oz-'+row.label,wb:'wb-'+row.label}]));
+ const sabyLinks=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{id:row.sabyId,code:'X-'+row.label,name:'Самшит '+row.label,category:{id:'plants',name:'Растения'},folder:{id:row.label,name:'Горшки '+row.label}}]));
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articles,sabyLinks,publicationMode:'mock',publications:[],barcodes:{}}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>route.fulfill({json:{cards:{},errors:{}}}));
+ await open(page);const e=await edit(page);const tab=(name:string)=>e.getByRole('tab',{name,exact:true}).click();
+ await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-D13');await tab('Маркетплейсы');
+ for(const label of ['D13','D17']){
+   await e.getByRole('button',{name:new RegExp('^'+label)}).click();
+   await expect(e.getByLabel('Артикул Wildberries',{exact:true})).toHaveValue('wb-'+label);
+   await expect(e.getByLabel('Артикул Ozon',{exact:true})).toHaveValue('oz-'+label);
+   await expect(e.getByRole('region',{name:'Flowwow'})).toContainText('flow-'+label);
+   for(const channel of ['Ozon','Wildberries']){
+     await e.getByLabel('Название '+channel,{exact:true}).fill(channel+' название '+label);
+     await e.getByLabel('Описание '+channel,{exact:true}).fill(channel+' описание '+label);
+   }
+ }
+ await tab('Товар');await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-D17');
+ await e.getByRole('button',{name:/^D21/}).click();await expect(e.getByText('Связь СБИС:',{exact:false})).toHaveCount(0);await tab('Маркетплейсы');
+ for(const channel of ['Ozon','Wildberries','Flowwow'])await expect(e.getByLabel('Артикул '+channel,{exact:true})).toHaveValue('');
+ await saveEditor(e);const saved=f.plans.get(1).variants;
+ for(const [id,label] of [[10,'D13'],[11,'D17']] as const){
+   const variant=saved.find((row:any)=>row.variantId===id);
+   expect(variant.saby.existingCode).toBe('X-'+label);
+   expect(variant.marketplace.ozon).toMatchObject({article:'oz-'+label,name:'Ozon название '+label,description:'Ozon описание '+label});
+   expect(variant.marketplace.wb).toMatchObject({article:'wb-'+label,name:'Wildberries название '+label,description:'Wildberries описание '+label});
+   await e.getByRole('button',{name:new RegExp('^'+label)}).click();await expect(e.getByLabel('Название Ozon',{exact:true})).toHaveValue('Ozon название '+label);
+ }
+ expect(saved.find((row:any)=>row.variantId===12).marketplace.wb.enabled).toBe(false);expect(saved.find((row:any)=>row.variantId===12).saby.existingCode).toBe('');
+});
+
+test('@desktop @phone точный код СБИС подставляет данные только своего варианта',async({page})=>{
+ const f=await fixture(page);const rows=f.variants.get(1)!;rows[0].label='D13';rows[0].attributes.pot_diameter_cm=13;
+ rows.forEach(v=>{v.sabyId='';v.externalIds=[]});let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve});let first=true,started=false;
+ const candidate=(code:string)=>({id:'saby-'+code,code,name:'Самшит '+code,missing:false,category:{id:'cat-'+code,name:'Категория '+code},folder:{id:'folder-'+code,name:'Раздел '+code}});
+ await page.route('**/api/v1/admin/saby/link-candidates?*',async route=>{
+   const code=new URL(route.request().url()).searchParams.get('q')!;
+   if(code==='X13'&&first){first=false;started=true;await held}
+   return route.fulfill({json:{candidates:code==='X404'?[]:[candidate(code)]}});
+ });
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>{
+   const config=f.plans.get(1)||{variants:[]};
+   return route.fulfill({json:{config,links:{},articles:{},sabyLinks:Object.fromEntries(config.variants.filter((r:any)=>r.saby.existingCode).map((r:any)=>[r.variantId,candidate(r.saby.existingCode)])),publicationMode:'mock',publications:[],barcodes:{}}});});
+ await open(page);const e=await edit(page);const code=e.getByLabel('Код товара в СБИС',{exact:true});const mode=e.getByRole('button',{name:'Уже создан в СБИС',exact:true});const category=e.getByLabel('Категория в СБИС',{exact:true});const folder=e.getByLabel('Раздел в СБИС',{exact:true});
+ await mode.click();await code.fill('Х13');await expect.poll(()=>started).toBe(true);
+ await e.getByRole('button',{name:/^D17/}).click();await mode.click();await code.fill('X404');await expect(e.getByRole('status').filter({hasText:'Код не найден'})).toBeVisible();
+ await expect(category).toHaveValue('');await expect(folder).toHaveValue('');
+ await code.fill('X17');await expect(e.getByText('Самшит X17 · Связь применится при сохранении.')).toBeVisible();
+ await expect(category).toHaveValue('Категория X17');await expect(folder).toHaveValue('Раздел X17');release();
+ await expect(code).toHaveValue('X17');await expect(category).toHaveValue('Категория X17');
+ await e.getByRole('button',{name:/^D13/}).click();await expect(code).toHaveValue('X13');await expect(category).toHaveValue('Категория X13');await expect(folder).toHaveValue('Раздел X13');
+ await saveEditor(e);await expect(e.getByText('Самшит X13',{exact:true})).toBeVisible();await expect(folder).toHaveValue('Раздел X13');
+ await e.getByRole('button',{name:/^D17/}).click();await expect(e.getByText('Самшит X17',{exact:true})).toBeVisible();await expect(code).toHaveValue('X17');
+});

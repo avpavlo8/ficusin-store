@@ -4,6 +4,8 @@ export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
 export type MarketplaceChannel = {
+  name?: string;
+  description?: string;
   article?: string;
   linkedArticle?: string;
   replaceLink?: boolean;
@@ -36,6 +38,7 @@ export type SabyEditorConfig = {
 export type SabyEditorField = keyof SabyEditorConfig;
 export type SabyEditorTouched = Partial<Record<SabyEditorField, true>>;
 export type SabyReadLink = {
+  name?: string;
   id: string;
   code: string;
   category: ChannelCategory;
@@ -80,7 +83,7 @@ export function marketplaceMissing(
     }
     if (!ch.category.id) missing.push(`Категория ${label}`);
     for (const [value, title] of [
-      [ch.article ?? m.article, `Артикул продавца ${label}`],
+      [ch.article ?? "", `Артикул продавца ${label}`],
       [m.brand, "Бренд"],
       [m.tnved, "ТН ВЭД"],
     ] as const)

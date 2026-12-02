@@ -454,6 +454,7 @@ export function ProductCreationPage({
           externalIds?: { productId: string; offerId?: string };
         }>;
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
+        articles?: Record<string, Partial<Record<"wb" | "ozon", string>>>;
         sabyLinks?: Record<string, SabyReadLink>;
         publicationMode: string;
         barcodes: Record<string, string>;
@@ -485,6 +486,31 @@ export function ProductCreationPage({
               linked,
               touched: row.sabyEditorTouched,
             });
+            const localMarketplace = row.marketplaceInitialized
+              ? row.marketplace
+              : saved?.marketplace || row.marketplace;
+            const marketplace = { ...localMarketplace };
+            for (const channel of ["ozon", "wb"] as const) {
+              const ch = { ...localMarketplace[channel] };
+              const ids = row.externalIds
+                .filter(
+                  (id) =>
+                    id.provider === (channel === "wb" ? "wildberries" : "ozon") &&
+                    id.type === (channel === "wb" ? "vendor_code" : "offer_id"),
+                )
+                .map((id) => id.externalId);
+              const link = data.links?.[String(row.serverId)]?.[channel];
+              const article =
+                link &&
+                link !== "!ambiguous" &&
+                (data.articles?.[String(row.serverId)]?.[channel] ||
+                  (new Set(ids).size === 1 ? ids[0] : channel === "ozon" ? link : ""));
+              if (article && !ch.replaceLink) {
+                ch.article = article;
+                ch.linkedArticle = article;
+              }
+              marketplace[channel] = ch;
+            }
             const savedPriceMode = saved?.priceMode;
             // Formula previews may have filled a fresh draft before the plan
             // arrives. Later polls must preserve local edits, including zero.
@@ -499,9 +525,7 @@ export function ProductCreationPage({
                 ? { wb: { ...row.wb, price: saved.wbPrice } }
                 : {}),
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
-              marketplace: row.marketplaceInitialized
-                ? row.marketplace
-                : saved?.marketplace || row.marketplace,
+              marketplace,
               marketplaceInitialized: row.marketplaceInitialized || Boolean(saved?.marketplace),
               flowwow: row.flowwow || saved?.flowwow,
 
@@ -604,7 +628,7 @@ export function ProductCreationPage({
           const rows = current.variants || [];
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
-          const value = marketplaceOf(row);
+          const value = row.marketplace;
           const merged = mergeMarketplaceCards(value, data.cards, {
             name: current.name,
             description: current.description,
@@ -1263,7 +1287,7 @@ export function ProductCreationPage({
       setSaving(false);
     }
   };
-  const marketplace = marketplaceOf(variant);
+  const marketplace = variant.marketplace;
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
   const creationChannels = (
     [
@@ -1288,8 +1312,19 @@ export function ProductCreationPage({
         row.id === variant.id
           ? {
               ...row,
-              sabyEditor: { ...sabyOf(row), [field]: value[field] },
-              sabyEditorTouched: { ...row.sabyEditorTouched, [field]: true },
+              sabyEditor: {
+                ...sabyOf(row),
+                ...(field === "existingCode" && {
+                  category: blankCategory(),
+                  folder: blankCategory(),
+                }),
+                [field]: value[field],
+              },
+              sabyEditorTouched: {
+                ...row.sabyEditorTouched,
+                ...(field === "existingCode" && { category: true, folder: true }),
+                [field]: true,
+              },
             }
           : row,
       ),
@@ -1668,6 +1703,29 @@ export function ProductCreationPage({
                       aria-label="Связь с СБИС"
                     >
                       <SabyEditorFields
+                        key={variant.id}
+                        productId={productId}
+                        variantId={variant.serverId}
+                        onMatch={(code, category, folder) => {
+                          const current = latest.current.variants || [];
+                          const row = current.find((r) => r.id === variant.id);
+                          if (
+                            !row ||
+                            row.sabyEditor.existingCode.trim().toUpperCase() !== code.toUpperCase()
+                          )
+                            return;
+                          const config = {
+                            ...row.sabyEditor,
+                            ...(category?.id && { category }),
+                            ...(folder?.id && { folder }),
+                          };
+                          if (JSON.stringify(config) !== JSON.stringify(row.sabyEditor))
+                            update({
+                              variants: current.map((r) =>
+                                r.id === row.id ? { ...r, sabyEditor: config } : r,
+                              ),
+                            });
+                        }}
                         value={sabyEditor}
                         onChange={changeSaby}
                         linked={
@@ -1995,7 +2053,7 @@ export function ProductCreationPage({
                     const rows = current.variants || [];
                     const row = rows.find((item) => item.id === variant.id);
                     if (!row) return;
-                    const value = marketplaceOf(row);
+                    const value = row.marketplace;
                     const replacement = replaceMarketplaceCard(value, channel, remote);
                     if (replacement === value) return;
                     update({
@@ -2017,7 +2075,6 @@ export function ProductCreationPage({
                   key={variant.id}
                   value={variant.flowwow || blankFlowwow()}
                   linked={linkedMarketplaces.flowwow}
-                  sku={variant.sku}
                   price={variant.price}
                   stock={
                     serverVariants.current.find((row) => row.id === variant.serverId)?.stock ?? 0

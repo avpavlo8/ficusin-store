@@ -29,14 +29,12 @@ const managed = new Set([
 export function ProductFlowwow({
   value,
   linked,
-  sku,
   price,
   stock,
   onChange,
 }: {
   value: FlowwowChannel;
   linked?: string;
-  sku: string;
   price: string;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
@@ -274,7 +272,7 @@ export function ProductFlowwow({
           <label>
             Артикул Flowwow
             <input
-              value={value.article ?? sku}
+              value={value.article || ""}
               maxLength={50}
               onChange={(e) => change({ article: e.target.value })}
             />

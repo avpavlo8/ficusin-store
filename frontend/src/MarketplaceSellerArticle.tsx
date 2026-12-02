@@ -23,7 +23,11 @@ export function MarketplaceSellerArticle({
   onResolved: (card: RemoteMarketplaceCard) => void;
 }) {
   const title = channel === "wb" ? "Wildberries" : "Ozon";
-  const article = value.article ?? (linked ? value.linkedArticle || "" : fallback);
+  const article = value.replaceLink
+    ? value.article || ""
+    : linked
+      ? value.linkedArticle || fallback || value.article || ""
+      : value.article || "";
   const [status, setStatus] = useState<{
     article: string;
     message: string;
@@ -31,16 +35,12 @@ export function MarketplaceSellerArticle({
     found?: boolean;
   }>({ article: "", message: "", error: false });
   const generation = useRef(0);
-  const previousArticle = useRef(article);
   const resolved = useRef(onResolved);
   useEffect(() => {
     resolved.current = onResolved;
   });
   useEffect(() => {
-    const edited = previousArticle.current.trim() !== "" && previousArticle.current !== article;
-    previousArticle.current = article;
-    if (!linked || (!value.replaceLink && !edited) || !article.trim() || !productId || !variantId)
-      return;
+    if (!linked || !value.replaceLink || !article.trim() || !productId || !variantId) return;
     let active = true;
     const requestGeneration = ++generation.current;
     const timer = setTimeout(() => {
@@ -72,7 +72,7 @@ export function MarketplaceSellerArticle({
   }, [article, value.replaceLink, productId, variantId, channel, linked]);
   const found =
     !value.replaceLink && linked ? true : status.article === article ? status.found : undefined;
-  const fresh = (!linked && !value.replaceLink) || found === false;
+  const fresh = (!linked && value.enabled && !value.replaceLink) || found === false;
   return (
     <div className="editor-existing-card">
       <label>

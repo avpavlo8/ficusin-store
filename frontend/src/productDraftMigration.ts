@@ -12,10 +12,12 @@ const text = (value: unknown, fallback = "") => (typeof value === "string" ? val
 // The only importer of the retired top-level/legacy per-channel draft fields.
 // New runtime state has one complete marketplace/Saby configuration per SKU.
 export function normalizeDraftVariant(value: Fields, root: Fields = {}): DraftVariant {
-  const ozone = object(value.ozon ?? root.ozon),
-    wb = object(value.wb ?? root.wb);
+  // Only a single-size legacy draft can have unambiguous product-level IDs.
+  const inheritIdentity = !Array.isArray(root.variants) || root.variants.length <= 1;
+  const ozone = object(value.ozon ?? (inheritIdentity ? root.ozon : undefined)),
+    wb = object(value.wb ?? (inheritIdentity ? root.wb : undefined));
   const previous = object(value.marketplace);
-  const article = text(previous.article, text(ozone.article || wb.article, text(value.sku)));
+  const article = text(previous.article);
   const channel = (name: "ozon" | "wb", old: Fields) => {
     const saved = object(previous[name]);
     return {
@@ -30,17 +32,27 @@ export function normalizeDraftVariant(value: Fields, root: Fields = {}): DraftVa
       article:
         typeof saved.article === "string"
           ? saved.article
-          : own(value, "marketplace")
-            ? article
-            : typeof old.article === "string"
-              ? old.article
-              : article,
+          : typeof old.article === "string"
+            ? old.article
+            : undefined,
+      name:
+        typeof saved.name === "string"
+          ? saved.name
+          : typeof old.name === "string"
+            ? old.name
+            : undefined,
+      description:
+        typeof saved.description === "string"
+          ? saved.description
+          : typeof old.description === "string"
+            ? old.description
+            : undefined,
     };
   };
   const marketplace: MarketplaceCommon = {
-    name: text(ozone.name || wb.name),
+    name: "",
     article,
-    description: text(ozone.description || wb.description),
+    description: "",
     brand: text(ozone.brand || wb.brand),
     model: text(ozone.model || wb.model),
     tnved: text(ozone.tnved || wb.tnved),
@@ -54,7 +66,7 @@ export function normalizeDraftVariant(value: Fields, root: Fields = {}): DraftVa
     value.sabyId ||
       externalIds.some((id: Fields) => id.provider === "saby" && id.type === "id" && id.externalId),
   );
-  const oldSaby = object(value.saby ?? root.saby),
+  const oldSaby = object(value.saby ?? (inheritIdentity ? root.saby : undefined)),
     selected = object(oldSaby.selected);
   const config = object(value.sabyEditor);
   const sabyEditor: SabyEditorConfig = {

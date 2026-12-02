@@ -230,21 +230,21 @@ test("legacy marketplace amounts infer manual once while explicit auto remains a
   assert.equal(loadProductDraft().draft.variants[1].marketplacePriceMode, "manual");
 });
 
-test("null marketplace articles inherit while an explicit empty string remains cleared", (t) => {
+test("empty marketplace articles cannot inherit another channel article or the common SKU", (t) => {
   const source = legacy();
   source.variants[0].marketplace.ozon.article = null;
   source.variants[0].ozon.article = ""; // Retired channel default must not override the shared modern article.
   source.variants[0].marketplace.wb.article = "";
   const values = storage(t, JSON.stringify(source));
   let result = loadProductDraft();
-  assert.equal(result.draft.variants[0].marketplace.ozon.article, "COMMON");
+  assert.equal(result.draft.variants[0].marketplace.ozon.article, "");
   assert.equal(result.draft.variants[0].marketplace.wb.article, "");
   delete source.variants[0].marketplace;
   source.variants[0].ozon.article = null;
   source.variants[0].wb.article = "LEGACY-SHARED";
   values.set(draftStorageKey, JSON.stringify(source));
   result = loadProductDraft();
-  assert.equal(result.draft.variants[0].marketplace.ozon.article, "LEGACY-SHARED");
+  assert.equal(result.draft.variants[0].marketplace.ozon.article, undefined);
 });
 
 for (const duplicate of ["local", "server", "blank"])

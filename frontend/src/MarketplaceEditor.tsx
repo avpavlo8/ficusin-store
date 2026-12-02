@@ -215,12 +215,17 @@ export function MarketplaceEditor({
                       </button>
                     </div>
                   )}
-                  {showFields(channel) && (
+                  {showFields(channel) && linked[channel] !== "!ambiguous" && (
                     <MarketplaceSellerArticle
                       key={`${channel}:${variantId}`}
                       channel={channel}
                       value={ch}
-                      fallback={value.article}
+                      fallback={
+                        ch.linkedArticle ||
+                        (channel === "ozon" && linked.ozon !== "!ambiguous"
+                          ? linked.ozon || ""
+                          : "")
+                      }
                       linked={!!linked[channel]}
                       productId={productId}
                       variantId={variantId}
@@ -230,7 +235,7 @@ export function MarketplaceEditor({
                   )}
                   {!linked[channel] && ch.mode === "link" ? (
                     <MarketplaceExistingProductField
-                      key={channel}
+                      key={`${channel}:${variantId}`}
                       channel={channel}
                       value={ch.existingId}
                       onChange={(existingId) => change({ ...ch, existingId })}
@@ -243,24 +248,26 @@ export function MarketplaceEditor({
           {hasCreate && (
             <>
               <tr>
-                {!showFields("wb") && (
-                  <td className="editor-marketplace-empty" aria-hidden="true" />
-                )}
-                <td colSpan={showFields("wb") && showFields("ozon") ? 2 : 1}>
-                  <div className="editor-fields">
-                    <label className="wide">
-                      Название
-                      <AutoTextarea
-                        value={value.contentFromMarketplace ? value.name : value.name || name}
-                        rows={1}
-                        onChange={(e) => patch({ name: e.target.value })}
-                      />
-                    </label>
-                  </div>
-                </td>
-                {!showFields("ozon") && (
-                  <td className="editor-marketplace-empty" aria-hidden="true" />
-                )}
+                {(["wb", "ozon"] as const).map((channel) => (
+                  <td key={channel}>
+                    {showFields(channel) && (
+                      <label className="wide">
+                        Название
+                        <AutoTextarea
+                          aria-label={`Название ${channel === "wb" ? "Wildberries" : "Ozon"}`}
+                          rows={1}
+                          value={
+                            value[channel].name ??
+                            (value.contentFromMarketplace ? value.name : value.name || name)
+                          }
+                          onChange={(event) =>
+                            patch({ [channel]: { ...value[channel], name: event.target.value } })
+                          }
+                        />
+                      </label>
+                    )}
+                  </td>
+                ))}
               </tr>
               <tr>
                 {(["wb", "ozon"] as const).map((channel) => (
@@ -304,28 +311,30 @@ export function MarketplaceEditor({
                 ))}
               </tr>
               <tr>
-                {!showFields("wb") && (
-                  <td className="editor-marketplace-empty" aria-hidden="true" />
-                )}
-                <td colSpan={showFields("wb") && showFields("ozon") ? 2 : 1}>
-                  <div className="editor-fields">
-                    <label className="wide">
-                      Описание / аннотация
-                      <AutoTextarea
-                        rows={5}
-                        value={
-                          value.contentFromMarketplace
-                            ? value.description
-                            : value.description || description
-                        }
-                        onChange={(e) => patch({ description: e.target.value })}
-                      />
-                    </label>
-                  </div>
-                </td>
-                {!showFields("ozon") && (
-                  <td className="editor-marketplace-empty" aria-hidden="true" />
-                )}
+                {(["wb", "ozon"] as const).map((channel) => (
+                  <td key={channel}>
+                    {showFields(channel) && (
+                      <label className="wide">
+                        Описание / аннотация
+                        <AutoTextarea
+                          aria-label={`Описание ${channel === "wb" ? "Wildberries" : "Ozon"}`}
+                          rows={5}
+                          value={
+                            value[channel].description ??
+                            (value.contentFromMarketplace
+                              ? value.description
+                              : value.description || description)
+                          }
+                          onChange={(event) =>
+                            patch({
+                              [channel]: { ...value[channel], description: event.target.value },
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                  </td>
+                ))}
               </tr>
               <tr>
                 {!showFields("wb") && (

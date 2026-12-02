@@ -47,6 +47,7 @@ test("existing product requires only its channel article", () => {
 test("enabled new marketplaces require common data and their own category", () => {
   const m = common();
   m.ozon.enabled = true;
+  m.ozon.article = "site-1";
   assert.ok(marketplaceMissing(m).includes("Категория Ozon"));
   m.ozon.category = { id: "10", name: "Саженец", typeId: 20 };
   Object.assign(m, {
@@ -75,9 +76,14 @@ test("Ozon leaf keeps both category ID and type ID", () =>
 test("model and units are required only for Ozon", () => {
   const m = common();
   Object.assign(m, { article: "test", brand: "brand", tnved: "060290", units: 0, model: "" });
-  m.wb = { ...m.wb, enabled: true, category: { id: "10", name: "Растения" } };
+  m.wb = { ...m.wb, enabled: true, article: "test", category: { id: "10", name: "Растения" } };
   assert.deepEqual(marketplaceMissing(m), []);
-  m.ozon = { ...m.ozon, enabled: true, category: { id: "20", typeId: 30, name: "Саженец" } };
+  m.ozon = {
+    ...m.ozon,
+    enabled: true,
+    article: "test",
+    category: { id: "20", typeId: 30, name: "Саженец" },
+  };
   assert.deepEqual(marketplaceMissing(m), ["Название модели", "Единиц в одном товаре"]);
 });
 
@@ -139,11 +145,12 @@ test("linked card autofill imports metadata and preserves local edits", async ()
   };
   const loaded = mergeMarketplaceCards(initial, remote, site);
   assert.equal(loaded.ozon.category.id, "10");
-  assert.equal(loaded.article, "remote-offer");
+  assert.equal(loaded.article, "81");
+  assert.equal(loaded.ozon.article, "remote-offer");
   assert.equal(loaded.brandId, 99);
   assert.equal(loaded.model, "Нолина");
   assert.equal(loaded.units, 2);
-  assert.equal(loaded.name, "Название Ozon");
+  assert.equal(loaded.ozon.name, "Название Ozon");
   initial.brand = "Мой бренд";
   initial.model = "Моя модель";
   initial.article = "Мой артикул";
@@ -236,8 +243,10 @@ test("switching an article replaces populated common fields and channel attribut
     externalIds: { productId: "99", offerId: "new-ozon" },
   };
   const next = replaceMarketplaceCard(current, "ozon", remote);
-  assert.equal(next.name, "Новая карточка");
-  assert.equal(next.description, "Новое описание");
+  assert.equal(next.name, current.name);
+  assert.equal(next.ozon.name, "Новая карточка");
+  assert.equal(next.description, current.description);
+  assert.equal(next.ozon.description, "Новое описание");
   assert.equal(next.brand, "Новый бренд");
   assert.equal(next.brandId, undefined);
   assert.equal(next.tnved, "");
@@ -250,12 +259,12 @@ test("switching an article replaces populated common fields and channel attribut
   assert.equal(next.ozon.replaceLink, true);
   assert.equal(next.ozon.existingId, "new-ozon");
   assert.deepEqual(next.wb, current.wb);
-  assert.equal(next.contentFromMarketplace, true);
+  assert.equal(next.wb.name, current.wb.name);
   const empty = replaceMarketplaceCard(current, "ozon", {
     ...remote,
     card: { ...remote.card, description: "" },
   });
-  assert.equal(empty.description, "");
+  assert.equal(empty.ozon.description, "");
   current.ozon.article = "changed-again";
   assert.equal(
     replaceMarketplaceCard(current, "ozon", remote),

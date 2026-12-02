@@ -10,6 +10,7 @@ type SabyCandidate = {
   linkedVariantId?: number;
   linkedProductId?: number;
   mappedProductId?: number;
+  mappedVariantId?: number;
 };
 
 export default function SabyLinkPicker({
@@ -109,7 +110,7 @@ export default function SabyLinkPicker({
                   name={`saby-link-${variant.id}`}
                   disabled={
                     candidate.missing ||
-                    Boolean(candidate.linkedVariantId) ||
+                    Boolean(candidate.linkedVariantId || candidate.mappedVariantId) ||
                     occupiedByOther ||
                     busy
                   }
@@ -121,8 +122,8 @@ export default function SabyLinkPicker({
                   {candidate.article ? ` · ${candidate.article}` : ""}
                   {candidate.missing
                     ? " · отсутствует в выгрузке"
-                    : candidate.linkedVariantId
-                      ? ` · уже связан с SKU #${candidate.linkedVariantId}`
+                    : candidate.linkedVariantId || candidate.mappedVariantId
+                      ? ` · уже связан с SKU #${candidate.linkedVariantId || candidate.mappedVariantId}`
                       : occupiedByOther
                         ? ` · уже связан с карточкой #${candidate.linkedProductId || candidate.mappedProductId}`
                         : ""}
