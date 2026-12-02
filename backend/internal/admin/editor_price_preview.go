@@ -21,9 +21,10 @@ func (r *PostgresRepository) WithEditorPriceReader(reader sellerPriceReader) {
 }
 
 type RetailPriceChange struct {
-	Attributes     map[string]any `json:"attributes,omitempty"`
-	VariantID      int64          `json:"variantId"`
-	SitePriceMinor int64          `json:"sitePriceMinor"`
+	ExcludedChannels []string       `json:"excludedChannels,omitempty"`
+	Attributes       map[string]any `json:"attributes,omitempty"`
+	VariantID        int64          `json:"variantId"`
+	SitePriceMinor   int64          `json:"sitePriceMinor"`
 }
 type EditorPriceLine struct {
 	VariantID     int64  `json:"variantId"`
@@ -47,6 +48,17 @@ type frozenSellerPrice struct {
 
 func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPriceChange, mode string) ([]frozenSellerPrice, error) {
 	rows := []frozenSellerPrice{}
+	if len(changes) == 0 {
+		return rows, nil
+	}
+	var saved EditorPlan
+	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT config FROM catalog_editor_plans WHERE product_id=$1),'{}'::jsonb)`, pid).Scan(&saved); err != nil {
+		return nil, err
+	}
+	plans := map[int64]EditorVariantPlan{}
+	for _, variant := range saved.Variants {
+		plans[variant.VariantID] = variant
+	}
 	seen := map[int64]bool{}
 	for _, v := range changes {
 		if v.VariantID <= 0 {
@@ -87,14 +99,15 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 		}
 		for _, channel := range []string{"wb", "ozon", "flowwow"} {
 			target := links[channel]
-			if target == "" || scope == "site_only" && channel != "flowwow" {
+			skip := plans[v.VariantID].PublicationPaused(channel)
+			if v.ExcludedChannels != nil {
+				skip = slices.Contains(v.ExcludedChannels, channel)
+			}
+			if skip || target == "!ambiguous" || target == "" || scope == "site_only" && channel != "flowwow" {
 				continue
 			}
 			if v.SitePriceMinor == 0 {
 				return nil, fmt.Errorf("%w: для связанной площадки %s цена должна быть положительной", ErrInvalidInput, channel)
-			}
-			if target == "!ambiguous" {
-				return nil, fmt.Errorf("%w: проверьте привязку %s для размера", ErrInvalidInput, channel)
 			}
 			f := frozenSellerPrice{EditorPriceLine: EditorPriceLine{VariantID: v.VariantID, Channel: channel}, Retail: v.SitePriceMinor, Target: target}
 			if channel == "flowwow" {
@@ -204,7 +217,21 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 	changes := []RetailPriceChange{}
 	for _, v := range in.Product.Variants {
 		if v.ID > 0 && v.PriceMinor != nil && !v.Remove {
-			changes = append(changes, RetailPriceChange{VariantID: v.ID, SitePriceMinor: *v.PriceMinor})
+			change := RetailPriceChange{VariantID: v.ID, SitePriceMinor: *v.PriceMinor}
+			if in.Config != nil {
+				for _, row := range in.Config.Variants {
+					if row.VariantID != v.ID {
+						continue
+					}
+					change.ExcludedChannels = []string{}
+					for ch, config := range map[string]EditorChannel{"wb": row.Marketplace.WB, "ozon": row.Marketplace.Ozon, "flowwow": row.Flowwow} {
+						if config.PublicationPaused || config.ReplaceLink {
+							change.ExcludedChannels = append(change.ExcludedChannels, ch)
+						}
+					}
+				}
+			}
+			changes = append(changes, change)
 		}
 	}
 	actual, e := retailTargets(ctx, tx, pid, changes, r.editorPublicationMode)
@@ -321,6 +348,18 @@ func (r *PostgresRepository) retryEditorPrices(ctx context.Context, tx pgx.Tx, p
  THEN latest.progress||'{"stage":"price-verify","checks":0,"ambiguous":true}'::jsonb ELSE '{}'::jsonb END
  FROM latest JOIN product_variants v ON v.id=latest.variant_id WHERE j.id=latest.id AND latest.status IN ('failed','needs_attention') AND v.base_price_minor=latest.expected_site_price_minor
  AND (latest.progress->>'stage' IN ('price-rejected','price-verify') OR latest.progress->>'ambiguous'='true')
+ AND (latest.progress->>'stage'='price-verify' OR latest.progress->>'ambiguous'='true' OR (
+   NOT EXISTS(SELECT 1 FROM catalog_editor_plans ep CROSS JOIN LATERAL jsonb_array_elements(ep.config->'variants') cfg
+     WHERE ep.product_id=v.product_id AND cfg->>'variantId'=v.id::text AND
+      (CASE WHEN j.channel='flowwow' THEN cfg->'flowwow' ELSE cfg->'marketplace'->j.channel END)->>'publicationPaused'='true')
+   AND NOT EXISTS(SELECT 1 FROM catalog_editor_publications pub WHERE pub.variant_id=v.id AND pub.channel=j.channel
+    AND pub.execution_mode=j.execution_mode AND pub.payload->>'action' IN ('link','resolve') AND pub.status IN ('prepared','queued','processing','needs_attention','failed'))
+   AND (EXISTS(SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=j.channel
+       AND l.execution_mode=j.execution_mode AND CASE WHEN j.channel='ozon' THEN l.offer_id ELSE l.remote_id END=j.target_id)
+    OR (NOT EXISTS(SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=j.channel AND l.execution_mode=j.execution_mode)
+       AND EXISTS(SELECT 1 FROM canonical_product_directory cd WHERE cd.variant_id=v.id AND
+          (CASE WHEN j.channel='ozon' THEN cd.ozon_articles WHEN j.channel='wb' THEN
+             CASE WHEN cardinality(cd.wb_nm_ids)>0 THEN cd.wb_nm_ids ELSE cd.wb_articles END ELSE ARRAY[]::text[] END)=ARRAY[j.target_id])))))
  AND NOT EXISTS(SELECT 1 FROM catalog_editor_price_publications other WHERE other.id<>j.id AND other.target_id=j.target_id AND other.execution_mode=j.execution_mode AND other.channel=j.channel AND other.status IN ('queued','processing','needs_attention'))`, pid, r.editorPublicationMode)
 	return err
 }

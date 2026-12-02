@@ -8431,6 +8431,9 @@ components:
       type: object
     admin.RetailPriceChange:
       properties:
+        excludedChannels:
+          type: array
+          items: {type: string, enum: [wb, ozon, flowwow]}
         attributes:
           additionalProperties: {}
           type: object

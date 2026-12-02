@@ -476,15 +476,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
 			if linked[channel] == "!ambiguous" && !ch.PublicationPaused {
-				target := ch.ExistingID
-				if channel == "ozon" {
-					target, _ = strings.CutPrefix(target, "id:")
-					if !strings.HasPrefix(ch.ExistingID, "id:") {
-						target = ""
-					}
-				}
-				id, e := strconv.ParseInt(target, 10, 64)
-				if ch.Mode != "link" || ch.Article == nil || strings.TrimSpace(*ch.Article) == "" || e != nil || id <= 0 || !ch.ReplaceLink {
+				if ch.ConfirmedArticleID(channel) == "" || !ch.ReplaceLink {
 					continue
 				}
 				replacing[channel] = true

@@ -1108,3 +1108,35 @@ test('@desktop cleared linked articles stay empty after saving and reopening',as
  await open(page);editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  for(const name of ['Ozon','Wildberries','Flowwow']) await expect(editor.getByLabel('Артикул '+name,{exact:true})).toHaveValue('');
 });
+
+test('@desktop @phone менеджер видит оба артикула D17 и сам выбирает проверенную карточку Ozon',async({page})=>{
+ test.setTimeout(60_000);
+ const f=await fixture(page,{role:'manager'});
+ const rows=f.variants.get(1)!;
+ rows[0].label='D17';rows[0].attributes.pot_diameter_cm=17;rows[1].label='D13';rows[1].attributes.pot_diameter_cm=13;
+ const links:Record<string,{ozon:string}>={[rows[0].id]:{ozon:'!ambiguous'},[rows[1].id]:{ozon:'самшит 25'}};
+ const offers=['самшит','Самшит Харланда'];
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articleCandidates:{[rows[0].id]:{ozon:offers}},publications:[],barcodes:{},publicationMode:'mock'}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(!q.has('article'))return route.fulfill({json:{cards:{},errors:{}}});
+   expect(q.get('variantId')).toBe(String(rows[0].id));
+   const offerId=q.get('article');
+   return route.fulfill({json:offerId===offers[1]?{found:true,card:{externalIds:{productId:'851',offerId},card:{name:'Самшит',description:'D17',marketplace:{},channel:{category:{id:'10',name:'Растения'},attributes:{}}}}}:{found:false,card:null}});
+ });
+ await open(page);const e=await edit(page);
+ await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const input=e.getByLabel('Артикул Ozon',{exact:true});
+ await expect(input).toHaveValue('');
+ for(const offer of offers)await expect(e.getByRole('button',{name:offer,exact:true})).toBeVisible();
+ await e.getByRole('button',{name:/^D13/}).click();await expect(input).toHaveValue('самшит 25');
+ await expect(e.getByRole('button',{name:offers[1],exact:true})).toHaveCount(0);
+ await e.getByRole('button',{name:/^D17/}).click();
+ await input.fill('Неизвестный');await expect(e.getByText('Не найден',{exact:true})).toBeVisible();
+ await e.getByRole('button',{name:offers[1],exact:true}).click();
+ await expect(e.getByRole('status',{name:'Карточка Ozon найдена'})).toBeVisible();
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0,{timeout:15000});
+ const saved=f.plans.get(1).variants;
+ expect(saved.find((v:any)=>v.variantId===rows[0].id).marketplace.ozon).toMatchObject({article:offers[1],existingId:'id:851',mode:'link',replaceLink:true});
+ expect(saved.find((v:any)=>v.variantId===rows[1].id).marketplace.ozon.article).toBe('самшит 25');
+});

@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -265,7 +267,17 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.Ambiguous = true
 		}
 	}
-	if progress.Stage == "create" && (channel == "ozon" || channel == "wb") {
+	// Imported links may become ambiguous after a job was queued. Only a
+	// freshly checked explicit link can establish a destination in this state.
+	ambiguousTarget := false
+	if (channel == "ozon" || channel == "wb") && !(request.Action == "link" && request.Channel.ConfirmedArticleID(channel) != "") && !publicationPollStage(progress.Stage) {
+		if e = tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3)
+			AND EXISTS(SELECT 1 FROM canonical_product_directory WHERE variant_id=$1 AND cardinality(
+			 CASE WHEN $2='ozon' THEN ozon_articles WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END)>1)`, variant, channel, mode).Scan(&ambiguousTarget); e != nil {
+			return e
+		}
+	}
+	if !ambiguousTarget && progress.Stage == "create" && (channel == "ozon" || channel == "wb") {
 		article := request.SellerArticle(channel)
 		taken, err := remoteCardOccupied(ctx, tx, variant, channel, mode, RemoteIDs{OfferID: article})
 		if err != nil {
@@ -280,7 +292,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			return tx.Commit(ctx)
 		}
 	}
-	if progress.Stage == "create" {
+	if !ambiguousTarget && progress.Stage == "create" {
 		progress.CreateAttempted = true
 	}
 	stateRaw, _ = json.Marshal(progress)
@@ -292,7 +304,13 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
-	result, callErr := publisher.Advance(callCtx, channel, request, progress)
+	var result Result
+	var callErr error
+	if ambiguousTarget {
+		result = Result{Progress: progress, Status: "failed", Message: "У размера несколько артикулов площадки. Выберите карточку в редакторе."}
+	} else {
+		result, callErr = publisher.Advance(callCtx, channel, request, progress)
+	}
 	if callErr != nil {
 		if result.Progress.Stage != "" {
 			progress = result.Progress
@@ -366,7 +384,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			stateRaw, _ = json.Marshal(result.Progress)
 		}
 	}
-	if !linkConflict && result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" && (channel != "saby" || result.Progress.IDs.OfferID != "") {
+	if !ambiguousTarget && !linkConflict && result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" && (channel != "saby" || result.Progress.IDs.OfferID != "") {
 		ids := result.Progress.IDs
 		if _, e = tx.Exec(ctx, "SAVEPOINT remote_link"); e != nil {
 			return e
@@ -426,6 +444,31 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// ConfirmedArticleID is present only for a selection pinned to both a seller
+// article and a numeric vendor ID. Legacy free-text links lack this proof.
+func (c Channel) ConfirmedArticleID(channel string) string {
+	if c.Mode != "link" || c.Article == nil || strings.TrimSpace(*c.Article) == "" {
+		return ""
+	}
+	id := strings.TrimSpace(c.ExistingID)
+	switch channel {
+	case "wb":
+	case "ozon":
+		var ok bool
+		id, ok = strings.CutPrefix(id, "id:")
+		if !ok {
+			return ""
+		}
+	default:
+		return ""
+	}
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return id
 }
 
 func decodePublicationRequest(channel string, raw []byte, request *Request) error {
