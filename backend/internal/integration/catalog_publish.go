@@ -482,6 +482,23 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if ids.ProductID == "" || ids.ProductID == "0" {
 			return ce.Result{}, errors.New("товар не найден в кабинете продавца")
 		}
+		// New article searches carry both the seller article and the stable
+		// external ID shown by the lookup. Neither may change before Save.
+		if r.Channel.Article != nil {
+			expectedID := strings.TrimSpace(r.Channel.ExistingID)
+			if ch == "ozon" {
+				if id, ok := strings.CutPrefix(expectedID, "id:"); ok {
+					expectedID = id
+				} else {
+					expectedID = ""
+				}
+			} else if _, err := strconv.ParseInt(expectedID, 10, 64); err != nil {
+				expectedID = ""
+			}
+			if ids.OfferID != r.SellerArticle(ch) || expectedID != "" && ids.ProductID != expectedID {
+				return ce.Result{}, errors.New("карточка площадки изменилась: проверьте артикул и выберите связь заново")
+			}
+		}
 		s.IDs = ids
 		return result("linked", "Товар найден и связан. Данные площадки не изменялись.")
 	}
@@ -597,6 +614,18 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		updating := s.Stage == "update"
 		ownedUncreatedUpdate := false
 		var live ce.RemoteIDs
+		if !updating {
+			// A save and the previous check can be separated by a lease or by
+			// minutes of queueing. In particular Ozon import is also an upsert.
+			ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+			if err != nil || ids.ProductID != "" {
+				s.Stage, s.CreateAttempted = "check", false
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				return result("failed", "Артикул уже появился на площадке. Проверьте найденную карточку перед привязкой.")
+			}
+		}
 		if updating {
 			ids, e := p.lookup(ctx, ch, s.IDs.OfferID, true)
 			if e != nil {

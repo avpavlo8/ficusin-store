@@ -144,7 +144,13 @@ func (rejectCatalogNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestCatalogLostCreateResponseNeverResends(t *testing.T) {
 	for _, ch := range []string{"ozon", "wb"} {
 		p := NewMockCatalog()
-		p.Executor.client = &http.Client{Transport: rejectCatalogNetwork{}}
+		transport := p.Executor.client.Transport
+		p.Executor.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/v3/product/import" || req.URL.Path == "/content/v2/cards/upload" {
+				return rejectCatalogNetwork{}.RoundTrip(req)
+			}
+			return transport.RoundTrip(req)
+		})}
 		result, e := p.Advance(context.Background(), ch, cardFixture(ch), ce.Progress{Stage: "create"})
 		if e != nil || result.Progress.Stage != "reconcile" || !result.Progress.CreateAttempted {
 			t.Fatalf("unsafe recovery: %+v %v", result, e)

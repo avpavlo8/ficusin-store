@@ -631,6 +631,11 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 		if c, ok := fingerprintPayload["channel"].(map[string]any); ok {
 			delete(c, "enabled")
 			delete(c, "replaceLink")
+			// A repeated choice of the same article can identify a different
+			// remote card. Keep an explicitly selected target in its receipt.
+			if c["mode"] == "link" && c["article"] != nil && (channel == "ozon" || channel == "wb") {
+				fingerprintPayload["confirmedLink"] = c["existingId"]
+			}
 			delete(c, "existingId")
 		}
 		if m, ok := fingerprintPayload["marketplace"].(map[string]any); ok {

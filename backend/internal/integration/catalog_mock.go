@@ -193,6 +193,15 @@ func (m *catalogMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 	case "/v3/product/info/list":
 		var offers []string
 		json.Unmarshal(in["offer_id"], &offers)
+		var productIDs []int64
+		json.Unmarshal(in["product_id"], &productIDs)
+		for _, id := range productIDs {
+			for key, card := range m.cards {
+				if strings.HasPrefix(key, "ozon:") && card.ID == id {
+					offers = append(offers, card.Offer)
+				}
+			}
+		}
 		items := []any{}
 		for _, offer := range offers {
 			if c, ok := m.cards["ozon:"+offer]; ok {

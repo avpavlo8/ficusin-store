@@ -265,6 +265,21 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.Ambiguous = true
 		}
 	}
+	if progress.Stage == "create" && (channel == "ozon" || channel == "wb") {
+		article := request.SellerArticle(channel)
+		taken, err := remoteCardOccupied(ctx, tx, variant, channel, mode, RemoteIDs{OfferID: article})
+		if err != nil {
+			return err
+		}
+		if taken {
+			if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',lease_until=NULL,
+				message='Артикул уже закреплён за другим вариантом. Создание остановлено.',updated_at=now()
+				WHERE variant_id=$1 AND channel=$2`, variant, channel); e != nil {
+				return e
+			}
+			return tx.Commit(ctx)
+		}
+	}
 	if progress.Stage == "create" {
 		progress.CreateAttempted = true
 	}
@@ -435,6 +450,22 @@ func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, 
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$2 AND id<>$1) OR EXISTS(SELECT 1 FROM products WHERE saby_id=$2 AND id<>(SELECT product_id FROM product_variants WHERE id=$1)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND status='active' AND (product_id<>(SELECT product_id FROM product_variants WHERE id=$1) OR (variant_id IS NOT NULL AND variant_id<>$1)) AND ((id_type='id' AND external_id=$2) OR (id_type='code' AND external_id=$3) OR (id_type='alias' AND external_id=$5 AND $5<>''))) OR EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel='saby' AND execution_mode=$4 AND variant_id<>$1 AND (remote_id=$2 OR offer_id=$3))`, variant, ids.ProductID, ids.OfferID, mode, ids.UUID).Scan(&occupied)
 		return occupied, err
 	}
+	// Different variants own different queue rows. Serialize each create
+	// and link decision for this article. Once the lock is released the
+	// sending lease or confirmed link is visible to the next transaction.
+	if (channel == "wb" || channel == "ozon") && ids.OfferID != "" {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, mode+":"+channel+":"+ids.OfferID); err != nil {
+			return false, err
+		}
+		var claimed bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications
+			WHERE variant_id<>$1 AND channel=$2 AND execution_mode=$3
+			AND status IN ('processing','queued','needs_attention','failed') AND progress->>'createAttempted'='true'
+			AND btrim(COALESCE(payload#>>'{channel,article}',payload#>>ARRAY['marketplace',$2,'article'],payload#>>'{marketplace,article}'))=$4)`, variant, channel, mode, ids.OfferID).Scan(&claimed)
+		if err != nil || claimed {
+			return claimed, err
+		}
+	}
 	var occupied bool
 	provider := "wildberries"
 	if channel == "flowwow" {
@@ -443,7 +474,7 @@ func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, 
 	if channel == "ozon" {
 		provider = "ozon"
 	}
-	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (remote_id=$4 OR offer_id=$5)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider=$6 AND variant_id IS DISTINCT FROM $1 AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
+	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (($4<>'' AND remote_id=$4) OR ($5<>'' AND offer_id=$5))) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider=$6 AND variant_id IS DISTINCT FROM $1 AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
 	return occupied, e
 }
 func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, channel string, ids RemoteIDs) error {
