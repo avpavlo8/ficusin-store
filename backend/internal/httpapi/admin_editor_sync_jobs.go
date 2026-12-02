@@ -96,3 +96,42 @@ func editorSiteSaveHandler(h adminHandlers) http.HandlerFunc {
 		}
 	}
 }
+
+func editorCommitHandler(h adminHandlers) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, actor, ok := h.authorize(w, r, admin.PermissionProductsEdit)
+		if !ok {
+			return
+		}
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		var in admin.EditorCommit
+		if decodeJSONWithLimit(r, &in, 4<<20) != nil {
+			writeJSON(w, 400, errorResponse{Error: "Некорректные данные карточки"})
+			return
+		}
+		if !validProductValues(w, in.Product) {
+			return
+		}
+		repo, ok := h.repository.(interface {
+			CommitEditor(context.Context, admin.Actor, int64, admin.EditorCommit) (admin.EditorCommitResult, error)
+		})
+		if !ok {
+			h.failed(w, "editor commit", errors.New("repository unavailable"))
+			return
+		}
+		result, err := repo.CommitEditor(r.Context(), actor, id, in)
+		switch {
+		case err == nil:
+			writeJSON(w, 200, result)
+		case errors.Is(err, admin.ErrEditorSiteSaveChanged), errors.Is(err, admin.ErrMediaOrderChanged):
+			writeJSON(w, 409, errorResponse{Error: "Карточка изменилась. Откройте актуальную версию и сравните черновик."})
+		case errors.Is(err, admin.ErrEditorSiteSaveBusy), errors.Is(err, admin.ErrEditorSaveIDReused):
+			writeJSON(w, 409, errorResponse{Error: "Не удалось подтвердить версию карточки. Обновите редактор."})
+		default:
+			h.failed(w, "commit editor", err)
+		}
+	}
+}

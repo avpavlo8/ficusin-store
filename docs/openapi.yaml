@@ -4306,6 +4306,80 @@ paths:
                               message: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/editor-uploads:
+    post:
+      operationId: stageAdminEditorPhoto
+      x-source: backend/internal/httpapi/admin_catalog_tools.go#productPhotoHandler
+      security: [{ Session: [] }]
+      x-permissions: [products.edit]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Photo prepared for this product and account
+          content:
+            application/json:
+              schema: { type: object, required: [token], properties: { token: { type: string } } }
+        default: { $ref: "#/components/responses/ValidationError" }
+  /admin/products/{id}/editor-commit:
+    post:
+      operationId: commitAdminEditorProduct
+      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorCommitHandler
+      security: [{ Session: [] }]
+      x-permissions: [products.edit]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [saveId, baseSaveId, product]
+              properties:
+                saveId: { type: string, format: uuid }
+                baseSaveId: { type: string }
+                product: { $ref: "#/components/schemas/admin.ProductUpdate" }
+                remove: { type: array, items: { type: integer } }
+                collections: { type: object, additionalProperties: { type: boolean } }
+                config: { type: object }
+                galleries:
+                  type: array
+                  items:
+                    type: object
+                    required: [variantId, before, photos]
+                    properties:
+                      variantId: { type: integer, description: Zero for shared photos or a variant ID from the product patch }
+                      before: { type: array, items: { type: integer } }
+                      photos:
+                        type: array
+                        items:
+                          oneOf:
+                            - { type: object, required: [mediaId], properties: { mediaId: { type: integer } } }
+                            - { type: object, required: [upload], properties: { upload: { type: string } } }
+      responses:
+        "200":
+          description: Committed revision or receipt for an identical retry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product: { type: object }
+                  variantIds: { type: object, additionalProperties: { type: integer } }
+                  archived: { type: array, nullable: true, items: { type: integer } }
+                  saveId: { type: string, format: uuid }
+        "409": { description: "Draft revision or gallery changed, or save ID reused with a different command" }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/editor-save:
     put:
       operationId: put_admin_products_id_editor_save

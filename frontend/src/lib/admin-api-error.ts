@@ -22,6 +22,6 @@ export function adminApiError(
     new Error(
       `${message}. HTTP ${status}, ${method.toUpperCase()} ${endpoint}${requestId ? `. Код запроса: ${requestId}` : ""}`,
     ),
-    { userMessage: generic ? undefined : message },
+    { status, userMessage: generic ? undefined : message },
   );
 }

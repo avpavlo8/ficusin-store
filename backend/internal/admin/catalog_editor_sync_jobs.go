@@ -146,7 +146,16 @@ func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, p
 }
 
 func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor Actor, productID int64, saveID pgtype.UUID) error {
-	command, err := r.pool.Exec(ctx, `
+	return captureSyncGallery(ctx, r.pool, actor, productID, saveID)
+}
+
+type editorWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func captureSyncGallery(ctx context.Context, db editorWriter, actor Actor, productID int64, saveID pgtype.UUID) error {
+	command, err := db.Exec(ctx, `
 		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, gallery_before, gallery_captured_at)
 		SELECT p.id,$2,$3,$4,COALESCE((
 			SELECT jsonb_object_agg(COALESCE(variant_id,0), images) FROM (
@@ -165,7 +174,7 @@ func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor
 		return err
 	}
 	var same bool
-	err = r.pool.QueryRow(ctx, `SELECT product_id=$1 AND actor_id=$3 AND gallery_before IS NOT NULL
+	err = db.QueryRow(ctx, `SELECT product_id=$1 AND actor_id=$3 AND gallery_before IS NOT NULL
 		FROM catalog_editor_sync_jobs WHERE save_id=$2`, productID, saveID, actor.CustomerID).Scan(&same)
 	if err == nil && !same {
 		return ErrEditorSaveIDReused
@@ -291,6 +300,28 @@ func (r *PostgresRepository) editorSyncJobStep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The candidate was selected before the product lock. A commit can win
+	// that race and add a newer revision while this worker waits. Re-check
+	// before building any publications from the now-current site content.
+	if plan != nil && slices.ContainsFunc(plan.Variants, func(variant EditorVariantPlan) bool { return variant.Flowwow.Enabled }) {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flowwow-attach:'||$1,0))`, r.editorPublicationMode); err != nil {
+			return err
+		}
+	}
+	var locked int64
+	if err = tx.QueryRow(ctx, "SELECT id FROM products WHERE id=$1 FOR UPDATE", productID).Scan(&locked); err != nil {
+		return err
+	}
+	var superseded bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_sync_jobs newest
+    JOIN catalog_editor_sync_jobs candidate ON candidate.id=$1
+    WHERE newest.product_id=candidate.product_id AND (newest.queued_at,newest.id)>(candidate.queued_at,candidate.id)
+    AND (candidate.packaging_only OR NOT newest.packaging_only))`, id).Scan(&superseded); err != nil {
+		return err
+	}
+	if superseded {
+		return nil
+	}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
 		return err
@@ -343,11 +374,6 @@ func issuesOrEmpty(issues []EditorSyncIssue) []EditorSyncIssue {
 func (r *PostgresRepository) prepareEditorSync(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, requested *EditorPlan, galleryChanged bool, galleryBefore map[int64][]string, measurementChanges map[int64][]string) ([]editorSyncPublication, []EditorSyncIssue, error) {
 	publications := []editorSyncPublication{}
 	var issues []EditorSyncIssue
-	if requested != nil && slices.ContainsFunc(requested.Variants, func(variant EditorVariantPlan) bool { return variant.Flowwow.Enabled }) {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flowwow-attach:'||$1,0))`, r.editorPublicationMode); err != nil {
-			return nil, nil, err
-		}
-	}
 	var status string
 	err := tx.QueryRow(ctx, `SELECT status FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&status)
 	if err != nil || status == "archived" {

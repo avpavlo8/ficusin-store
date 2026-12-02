@@ -8,6 +8,8 @@ func registerAdminCatalogToolRoutes(mux *http.ServeMux, adminAPI adminHandlers, 
 	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/{priceId}/approve", editorPriceMutationHandler(adminAPI, false))
 	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/{priceId}/retry", editorPriceMutationHandler(adminAPI, true))
 	mux.HandleFunc("GET /api/v1/admin/products/{id}", readAdminProductHandler(adminAPI))
+	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-uploads", productPhotoHandler(adminAPI, storage, true))
+	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-commit", editorCommitHandler(adminAPI))
 	mux.HandleFunc("PUT /api/v1/admin/products/{id}/editor-save", editorSiteSaveHandler(adminAPI))
 	mux.HandleFunc("PUT /api/v1/admin/products/{id}/media/order", mediaOrderHandler(adminAPI, false))
 	mux.HandleFunc("PUT /api/v1/admin/variants/{id}/media/order", mediaOrderHandler(adminAPI, true))

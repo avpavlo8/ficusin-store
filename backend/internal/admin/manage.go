@@ -529,7 +529,12 @@ func (repository *PostgresRepository) ReadProduct(ctx context.Context, id int64)
 }
 
 func (repository *PostgresRepository) listProducts(ctx context.Context, productID *int64) ([]Product, error) {
-	rows, err := repository.pool.Query(ctx, `
+	return listProductsFrom(ctx, repository.pool, productID, repository.editorPublicationMode)
+}
+func listProductsFrom(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, productID *int64, mode string) ([]Product, error) {
+	rows, err := db.Query(ctx, `
 		SELECT p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
 			p.short_description, p.description, p.care_instructions, p.status,
 			p.is_featured <> 0, p.catalog_section, COALESCE(p.plant_kind, ''),
@@ -652,7 +657,7 @@ func (repository *PostgresRepository) listProducts(ctx context.Context, productI
 		) editor_save ON true
 		WHERE ($1::bigint IS NULL OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
-	`, productID, repository.editorPublicationMode)
+	`, productID, mode)
 	if err != nil {
 		return nil, fmt.Errorf("query admin products: %w", err)
 	}
@@ -776,12 +781,22 @@ func (repository *PostgresRepository) UpdateProduct(
 		return Product{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	before, err := productAuditData(ctx, tx, id)
-	if err != nil {
+	if err := updateProductTx(ctx, tx, actor, id, update, nil); err != nil {
 		return Product{}, err
 	}
-	if err := validateManagerAttributes(ctx, tx, actor, update.Attributes); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return Product{}, err
+	}
+	return repository.productByID(ctx, id)
+}
+
+func updateProductTx(ctx context.Context, tx pgx.Tx, actor Actor, id int64, update ProductUpdate, newIDs map[int64]int64) error {
+	before, err := productAuditData(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := validateManagerAttributes(ctx, tx, actor, update.Attributes); err != nil {
+		return err
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE products SET name = COALESCE($2, name), latin_name = COALESCE($3, latin_name),
@@ -793,7 +808,7 @@ func (repository *PostgresRepository) UpdateProduct(
 	`, id, update.Name, update.LatinName, update.ShortDescription, update.Description,
 		update.CareInstructions, update.Status, update.Featured)
 	if err != nil {
-		return Product{}, fmt.Errorf("update product: %w", err)
+		return fmt.Errorf("update product: %w", err)
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE products SET
@@ -813,22 +828,22 @@ func (repository *PostgresRepository) UpdateProduct(
 		update.HeightClass, update.CareLevel, update.Placement, update.PetSafety,
 		update.GrowthHabit, update.CategoryID, update.ClearCategory)
 	if err != nil {
-		return Product{}, fmt.Errorf("update product attributes: %w", err)
+		return fmt.Errorf("update product attributes: %w", err)
 	}
 	_, err = tx.Exec(ctx, `UPDATE products SET plant_passport=COALESCE($2, plant_passport), important_warnings=COALESCE($3, important_warnings), updated_at=CURRENT_TIMESTAMP WHERE id=$1`, id, update.Passport, update.ImportantWarnings)
 	if err != nil {
-		return Product{}, fmt.Errorf("update plant passport: %w", err)
+		return fmt.Errorf("update plant passport: %w", err)
 	}
 	if err := saveProductAttributes(ctx, tx, id, update.Attributes); err != nil {
-		return Product{}, err
+		return err
 	}
-	if err := saveVariantEdits(ctx, tx, actor, id, update.Variants); err != nil {
-		return Product{}, err
+	if err := applyVariantEdits(ctx, tx, actor, id, update.Variants, newIDs); err != nil {
+		return err
 	}
 	for _, edit := range update.Variants {
 		if edit.Remove {
 			if _, err := tx.Exec(ctx, `UPDATE products SET status='draft',updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND status='published' AND NOT EXISTS(SELECT 1 FROM product_variants WHERE product_id=$1 AND is_active<>0 AND archived_at IS NULL)`, id); err != nil {
-				return Product{}, err
+				return err
 			}
 			break
 		}
@@ -836,35 +851,32 @@ func (repository *PostgresRepository) UpdateProduct(
 	if update.Status != nil && *update.Status == "published" || update.CategoryID != nil || update.ClearCategory || update.Attributes != nil {
 		var status string
 		if err := tx.QueryRow(ctx, "SELECT status FROM products WHERE id=$1", id).Scan(&status); err != nil {
-			return Product{}, err
+			return err
 		}
 		if status == "published" {
 			var hasCategory bool
 			if err := tx.QueryRow(ctx, "SELECT category_id IS NOT NULL FROM products WHERE id=$1", id).Scan(&hasCategory); err != nil {
-				return Product{}, err
+				return err
 			}
 			if !hasCategory {
-				return Product{}, fmt.Errorf("%w: выберите корректную категорию", ErrInvalidInput)
+				return fmt.Errorf("%w: выберите корректную категорию", ErrInvalidInput)
 			}
 			if err := validateRequiredAttributes(ctx, tx, id); err != nil {
-				return Product{}, err
+				return err
 			}
 			if err := validatePublishedSizes(ctx, tx, id); err != nil {
-				return Product{}, err
+				return err
 			}
 		}
 	}
 	after, err := productAuditData(ctx, tx, id)
 	if err != nil {
-		return Product{}, err
+		return err
 	}
 	if err := insertAudit(ctx, tx, actor, "product.update", "product", fmt.Sprint(id), before, after); err != nil {
-		return Product{}, err
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Product{}, err
-	}
-	return repository.productByID(ctx, id)
+	return nil
 }
 
 func (repository *PostgresRepository) CatalogMediaHealth(ctx context.Context) (MediaHealth, error) {

@@ -70,7 +70,10 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil {
 		return view, err
 	}
-	err = r.pool.QueryRow(ctx, `SELECT config FROM catalog_editor_plans WHERE product_id=$1`, productID).Scan(&view.Config)
+	err = r.pool.QueryRow(ctx, `SELECT config FROM (
+     SELECT config,queued_at AS changed FROM catalog_editor_sync_jobs WHERE product_id=$1 AND command_digest IS NOT NULL AND queued_at IS NOT NULL AND config IS NOT NULL
+     UNION ALL SELECT config,updated_at FROM catalog_editor_plans WHERE product_id=$1
+   ) plans ORDER BY changed DESC LIMIT 1`, productID).Scan(&view.Config)
 	if err != nil && err != pgx.ErrNoRows {
 		return view, err
 	}

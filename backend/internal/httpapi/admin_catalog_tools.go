@@ -120,6 +120,9 @@ var productUploadSlots = make(chan struct{}, 2)
 const maxProductPhotoBytes = 12 << 20
 
 func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStorage) http.HandlerFunc {
+	return productPhotoHandler(adminAPI, storage, false)
+}
+func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, stage bool) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
 		_, actor, ok := adminAPI.authorize(response, request, admin.PermissionProductsEdit)
 		if !ok {
@@ -181,12 +184,29 @@ func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 		prefix := fmt.Sprintf("products/%d/%s", productID, token)
 		cardKey := prefix + "-card.jpg"
 		largeKey := prefix + "-large.jpg"
+		if stage {
+			repo, ok := adminAPI.repository.(interface {
+				StageEditorUpload(context.Context, admin.Actor, int64, string, string, string) error
+			})
+			if !ok {
+				adminAPI.failed(response, "stage photo", errors.New("staging unavailable"))
+				return
+			}
+			if err := repo.StageEditorUpload(request.Context(), actor, productID, token, storage.PublicURL(cardKey), storage.PublicURL(largeKey)); err != nil {
+				adminAPI.failed(response, "stage photo", err)
+				return
+			}
+		}
 		if err := storage.Put(request.Context(), cardKey, card, "image/jpeg"); err != nil {
 			adminAPI.failed(response, "upload product card image", err)
 			return
 		}
 		if err := storage.Put(request.Context(), largeKey, large, "image/jpeg"); err != nil {
 			adminAPI.failed(response, "upload product large image", err)
+			return
+		}
+		if stage {
+			writeJSON(response, http.StatusCreated, map[string]string{"token": token})
 			return
 		}
 		item, err := provider.AddUploadedProductMedia(

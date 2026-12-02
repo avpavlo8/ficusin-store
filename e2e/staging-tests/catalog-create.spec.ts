@@ -66,7 +66,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   }
   await expect(editor.getByText("Обложка", { exact: true })).toHaveCount(0);
   const createdResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/admin/products");
-  const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-sync$/.test(new URL(r.url()).pathname) && !r.request().postDataJSON().captureGallery);
+  const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-commit$/.test(new URL(r.url()).pathname) && !r.request().postDataJSON().captureGallery);
   await editor.getByRole("button", { name: "Создать товар", exact: true }).click();
   const response = await createdResponse;
   expect(response.ok()).toBeTruthy();
@@ -126,12 +126,12 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     const accepted = page.waitForResponse(response => {
       const sent = response.request();
       return sent.method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/admin/products/${product.id}/editor-sync` &&
+        new URL(response.url()).pathname === `/api/v1/admin/products/${product.id}/editor-commit` &&
         !sent.postDataJSON().captureGallery;
     });
     await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
     const queued = await accepted;
-    expect(queued.status(), await queued.text()).toBe(202);
+    expect(queued.status(), await queued.text()).toBe(200);
     await expect(editor).toHaveCount(0, { timeout: 2500 });
     await expect(page.locator(".catalog-action-notice")).toContainText("Изменения товара сохранены");
     return (await queued.json()).saveId;

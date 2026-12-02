@@ -385,13 +385,24 @@ func (handlers adminHandlers) updateProduct(response http.ResponseWriter, reques
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректные данные"})
 		return
 	}
+	if !validProductValues(response, update) {
+		return
+	}
+	product, err := handlers.repository.UpdateProduct(request.Context(), actor, id, update)
+	if err != nil {
+		handlers.failed(response, "update admin product", err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"product": product})
+}
+func validProductValues(response http.ResponseWriter, update admin.ProductUpdate) bool {
 	if update.Status != nil && !slices.Contains([]string{"draft", "published", "archived"}, *update.Status) {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректный статус товара"})
-		return
+		return false
 	}
 	if update.CatalogSection != nil && !slices.Contains([]string{"plants", "soil", "fertilizer", "pots", "accessories"}, *update.CatalogSection) {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректный раздел каталога"})
-		return
+		return false
 	}
 	optionalAttributes := []struct {
 		value   *string
@@ -409,15 +420,10 @@ func (handlers adminHandlers) updateProduct(response http.ResponseWriter, reques
 	for _, attribute := range optionalAttributes {
 		if attribute.value != nil && *attribute.value != "" && !slices.Contains(attribute.allowed, *attribute.value) {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректное значение характеристики товара"})
-			return
+			return false
 		}
 	}
-	product, err := handlers.repository.UpdateProduct(request.Context(), actor, id, update)
-	if err != nil {
-		handlers.failed(response, "update admin product", err)
-		return
-	}
-	writeJSON(response, http.StatusOK, map[string]any{"product": product})
+	return true
 }
 
 func (handlers adminHandlers) createProduct(response http.ResponseWriter, request *http.Request) {
