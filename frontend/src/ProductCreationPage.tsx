@@ -967,15 +967,20 @@ export function ProductCreationPage({
     const section = submissionSection();
     if (!section) return;
     const plant = section === "plants";
-    const variants = (latest.current.variants || []).map((row) => ({
-      ...row,
-      label: categoryVariantName(row, section),
-    }));
+    const archivedIds = new Set(
+      serverVariants.current.filter((row) => row.archived).map((row) => row.id),
+    );
+    const variants = (latest.current.variants || [])
+      .filter((row) => !row.archived && !archivedIds.has(row.serverId ?? 0))
+      .map((row) => ({ ...row, label: categoryVariantName(row, section) }));
     const variant =
-      variants.find((row) => row.id === latest.current.selectedVariantId && !row.archived) ||
-      variants.find((row) => !row.archived) ||
-      variants[0];
+      variants.find((row) => row.id === latest.current.selectedVariantId && !row.removePending) ||
+      variants.find((row) => !row.removePending);
     if (!targetProduct || saving || loading || !remoteLoaded || mediaBusy) return;
+    if (!variant) {
+      setRemoteError("Для сохранения нужен хотя бы один рабочий вариант товара.");
+      return;
+    }
     if (!canManage) {
       const removesSavedPhoto = (wanted: DraftMedia[], known: ProductMedia[]) =>
         known.some((photo) => !wanted.some((item) => item.serverId === photo.id));
@@ -1414,7 +1419,9 @@ export function ProductCreationPage({
     }
     const invalidPrice = variants.find(
       (item) =>
-        !item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0,
+        !item.archived &&
+        !item.removePending &&
+        (!item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0),
     );
     if (invalidPrice) {
       setRemoteError(
