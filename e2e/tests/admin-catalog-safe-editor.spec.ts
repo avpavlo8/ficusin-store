@@ -1141,6 +1141,12 @@ test('@desktop @phone менеджер видит оба артикула D17 и
  await expect(e.getByRole('button',{name:offers[1],exact:true})).toHaveCount(0);
  await e.getByRole('button',{name:/^D17/}).click();
  await input.fill('Неизвестный');await expect(e.getByText('Не найден',{exact:true})).toBeVisible();
+ const create=e.getByRole('button',{name:'Создать по этому артикулу'});
+ await expect(create).toBeVisible();
+ await create.click();await expect(e.getByText('Новая',{exact:true})).toBeVisible();await expect(create).toHaveCount(0);
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e.getByText(/Категория Ozon/).last()).toBeVisible();
+ expect(f.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
  await e.getByRole('button',{name:offers[1],exact:true}).click();
  await expect(e.getByRole('status',{name:'Карточка Ozon найдена'})).toBeVisible();
  await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0,{timeout:15000});

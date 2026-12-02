@@ -8521,6 +8521,8 @@ components:
       type: object
     catalogeditor.Channel:
       properties:
+        confirmedNewArticle:
+          type: string
         article:
           anyOf:
             - type: string

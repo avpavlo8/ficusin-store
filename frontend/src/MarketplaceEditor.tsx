@@ -171,7 +171,9 @@ export function MarketplaceEditor({
     !value[channel].publicationPaused &&
     value[channel].articleCheck !== "pending" &&
     value[channel].articleCheck !== "failed" &&
-    (linked[channel] !== "!ambiguous" || value[channel].articleCheck === "found") &&
+    (linked[channel] !== "!ambiguous" ||
+      value[channel].articleCheck === "found" ||
+      Boolean(value[channel].confirmedNewArticle)) &&
     Boolean(
       linked[channel] ||
         value[channel].article?.trim() ||
@@ -198,6 +200,7 @@ export function MarketplaceEditor({
                 change({
                   ...ch,
                   article,
+                  confirmedNewArticle: undefined,
                   publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
                   mode: "create",
                   enabled: Boolean(article.trim()) && !same,
@@ -232,7 +235,7 @@ export function MarketplaceEditor({
                     article={
                       ch.article ?? ch.linkedArticle ?? (ch.mode === "link" ? ch.existingId : "")
                     }
-                    existingOnly={linked[channel] === "!ambiguous"}
+                    existingOnly={linked[channel] === "!ambiguous" && !ch.confirmedNewArticle}
                     check={ch.articleCheck}
                     linked={Boolean(linked[channel]) && linked[channel] !== "!ambiguous"}
                     productId={productId}
@@ -253,6 +256,26 @@ export function MarketplaceEditor({
                         });
                     }}
                   />
+                  {linked[channel] === "!ambiguous" &&
+                    ch.articleCheck === "absent" &&
+                    ch.article?.trim() &&
+                    !ch.confirmedNewArticle &&
+                    !(candidates[channel] || []).includes(ch.article.trim()) && (
+                      <button
+                        type="button"
+                        className="admin-action"
+                        onClick={() =>
+                          change({
+                            ...ch,
+                            enabled: true,
+                            replaceLink: true,
+                            confirmedNewArticle: ch.article?.trim(),
+                          })
+                        }
+                      >
+                        Создать по этому артикулу
+                      </button>
+                    )}
                 </td>
               );
             })}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -92,6 +93,50 @@ func TestAmbiguousOzonSelectionScopeAndSiteSave(t *testing.T) {
 	if state != "failed" {
 		t.Fatalf("unselected job retried: %s", state)
 	}
+	t.Run("explicit new article never updates an old candidate", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		must(err)
+		defer tx.Rollback(ctx)
+		_, err = tx.Exec(ctx, `INSERT INTO product_media(product_id,variant_id,object_key) VALUES($1,$2,'https://images.example.test/d17.jpg')`, product.ID, d17)
+		must(err)
+		_, err = tx.Exec(ctx, `INSERT INTO variant_attribute_values(variant_id,attribute_id,value)
+		SELECT $1,id,'20'::jsonb FROM attribute_definitions WHERE code IN ('package_length_cm','package_width_cm','package_height_cm','package_weight_grams','package_winter_length_cm','package_winter_width_cm','package_winter_height_cm')
+		ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=excluded.value`, d17)
+		must(err)
+		cat := fmt.Sprint(d17)
+		_, err = tx.Exec(ctx, `INSERT INTO catalog_editor_references(channel,kind,scope,payload) VALUES('ozon',$1,$2,'{"result":[{"id":999,"name":"Комментарий"}]}') ON CONFLICT(channel,kind,scope) DO UPDATE SET fetched_at=now()`, editorReferenceKind("mock", "attributes"), cat+":900002:0:")
+		must(err)
+		v := EditorVariantPlan{VariantID: d17, OzonPrice: "2500", Marketplace: EditorMarketplace{Units: 1, Model: "Бонсай", Name: "Самшит", Description: "Маленькое дерево", TNVED: "0602909900", Brand: "Фикусин"}}
+		setOffer := func(offer string) {
+			v.Marketplace.Ozon = EditorChannel{Mode: "create", Enabled: true, ReplaceLink: true, ConfirmedNewArticle: offer, Article: &offer, Category: EditorCategory{ID: cat, TypeID: 900002}}
+		}
+		setOffer(first)
+		if e := repo.saveEditorPlanTx(ctx, tx, actor, product.ID, EditorPlan{Variants: []EditorVariantPlan{v}}, true, true); e == nil {
+			t.Fatal("old candidate accepted as new")
+		}
+		newOffer := "new-" + tag
+		setOffer(newOffer)
+		must(repo.saveEditorPlanTx(ctx, tx, actor, product.ID, EditorPlan{Variants: []EditorVariantPlan{v}}, true, true))
+		var frozen ce.Request
+		var variantBarcode string
+		must(tx.QueryRow(ctx, `SELECT p.payload,v.generated_barcode FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id WHERE p.variant_id=$1 AND p.channel='ozon'`, d17).Scan(&frozen, &variantBarcode))
+		if frozen.Action != "create" || frozen.ExistingID != "" || frozen.Barcode == "" || frozen.Barcode == variantBarcode || frozen.SellerArticle("ozon") != newOffer || !frozen.Channel.CreatesConfirmedArticle() {
+			t.Fatalf("invalid create snapshot: %+v", frozen)
+		}
+		mock := integration.NewMockCatalog()
+		progress := ce.Progress{}
+		for range 15 {
+			result, err := mock.Advance(ctx, "ozon", frozen, progress)
+			must(err)
+			progress = result.Progress
+			if result.Status == "created" {
+				break
+			}
+		}
+		if progress.IDs.OfferID != newOffer || progress.IDs.ProductID == "" {
+			t.Fatalf("missing new remote card: %+v", progress)
+		}
+	})
 	choice := EditorChannel{Mode: "link", Enabled: true, ReplaceLink: true, Article: &second, ExistingID: "id:851"}
 	save(choice, nil)
 	must(ce.PublicationStep(ctx, pool, editorPublisherFunc(func(_ context.Context, ch string, r ce.Request, _ ce.Progress) (ce.Result, error) {

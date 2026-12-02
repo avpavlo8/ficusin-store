@@ -5,6 +5,7 @@ export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
 export type MarketplaceChannel = {
+  confirmedNewArticle?: string;
   name?: string;
   description?: string;
   article?: string;
@@ -82,8 +83,9 @@ export function marketplaceMissing(
     ["Ozon", m.ozon],
     ["Wildberries", m.wb],
   ] as const) {
-    if (ch.publicationPaused || linked[label === "Ozon" ? "ozon" : "wb"] === "!ambiguous") continue;
-    if (linked[label === "Ozon" ? "ozon" : "wb"]) {
+    const link = linked[label === "Ozon" ? "ozon" : "wb"];
+    if (ch.publicationPaused || (link === "!ambiguous" && !ch.confirmedNewArticle)) continue;
+    if (link && link !== "!ambiguous") {
       if (ch.article !== undefined && !ch.article.trim()) missing.push(`Артикул продавца ${label}`);
       continue;
     }

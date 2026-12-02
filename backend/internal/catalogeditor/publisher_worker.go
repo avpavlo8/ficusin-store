@@ -179,7 +179,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			progress.Stage = "packaging-obsolete"
 		}
 	}
-	if progress.Stage == "" && request.Channel.Mode != "link" && request.Action != "resolve" {
+	if progress.Stage == "" && request.Channel.Mode != "link" && request.Action != "resolve" && !(request.Action == "create" && request.Channel.CreatesConfirmedArticle()) {
 		var ids RemoteIDs
 		linkErr := tx.QueryRow(ctx, `SELECT remote_id,offer_id,sku,barcode FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3`, variant, channel, mode).Scan(&ids.ProductID, &ids.OfferID, &ids.SKU, &ids.Barcode)
 		if linkErr != nil && linkErr != pgx.ErrNoRows {
@@ -270,7 +270,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	// Imported links may become ambiguous after a job was queued. Only a
 	// freshly checked explicit link can establish a destination in this state.
 	ambiguousTarget := false
-	if (channel == "ozon" || channel == "wb") && !(request.Action == "link" && request.Channel.ConfirmedArticleID(channel) != "") && !publicationPollStage(progress.Stage) {
+	if (channel == "ozon" || channel == "wb") && !(request.Action == "link" && request.Channel.ConfirmedArticleID(channel) != "") && !(request.Action == "create" && request.Channel.CreatesConfirmedArticle()) && !publicationPollStage(progress.Stage) {
 		if e = tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3)
 			AND EXISTS(SELECT 1 FROM canonical_product_directory WHERE variant_id=$1 AND cardinality(
 			 CASE WHEN $2='ozon' THEN ozon_articles WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END)>1)`, variant, channel, mode).Scan(&ambiguousTarget); e != nil {
@@ -444,6 +444,10 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func (c Channel) CreatesConfirmedArticle() bool {
+	return c.Enabled && c.Mode == "create" && c.ExistingID == "" && c.ReplaceLink && c.Article != nil && c.ConfirmedNewArticle != "" && c.ConfirmedNewArticle == strings.TrimSpace(*c.Article)
 }
 
 // ConfirmedArticleID is present only for a selection pinned to both a seller

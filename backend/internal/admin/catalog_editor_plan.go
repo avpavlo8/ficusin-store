@@ -361,10 +361,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			validation.Marketplace.Ozon.Enabled = true
 		}
 		if linked["wb"] != "" {
-			validation.Marketplace.WB.Enabled = false
+			validation.Marketplace.WB.Enabled = linked["wb"] == "!ambiguous" && v.Marketplace.WB.CreatesConfirmedArticle()
 		}
 		if linked["ozon"] != "" {
-			validation.Marketplace.Ozon.Enabled = false
+			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.Marketplace.Ozon.CreatesConfirmedArticle()
 		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
 			return err
@@ -480,8 +480,18 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			newFromConflict := linked[channel] == "!ambiguous" && ch.CreatesConfirmedArticle()
+			if newFromConflict {
+				var known bool
+				if err := tx.QueryRow(ctx, `SELECT $3=ANY(CASE WHEN $2='ozon' THEN ozon_articles ELSE wb_articles END) FROM canonical_product_directory WHERE variant_id=$1`, v.VariantID, channel, ch.ConfirmedNewArticle).Scan(&known); err != nil {
+					return err
+				}
+				if known {
+					return fmt.Errorf("%w: этот артикул уже значится у размера; проверьте связь или введите новый", ErrInvalidInput)
+				}
+			}
 			if linked[channel] == "!ambiguous" && !ch.PublicationPaused {
-				if ch.ConfirmedArticleID(channel) == "" || !ch.ReplaceLink {
+				if !newFromConflict && (ch.ConfirmedArticleID(channel) == "" || !ch.ReplaceLink) {
 					continue
 				}
 				replacing[channel] = true
@@ -504,7 +514,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if channel == "saby" {
 				existing = sabyID
 			}
-			if replacing[channel] {
+			if newFromConflict {
+				existing = ""
+			} else if replacing[channel] {
 				action = "resolve"
 				existing = ""
 				ch.Enabled = true
@@ -565,9 +577,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			channelBarcode := barcode
-			if action == "resolve" {
+			if action == "resolve" || newFromConflict {
 				// A replacement card cannot reuse a barcode still owned by the old card.
-				e := tx.QueryRow(ctx, `SELECT payload->>'barcode' FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND payload->>'action'='resolve' AND payload->'channel'->>'article'=$3`, v.VariantID, channel, v.Marketplace.SellerArticle(channel)).Scan(&channelBarcode)
+				e := tx.QueryRow(ctx, `SELECT payload->>'barcode' FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND payload->>'action'=$4 AND payload->'channel'->>'article'=$3`, v.VariantID, channel, v.Marketplace.SellerArticle(channel), action).Scan(&channelBarcode)
 				if e == pgx.ErrNoRows {
 					e = tx.QueryRow(ctx, `SELECT catalog_editor_barcode()`).Scan(&channelBarcode)
 				}
