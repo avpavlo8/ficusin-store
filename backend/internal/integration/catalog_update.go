@@ -14,7 +14,15 @@ import (
 // Hydrate updates from the existing remote card. Missing creation-form fields
 // must not erase remote characteristics, barcode, category, sizes or documents.
 func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, r ce.Request) (ce.Request, ce.RemoteIDs, error) {
-	ids, e := p.lookup(ctx, ch, r.ExistingID, false)
+	var card map[string]any
+	var ids ce.RemoteIDs
+	var e error
+	if ch == "wb" {
+		card, e = p.findWBCard(ctx, r.ExistingID, false, false)
+		ids = wbRemoteIDs(card)
+	} else {
+		ids, e = p.lookup(ctx, ch, r.ExistingID, false)
+	}
 	if e != nil {
 		return r, ids, e
 	}
@@ -24,22 +32,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		}
 		return r, ids, fmt.Errorf("по сохранённой связи %q площадка %s не вернула карточку", r.ExistingID, ch)
 	}
-	var card map[string]any
-	if ch == "wb" {
-		var out struct {
-			Cards []map[string]any `json:"cards"`
-		}
-		e = p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": map[string]any{"limit": 100}, "filter": map[string]any{"textSearch": ids.ProductID, "withPhoto": -1}}}, &out)
-		if e != nil {
-			return r, ids, e
-		}
-		for _, item := range out.Cards {
-			if numericID(item["nmID"]) == ids.ProductID {
-				card = item
-				break
-			}
-		}
-	} else {
+	if ch != "wb" {
 		var out struct {
 			Result []map[string]any `json:"result"`
 		}

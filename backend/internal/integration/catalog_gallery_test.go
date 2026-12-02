@@ -378,7 +378,7 @@ func TestWBReadbackChecksFrozenIdentityWhenArticleSearchIsEmpty(t *testing.T) {
 				key := q.Settings.Filter.TextSearch
 				searched = append(searched, key)
 				reply := `{"cards":[]}`
-				if key == "155" {
+				if key == "" {
 					reply = test.reply
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
@@ -386,7 +386,7 @@ func TestWBReadbackChecksFrozenIdentityWhenArticleSearchIsEmpty(t *testing.T) {
 			r := cardFixture("wb")
 			r.Action = "updating"
 			result, err := p.Advance(t.Context(), "wb", r, ce.Progress{Stage: "price", IDs: ce.RemoteIDs{ProductID: "155"}})
-			if err != nil || result.Status != test.status || !slices.Equal(searched, []string{"fixture-13", "155"}) {
+			if err != nil || result.Status != test.status || !slices.Equal(searched, []string{"fixture-13", "155", ""}) {
 				t.Fatalf("result %s, error %v, requests %v", result.Status, err, searched)
 			}
 		})
