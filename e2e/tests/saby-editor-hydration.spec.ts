@@ -35,6 +35,7 @@ async function setup(
   const folder = { id: "f-first", name: "Раздел первого варианта" };
   const ownCategory = { id: "c-local", name: "Категория из черновика" };
   const product = {
+    editorRevision:0,
     id: 1,
     slug: "test-saby-hydration",
     name: "Тестовое растение",
@@ -90,7 +91,7 @@ async function setup(
       return send({ user: { ...owner.user, adminRole: "owner" } });
     if (path === "/api/v1/admin/dashboard")
       return send({
-        user: { fullName: "Владелец" },
+        user: { id:1,fullName: "Владелец" },
         role: "owner",
         permissions: [
           "dashboard.read",
@@ -204,17 +205,6 @@ test("@desktop @phone Saby publications show business codes and only offer safe 
     },
   ];
   const { editor, mutations } = await setup(page, false, false, publications);
-  const retries: unknown[] = [];
-  await page.route(
-    "**/api/v1/admin/products/1/editor-publications/saby/retry",
-    async (route) => {
-      expect(route.request().method()).toBe("POST");
-      retries.push(route.request().postDataJSON());
-      publications[0].status = "needs_attention";
-      publications[0].message = "Проверка сохранённой связи";
-      await route.fulfill({ json: { ok: true } });
-    },
-  );
   await editor.getByRole("tab", { name: "Маркетплейсы", exact: true }).click();
   let status = editor.locator('p[role="status"]').filter({ hasText: /^СБИС:/ });
   await expect(status).toContainText("Код X-FIRST");
@@ -222,16 +212,7 @@ test("@desktop @phone Saby publications show business codes and only offer safe 
   await expect(
     editor.locator('p[role="status"]').filter({ hasText: /^Wildberries:/ }),
   ).toContainText("ID WB-1101");
-  await status
-    .getByRole("button", { name: "Повторить обмен", exact: true })
-    .click();
-  await expect.poll(() => retries).toEqual([{ variantId: 10 }]);
-  await status
-    .getByRole("button", { name: "Проверить состояние", exact: true })
-    .click();
-  await expect
-    .poll(() => retries)
-    .toEqual([{ variantId: 10 }, { variantId: 10 }]);
+  await expect(status.getByRole("button")).toHaveCount(0);
   await editor.getByRole("button", { name: /^D17/ }).click();
   status = editor.locator('p[role="status"]').filter({ hasText: /^СБИС:/ });
   await expect(status).toContainText(
@@ -259,7 +240,7 @@ test("@desktop existing Saby controls wait for variant identity while the rest o
     await page.evaluate(
       () =>
         JSON.parse(
-          localStorage.getItem("ficusin:product-edit-draft:v1:1") || "{}",
+          localStorage.getItem("ficusin:product-edit-draft:v2:1:1") || "{}",
         ).name,
     ),
   ).toBe("Черновик во время загрузки связи");

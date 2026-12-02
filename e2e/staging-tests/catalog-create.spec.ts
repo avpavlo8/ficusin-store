@@ -62,7 +62,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await expect(destinations.getByLabel("Wildberries", { exact: true })).not.toBeChecked();
   await expect(destinations.getByLabel("Ozon", { exact: true })).not.toBeChecked();
   const createdResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/admin/products");
-  const submitted = page.waitForResponse(r => r.request().method() === "PUT" && /\/admin\/products\/\d+\/editor-plan$/.test(new URL(r.url()).pathname));
+  const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-commit$/.test(new URL(r.url()).pathname));
   await editor.getByRole("button", { name: "Создать товар", exact: true }).click();
   const response = await createdResponse;
   expect(response.ok()).toBeTruthy();
@@ -71,7 +71,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   const planResponse = await submitted;
   expect(planResponse.ok(), await planResponse.text()).toBeTruthy();
   await expect(editor).toHaveCount(0);
-  await expect(page.locator(".catalog-action-notice")).toContainText("Изменения товара сохранены");
+  await expect(page.locator(".catalog-action-notice")).toContainText("Сохранено на сайте");
   await expect(page).not.toHaveURL(/[?&]product=/);
   // Reopen explicitly: a completed Save now returns to the catalogue.
   await page.goto(`/admin?section=products&product=${product.id}`);

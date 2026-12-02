@@ -2458,6 +2458,9 @@
   color: var(--ws-muted);
   font-size: 13px;
 }
+.admin-page .ws-main .catalog-product-cell .catalog-exchange-error {
+  color: var(--ws-rust);
+}
 .admin-page .ws-main .catalog-product-cell .catalog-task {
   margin-top: 4px;
   padding: 0;

@@ -416,6 +416,47 @@ export function Products({
   const mutationRevision = useRef(0);
   const locallyUpdated = useRef(new Map<number, number>());
   const locallyDeleted = useRef(new Set<number>());
+  type ExchangeStatus = {
+    productId: number;
+    pending: boolean;
+    errors: { variantId: number; variant: string; channel: string; message: string }[];
+  };
+  const [exchange, setExchange] = useState<Map<number, ExchangeStatus>>(new Map());
+  useEffect(() => {
+    if (creating || editingId) return;
+    let active = true;
+    let busy = false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      clearTimeout(timer);
+      if (!active || document.hidden || busy) return;
+      busy = true;
+      let delay = 30000;
+      try {
+        const { products } = await api<{ products: ExchangeStatus[] }>(
+          "/api/v1/admin/products/exchange-status",
+          { signal: controller.signal },
+        );
+        if (!active) return;
+        setExchange(new Map((products || []).map((row) => [row.productId, row])));
+        if (products?.some((row) => row.pending)) delay = 3000;
+      } catch {
+        // Keep the last confirmed state while the catalogue is offline.
+      } finally {
+        busy = false;
+        if (active && !document.hidden) timer = setTimeout(read, delay);
+      }
+    };
+    void read();
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      active = false;
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [editingId, creating]);
   const reload = useCallback(async () => {
     const request = ++loadSequence.current;
     const revision = mutationRevision.current;
@@ -820,7 +861,12 @@ export function Products({
   if (creating)
     return (
       <Suspense fallback={<p role="status">Загружаем редактор товара…</p>}>
-        <ProductCreationPage canManage={can("products.manage")} onSaved={saved} onClose={close} />
+        <ProductCreationPage
+          accountId={accountId}
+          canManage={can("products.manage")}
+          onSaved={saved}
+          onClose={close}
+        />
       </Suspense>
     );
   return (
@@ -1270,10 +1316,20 @@ export function Products({
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}
                             </small>
+                            {exchange.get(product.id)?.errors.map((error, index) => (
+                              <small
+                                key={`${error.variantId}:${error.channel}:${index}`}
+                                className="catalog-exchange-error"
+                              >
+                                Ошибка обмена · {channelLabels[error.channel] || error.channel}
+                                {error.variant ? ` · ${error.variant}` : ""} · {error.message}
+                              </small>
+                            ))}
                             {tasks.length > 0 && (
                               <button
                                 type="button"
                                 className="catalog-task"
+                                title="Заполнение карточки"
                                 disabled={!can("products.edit")}
                                 onClick={() => open(product.id, tasks[0].section)}
                               >

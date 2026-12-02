@@ -7,6 +7,7 @@ const adminOwner = {
 };
 
 const adminProduct = {
+  editorRevision: 0,
   id: 1,
   slug: "1",
   name: "Аглаонема Мария",
@@ -56,8 +57,8 @@ test("@desktop владелец открывает из PDP общий реда�
     if(path.endsWith('/catalog-editor/references'))return send({categories:[],folders:[]});
     if(path.endsWith('/editor-plan')){if(req.method()==='PUT')plan=req.postDataJSON().config;return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/settings'))return send({values:{'cdek.packaging_season':'summer'}});
-    if(path==='/api/v1/admin/products/1'&&req.method()==='PATCH'){
-      update=req.postDataJSON();saved={...saved,...update};return send({product:saved});
+    if(path.endsWith('/editor-commit') && req.method()==='POST'){
+      const cmd=req.postDataJSON();update=cmd.product;saved={...saved,...update,editorRevision:saved.editorRevision+1};plan=cmd.config;return send({product:saved,saveId:cmd.saveId,archived:[],variantIds:{}});
     }
     return route.fulfill({status:404,json:{error:`Unmocked admin endpoint: ${path}`}});
   });
@@ -70,7 +71,7 @@ test("@desktop владелец открывает из PDP общий реда�
   await expect(editor.getByRole('tab')).toHaveCount(3);
   await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Новое описание из PDP');
   await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
-  await expect(editor).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Изменения товара сохранены');await page.goto('/admin?section=products&product=1&editor=media');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+  await expect(editor).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await page.goto('/admin?section=products&product=1&editor=media');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
   expect(update?.description).toBe('Новое описание из PDP');
   await page.reload();
   await expect(editor.getByRole('textbox',{name:'О растении',exact:true})).toHaveValue('Новое описание из PDP');
@@ -99,25 +100,25 @@ async function unifiedPhotoFixture(page: import('@playwright/test').Page, role: 
     if(path.endsWith('/editor-plan/sync-existing'))return send({queued:0,skipped:0,warnings:[]});
     if(path.endsWith('/editor-plan')){if(method==='PUT'){plan=req.postDataJSON().config;}return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/catalog-editor/settings'))return send({values:{'cdek.packaging_season':'summer'}});
-    if(path==='/api/v1/admin/products/1'&&method==='PATCH'){saved={...saved,...req.postDataJSON()};return send({product:saved});}
-    const photoRoute=path.match(/\/(products|variants)\/(\d+)\/media(?:\/(copy|\d+)(?:\/(primary))?)?$/);
-    if(photoRoute){
-      const [,kind,rawID,action,primary]=photoRoute,id=Number(rawID);
-      const belongs=(photo:Photo)=>kind==='products'?photo.productId===id&&photo.variantId===undefined:photo.variantId===id;
-      if(method==='GET')return send({media:media.filter(belongs)});
-      if(action==='copy'&&method==='POST'){
-        const source=media.find(photo=>photo.id===req.postDataJSON().mediaId);
-        if(!source||kind!=='variants'||id!==10)return send({error:'Чужое фото'},400);
-        const copy={...source,id:++nextID,variantId:10,primary:false,sortOrder:media.filter(belongs).length};media.push(copy);return send({media:copy},201);
+    if(path.endsWith('/editor-uploads')){uploadCount++;return send({token:'uploaded='+uploadCount},201);}
+    if(path.endsWith('/editor-commit')){
+      const command=req.postDataJSON();saved={...saved,...command.product,editorRevision:saved.editorRevision+1};
+      const originals=[...media];
+      for(const group of command.galleries){
+        const vid=group.variantId||undefined;
+        const old=media.filter(p=>p.variantId===vid);
+        const wanted=group.photos.map((ref:{mediaId?:number;upload?:string;primary?:boolean},i:number)=>{
+          const source=originals.find(p=>p.id===ref.mediaId);
+          const row=old.find(p=>p.id===ref.mediaId) || {id:++nextID,productId:1,variantId:vid,url:source?.url || '/assets/hero-monstera.webp?'+ref.upload,primary:false,sortOrder:0};
+          row.primary=group.photos.some((photo:any)=>photo.primary)?!!ref.primary:i===0;row.sortOrder=i;return row;
+        });
+        for(const row of old)media.splice(media.indexOf(row),1);
+        media.push(...wanted);
       }
-      if(primary){for(const photo of media.filter(belongs))photo.primary=photo.id===Number(action);return send({ok:true});}
-      if(method==='DELETE'){
-        const at=media.findIndex(photo=>belongs(photo)&&photo.id===Number(action));if(at<0)return send({error:'Фото не найдено'},404);media.splice(at,1);return send({deleted:true});
-      }
-      if(method==='POST'){
-        uploadCount++;const photo={id:++nextID,productId:1,...(kind==='variants'?{variantId:id}:{}),url:`/assets/hero-monstera.webp?uploaded=${nextID}`,primary:false,sortOrder:media.filter(belongs).length};media.push(photo);return send({media:photo},201);
-      }
+      return send({product:saved,saveId:command.saveId,archived:[],variantIds:{}});
     }
+    const group=path.match(/\/(products|variants)\/(\d+)\/media$/);
+    if(group&&method==='GET')return send({media:media.filter(row=>group[1]==='products'?!row.variantId:row.variantId===Number(group[2]))});
     return send({});
   });
   return {media,mutations,get uploadCount(){return uploadCount;}};
@@ -133,17 +134,17 @@ for(const role of ['owner','manager','administrator'] as const)test(`@desktop @p
   const uploaded=gallery.getByRole('button',{name:/^Фото \d+: plant.png\./});await expect(uploaded).toBeVisible();expect(f.uploadCount).toBe(0);
   // The same accessible ordering gesture as the catalogue moves the new image
   // past the variant photo and then onto the one shared product cover.
-  await uploaded.press('Alt+ArrowLeft');await uploaded.press('Alt+ArrowLeft');
+  await uploaded.press('Alt+ArrowLeft');await uploaded.press('Enter');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('alt','plant.png');
   await editor.getByRole('tab',{name:'Вопросы и ответы',exact:true}).click();
   await page.goto('/product/1');await page.getByRole('button',{name:'Фотографии',exact:true}).click();
   await expect(editor.getByRole('tab',{name:'Товар',exact:true})).toHaveAttribute('aria-selected','true');
   await expect(gallery).toBeFocused();await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('alt','plant.png');expect(f.uploadCount).toBe(0);
-  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Изменения товара сохранены');await page.goto('/admin?section=products&product=1&editor=media');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await page.goto('/admin?section=products&product=1&editor=media');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
   expect(f.uploadCount).toBe(1);const cover=f.media.find(photo=>photo.variantId===undefined&&photo.primary)!;expect(cover.url).toContain('uploaded=');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',cover.url);
-  await gallery.getByRole('button',{name:/^Удалить фото /}).first().click();
-  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect.poll(()=>f.mutations.filter(req=>req.method==='DELETE').length).toBe(1);await page.goto('/admin?section=products&product=1&editor=media');
-  expect(f.mutations.find(req=>req.method==='DELETE')!.path).toMatch(/^\/api\/v1\/admin\/variants\/10\/media\/\d+$/);
+  await gallery.locator('.editor-photo-item').filter({has:page.locator('img[src*="variant=10"]')}).getByRole('button',{name:/^Удалить фото /}).click();
+  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect.poll(()=>f.mutations.filter(req=>req.path.endsWith('editor-commit')).length).toBe(2);await page.goto('/admin?section=products&product=1&editor=media');
+  expect(f.media.some(photo=>photo.id===9)).toBe(false);
   await page.reload();await expect(gallery).toBeFocused();await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',cover.url);
 });

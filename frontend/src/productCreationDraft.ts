@@ -45,7 +45,20 @@ export type DraftVariant = {
   ozon: ChannelDraft;
   wb: ChannelDraft;
 };
+export type PendingEditorSave = {
+  productId: number;
+  accountId: number;
+  saveId: string;
+  body: string;
+  selectedVariant?: number;
+  removed: Array<{ id: number; label: string }>;
+};
 export type ProductCreationDraft = {
+  pendingSave?: PendingEditorSave;
+  preparedPhotos?: Record<
+    string,
+    { productId: number; accountId: number; token: string; expiresAt: number }
+  >;
   creationId?: string;
   remoteCreatedProductId?: number;
   sabyDefaults?: { category?: ChannelCategory; folder?: ChannelCategory };
@@ -128,7 +141,10 @@ export function loadEditorDraft(
   try {
     localStorage.removeItem(`ficusin:product-edit-draft:v1:${productId}`);
     const raw = localStorage.getItem(key);
-    if (raw && JSON.parse(raw).baseRevision !== revision) localStorage.removeItem(key);
+    if (raw) {
+      const stored = JSON.parse(raw);
+      if (!stored.pendingSave && stored.baseRevision !== revision) localStorage.removeItem(key);
+    }
   } catch {
     /* The ordinary loader reports unreadable storage. */
   }

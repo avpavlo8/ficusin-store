@@ -77,6 +77,7 @@ export function ProductPhotoGallery({
   canRemove = () => true,
   error,
   onChange,
+  onCover,
   onRemove,
   onUpload,
 }: {
@@ -89,6 +90,7 @@ export function ProductPhotoGallery({
   canRemove?: (item: DraftMedia) => boolean;
   error: string;
   onChange: (items: DraftMedia[]) => void;
+  onCover: (item: DraftMedia) => void;
   onRemove: (id: string) => void;
   onUpload: (files: FileList | null) => void;
 }) {
@@ -97,13 +99,23 @@ export function ProductPhotoGallery({
   const [over, setOver] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const touch = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
-  const photos = items.filter((item) => item.id !== cover?.id);
+  const photos = items;
   const finish = (id: string, target: string | null) => {
     if (locked) return;
+    if (target === null) {
+      const photo = items.find((row) => row.id === id);
+      if (photo?.type.startsWith("image/")) {
+        onCover(photo);
+        setNotice("Обложка обновлена");
+      }
+      setDragged(null);
+      setOver(null);
+      return;
+    }
     const result = moveGalleryPhoto(items, id, target);
     if (result !== items) {
       onChange(result);
-      setNotice(target === null ? "Обложка обновлена" : "Порядок фото обновлён");
+      setNotice("Порядок фото обновлён");
     }
     setDragged(null);
     setOver(null);
@@ -258,7 +270,7 @@ export function ProductPhotoGallery({
               type="button"
               className="editor-photo-thumb"
               draggable={!locked}
-              aria-label={`Фото ${i + 1}: ${item.name}. Перетащите для изменения порядка или на обложку`}
+              aria-label={`Фото ${i + 1}: ${item.name}. Перетащите для изменения порядка или нажмите Enter для выбора обложки`}
               disabled={locked}
               onDragStart={(event) => start(event, item.id)}
               onDragEnd={cleanup}
@@ -268,6 +280,11 @@ export function ProductPhotoGallery({
               onPointerCancel={cleanup}
               onKeyDown={(event) => {
                 if (locked) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  finish(item.id, null);
+                  return;
+                }
                 if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
                   event.preventDefault();
                   const index = items.findIndex((photo) => photo.id === item.id);
