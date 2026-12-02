@@ -226,6 +226,19 @@ func TestEditorReadsExistingCardWithoutCreatingOrChangingIt(t *testing.T) {
 			if card.ExternalIDs.ProductID != progress.IDs.ProductID || card.Card.Name != "Название площадки" || card.Card.Marketplace.Article != request.Marketplace.Article || len(card.Card.Channel.Attributes) == 0 || card.Card.Channel.Category.ID == "" {
 				t.Fatalf("existing card fields were not loaded: %+v", card)
 			}
+			// Tabs opened before the article-based editor use this response shape.
+			raw, err := p.Executor.ReadEditorReference(t.Context(), channel, "existing", 0, 0, 0, request.Marketplace.Article)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var legacy struct {
+				Card   ce.RemoteIDs  `json:"card"`
+				Editor ce.RemoteCard `json:"editor"`
+			}
+			if err := json.Unmarshal(raw, &legacy); err != nil || legacy.Card.ProductID != card.ExternalIDs.ProductID ||
+				legacy.Editor.ExternalIDs.OfferID != request.Marketplace.Article || legacy.Editor.Card.Channel.Category.ID == "" {
+				t.Fatalf("incomplete existing-card lookup for an open tab: %s (%v)", raw, err)
+			}
 			if transport.serial != serial {
 				t.Fatal("reading a card created another product")
 			}
