@@ -85,24 +85,26 @@ test('@desktop @phone uploaded WebP previews survive draft reload and cover chan
   await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   await upload.setInputFiles({ name: 'Ещё одно.webp', mimeType: 'image/webp', buffer: webp });
   const images = gallery.locator('img');
-  await expect(images).toHaveCount(2);
+  await expect(images).toHaveCount(3);
   const assertDecoded = async () => {
     await expect.poll(() => images.evaluateAll(nodes => nodes.every(node => (node as HTMLImageElement).complete && (node as HTMLImageElement).naturalWidth > 0))).toBe(true);
     expect(await page.evaluate(() => (window as unknown as { mediaPolicyViolations: string[] }).mediaPolicyViolations)).toEqual([]);
   };
   await assertDecoded();
-  // The accessible reorder path remounts a thumbnail as the shared cover.
-  await gallery.locator('.editor-photo-thumb').press('Alt+ArrowLeft');
+  const second = gallery.getByRole('button', { name: /^Фото 2: Ещё одно/ });
+  await second.press('Enter');
   await expect(cover).toHaveAttribute('alt', 'Ещё одно.webp');
+  await expect(second).toBeVisible();
   await assertDecoded();
   await page.reload();
-  await expect(images).toHaveCount(2);
+  await expect(images).toHaveCount(3);
   await expect(cover).toHaveAttribute('alt', 'Ещё одно.webp');
+  await expect(second).toBeVisible();
   await assertDecoded();
   await gallery.screenshot({ path: info.outputPath('restored-webp-gallery.png') });
   await page.getByRole('button', { name: 'Закрыть редактор', exact: true }).click();
   await page.getByRole('button', { name: 'Добавить товар', exact: true }).click();
-  await expect(images).toHaveCount(2);
+  await expect(images).toHaveCount(3);
   await assertDecoded();
   expect(f.writes()).toBe(0);
 });
