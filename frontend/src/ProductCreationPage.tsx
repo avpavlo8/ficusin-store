@@ -234,6 +234,7 @@ export function ProductCreationPage({
   const serverVariants = useRef<AdminVariant[]>([]);
   const serverMedia = useRef<ProductMedia[]>([]);
   const serverVariantMedia = useRef(new Map<number, ProductMedia[]>());
+  const refreshGalleryOnSave = useRef(false);
   const discardStaleDraft = useCallback(
     (fresh: Product) => {
       const current = latest.current;
@@ -470,7 +471,10 @@ export function ProductCreationPage({
         update({
           baseSaveId: fresh.product.editorSaveId ?? "",
           media: latest.current.media.filter(
-            (item) => !item.serverId || !ownedIds.has(item.serverId),
+            (item) =>
+              item.id === latest.current.cover?.id ||
+              !item.serverId ||
+              !ownedIds.has(item.serverId),
           ),
           variants: latest.current.variants?.map((item) =>
             item.serverId && !item.mediaInitialized
@@ -1160,6 +1164,21 @@ export function ProductCreationPage({
         items.find((item) => item.type.startsWith("image/"))?.serverId !==
           known.find((photo) => photo.primary)?.id;
       saveStep = "Сохранение фотографий";
+      if (refreshGalleryOnSave.current) {
+        const productGallery = `/api/v1/admin/products/${targetProduct.id}/media`;
+        const remainingVariants = serverVariants.current;
+        const { media } = await saveRequest<{ media: ProductMedia[] }>(productGallery);
+        const variantMedia = new Map<number, ProductMedia[]>();
+        for (const row of remainingVariants) {
+          const gallery = await saveRequest<{ media: ProductMedia[] }>(
+            `/api/v1/admin/variants/${row.id}/media`,
+          );
+          variantMedia.set(row.id, gallery.media);
+        }
+        const variantMediaIds = new Set([...variantMedia.values()].flat().map((item) => item.id));
+        serverMedia.current = media.filter((item) => !variantMediaIds.has(item.id));
+        serverVariantMedia.current = variantMedia;
+      }
       if (
         save &&
         !save.galleryChanged &&
@@ -1182,6 +1201,8 @@ export function ProductCreationPage({
         });
         save.galleryChanged = true;
       }
+      const finishGalleries: Array<() => Promise<void>> = [];
+      refreshGalleryOnSave.current = true;
       const syncGallery = async (
         initialItems: DraftMedia[],
         known: ProductMedia[],
@@ -1191,20 +1212,36 @@ export function ProductCreationPage({
       ) => {
         let items = [...initialItems];
         const synced = [...known];
+        const assigned = new Set(items.map((item) => item.serverId));
         for (const item of [...items]) {
           if (item.source) {
             if (known.some((row) => row.id === item.serverId)) continue;
-            if (!item.serverId) throw new Error("Не удалось определить исходную фотографию.");
-            const copied = await saveRequest<{ media: ProductMedia }>(`${path}/copy`, {
-              method: "POST",
-              body: JSON.stringify({ mediaId: item.serverId }),
-            });
-            synced.push(copied.media);
-            remember([...synced]);
+            const existing = known.find((row) => row.url === item.source && !assigned.has(row.id));
+            let saved = existing;
+            if (!saved) {
+              const available = [
+                ...serverMedia.current,
+                ...[...serverVariantMedia.current.values()].flat(),
+              ];
+              const source =
+                available.find((row) => row.id === item.serverId) ||
+                available.find((row) => row.url === item.source);
+              if (!source)
+                throw new Error(
+                  `Фото «${item.name}» больше нет в галерее товара. Удалите его из черновика или загрузите заново. Остальные изменения сохранены в черновике.`,
+                );
+              const copied = await saveRequest<{ media: ProductMedia }>(`${path}/copy`, {
+                method: "POST",
+                body: JSON.stringify({ mediaId: source.id }),
+              });
+              saved = copied.media;
+              synced.push(saved);
+              remember([...synced]);
+            }
+            assigned.add(saved.id);
+            const { id, url } = saved;
             items = items.map((photo) =>
-              photo.id === item.id
-                ? { ...photo, source: copied.media.url, serverId: copied.media.id }
-                : photo,
+              photo.id === item.id ? { ...photo, source: url, serverId: id } : photo,
             );
             persist(items);
             continue;
@@ -1256,31 +1293,34 @@ export function ProductCreationPage({
           );
           persist(items);
         }
-        const wantedIds = new Set(items.map((item) => item.serverId).filter(Boolean));
-        for (const removed of [...synced]) {
-          if (wantedIds.has(removed.id)) continue;
-          if (!canManage) throw new Error("Удаление сохранённых фотографий доступно владельцу.");
-          await saveRequest(`${path}/${removed.id}`, { method: "DELETE" });
-          synced.splice(
-            synced.findIndex((item) => item.id === removed.id),
-            1,
-          );
-          remember([...synced]);
-        }
-        if (mediaChanged(items, synced)) {
-          const primaryId = items.find((item) => item.type.startsWith("image/"))?.serverId;
-          await saveRequest(`${path}/order`, {
-            method: "PUT",
-            body: JSON.stringify({ mediaIds: items.map((item) => item.serverId), primaryId }),
-          });
-          remember(
-            items.map((item, index) => ({
-              ...synced.find((photo) => photo.id === item.serverId)!,
-              sortOrder: index,
-              primary: item.serverId === primaryId,
-            })),
-          );
-        }
+        // A later gallery may need to copy a row marked for removal here.
+        finishGalleries.push(async () => {
+          const wantedIds = new Set(items.map((item) => item.serverId).filter(Boolean));
+          for (const removed of [...synced]) {
+            if (wantedIds.has(removed.id)) continue;
+            if (!canManage) throw new Error("Удаление сохранённых фотографий доступно владельцу.");
+            await saveRequest(`${path}/${removed.id}`, { method: "DELETE" });
+            synced.splice(
+              synced.findIndex((item) => item.id === removed.id),
+              1,
+            );
+            remember([...synced]);
+          }
+          if (mediaChanged(items, synced)) {
+            const primaryId = items.find((item) => item.type.startsWith("image/"))?.serverId;
+            await saveRequest(`${path}/order`, {
+              method: "PUT",
+              body: JSON.stringify({ mediaIds: items.map((item) => item.serverId), primaryId }),
+            });
+            remember(
+              items.map((item, index) => ({
+                ...synced.find((photo) => photo.id === item.serverId)!,
+                sortOrder: index,
+                primary: item.serverId === primaryId,
+              })),
+            );
+          }
+        });
       };
       await syncGallery(
         latest.current.media,
@@ -1315,6 +1355,8 @@ export function ProductCreationPage({
           },
         );
       }
+      for (const finish of finishGalleries) await finish();
+      refreshGalleryOnSave.current = false;
       const primary = commonCover(latest.current);
       if (original.current && primary?.source) {
         original.current = { ...original.current, image: primary.source };

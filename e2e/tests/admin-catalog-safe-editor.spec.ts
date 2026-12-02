@@ -7,7 +7,7 @@ const schema=[{id:1,code:'light',name:'Освещение',dataType:'enum',unit:
 const effective=['length_cm','width_cm','height_cm','weight_grams'].map((code,i)=>({id:i+2,code:`package_${code}`,name:['Длина упаковки','Ширина упаковки','Высота упаковки','Вес упаковки'][i],unit:i===3?'г':'см',dataType:'number',scope:'variant',audience:'technical',active:true,excluded:false,required:false,options:[],global:true}));
 effective.push(...['length_cm','width_cm','height_cm'].map((code,i)=>({id:20+i,code:`package_winter_${code}`,name:['Длина зимней упаковки','Ширина зимней упаковки','Высота зимней упаковки'][i],unit:'см',dataType:'number',scope:'variant',audience:'technical',active:true,excluded:false,required:false,options:[],global:false})));
 const size=(id:number,pid:number,label:string)=>({id,productId:pid,sku:String(id),label,price:1490,stock:0,wholesaleMinQty:1,active:false,archived:false,sabyId:`fixture-saby-${id}`,attributes:{pot_diameter_cm:Number(label.slice(1)),height_cm:40,package_length_cm:20,package_width_cm:20,package_height_cm:50,package_weight_grams:1000},externalIds:[{provider:'saby',type:'id',externalId:`fixture-saby-${id}`}],images:[],stockSource:'saby'});
-async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=false,sharedGalleryPhoto=false,variantGalleryPhoto=false,variantTasks=[] as string[],role='owner' as 'owner'|'administrator'|'manager',removeAction='deleted' as 'deleted'|'archived',failRemove=false}={}){
+async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=false,sharedGalleryPhoto=false,variantGalleryPhoto=false,loseProductCopyResponse=false,variantTasks=[] as string[],role='owner' as 'owner'|'administrator'|'manager',removeAction='deleted' as 'deleted'|'archived',failRemove=false}={}){
  let products=Array.from({length:total},(_,i)=>product(i+1));if(variantTasks.length)Object.assign(products[0],{variantTasks});const variants=new Map(products.map(p=>[p.id,[size(p.id*10,p.id,'D11'),size(p.id*10+1,p.id,'D17')]]));const updates:Array<Record<string,any>>=[],calls:string[]=[],plans=new Map<number,any>(),creations=new Map<string,any>(),mutations:Array<{path:string;method:string;body:any}>=[];let nextId=1000;
  let nextMediaId=100000;
  const media:Array<{id:number;productId:number;variantId?:number;url:string;primary:boolean;sortOrder:number}>=products.map(p=>({id:p.id*100,productId:p.id,url:p.image,primary:true,sortOrder:0}));
@@ -55,7 +55,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  if(mediaRoute){const [,kind,rawId,action,primary]=mediaRoute;const id=Number(rawId);const belongs=(row:typeof media[number])=>kind==='products'?row.productId===id:row.variantId===id;
   if(method==='GET')return send({media:media.filter(belongs).sort((a,b)=>Number(b.primary)-Number(a.primary)||a.sortOrder-b.sortOrder)});
   if(action==='order'&&method==='PUT'){const {mediaIds,primaryId}=req.postDataJSON(); for(const row of media.filter(belongs).filter(row=>kind==='variants'||row.variantId===undefined)){row.sortOrder=mediaIds.indexOf(row.id);row.primary=row.id===primaryId;}return route.fulfill({status:204});}
-  if(action==='copy'&&method==='POST'){const source=media.find(row=>row.id===req.postDataJSON().mediaId);const variant=[...variants.values()].flat().find(row=>row.id===id);if(!source||!variant||source.productId!==variant.productId)return send({error:'Фото не найдено'},404);const owned=media.filter(belongs);const copy={...source,id:++nextMediaId,variantId:id,primary:owned.length===0,sortOrder:owned.length};media.push(copy);return send({media:copy},201);}
+  if(action==='copy'&&method==='POST'){const source=media.find(row=>row.id===req.postDataJSON().mediaId);const productId=kind==='products'?id:[...variants.values()].flat().find(row=>row.id===id)?.productId;if(!source||source.productId!==productId)return send({error:'Фотография этого товара не найдена'},404);const owned=media.filter(row=>belongs(row)&&(kind==='variants'||row.variantId===undefined));const copy={...source,id:++nextMediaId,variantId:kind==='variants'?id:undefined,primary:owned.length===0,sortOrder:owned.length};media.push(copy);if(kind==='products'&&loseProductCopyResponse){loseProductCopyResponse=false;return send({error:'Ответ копирования потерян'},500);}return send({media:copy},201);}
   if(primary){for(const row of media.filter(belongs))row.primary=row.id===Number(action);return send({ok:true});}
   if(method==='DELETE'){const index=media.findIndex(row=>belongs(row)&&row.id===Number(action));if(index>=0)media.splice(index,1);return send({ok:true});}
   return send({error:'Unmocked media mutation'},400);
@@ -386,6 +386,60 @@ test('@desktop @phone Save persists the common cover once and copies only the in
  for(const variantId of [10,11]){const own=f.media.filter(row=>row.variantId===variantId);expect(own).toHaveLength(1);expect(own[0].url).toBe('/assets/hero-monstera.webp?photo=own');}
  const ids=f.media.map(row=>row.id);await saveEditor(e);expect(f.media.map(row=>row.id)).toEqual(ids);expect(f.mutations.filter(r=>r.path.endsWith('/media/copy'))).toHaveLength(2);
  await page.reload();await expect(e.locator('.editor-gallery img')).toHaveCount(2);await e.locator('.editor-variant-card').getByRole('button',{name:/^D17/}).click();await expect(e.locator('.editor-gallery img')).toHaveCount(2);expect(f.media.filter(row=>row.variantId===10)).toHaveLength(1);
+});
+
+test('@desktop copies pictures before removing their source rows',async({page})=>{
+ const f=await fixture(page,{variantGalleryPhoto:true});
+ await open(page);const e=await edit(page);
+ await page.evaluate(()=>{
+  const key='ficusin:product-edit-draft:v1:1';
+  const draft=JSON.parse(localStorage.getItem(key)!);
+  const oldCover=draft.media[0];
+  draft.cover=draft.variants[0].media[0];
+  draft.media=[draft.cover];
+  draft.variants[0].media=[oldCover];
+  draft.variants[0].mediaCustomized=true;
+  localStorage.setItem(key,JSON.stringify(draft));
+ });
+ await page.reload();
+ await expect(e.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e).toHaveCount(0);
+ const shared=f.media.filter(row=>row.productId===1&&!row.variantId);
+ expect(shared.map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=variant']);
+ expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp']);
+ const actions=f.mutations.filter(({path})=>path.includes('/media/'));
+ expect(actions.findIndex(({method})=>method==='DELETE')).toBeGreaterThan(actions.findLastIndex(({path})=>path.endsWith('/copy')));
+});
+
+test('@desktop recovers a draft cover whose saved photo now has a different row ID',async({page})=>{
+ const f=await fixture(page,{variantGalleryPhoto:true});
+ await open(page);const e=await edit(page);
+ await e.getByRole('button',{name:'Удалить обложку',exact:true}).click();
+ await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',/photo=variant/);
+ f.media.find(row=>row.variantId===10)!.id=900001;
+ await page.reload();
+ await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',/photo=variant/);
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e).toHaveCount(0);
+ expect(f.mutations.find(row=>row.path==='/api/v1/admin/products/1/media/copy')?.body).toEqual({mediaId:900001});
+ expect(f.media.filter(row=>row.productId===1&&!row.variantId).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=variant']);
+});
+
+test('@desktop a retry after a copy HTTP 500 reuses the saved photo instead of copying it again',async({page})=>{
+ const f=await fixture(page,{variantGalleryPhoto:true,loseProductCopyResponse:true});
+ await open(page);const e=await edit(page);
+ await e.getByRole('button',{name:'Удалить обложку',exact:true}).click();
+ await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',/photo=variant/);
+ const save=e.getByRole('button',{name:'Сохранить',exact:true});
+ await save.click();
+ await expect(e.getByText('Ответ копирования потерян. HTTP 500', {exact:false})).toBeVisible();
+ expect(f.mutations.filter(({path,body})=>path.endsWith('/editor-sync')&&!body.captureGallery)).toHaveLength(0);
+ await save.click();
+ await expect(e).toHaveCount(0);
+ expect(f.mutations.filter(row=>row.path==='/api/v1/admin/products/1/media/copy')).toHaveLength(1);
+ expect(f.media.filter(row=>row.productId===1&&!row.variantId).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=variant']);
+ expect(f.mutations.filter(({path,body})=>path.endsWith('/editor-sync')&&!body.captureGallery)).toHaveLength(1);
 });
 
 test('@desktop @phone seasonal packaging stays separate and survives reload',async({page})=>{
