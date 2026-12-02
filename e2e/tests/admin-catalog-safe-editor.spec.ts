@@ -897,6 +897,30 @@ test('@desktop @phone точный код СБИС подставляет дан
  await e.getByRole('button',{name:/^D17/}).click();await expect(e.getByText('Самшит X17',{exact:true})).toBeVisible();await expect(code).toHaveValue('X17');
 });
 
+test('@desktop @phone медленная загрузка настроек и одно сохранение после ошибки',async({page})=>{
+ const f=await fixture(page);
+ let release!:()=>void;
+ const loading=new Promise<void>(resolve=>{release=resolve});
+ let reads=0;
+ await page.route('**/api/v1/admin/products/1/editor-plan',async route=>{
+   if (++reads===1) {await loading;return route.fulfill({status:400,json:{error:'Ошибка загрузки'}});}
+   return route.fallback();
+ });
+ await open(page);
+ await page.getByRole('link',{name:'Аглаонема Мария',exact:true}).click();
+ const editor=page.locator('.editor-page');
+ const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+ await expect.poll(()=>reads).toBe(1);
+ await editor.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1200.01');
+ await expect(save).toBeDisabled();
+ release();
+ await expect(editor.getByRole('alert')).toContainText('Не удалось загрузить настройки площадок');
+ await save.click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ expect(f.calls.filter(path=>path.endsWith('/editor-price-preview'))).toHaveLength(1);
+ expect(f.mutations.filter(row=>row.path.endsWith('/editor-commit'))).toHaveLength(1);
+});
+
 test('@desktop @phone одна проверка цены выбранного варианта, отмена сохраняет черновик',async({page})=>{
  const f=await fixture(page);const previews:any[]=[];
  await page.route('**/api/v1/admin/products/1/editor-price-preview',route=>{

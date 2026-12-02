@@ -31,7 +31,14 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   const editor=page.locator(".editor-page");
   await editor.getByLabel("Цена на сайте, ₽ *",{exact:true}).fill("1000.01");
   const save=editor.getByRole("button",{name:"Сохранить",exact:true});
-  await save.click();
+  const [preview] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === root + "/editor-price-preview" && response.request().method() === "POST"),
+    save.click(),
+  ]);
+  expect(preview.ok(), await preview.text()).toBe(true);
+  expect((await preview.json()).prices).toEqual(expect.arrayContaining([
+    expect.objectContaining({variantId,channel:"flowwow",previousMinor:149099,nextMinor:120100}),
+  ]));
   const dialog=page.getByRole("dialog",{name:"Изменение цен продавца"});
   const flowwow=dialog.getByRole("row").filter({hasText:"Flowwow"});
   await expect(flowwow).toBeVisible();

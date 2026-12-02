@@ -7,7 +7,7 @@ import {
   replaceMarketplaceCard,
   type RemoteMarketplaceCard,
 } from "./marketplaceAutofill";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
 import { EditorMergeCards } from "./EditorMergeCards";
@@ -174,7 +174,10 @@ export function ProductCreationPage({
     initial.draft.pendingSave?.accountId === accountId ? initial.draft.pendingSave : undefined,
   );
   const [pending, setPending] = useState(pendingRef.current);
-  const [planReady, setPlanReady] = useState(!product);
+  const [planState, setPlanState] = useState<"loading" | "ready" | "failed">(
+    product ? "loading" : "ready",
+  );
+  const retrySaveAfterPlan = useRef(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogRevision, setCatalogRevision] = useState(0);
@@ -482,7 +485,7 @@ export function ProductCreationPage({
       }>(`/api/v1/admin/products/${productId}/editor-plan`)
         .then((data) => {
           if (!active) return;
-          setPlanReady(true);
+          setPlanState("ready");
           setChannelLinks(data.links || {});
           setSabyLinks(data.sabyLinks || {});
           setPublicationMode(data.publicationMode || "disabled");
@@ -565,7 +568,8 @@ export function ProductCreationPage({
         })
         .catch(() => {
           if (active) {
-            setPlanReady(false);
+            retrySaveAfterPlan.current = false;
+            setPlanState("failed");
             setRemoteError(
               "Не удалось загрузить настройки площадок. Нажмите «Сохранить», чтобы попробовать снова.",
             );
@@ -1394,6 +1398,47 @@ export function ProductCreationPage({
       setSaving(false);
     }
   };
+  function submitEditor() {
+    const missing = canManage
+      ? variants
+          .filter((row) => !row.removePending && !row.archived)
+          .flatMap((row) => {
+            const m = marketplaceOf(row),
+              links = channelLinks[String(row.serverId)] || {};
+            return marketplaceMissing(m, links);
+          })
+      : [];
+    if (missing.length) {
+      setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
+      return;
+    }
+    const invalidPrice = variants.find(
+      (item) =>
+        !item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0,
+    );
+    if (invalidPrice) {
+      setRemoteError(
+        `Укажите цену на сайте для варианта «${invalidPrice.label || "Диаметр не указан"}».`,
+      );
+      return;
+    }
+    if (product) void apply();
+    else void createProduct();
+  }
+  const saveDisabled =
+    loading ||
+    !remoteLoaded ||
+    saving ||
+    mediaBusy ||
+    !metadataReady ||
+    (Boolean(product) && canManage && planState === "loading");
+  const resumeSave = useEffectEvent(submitEditor);
+  useEffect(() => {
+    if (retrySaveAfterPlan.current && !saveDisabled && planState === "ready") {
+      retrySaveAfterPlan.current = false;
+      resumeSave();
+    }
+  }, [planState, saveDisabled]);
   const marketplace = variant.marketplace;
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
   const creationChannels = (
@@ -1936,10 +1981,6 @@ export function ProductCreationPage({
                     </label>
                   )}
                   {priceField}
-                  <p className="editor-secondary">
-                    Цены площадок подтверждаются отдельно во вкладке «Маркетплейсы» после
-                    сохранения.
-                  </p>
                   <label>
                     Оптовый минимум, шт.
                     <NumericInput
@@ -2323,40 +2364,16 @@ export function ProductCreationPage({
         <button
           type="button"
           className="admin-primary"
-          disabled={loading || !remoteLoaded || saving || mediaBusy || !metadataReady}
+          disabled={saveDisabled}
           onClick={() => {
-            if (product && canManage && !planReady) {
+            if (product && canManage && planState === "failed") {
+              retrySaveAfterPlan.current = true;
+              setPlanState("loading");
+              setRemoteError("");
               setCollectionsRevision((v) => v + 1);
-              setRemoteError("Загружаем настройки площадок. После загрузки нажмите «Сохранить».");
               return;
             }
-            const missing = canManage
-              ? variants
-                  .filter((row) => !row.removePending && !row.archived)
-                  .flatMap((row) => {
-                    const m = marketplaceOf(row),
-                      links = channelLinks[String(row.serverId)] || {};
-                    return marketplaceMissing(m, links);
-                  })
-              : [];
-            if (missing.length) {
-              setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
-              return;
-            }
-            const invalidPrice = variants.find(
-              (item) =>
-                !item.price.trim() ||
-                !Number.isFinite(Number(item.price)) ||
-                Number(item.price) < 0,
-            );
-            if (invalidPrice) {
-              setRemoteError(
-                `Укажите цену на сайте для варианта «${invalidPrice.label || "Диаметр не указан"}».`,
-              );
-              return;
-            }
-            if (product) void apply();
-            else void createProduct();
+            submitEditor();
           }}
         >
           {saving ? "Сохраняем…" : product ? "Сохранить" : "Создать товар"}
