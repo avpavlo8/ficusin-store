@@ -33,7 +33,7 @@ func TestEditorVersionCompatibility(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, adminRequest(http.MethodPost, "/api/v1/admin/products/7/editor-commit", `{"baseSaveId":"","product":{"name":"Old tab"}}`))
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Обновите страницу") || len(repo.updates) != 0 {
+	if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), "обновите страницу") || len(repo.updates) != 0 {
 		t.Fatalf("legacy commit: %d %s", w.Code, w.Body.String())
 	}
 }
