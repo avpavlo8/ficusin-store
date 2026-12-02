@@ -356,3 +356,51 @@ func TestExistingRemoteEmptyDescriptionDoesNotRestoreOldSiteContent(t *testing.T
 		t.Fatal("old site description was restored", variant["description"])
 	}
 }
+
+func TestWBRecoversLinkedCardOnNextCatalogPage(t *testing.T) {
+	for _, id := range []string{"788097355", "551846652"} {
+		t.Run(id, func(t *testing.T) {
+			p := NewMockCatalog()
+			calls := 0
+			p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				var q struct {
+					Settings struct {
+						Filter map[string]any
+						Cursor struct {
+							NmID      int64
+							UpdatedAt string
+						}
+					}
+				}
+				if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+					t.Fatal(err)
+				}
+				calls++
+				reply := `{"cards":[]}`
+				switch calls {
+				case 1:
+					if q.Settings.Filter["textSearch"] != id {
+						t.Fatal(q.Settings.Filter)
+					}
+				case 2:
+					if _, exists := q.Settings.Filter["textSearch"]; exists {
+						t.Fatal(q.Settings.Filter)
+					}
+					reply = fmt.Sprintf(`{"cards":[{"nmID":7,"vendorCode":%q}],"cursor":{"total":100,"updatedAt":"2026-12-01T10:00:00Z","nmID":7}}`, id)
+				case 3:
+					if q.Settings.Cursor.NmID != 7 || q.Settings.Cursor.UpdatedAt == "" {
+						t.Fatal(q.Settings.Cursor)
+					}
+					reply = fmt.Sprintf(`{"cards":[{"nmID":%s,"vendorCode":"plant","photos":[],"sizes":[{"skus":["barcode"]}]}]}`, id)
+				default:
+					t.Fatal("unexpected catalogue read")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+			})
+			ids, err := p.lookup(t.Context(), "wb", id, false)
+			if err != nil || ids.ProductID != id || ids.OfferID != "plant" || ids.Barcode != "barcode" || calls != 3 {
+				t.Fatalf("ids=%+v calls=%d err=%v", ids, calls, err)
+			}
+		})
+	}
+}

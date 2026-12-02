@@ -11,6 +11,7 @@ type ChannelDraft = {
   price: string;
 };
 export type DraftMedia = {
+  prepared?: { productId: number; accountId: number; token: string; createdAt: number };
   id: string;
   name: string;
   type: string;

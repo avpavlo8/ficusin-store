@@ -66,7 +66,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   }
   await expect(editor.getByText("Обложка", { exact: true })).toHaveCount(0);
   const createdResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/admin/products");
-  const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-sync$/.test(new URL(r.url()).pathname) && !r.request().postDataJSON().captureGallery);
+  const submitted = page.waitForResponse(r => r.request().method() === "POST" && /\/admin\/products\/\d+\/editor-commit$/.test(new URL(r.url()).pathname) && !r.request().postDataJSON().captureGallery);
   await editor.getByRole("button", { name: "Создать товар", exact: true }).click();
   const response = await createdResponse;
   expect(response.ok()).toBeTruthy();
@@ -126,12 +126,12 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     const accepted = page.waitForResponse(response => {
       const sent = response.request();
       return sent.method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/admin/products/${product.id}/editor-sync` &&
+        new URL(response.url()).pathname === `/api/v1/admin/products/${product.id}/editor-commit` &&
         !sent.postDataJSON().captureGallery;
     });
     await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
     const queued = await accepted;
-    expect(queued.status(), await queued.text()).toBe(202);
+    expect(queued.status(), await queued.text()).toBe(200);
     await expect(editor).toHaveCount(0, { timeout: 2500 });
     await expect(page.locator(".catalog-action-notice")).toContainText("Изменения товара сохранены");
     return (await queued.json()).saveId;
@@ -177,7 +177,13 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     job.channel === "wb")?.status, { timeout: 45_000 }).toBe("created");
   expect((await readPlan()).links[String(variants[0].id)]?.wb).toBeTruthy();
 
-  await page.evaluate(id => localStorage.removeItem(`ficusin:product-edit-draft:v1:${id}`), product.id);
+  const me = await context.request.get("/api/v1/auth/me");
+  expect(me.ok()).toBeTruthy();
+  const accountId = (await me.json()).user.id;
+  expect(accountId).toBeGreaterThan(0);
+  await page.evaluate(({id, accountId}) => {
+    localStorage.removeItem(`ficusin:product-edit-draft:v1:${id}:account:${accountId}`);
+  }, {id: product.id, accountId});
   await page.goto(`/admin?section=products&product=${product.id}`);
   await editor.getByRole("tab", { name: "Товар", exact: true }).click();
   await editor.getByRole("button", { name: "Вручную", exact: true }).click();
@@ -213,7 +219,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await editor.getByRole("textbox", { name: "Артикул Ozon", exact: true }).fill(missingArticle);
   await expect(editor.getByRole("button", { name: "Сохранить", exact: true })).toBeDisabled();
   await editor.getByRole("button", { name: "Проверить товар", exact: true }).click();
-  await expect(editor.getByRole("alert").filter({ hasText: /не найден/ })).toBeVisible();
+  await expect(editor.getByRole("alert").filter({ hasText: `по сохранённой связи "${missingArticle}" площадка ozon не вернула карточку` })).toBeVisible();
   await editor.getByRole("button", { name: "Закрыть редактор", exact: true }).click();
 
   // A legacy client can enqueue an article without checking it. Verify the
@@ -233,12 +239,12 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await errorTrigger.click();
   await expect(error).toBeVisible();
   await expect(error).toContainText("Ozon");
-  await expect(error).toContainText(/не найден/);
+  await expect(error).toContainText(/не найден|не вернула карточку/);
   await expect(error.getByRole("button", { name: "Открыть обмен" })).toBeVisible();
   await page.reload();
   await errorTrigger.click();
   await expect(error).toContainText("Ozon");
-  await expect(error).toContainText(/не найден/);
+  await expect(error).toContainText(/не найден|не вернула карточку/);
   const summaries = await context.request.get("/api/v1/admin/products/editor-sync");
   expect(summaries.ok()).toBeTruthy();
   expect((await summaries.json()).products).toEqual(expect.arrayContaining([
@@ -246,7 +252,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
       productId: product.id,
       saveId: failedSaveID,
       errors: expect.arrayContaining([expect.objectContaining({
-        channel: "ozon", message: expect.stringMatching(/не найден/),
+        channel: "ozon", message: expect.stringMatching(/не найден|не вернула карточку/),
       })]),
     }),
   ]));

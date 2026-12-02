@@ -332,59 +332,84 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		}
 		return ids, nil
 	}
-	// WB search is partial; accept an exact nmID or vendorCode only.
-	var out struct {
-		Cards []struct {
-			ID      int64  `json:"nmID"`
-			Article string `json:"vendorCode"`
-			Photos  any    `json:"photos"`
-			Video   string `json:"video"`
-			Sizes   []struct {
-				SKUs []string `json:"skus"`
-			} `json:"sizes"`
-		} `json:"cards"`
-		Cursor struct {
-			UpdatedAt string `json:"updatedAt"`
-			NmID      int64  `json:"nmID"`
-			Total     int    `json:"total"`
-		} `json:"cursor"`
+	card, err := p.findWBCard(ctx, identifier, byArticle, false)
+	return wbRemoteIDs(card), err
+}
+
+func wbRemoteIDs(card map[string]any) ce.RemoteIDs {
+	if card == nil {
+		return ce.RemoteIDs{}
 	}
-	cursor := map[string]any{"limit": 100}
-	var found []ce.RemoteIDs
-	for page := 0; page < 100; page++ {
-		if e := p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
-			return ce.RemoteIDs{}, e
+	article, _ := card["vendorCode"].(string)
+	video, _ := card["video"].(string)
+	photos, ok := catalogPhotoURLs(card["photos"])
+	ids := ce.RemoteIDs{ProductID: numericID(card["nmID"]), OfferID: article,
+		ImageCount: len(photos), Gallery: &ce.RemoteGallery{Photos: photos, Incomplete: !ok, Video: video}}
+	if sizes, ok := card["sizes"].([]any); ok && len(sizes) > 0 {
+		size, _ := sizes[0].(map[string]any)
+		if skus, ok := size["skus"].([]any); ok && len(skus) > 0 {
+			ids.Barcode, _ = skus[0].(string)
 		}
-		for _, v := range out.Cards {
-			if v.Article != identifier && (byArticle || strconv.FormatInt(v.ID, 10) != identifier) {
+	}
+	return ids
+}
+
+func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, byArticle, idOnly bool) (map[string]any, error) {
+	filter := map[string]any{"textSearch": identifier, "withPhoto": -1}
+	card, err := p.searchWBCards(ctx, identifier, filter, byArticle, idOnly)
+	n, parseErr := strconv.ParseInt(identifier, 10, 64)
+	if err != nil || card != nil || byArticle || parseErr != nil || n <= 0 || strconv.FormatInt(n, 10) != identifier {
+		return card, err
+	}
+	// The search index may omit a linked card. A catalogue scan may only
+	// recover it by its exact marketplace ID.
+	delete(filter, "textSearch")
+	return p.searchWBCards(ctx, identifier, filter, false, true)
+}
+
+func (p *CatalogPublisher) searchWBCards(ctx context.Context, identifier string, filter map[string]any, byArticle, idOnly bool) (map[string]any, error) {
+	cursor := map[string]any{"limit": 100}
+	var found map[string]any
+	for page := 0; page < 100; page++ {
+		var out struct {
+			Cards  []map[string]any `json:"cards"`
+			Cursor struct {
+				UpdatedAt string `json:"updatedAt"`
+				NmID      int64  `json:"nmID"`
+				Total     int    `json:"total"`
+			} `json:"cursor"`
+			Error bool `json:"error"`
+		}
+		if err := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": filter, "sort": map[string]any{"ascending": true}}}, &out); err != nil {
+			return nil, err
+		}
+		if out.Error {
+			return nil, errors.New("WB вернул ошибку чтения каталога")
+		}
+		for _, card := range out.Cards {
+			id := numericID(card["nmID"])
+			matchesID := !byArticle && id == identifier
+			matchesArticle := !idOnly && card["vendorCode"] == identifier
+			if id == "0" || !(matchesID || matchesArticle) {
 				continue
 			}
-			photos, ok := catalogPhotoURLs(v.Photos)
-			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,
-				ImageCount: len(photos), Gallery: &ce.RemoteGallery{Photos: photos, Incomplete: !ok, Video: v.Video}}
-			if len(v.Sizes) > 0 && len(v.Sizes[0].SKUs) > 0 {
-				ids.Barcode = v.Sizes[0].SKUs[0]
+			if idOnly {
+				return card, nil
 			}
-			found = append(found, ids)
+			if found != nil {
+				return nil, errors.New("найдено несколько товаров WB; укажите точный артикул WB")
+			}
+			found = card
 		}
-		if len(out.Cards) < 100 || out.Cursor.Total < 100 {
-			break
+		if out.Cursor.Total < 100 {
+			return found, nil
 		}
-		if out.Cursor.UpdatedAt == "" {
-			return ce.RemoteIDs{}, errors.New("WB не вернул курсор поиска")
+		if out.Cursor.UpdatedAt == "" || out.Cursor.NmID <= 0 || (cursor["updatedAt"] == out.Cursor.UpdatedAt && cursor["nmID"] == out.Cursor.NmID) {
+			return nil, errors.New("WB не вернул следующий курсор каталога")
 		}
 		cursor = map[string]any{"limit": 100, "updatedAt": out.Cursor.UpdatedAt, "nmID": out.Cursor.NmID}
-		if page == 99 {
-			return ce.RemoteIDs{}, errors.New("слишком много совпадений WB; уточните артикул")
-		}
 	}
-	if len(found) > 1 {
-		return ce.RemoteIDs{}, errors.New("найдено несколько товаров WB; укажите точный артикул WB")
-	}
-	if len(found) == 1 {
-		return found[0], nil
-	}
-	return ce.RemoteIDs{}, nil
+	return nil, errors.New("достигнут предел страниц каталога WB, поиск не завершён")
 }
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
 	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
@@ -486,7 +511,18 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if ids.ProductID != s.IDs.ProductID {
+		if ids.ProductID == "" && s.IDs.ProductID != "" {
+			// A text search may return no card. Verify the frozen nmID and the
+			// seller article together before continuing with gallery readback.
+			ids, err = p.lookup(ctx, ch, s.IDs.ProductID, false)
+			if err != nil {
+				return ce.Result{Progress: s}, err
+			}
+			if ids.ProductID == "" {
+				return result("needs_attention", fmt.Sprintf("WB не вернул карточку при проверке фотографий (nmID %s, артикул %q). Цена не отправлялась", s.IDs.ProductID, r.SellerArticle(ch)))
+			}
+		}
+		if s.IDs.ProductID == "" || ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 			return result("needs_attention", "Связь WB изменилась. Цена не отправлялась")
 		}
 		matcher := newCatalogPhotoMatcher(nil)
@@ -611,7 +647,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
+			if s.IDs.ProductID == "" || ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 				return ce.Result{}, errors.New("связанный товар изменился; артикул созданной карточки менять нельзя")
 			}
 			if s.ReapplyPayload && (r.Barcode == "" || ids.Barcode != r.Barcode) {
@@ -1103,17 +1139,11 @@ func catalogPackagingMatches(actual, desired ce.Packaging, channel string) bool 
 }
 
 func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, desired map[string]any, packagingOnly bool) ([]map[string]any, error) {
-	var out struct {
-		Cards []map[string]any `json:"cards"`
+	card, err := p.findWBCard(ctx, id, false, true)
+	if err != nil {
+		return nil, err
 	}
-	if e := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": map[string]any{"limit": 100}, "filter": map[string]any{"textSearch": id, "withPhoto": -1}}}, &out); e != nil {
-		return nil, e
-	}
-	for _, card := range out.Cards {
-		remoteNumber, ok := card["nmID"].(float64)
-		if !ok || strconv.FormatInt(int64(remoteNumber), 10) != id {
-			continue
-		}
+	if card != nil {
 		update := map[string]any{}
 		for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
 			if v, ok := card[key]; ok {

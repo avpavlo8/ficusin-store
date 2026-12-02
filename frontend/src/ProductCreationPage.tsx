@@ -1,3 +1,5 @@
+import { stageEditorPhoto } from "./editorPhotoUpload";
+import { EditorDraftRecovery } from "./EditorDraftRecovery";
 import { ProductFlowwow } from "./ProductFlowwow";
 import { blankFlowwow, type FlowwowChannel, type FlowwowField } from "./flowwowTypes";
 import {
@@ -65,7 +67,6 @@ import {
   saveProductDraft,
   emptyProductDraft,
   saveDraftMedia,
-  readDraftMedia,
   deleteDraftMedia,
   type ProductCreationDraft,
   type DraftVariant,
@@ -141,20 +142,30 @@ function sharedPhotoToDraft(photo: ProductMedia): DraftMedia {
 
 export function ProductCreationPage({
   onClose,
+  accountId,
   product,
   onSaved,
   canManage,
 }: {
   onClose: () => void;
   product?: Product;
+  accountId: number;
   onSaved: (product: Product, message: string, sync?: EditorSyncSummary) => void;
   canManage: boolean;
 }) {
   const productId = product?.id;
-  const storageKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
+  const legacyKey = product ? `ficusin:product-edit-draft:v1:${product.id}` : draftStorageKey;
+  const storageKey = accountId ? legacyKey + ":account:" + accountId : legacyKey;
   const [initial] = useState(() =>
     loadProductDraft(storageKey, product ? productToDraft(product) : emptyProductDraft()),
   );
+  const [legacyAvailable, setLegacyAvailable] = useState(() => {
+    try {
+      return storageKey !== legacyKey && localStorage.getItem(legacyKey) !== null;
+    } catch {
+      return false;
+    }
+  });
   const [draft, setDraft] = useState<ProductCreationDraft>(() => {
     const recovered = initial.draft;
     return {
@@ -236,15 +247,12 @@ export function ProductCreationPage({
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
   const original = useRef(product);
-  const syncSave = useRef<{
-    id: string;
-    galleryChanged: boolean;
-    measurementChanges: Record<number, string[]>;
-  } | null>(null);
+  const preparedPhotos = useRef(new Map<string, string>());
+  const pendingCommand = useRef<{ signature: string; id: string } | null>(null);
   const serverVariants = useRef<AdminVariant[]>([]);
   const serverMedia = useRef<ProductMedia[]>([]);
   const serverVariantMedia = useRef(new Map<number, ProductMedia[]>());
-  const refreshGalleryOnSave = useRef(false);
+
   const discardStaleDraft = useCallback(
     (fresh: Product) => {
       const current = latest.current;
@@ -293,15 +301,16 @@ export function ProductCreationPage({
       if (!stale) return false;
 
       try {
-        localStorage.removeItem(storageKey);
+        const key =
+          storageKey + ":conflict:" + (current.updatedAt || current.baseSaveId || "initial");
+        saveProductDraft(current, key);
       } catch {
-        // The visible draft can still be reset if browser storage is unavailable.
-      }
-      for (const photo of [
-        ...current.media,
-        ...(current.variants || []).flatMap((row) => row.media || []),
-      ]) {
-        if (!photo.source) void deleteDraftMedia(photo.id).catch(() => undefined);
+        writeBlocked.current = true;
+        setMigrationBlocked(true);
+        setSaveError(
+          "Не удалось создать копию черновика. Освободите место в браузере и откройте карточку повторно.",
+        );
+        return true;
       }
       const next = { ...productToDraft(fresh), baseSaveId: revision };
       latest.current = next;
@@ -378,18 +387,21 @@ export function ProductCreationPage({
     if (!productId) return;
     let active = true;
     const controller = new AbortController();
-    Promise.all([
-      api<{ product: Product }>(`/api/v1/admin/products/${productId}`, {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-      }),
-      api<{ variants: AdminVariant[] }>(`/api/v1/admin/products/${productId}/variants`, {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-      }),
-      api<{ media: ProductMedia[] }>(`/api/v1/admin/products/${productId}/media`, {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-      }),
-    ])
-      .then(async ([fresh, rows, media]) => {
+    const options = () => ({
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+    });
+    // Read the base version before the dependent data. A concurrent commit
+    // during hydration will then always invalidate this editor's base.
+    api<{ product: Product }>(`/api/v1/admin/products/${productId}`, options())
+      .then(async (fresh) => {
+        if (!active) return;
+        const [rows, media] = await Promise.all([
+          api<{ variants: AdminVariant[] }>(
+            `/api/v1/admin/products/${productId}/variants`,
+            options(),
+          ),
+          api<{ media: ProductMedia[] }>(`/api/v1/admin/products/${productId}/media`, options()),
+        ]);
         const mediaEntries: Array<[number, ProductMedia[]]> = [];
         for (let offset = 0; offset < (rows.variants || []).length; offset += 2) {
           if (!active) return;
@@ -425,6 +437,19 @@ export function ProductCreationPage({
           const placeholder = latest.current.variants?.find((item) => item.id === "first");
           const variants = serverVariants.current.map((row, index) => {
             const next = variantToDraft(row);
+            const committed = latest.current.variants?.find((item) => item.serverId === row.id);
+            if (committed)
+              return {
+                ...next,
+                marketplace: committed.marketplace,
+                marketplaceInitialized: committed.marketplaceInitialized,
+                flowwow: committed.flowwow,
+                sabyEditor: committed.sabyEditor,
+                sabyEditorTouched: committed.sabyEditorTouched,
+                marketplacePriceMode: committed.marketplacePriceMode,
+                ozon: committed.ozon,
+                wb: committed.wb,
+              };
             if (index !== 0 || !placeholder) return next;
             return {
               ...next,
@@ -455,7 +480,14 @@ export function ProductCreationPage({
           update({
             remoteInitialized: true,
             ...(variants.length
-              ? { variants: [...variants, ...newVariants], selectedVariantId: variants[0].id }
+              ? {
+                  variants: [...variants, ...newVariants],
+                  selectedVariantId: variants.some(
+                    (row) => row.id === latest.current.selectedVariantId,
+                  )
+                    ? latest.current.selectedVariantId
+                    : variants[0].id,
+                }
               : {}),
             ...(serverMedia.current.length
               ? {
@@ -729,7 +761,7 @@ export function ProductCreationPage({
             if (wb.wbPriceMissing) unpricedWBLinks.current.set(variantId, wb.externalIds.productId);
             else unpricedWBLinks.current.delete(variantId);
           }
-          const value = marketplaceOf(row);
+          const value = row.marketplace;
           const merged = mergeMarketplaceCards(value, data.cards, {
             name: current.name,
             description: current.description,
@@ -889,6 +921,24 @@ export function ProductCreationPage({
         await saveDraftMedia(id, file);
         const photo: DraftMedia = { id, name: file.name, type: file.type };
         update(appendGalleryMedia(latest.current, variant.id, photo));
+        if (productId && file.type.startsWith("image/")) {
+          try {
+            const token = await stageEditorPhoto(productId, photo);
+            preparedPhotos.current.set(id, token);
+            const mark = (item: DraftMedia) =>
+              item.id === id
+                ? { ...item, prepared: { productId, accountId, token, createdAt: Date.now() } }
+                : item;
+            const current = latest.current;
+            update({
+              media: current.media.map(mark),
+              cover: current.cover && mark(current.cover),
+              variants: current.variants?.map((row) => ({ ...row, media: row.media?.map(mark) })),
+            });
+          } catch (error) {
+            setMediaError(`Фото «${file.name}» осталось в черновике. ${(error as Error).message}`);
+          }
+        }
       }
     } catch {
       setMediaError("Не удалось сохранить файл. Проверьте свободное место в браузере.");
@@ -988,43 +1038,8 @@ export function ProductCreationPage({
     }
     setSaving(true);
     setRemoteError("");
-    let saveStep = "Сохранение товара на сайте";
-    const save = syncSave.current ?? {
-      id: crypto.randomUUID(),
-      galleryChanged: false,
-      measurementChanges: {},
-    };
-    syncSave.current = save;
-    const siteSave = (action: "begin" | "finish" | "release", baseSaveId?: string) =>
-      api(`/api/v1/admin/products/${targetProduct.id}/editor-save`, {
-        method: "PUT",
-        body: JSON.stringify({ saveId: save.id, action, baseSaveId }),
-        signal: AbortSignal.timeout(action === "release" ? 3000 : 10000),
-      });
-    // Stop sending site edits before the server-side save lease can expire.
-    const saveSignal = AbortSignal.timeout(9 * 60_000);
-    const saveRequest = <T,>(path: string, options?: RequestInit) =>
-      api<T>(path, { ...options, signal: saveSignal });
-    let acquired = false;
+    let committing = false;
     try {
-      if (productId) {
-        try {
-          await siteSave("begin", latest.current.baseSaveId ?? "");
-          acquired = true;
-        } catch (error) {
-          const { product: fresh } = await api<{ product: Product }>(
-            `/api/v1/admin/products/${productId}`,
-            { signal: AbortSignal.timeout(10000) },
-          );
-          if (!discardStaleDraft(fresh)) throw error;
-          syncSave.current = null;
-          setConfirmPrices(null);
-          setRemoteLoaded(false);
-          setLoading(true);
-          setRemoteRevision((value) => value + 1);
-          return;
-        }
-      }
       const base = original.current!;
       const body: Record<string, unknown> = {};
       if (draft.name !== base.name) body.name = draft.name.trim();
@@ -1052,19 +1067,9 @@ export function ProductCreationPage({
       if (Object.keys(attrs).length) body.attributes = attrs;
       const removed = variants.filter((item) => item.removePending && item.serverId);
       const productPath = `/api/v1/admin/products/${targetProduct.id}`;
-      const readVariants = () =>
-        saveRequest<{ variants: AdminVariant[] }>(`${productPath}/variants`);
-      const promotedIds = new Set<number>();
-      if (removed.length) {
-        serverVariants.current = (await readVariants()).variants;
-        for (const item of removed) {
-          if (
-            item.removalCoverId &&
-            !serverVariants.current.some((row) => row.id === item.serverId)
-          )
-            promotedIds.add(item.removalCoverId);
-        }
-      }
+      const variantIds = new Map(
+        variants.map((row, index) => [row.id, row.serverId ?? -(index + 1)]),
+      );
       const edits = [];
       for (const item of variants) {
         if (item.removePending) continue;
@@ -1074,7 +1079,7 @@ export function ProductCreationPage({
             throw new Error("Список вариантов изменился. Откройте карточку заново.");
           if (!canManage) throw new Error("Создание вариантов доступно владельцу.");
           edits.push({
-            id: -(edits.length + 1),
+            id: variantIds.get(item.id)!,
             label: item.label,
             priceMinor: Math.round(Number(item.price) * 100),
             wholesaleMinQty: Number(item.wholesaleMinQty),
@@ -1112,328 +1117,69 @@ export function ProductCreationPage({
                 active: item.active,
                 archived: item.archived,
                 attributes,
-                externalIds: old.externalIds,
               }
             : { id: item.serverId, label: item.label, attributes },
         );
       }
-      for (const edit of edits) {
-        const { id, attributes } = edit;
-        if (!id || id < 0 || !attributes) continue;
-        const changed = ["height_cm", "pot_diameter_cm"].filter((code) => code in attributes);
-        if (changed.length) {
-          save.measurementChanges[id] = [
-            ...new Set([...(save.measurementChanges[id] || []), ...changed]),
-          ];
-        }
-      }
       if (edits.length) body.variants = edits;
-      if (Object.keys(body).length) {
-        const result = await saveRequest<{ product: Product }>(
-          `/api/v1/admin/products/${targetProduct.id}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify(body),
-          },
-        );
-        original.current = result.product;
-      }
-      if (edits.length) {
-        saveStep = "Проверка сохранённых вариантов";
-        const rows = await saveRequest<{ variants: AdminVariant[] }>(
-          `/api/v1/admin/products/${targetProduct.id}/variants`,
-        );
-        serverVariants.current = rows.variants || [];
-        const selectedIndex = variants.findIndex((item) => item.id === variant.id);
-        const nextVariants = serverVariants.current.map((row) => {
-          const previous =
-            variants.find((item) => item.serverId === row.id) ||
-            variants.find((item) => !item.serverId && item.label === row.label);
-          return {
-            ...variantToDraft(row),
-            ...(previous
-              ? {
-                  marketplacePriceMode: previous.marketplacePriceMode,
-                  marketplace: previous.marketplace,
-                  flowwow: previous.flowwow,
-                  marketplaceInitialized: previous.marketplaceInitialized,
-
-                  sabyEditor: previous.sabyEditor,
-                  sabyEditorTouched: previous.sabyEditorTouched,
-                  ozon: previous.ozon,
-                  wb: previous.wb,
-                  media: previous.media,
-                  mediaInitialized: previous.mediaInitialized,
-                  mediaCustomized: previous.mediaCustomized,
-                  removePending: previous.removePending,
-                  removalCoverId: previous.removalCoverId,
-                }
-              : {}),
-          };
-        });
-        update({
-          variants: nextVariants,
-          selectedVariantId: nextVariants[selectedIndex]?.id || nextVariants[0]?.id,
-        });
-      }
-      const mediaChanged = (items: DraftMedia[], known: ProductMedia[]) =>
-        items.length !== known.length ||
-        items.some((item, index) => known[index]?.id !== item.serverId) ||
-        items.find((item) => item.type.startsWith("image/"))?.serverId !==
-          known.find((photo) => photo.primary)?.id;
-      saveStep = "Сохранение фотографий";
-      if (refreshGalleryOnSave.current || promotedIds.size) {
-        const productGallery = `/api/v1/admin/products/${targetProduct.id}/media`;
-        const remainingVariants = serverVariants.current;
-        const { media } = await saveRequest<{ media: ProductMedia[] }>(productGallery);
-        const variantMedia = new Map<number, ProductMedia[]>();
-        for (const row of remainingVariants) {
-          const gallery = await saveRequest<{ media: ProductMedia[] }>(
-            `/api/v1/admin/variants/${row.id}/media`,
-          );
-          variantMedia.set(row.id, gallery.media);
-        }
-        const variantMediaIds = new Set([...variantMedia.values()].flat().map((item) => item.id));
-        serverMedia.current = media.filter((item) => !variantMediaIds.has(item.id));
-        serverVariantMedia.current = variantMedia;
-        const existingIds = new Set(latest.current.media.map((photo) => photo.serverId));
-        const promoted = serverMedia.current.filter(
-          (photo) => promotedIds.has(photo.id) && !existingIds.has(photo.id),
-        );
-        if (promoted.length)
-          update({ media: [...latest.current.media, ...promoted.map(sharedPhotoToDraft)] });
-      }
-      if (
-        save &&
-        !save.galleryChanged &&
-        (mediaChanged(latest.current.media, serverMedia.current) ||
-          (latest.current.variants || []).some(
-            (row) =>
-              row.serverId &&
-              row.mediaInitialized &&
-              !row.archived &&
-              !row.removePending &&
-              mediaChanged(
-                variantMediaToPersist(latest.current, row.id),
-                serverVariantMedia.current.get(row.serverId) || [],
-              ),
-          ))
-      ) {
-        await saveRequest(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
-          method: "POST",
-          body: JSON.stringify({ saveId: save.id, captureGallery: true }),
-        });
-        save.galleryChanged = true;
-      }
-      const finishGalleries: Array<() => Promise<void>> = [];
-      refreshGalleryOnSave.current = true;
-      const syncGallery = async (
-        initialItems: DraftMedia[],
+      type PhotoRef = { mediaId: number } | { upload: string };
+      const galleries: { variantId: number; before: number[]; photos: PhotoRef[] }[] = [];
+      const prepareGallery = async (
+        variantId: number,
+        items: DraftMedia[],
         known: ProductMedia[],
-        path: string,
-        persist: (items: DraftMedia[]) => void,
-        remember: (items: ProductMedia[]) => void,
       ) => {
-        let items = [...initialItems];
-        const synced = [...known];
-        const assigned = new Set(items.map((item) => item.serverId));
-        for (const item of [...items]) {
-          if (item.source) {
-            if (known.some((row) => row.id === item.serverId)) continue;
-            const existing = known.find((row) => row.url === item.source && !assigned.has(row.id));
-            let saved = existing;
-            if (!saved) {
-              const available = [
-                ...serverMedia.current,
-                ...[...serverVariantMedia.current.values()].flat(),
-              ];
-              const source =
-                available.find((row) => row.id === item.serverId) ||
-                available.find((row) => row.url === item.source);
-              if (!source)
-                throw new Error(
-                  `Фото «${item.name}» больше нет в галерее товара. Удалите его из черновика или загрузите заново. Остальные изменения сохранены в черновике.`,
-                );
-              const copied = await saveRequest<{ media: ProductMedia }>(`${path}/copy`, {
-                method: "POST",
-                body: JSON.stringify({ mediaId: source.id }),
-              });
-              saved = copied.media;
-              synced.push(saved);
-              remember([...synced]);
-            }
-            assigned.add(saved.id);
-            const { id, url } = saved;
-            items = items.map((photo) =>
-              photo.id === item.id ? { ...photo, source: url, serverId: id } : photo,
-            );
-            persist(items);
+        if (
+          items.length === known.length &&
+          items.every((photo, i) => photo.serverId === known[i].id) &&
+          (!items.length || known[0].primary)
+        )
+          return;
+        const photos: PhotoRef[] = [];
+        for (const item of items) {
+          const all = [
+            ...known,
+            ...serverMedia.current,
+            ...[...serverVariantMedia.current.values()].flat(),
+          ];
+          const byId = item.serverId && all.find((photo) => photo.id === item.serverId);
+          if (byId) {
+            photos.push({ mediaId: byId.id });
             continue;
           }
-          const blob = await readDraftMedia(item.id);
-          if (!blob) throw new Error(`Не найден файл ${item.name}. Добавьте его ещё раз.`);
-          if (!item.type.startsWith("image/"))
-            throw new Error(
-              "Текст и варианты сохранены. Видео осталось в черновике: его отправка пока недоступна.",
-            );
-          let uploadBlob = blob;
-          if (!["image/jpeg", "image/png", "image/gif"].includes(blob.type)) {
-            const bitmap = await createImageBitmap(blob);
-            const canvas = document.createElement("canvas");
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            const context = canvas.getContext("2d");
-            if (!context) {
-              bitmap.close();
-              throw new Error("Не удалось подготовить фотографию.");
-            }
-            context.fillStyle = "#fff";
-            context.fillRect(0, 0, canvas.width, canvas.height);
-            context.drawImage(bitmap, 0, 0);
-            bitmap.close();
-            uploadBlob = await new Promise<Blob>((resolve, reject) =>
-              canvas.toBlob(
-                (result) =>
-                  result
-                    ? resolve(result)
-                    : reject(new Error("Не удалось подготовить фотографию.")),
-                "image/jpeg",
-                0.92,
-              ),
-            );
+          if (item.source) {
+            const source = all.find((row) => row.url === item.source);
+            if (!source)
+              throw new Error(`Фото «${item.name}» отсутствует в карточке. Выберите его заново.`);
+            photos.push({ mediaId: source.id });
+            continue;
           }
-          const formData = new FormData();
-          formData.append("file", uploadBlob, item.name);
-          const uploaded = await saveRequest<{ media: ProductMedia }>(path, {
-            method: "POST",
-            body: formData,
-          });
-          synced.push(uploaded.media);
-          remember([...synced]);
-          items = items.map((photo) =>
-            photo.id === item.id
-              ? { ...photo, source: uploaded.media.url, serverId: uploaded.media.id }
-              : photo,
-          );
-          persist(items);
+          let token =
+            preparedPhotos.current.get(item.id) ??
+            (item.prepared?.accountId === accountId &&
+            item.prepared.productId === targetProduct.id &&
+            Date.now() - item.prepared.createdAt < 29 * 86400_000
+              ? item.prepared.token
+              : undefined);
+          if (!token) {
+            token = await stageEditorPhoto(targetProduct.id, item);
+            preparedPhotos.current.set(item.id, token);
+          }
+          photos.push({ upload: token });
         }
-        // A later gallery may need to copy a row marked for removal here.
-        finishGalleries.push(async () => {
-          const wantedIds = new Set(items.map((item) => item.serverId).filter(Boolean));
-          for (const removed of [...synced]) {
-            if (wantedIds.has(removed.id)) continue;
-            if (!canManage) throw new Error("Удаление сохранённых фотографий доступно владельцу.");
-            await saveRequest(`${path}/${removed.id}`, { method: "DELETE" });
-            synced.splice(
-              synced.findIndex((item) => item.id === removed.id),
-              1,
-            );
-            remember([...synced]);
-          }
-          if (mediaChanged(items, synced)) {
-            const primaryId = items.find((item) => item.type.startsWith("image/"))?.serverId;
-            await saveRequest(`${path}/order`, {
-              method: "PUT",
-              body: JSON.stringify({ mediaIds: items.map((item) => item.serverId), primaryId }),
-            });
-            remember(
-              items.map((item, index) => ({
-                ...synced.find((photo) => photo.id === item.serverId)!,
-                sortOrder: index,
-                primary: item.serverId === primaryId,
-              })),
-            );
-          }
-        });
+        galleries.push({ variantId, before: known.map((row) => row.id), photos });
       };
-      await syncGallery(
-        latest.current.media,
-        serverMedia.current,
-        `/api/v1/admin/products/${targetProduct.id}/media`,
-        (media) => {
-          const cover = commonCover(latest.current);
-          update({
-            media,
-            cover: cover ? media.find((item) => item.id === cover.id) || cover : null,
-          });
-        },
-        (media) => {
-          serverMedia.current = media;
-        },
-      );
-      for (const item of latest.current.variants || []) {
-        const variantId = item.serverId;
-        if (!variantId || !item.mediaInitialized || item.archived || item.removePending) continue;
-        await syncGallery(
-          variantMediaToPersist(latest.current, item.id),
-          serverVariantMedia.current.get(variantId) || [],
-          `/api/v1/admin/variants/${variantId}/media`,
-          (media) =>
-            update({
-              variants: latest.current.variants?.map((row) =>
-                row.id === item.id ? { ...row, media } : row,
-              ),
-            }),
-          (media) => {
-            serverVariantMedia.current.set(variantId, media);
-          },
+      await prepareGallery(0, latest.current.media, serverMedia.current);
+      for (const row of variants) {
+        if (!row.mediaInitialized || row.archived || row.removePending) continue;
+        await prepareGallery(
+          variantIds.get(row.id)!,
+          variantMediaToPersist(latest.current, row.id),
+          serverVariantMedia.current.get(row.serverId ?? 0) ?? [],
         );
       }
-      for (const finish of finishGalleries) await finish();
-      if (removed.length) {
-        saveStep = "Удаление вариантов";
-        const toRemove = removed.filter((item) =>
-          serverVariants.current.some((row) => row.id === item.serverId && !row.archived),
-        );
-        if (toRemove.length) {
-          const result = await saveRequest<{ product: Product }>(productPath, {
-            method: "PATCH",
-            body: JSON.stringify({
-              variants: toRemove.map((item) => ({ id: item.serverId, remove: true })),
-            }),
-          });
-          original.current = result.product;
-        }
-        if (toRemove.length) serverVariants.current = (await readVariants()).variants;
-        const variantMediaIds = new Set(
-          serverVariants.current.flatMap((row) =>
-            (serverVariantMedia.current.get(row.id) || []).map((photo) => photo.id),
-          ),
-        );
-        const { media } = await saveRequest<{ media: ProductMedia[] }>(`${productPath}/media`);
-        serverMedia.current = media.filter((photo) => !variantMediaIds.has(photo.id));
-        const draftMedia = new Map(latest.current.media.map((photo) => [photo.serverId, photo]));
-        update({
-          media: serverMedia.current.map(
-            (photo) => draftMedia.get(photo.id) ?? sharedPhotoToDraft(photo),
-          ),
-          variants: latest.current.variants?.flatMap((item) => {
-            if (!item.removePending) return [item];
-            const row = serverVariants.current.find((entry) => entry.id === item.serverId);
-            return row ? [{ ...item, archived: row.archived, removePending: !row.archived }] : [];
-          }),
-        });
-      }
-      refreshGalleryOnSave.current = false;
-      const primary = commonCover(latest.current);
-      if (original.current && primary?.source) {
-        original.current = { ...original.current, image: primary.source };
-      }
-      saveStep = "Сохранение подборок";
-      for (const [collectionId, included] of Object.entries(
-        latest.current.collectionMemberships || {},
-      )) {
-        await saveRequest(
-          `/api/v1/admin/products/${targetProduct.id}/collections/${collectionId}`,
-          {
-            method: "PUT",
-            body: JSON.stringify({ included }),
-          },
-        );
-      }
-      const syncWarnings: string[] = [];
-      const planVariants = (latest.current.variants || [])
-        .filter((row) => row.serverId && !row.archived && !row.removePending)
+      const planVariants = variants
+        .filter((row) => !row.archived && !row.removePending)
         .map((row) => {
           const marketplace = marketplaceOf(row);
           const links = channelLinks[String(row.serverId)] || {};
@@ -1451,7 +1197,7 @@ export function ProductCreationPage({
               destination.article = sku;
           }
           return {
-            variantId: row.serverId,
+            variantId: variantIds.get(row.id)!,
             priceMode: row.marketplacePriceMode || "auto",
             saby: sabyOf(row),
             marketplace,
@@ -1469,80 +1215,81 @@ export function ProductCreationPage({
             },
           };
         });
-      setCollectionsRevision((value) => value + 1);
-      const archived = removed.filter((item) =>
-        serverVariants.current.some((row) => row.id === item.serverId && row.archived),
+      const command = {
+        baseSaveId: latest.current.baseSaveId ?? "",
+        product: body,
+        galleries,
+        remove: removed.map((row) => row.serverId!),
+        collections: latest.current.collectionMemberships || {},
+        ...(canManage &&
+          (created ||
+            planLoaded.current ||
+            planVariants.some(
+              (row) =>
+                row.flowwow.enabled ||
+                row.marketplace.wb.enabled ||
+                row.marketplace.wb.mode === "link" ||
+                row.marketplace.ozon.enabled ||
+                row.marketplace.ozon.mode === "link",
+            )) && { config: { variants: planVariants } }),
+      };
+      const bytes = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify(command)),
       );
-      const deleted = removed.filter(
-        (item) => !serverVariants.current.some((row) => row.id === item.serverId),
-      );
-      if (removed.length !== archived.length + deleted.length)
-        throw new Error(
-          "Сервер не обработал удаление вариантов. Для этой функции нужен обновлённый локальный бэкенд.",
-        );
-      if (acquired) {
-        saveStep = "Подтверждение сохранения карточки";
-        await siteSave("finish").catch((error: unknown) => {
-          if (error instanceof TypeError || (error as Error).name === "TimeoutError")
-            return siteSave("finish");
-          throw error;
-        });
+      const signature = Array.from(new Uint8Array(bytes), (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("");
+      const receiptKey = storageKey + ":pending-commit";
+      try {
+        const previous = JSON.parse(sessionStorage.getItem(receiptKey) || "null");
+        if (previous?.signature === signature && typeof previous.id === "string")
+          pendingCommand.current = previous;
+      } catch {
+        /* The in-memory receipt still covers retries in this tab. */
       }
-      if (created) {
-        saveProductDraft(
-          { ...latest.current, remoteInitialized: true, editorTab: "product" },
-          `ficusin:product-edit-draft:v1:${targetProduct.id}`,
-        );
-        // The receipt remains recoverable until every creation step succeeds.
-        // Afterwards the next new card needs its own draft and creation identity.
-        localStorage.removeItem(draftStorageKey);
+      if (pendingCommand.current?.signature !== signature)
+        pendingCommand.current = { signature, id: crypto.randomUUID() };
+      try {
+        sessionStorage.setItem(receiptKey, JSON.stringify(pendingCommand.current));
+      } catch {
+        /* Storage is optional for in-tab retries. */
       }
-      let sync: EditorSyncSummary | undefined;
-      if (save) {
-        const receipt = save;
-        sync = { productId: targetProduct.id, saveId: receipt.id, updating: true, errors: [] };
-        const queue = () =>
-          saveRequest(`/api/v1/admin/products/${targetProduct.id}/editor-sync`, {
+      const saveId = pendingCommand.current.id;
+      const commit = () =>
+        api<{ product: Product; archived: number[] | null; variantIds: Record<string, number> }>(
+          productPath + "/editor-commit",
+          {
             method: "POST",
-            body: JSON.stringify({
-              saveId: receipt.id,
-              ...(canManage &&
-                (created ||
-                  planLoaded.current ||
-                  planVariants.some(
-                    (row) =>
-                      row.flowwow.enabled ||
-                      row.marketplace.wb.enabled ||
-                      row.marketplace.wb.mode === "link" ||
-                      row.marketplace.ozon.enabled ||
-                      row.marketplace.ozon.mode === "link",
-                  )) && {
-                  config: { variants: planVariants },
-                }),
-              galleryChanged: receipt.galleryChanged,
-              measurementChanges: receipt.measurementChanges,
-            }),
-          });
-        try {
-          await queue().catch((cause: unknown) => {
-            if (cause instanceof TypeError) return queue();
-            throw cause;
-          });
-        } catch (cause) {
-          sync = {
-            ...sync,
-            updating: false,
-            errors: [
-              { message: `Не удалось передать изменения площадкам. ${(cause as Error).message}` },
-            ],
-            registrationFailed: true,
-          };
-        }
-        syncSave.current = null;
+            body: JSON.stringify({ ...command, saveId }),
+            signal: AbortSignal.timeout(90000),
+          },
+        );
+      committing = true;
+      const receipt = await commit().catch((error: unknown) => {
+        if (
+          error instanceof TypeError ||
+          (error instanceof DOMException && error.name === "TimeoutError")
+        )
+          return commit();
+        throw error;
+      });
+      committing = false;
+      try {
+        sessionStorage.removeItem(receiptKey);
+      } catch {
+        /* Saved on the server. */
       }
+      const syncWarnings: string[] = [];
+      const sync: EditorSyncSummary = {
+        productId: targetProduct.id,
+        saveId,
+        updating: true,
+        errors: [],
+      };
       if (prices.length) {
         try {
-          await saveRequest(`/api/v1/admin/products/${targetProduct.id}/editor-prices/confirm`, {
+          await api(`/api/v1/admin/products/${targetProduct.id}/editor-prices/confirm`, {
             method: "POST",
             body: JSON.stringify({ variants: prices }),
           });
@@ -1553,26 +1300,78 @@ export function ProductCreationPage({
               ? "Сервер не подтвердил постановку в очередь. Откройте обмен и проверьте статус цен."
               : (cause as Error).message;
           syncWarnings.push(`Проверьте отправку цен. ${reason}`);
-          if (sync)
-            sync = {
-              ...sync,
-              errors: [...sync.errors, { message: `Цены площадок. ${reason}` }],
-            };
+          sync.errors.push({ message: `Цены площадок. ${reason}` });
         }
       }
       setConfirmPrices(null);
-      const message = `Изменения товара сохранены.${deleted.length ? ` Удалено вариантов: ${deleted.length}.` : ""}${archived.length ? ` В архиве из-за связей: ${archived.map((item) => item.label || item.sku).join(", ")}.` : ""}${syncWarnings.length ? ` ${syncWarnings.join(" ")}` : ""}`;
-      if (acquired) update({ baseSaveId: save.id });
-      onSaved(original.current || targetProduct, message, sync);
+      const archived = removed.filter((row) => receipt.archived?.includes(row.serverId!));
+      const deleted = removed.length - archived.length;
+      const message = [
+        "Изменения товара сохранены.",
+        deleted ? `Удалено вариантов: ${deleted}.` : "",
+        archived.length
+          ? `В архиве из-за связей: ${archived.map((row) => row.label).join(", ")}.`
+          : "",
+        ...syncWarnings,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      try {
+        const selected = variant && variantIds.get(variant.id);
+        const selectedId = selected && (selected > 0 ? selected : receipt.variantIds[selected]);
+        const savedKey = created
+          ? `ficusin:product-edit-draft:v1:${created.id}${accountId ? ":account:" + accountId : ""}`
+          : storageKey;
+        const savedVariants = variants
+          .filter((row) => !row.removePending)
+          .map((row) => {
+            const n = variantIds.get(row.id)!;
+            const serverId = n > 0 ? n : receipt.variantIds[n];
+            return {
+              ...row,
+              id: `variant-${serverId}`,
+              serverId,
+              media: [],
+              mediaInitialized: false,
+            };
+          });
+        saveProductDraft(
+          {
+            ...productToDraft(receipt.product),
+            variants: savedVariants,
+            remoteInitialized: false,
+            baseSaveId: saveId,
+            selectedVariantId: selectedId ? `variant-${selectedId}` : undefined,
+            editorTab: created ? "product" : latest.current.editorTab,
+          },
+          savedKey,
+        );
+        if (created) localStorage.removeItem(storageKey);
+      } catch {
+        /* The revision guard protects any remaining old draft. */
+      }
+      setCollectionsRevision((value) => value + 1);
+      onSaved(receipt.product, message, sync);
     } catch (cause) {
+      if (committing && (cause as { status?: number }).status === 409 && productId) {
+        const fresh = await api<{ product: Product }>(`/api/v1/admin/products/${productId}`).catch(
+          () => null,
+        );
+        if (fresh && discardStaleDraft(fresh.product)) {
+          setConfirmPrices(null);
+          setRemoteLoaded(false);
+          setLoading(true);
+          setRemoteRevision((v) => v + 1);
+          return;
+        }
+      }
       const message =
         cause instanceof TypeError
-          ? `${saveStep}. Сервер не ответил. Черновик сохранён. Проверьте связь и повторите сохранение.`
+          ? "Сервер не подтвердил сохранение. Черновик сохранён. Повторите попытку."
           : (cause as Error).message;
       if (confirmPrices) setPriceError(message);
       else setRemoteError(message);
     } finally {
-      if (productId) await siteSave("release").catch(() => undefined);
       setSaving(false);
     }
   };
@@ -1625,27 +1424,6 @@ export function ProductCreationPage({
         });
         created = result.product;
         update({ remoteCreatedProductId: created.id });
-        const initial = await api<{ variants: AdminVariant[] }>(
-          `/api/v1/admin/products/${created.id}/variants`,
-        );
-        let mapped = [{ ...first, serverId: initial.variants[0].id }];
-        for (const [index, row] of currentVariants.slice(1).entries()) {
-          const result = await api<{ variant: AdminVariant }>(
-            `/api/v1/admin/products/${created.id}/variants`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                label: editorVariantName(row, categorySection, index + 1),
-                priceMinor: Math.round(Number(row.price) * 100),
-                wholesaleMinQty: Number(row.wholesaleMinQty) || 1,
-                active: false,
-                attributes: row.attributes,
-              }),
-            },
-          );
-          mapped = [...mapped, { ...row, serverId: result.variant.id }];
-        }
-        update({ variants: mapped, remoteInitialized: true });
       }
       original.current = created;
       const rows = await api<{ variants: AdminVariant[] }>(
@@ -1655,7 +1433,7 @@ export function ProductCreationPage({
       update({
         variants: latest.current.variants?.map((row, i) => ({
           ...row,
-          serverId: row.serverId || rows.variants[i]?.id,
+          serverId: row.serverId || (i === 0 ? rows.variants[0]?.id : undefined),
         })),
       });
       setSaving(false);
@@ -2129,6 +1907,43 @@ export function ProductCreationPage({
           </button>
         </div>
       </header>
+      {legacyAvailable && (
+        <details>
+          <summary>Черновик из предыдущей версии редактора</summary>
+          <p>У него не указан автор. Перенести его в историю черновиков этого аккаунта?</p>
+          <button
+            type="button"
+            onClick={() => {
+              const recovered = loadProductDraft(legacyKey);
+              if (recovered.error) {
+                setSaveError(recovered.error);
+                return;
+              }
+              if (!recovered.stored) {
+                setLegacyAvailable(false);
+                return;
+              }
+              try {
+                saveProductDraft(recovered.draft, storageKey + ":conflict:legacy");
+                localStorage.removeItem(legacyKey);
+                setLegacyAvailable(false);
+              } catch {
+                setSaveError("Не удалось перенести старый черновик.");
+              }
+            }}
+          >
+            Перенести черновик
+          </button>
+        </details>
+      )}
+      {(product || accountId) && (
+        <EditorDraftRecovery
+          current={draft}
+          storageKey={storageKey}
+          key={storageKey + (draft.baseSaveId || "") + staleDraftNotice + legacyAvailable}
+          restore={update}
+        />
+      )}
       {(saveError || remoteError) && (
         <p role="alert" className="editor-alert">
           {saveError || remoteError}
@@ -2406,6 +2221,28 @@ export function ProductCreationPage({
                         aria-label="СБИС"
                       >
                         <SabyEditorFields
+                          productId={productId}
+                          variantId={variant.serverId}
+                          onMatch={(code, category, folder) => {
+                            const rows = latest.current.variants || [];
+                            const row = rows.find((item) => item.id === variant.id);
+                            if (!row || sabyOf(row).existingCode.trim() !== code) return;
+                            update({
+                              variants: rows.map((item) =>
+                                item === row
+                                  ? {
+                                      ...row,
+                                      sabyEditor: {
+                                        ...sabyOf(row),
+                                        ...(category &&
+                                          !row.sabyEditorTouched?.category && { category }),
+                                        ...(folder && !row.sabyEditorTouched?.folder && { folder }),
+                                      },
+                                    }
+                                  : item,
+                              ),
+                            });
+                          }}
                           value={sabyEditor}
                           onChange={changeSaby}
                           linked={
@@ -2738,7 +2575,7 @@ export function ProductCreationPage({
                     const rows = current.variants || [];
                     const row = rows.find((item) => item.id === variant.id);
                     if (!row) return;
-                    const value = marketplaceOf(row);
+                    const value = row.marketplace;
                     const replacement = replaceMarketplaceCard(value, channel, remote);
                     if (replacement === value) return;
                     update({
@@ -2781,7 +2618,11 @@ export function ProductCreationPage({
               )}
 
               {channelStatuses
-                .filter((status) => status.variantId === variant.serverId)
+                .filter(
+                  (status) =>
+                    status.variantId === variant.serverId &&
+                    !["linked", "synced", "created", "simulated"].includes(status.status),
+                )
                 .map((status) => (
                   <p className="editor-secondary" role="status" key={status.channel}>
                     {status.channel === "wb"

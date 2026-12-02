@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -247,6 +248,25 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 		t.Fatalf("site revision depended on the marketplace queue: %+v, %v", fresh, err)
 	}
 
+	next := EditorSiteSaveInput{SaveID: saveID(), BaseSaveID: &local, Action: "begin"}
+	if err := r.EditorSiteSave(ctx, actor, product.ID, next); err != nil {
+		t.Fatal(err)
+	}
+	job := EditorSyncJobInput{SaveID: next.SaveID, FinishSiteSave: true, GalleryChanged: true}
+	for range 2 {
+		if err := r.QueueEditorSync(ctx, actor, product.ID, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var queued bool
+	if err := pool.QueryRow(ctx, `SELECT site_saved_at IS NOT NULL AND queued_at IS NOT NULL AND site_save_started_at IS NULL FROM catalog_editor_sync_jobs WHERE save_id=$1`, next.SaveID).Scan(&queued); err != nil || !queued {
+		t.Fatalf("atomic site finish and queue: %v %v", queued, err)
+	}
+	job.GalleryChanged = false
+	if err := r.QueueEditorSync(ctx, actor, product.ID, job); !errors.Is(err, ErrEditorSaveIDReused) {
+		t.Fatalf("changed replay: %v", err)
+	}
+
 	exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary,sort_order)
 		VALUES($1,$2,'https://example.test/one.jpg',1,0),($1,$2,'https://example.test/two.jpg',0,1)`, product.ID, variant)
 	variantMedia, err := r.ListVariantMedia(ctx, variant)
@@ -265,4 +285,102 @@ func TestEditorSyncJobsLiveDatabase(t *testing.T) {
 		variantMedia[1].ID != firstPhoto || variantMedia[1].Primary || variantMedia[1].SortOrder != 1 {
 		t.Fatalf("gallery order and cover were not saved: %+v, %v", variantMedia, err)
 	}
+
+	t.Run("atomic editor", func(t *testing.T) {
+		baseline := next.SaveID
+		desc := "Atomic update"
+		input := EditorCommit{SaveID: saveID(), Base: &baseline, Product: ProductUpdate{Description: &desc},
+			Galleries: []EditorGallery{{VariantID: variant, Before: []int64{secondPhoto, firstPhoto}, Photos: []EditorPhotoRef{{Upload: "missing"}}}}}
+		if _, err = r.CommitEditor(ctx, actor, product.ID, input); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("missing photo: %v", err)
+		}
+		fresh, err = r.ReadProduct(ctx, product.ID)
+		if err != nil || fresh.Description == desc || fresh.EditorSaveID != baseline {
+			t.Fatalf("partial save: %+v %v", fresh, err)
+		}
+		var count int
+		if err = pool.QueryRow(ctx, "SELECT count(*) FROM catalog_editor_sync_jobs WHERE save_id=$1", input.SaveID).Scan(&count); err != nil || count != 0 {
+			t.Fatal("failed save queued", count, err)
+		}
+		token := "test-" + tag
+		if err = r.StageEditorUpload(ctx, actor, product.ID, token, "card.jpg", "large.jpg"); err != nil {
+			t.Fatal(err)
+		}
+		input.Galleries[0].Photos = []EditorPhotoRef{{Upload: token}, {MediaID: firstPhoto}}
+		input.Collections = map[int64]bool{-1: true}
+		if _, err = r.CommitEditor(ctx, actor, product.ID, input); err == nil {
+			t.Fatal("invalid collection committed")
+		}
+		unchanged, err := r.ListVariantMedia(ctx, variant)
+		if err != nil || !reflect.DeepEqual(unchanged, variantMedia) {
+			t.Fatalf("gallery not rolled back %v %v", unchanged, err)
+		}
+		input.Collections = nil
+		receipt, err := r.CommitEditor(ctx, actor, product.ID, input)
+		if err != nil || receipt.Product.Description != desc || receipt.Product.EditorSaveID != input.SaveID {
+			t.Fatalf("receipt %+v %v", receipt, err)
+		}
+		replay, err := r.CommitEditor(ctx, actor, product.ID, input)
+		if err != nil || replay.SaveID != receipt.SaveID {
+			t.Fatal("replay", err)
+		}
+		media, err := r.ListVariantMedia(ctx, variant)
+		if err != nil || len(media) != 2 || media[0].URL != "large.jpg" || !media[0].Primary || media[1].ID != firstPhoto {
+			t.Fatalf("gallery %+v %v", media, err)
+		}
+		input.SaveID = saveID()
+		if _, err = r.CommitEditor(ctx, actor, product.ID, input); !errors.Is(err, ErrEditorSiteSaveChanged) {
+			t.Fatal("old draft accepted", err)
+		}
+		// A settings edit and measured height may still be waiting when the next
+		// user saves text. The worker must receive both in the latest revision.
+		exec(`UPDATE catalog_editor_sync_jobs SET config=$2,measurement_changes=$3 WHERE save_id=$1`, receipt.SaveID, second.Config, map[int64][]string{variant: {"height_cm"}})
+		input.Base = &receipt.SaveID
+		input.Galleries = nil
+		otherInput := input
+		otherInput.SaveID = saveID()
+		results := make(chan error, 2)
+		secondActor := Actor{Role: RoleManager}
+		if err = pool.QueryRow(ctx, `INSERT INTO customers(phone,full_name,consent_at) VALUES($1,'Second editor',NOW()) RETURNING id`, "atomic-second-"+tag).Scan(&secondActor.CustomerID); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			exec("DELETE FROM admin_audit_log WHERE actor_customer_id=$1", secondActor.CustomerID)
+			exec("DELETE FROM customers WHERE id=$1", secondActor.CustomerID)
+		}()
+		go func() { _, err := r.CommitEditor(ctx, actor, product.ID, input); results <- err }()
+		go func() { _, err := r.CommitEditor(ctx, secondActor, product.ID, otherInput); results <- err }()
+		first, second := <-results, <-results
+		if !((first == nil && errors.Is(second, ErrEditorSiteSaveChanged)) || (second == nil && errors.Is(first, ErrEditorSiteSaveChanged))) {
+			t.Fatalf("concurrent saves: %v, %v", first, second)
+		}
+		var plan EditorPlan
+		var measurements map[int64][]string
+		if err = pool.QueryRow(ctx, `SELECT config,measurement_changes FROM catalog_editor_sync_jobs WHERE product_id=$1 AND queued_at IS NOT NULL AND NOT packaging_only ORDER BY queued_at DESC,id DESC LIMIT 1`, product.ID).Scan(&plan, &measurements); err != nil || len(plan.Variants) == 0 || len(measurements[variant]) == 0 {
+			t.Fatalf("pending settings or measurements lost: %+v %+v %v", plan, measurements, err)
+		}
+		unused := token + "-unused"
+		if err = r.StageEditorUpload(ctx, actor, product.ID, unused, "unused-card", "unused-large"); err != nil {
+			t.Fatal(err)
+		}
+		exec("UPDATE catalog_editor_uploads SET created_at=NOW()-INTERVAL '31 days' WHERE product_id=$1", product.ID)
+		var cleaner deletedEditorPhotos
+		for range 2 {
+			if err = r.cleanEditorUpload(ctx, &cleaner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prefix := fmt.Sprintf("products/%d/%s", product.ID, unused)
+		if !reflect.DeepEqual([]string(cleaner), []string{prefix + "-card.jpg", prefix + "-large.jpg"}) {
+			t.Fatalf("cleaned keys %+v", cleaner)
+		}
+		exec("DELETE FROM media_mirror WHERE source_url=$1", "upload://"+token)
+	})
+}
+
+type deletedEditorPhotos []string
+
+func (p *deletedEditorPhotos) Delete(_ context.Context, key string) error {
+	*p = append(*p, key)
+	return nil
 }

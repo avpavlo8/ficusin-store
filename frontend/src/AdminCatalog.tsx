@@ -525,12 +525,14 @@ function catalogURL(patch: Record<string, string | null>) {
   return url.pathname + url.search;
 }
 export function Products({
+  accountId,
   can,
   onError,
   registerBeforeLeave,
 }: {
   can: (permission: string) => boolean;
   onError: (value: string) => void;
+  accountId: number;
   registerBeforeLeave?: (fn: () => Promise<boolean>) => () => void;
 }) {
   const [view, setView] = useState<"catalog" | "reviews" | LinkChannel>("catalog");
@@ -966,6 +968,7 @@ export function Products({
     return (
       <Suspense fallback={<p role="status">Загружаем редактор товара…</p>}>
         <ProductCreationPage
+          accountId={accountId}
           key={editing.id}
           product={editing}
           canManage={can("products.manage")}
@@ -977,7 +980,12 @@ export function Products({
   if (creating)
     return (
       <Suspense fallback={<p role="status">Загружаем редактор товара…</p>}>
-        <ProductCreationPage canManage={can("products.manage")} onSaved={saved} onClose={close} />
+        <ProductCreationPage
+          accountId={accountId}
+          canManage={can("products.manage")}
+          onSaved={saved}
+          onClose={close}
+        />
       </Suspense>
     );
   return (

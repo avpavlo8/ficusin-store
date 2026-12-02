@@ -238,7 +238,12 @@ export default function AdminPage() {
                 </Suspense>
               )}
               {section === "products" && (
-                <Products can={can} onError={setError} registerBeforeLeave={registerBeforeLeave} />
+                <Products
+                  accountId={data.user.id}
+                  can={can}
+                  onError={setError}
+                  registerBeforeLeave={registerBeforeLeave}
+                />
               )}
               {section === "settings" && data.role === "owner" && <Settings onError={setError} />}
               {section === "collections" && (

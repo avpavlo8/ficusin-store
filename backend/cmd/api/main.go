@@ -313,12 +313,16 @@ func main() {
 	procurementService := procurement.NewServiceWithExecutor(procurementStore, procurementExecutor)
 	photoStorage := photos.NewStorage(cfg.Photos.Endpoint, cfg.Photos.Region, cfg.Photos.Bucket, cfg.Photos.AccessKey, cfg.Photos.SecretKey)
 	var productPhotoStorage interface {
+		Delete(context.Context, string) error
 		Configured() bool
 		Put(context.Context, string, []byte, string) error
 		PublicURL(string) string
 	} = photoStorage
 	if stagingPublicFiles != nil {
 		productPhotoStorage = stagingPublicFiles
+	}
+	if productPhotoStorage.Configured() {
+		go adminRepository.CleanEditorUploads(ctx, logger, productPhotoStorage)
 	}
 	analyticsStore := commerceanalytics.NewStore(pool)
 	metrikaWorker := analyticsStore.WithMetrika(cfg.MetrikaMPToken, cfg.SiteURL, func() string { return shopSettings.All()[settings.MetrikaID] })

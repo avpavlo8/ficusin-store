@@ -59,6 +59,10 @@ func validateVariantEdits(actor Actor, edits []VariantEdit) error {
 // All product and size changes share UpdateProduct's transaction. A rejected
 // size rolls back the content, other sizes and outgoing price proposals too.
 func saveVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, edits []VariantEdit) error {
+	return applyVariantEdits(ctx, tx, actor, productID, edits, nil)
+}
+
+func applyVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, edits []VariantEdit, newIDs map[int64]int64) error {
 	for _, edit := range edits {
 		if edit.Remove {
 			if err := removeProductVariant(ctx, tx, actor, productID, edit.ID); err != nil {
@@ -79,6 +83,9 @@ func saveVariantEdits(ctx context.Context, tx pgx.Tx, actor Actor, productID int
     VALUES($1,BTRIM($2),COALESCE($3,0),COALESCE($4,1),COALESCE($5,FALSE)::int,CURRENT_TIMESTAMP) RETURNING id`, productID, edit.Label, edit.PriceMinor, edit.WholesaleMinQty, edit.Active).Scan(&id)
 			if err != nil {
 				return err
+			}
+			if newIDs != nil {
+				newIDs[edit.ID] = id
 			}
 			// No stock is created or copied: only the Saby inventory exchange owns it.
 		} else {

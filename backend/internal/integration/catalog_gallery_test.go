@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -58,6 +59,20 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 	if err != nil || !slices.Equal(c.apply(before), want) || !slices.Equal(c.Removed, []int{1, 3, 4}) {
 		t.Fatalf("unexpected change: %+v, %v", c, err)
 	}
+	t.Run("two additions keep all remote photos", func(t *testing.T) {
+		change, err := catalogGalleryDelta(ctx, client, before, &ce.SitePhotoBaseline{Before: prior}, append(slices.Clone(prior), added[:2]...))
+		if err != nil || len(change.Removed) != 0 || !slices.Equal(change.Added, added[:2]) || !slices.Equal(change.apply(before), append(slices.Clone(before), added[:2]...)) {
+			t.Fatalf("two added photos: %+v %v", change, err)
+		}
+	})
+	t.Run("one removal and one addition keep the manual cover", func(t *testing.T) {
+		change, err := catalogGalleryDelta(ctx, client, before, &ce.SitePhotoBaseline{Before: prior}, append(slices.Clone(prior[1:]), added[0]))
+		want := append([]string{before[0]}, before[2:]...)
+		want = append(want, added[0])
+		if err != nil || !slices.Equal(change.Removed, []int{1}) || !slices.Equal(change.Added, added[:1]) || !slices.Equal(change.apply(before), want) {
+			t.Fatalf("replacement: %+v %v", change, err)
+		}
+	})
 	t.Run("an Ozon copy of a newly added URL is not uploaded again", func(t *testing.T) {
 		matcher := newCatalogPhotoMatcher(client)
 		matcher.deduplicateAdditions = true
@@ -336,6 +351,43 @@ func TestFlowwowReadbackMatchesDistinctCroppedAndReorderedPhotos(t *testing.T) {
 			got, err := confirmFlowwowGallery(t.Context(), client, want, fixture.actual)
 			if err != nil || got != fixture.match {
 				t.Fatalf("match=%t, want=%t, error=%v", got, fixture.match, err)
+			}
+		})
+	}
+}
+
+func TestWBReadbackChecksFrozenIdentityWhenArticleSearchIsEmpty(t *testing.T) {
+	for _, test := range []struct{ name, reply, status string }{
+		{"same", `{"cards":[{"nmID":155,"vendorCode":"fixture-13","photos":[]}]}`, "synced"},
+		{"missing", `{"cards":[]}`, "needs_attention"},
+		{"changed", `{"cards":[{"nmID":155,"vendorCode":"other","photos":[]}]}`, "needs_attention"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			p := NewMockCatalog()
+			var searched []string
+			p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				var q struct {
+					Settings struct{ Filter struct{ TextSearch string } }
+				}
+				if req.URL.Path != "/content/v2/get/cards/list" {
+					t.Fatalf("unexpected request %s", req.URL.Path)
+				}
+				if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+					t.Fatal(err)
+				}
+				key := q.Settings.Filter.TextSearch
+				searched = append(searched, key)
+				reply := `{"cards":[]}`
+				if key == "" {
+					reply = test.reply
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+			})
+			r := cardFixture("wb")
+			r.Action = "updating"
+			result, err := p.Advance(t.Context(), "wb", r, ce.Progress{Stage: "price", IDs: ce.RemoteIDs{ProductID: "155"}})
+			if err != nil || result.Status != test.status || !slices.Equal(searched, []string{"fixture-13", "155", ""}) {
+				t.Fatalf("result %s, error %v, requests %v", result.Status, err, searched)
 			}
 		})
 	}

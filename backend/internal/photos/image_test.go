@@ -114,3 +114,42 @@ func TestPrepareAppliesCameraOrientationBeforeJPEGEncoding(t *testing.T) {
 		}
 	}
 }
+
+func TestProductCopiesMatchStorefrontSizes(t *testing.T) {
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, solid(1800, 1200, color.RGBA{R: 120, A: 255}), nil); err != nil {
+		t.Fatal(err)
+	}
+	card, large, err := ProductCopies(raw.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size, data := range map[int][]byte{600: card, 1200: large} {
+		config, err := jpeg.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width != size || config.Height != size*2/3 {
+			t.Fatalf("size %d: %+v, %v", size, config, err)
+		}
+	}
+}
+func BenchmarkProductPhotoCopies(b *testing.B) {
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, image.NewRGBA(image.Rect(0, 0, 4032, 3024)), nil); err != nil {
+		b.Fatal(err)
+	}
+	for _, name := range []string{"two-decodes", "shared-decode"} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if name == "two-decodes" {
+					for _, size := range Sizes {
+						if _, err := Prepare(raw.Bytes(), size.MaxSide); err != nil {
+							b.Fatal(err)
+						}
+					}
+				} else if _, _, err := ProductCopies(raw.Bytes()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
