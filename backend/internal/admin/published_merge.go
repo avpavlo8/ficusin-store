@@ -276,8 +276,16 @@ func (repository *PostgresRepository) MergePublishedProducts(ctx context.Context
 			ON CONFLICT(product_id,object_key) DO NOTHING`, target.ID, sourceID); err != nil {
 			return fmt.Errorf("move supplementary media classification: %w", err)
 		}
-		if _, err = tx.Exec(ctx, `DELETE FROM products WHERE id=$1`, sourceID); err != nil {
-			return fmt.Errorf("remove merged card: %w", err)
+		// Keep the original row for saved edit receipts and historic sync jobs.
+		// Associations copied to the target must no longer select the archived card.
+		if _, err = tx.Exec(ctx, `DELETE FROM collection_products WHERE product_id=$1`, sourceID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `DELETE FROM avito_listing_products WHERE product_id=$1`, sourceID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE products SET status='archived',saby_id=NULL,updated_at=now() WHERE id=$1`, sourceID); err != nil {
+			return fmt.Errorf("archive merged card: %w", err)
 		}
 	}
 	canonicalName := stripVariantSize(target.Name)
@@ -639,8 +647,10 @@ func checkKnownProductReferences(ctx context.Context, tx pgx.Tx) error {
 		"product_attribute_values": true, "collection_products": true, "product_media": true,
 		"product_reviews": true, "order_items": true,
 		"product_url_aliases": true, "avito_listing_products": true, "catalog_supplementary_media": true,
-		"catalog_product_creation_requests":  true,
-		"catalog_editor_plans":               true,
+		"catalog_product_creation_requests": true,
+		"catalog_editor_plans":              true,
+		"catalog_editor_sync_jobs":          true, "catalog_editor_commits": true,
+		"catalog_editor_price_previews":      true,
 		"launch_hidden_nonplant_products":    true,
 		"launch_hidden_extra_plant_products": true, "launch_hidden_extra_plant_variants": true,
 	}

@@ -218,7 +218,7 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM product_variants WHERE product_id=$1`, targetID).Scan(&variantCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM products WHERE id=$1`, sourceID).Scan(&sourceCount); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM products WHERE id=$1 AND status='archived' AND saby_id IS NULL`, sourceID).Scan(&sourceCount); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM product_url_aliases WHERE product_id=$1 AND alias IN ($2,$3)`, targetID, fmt.Sprint(sourceCode), sourceSlug).Scan(&aliasCount); err != nil {
@@ -246,7 +246,7 @@ func TestPublishedMergeOnLiveDatabase(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM admin_audit_log WHERE action='product.published.merge' AND entity_id=$1`, fmt.Sprint(targetID)).Scan(&auditCount); err != nil {
 		t.Fatal(err)
 	}
-	if variantCount != 2 || sourceCount != 0 || aliasCount != 2 || collectionCount != 1 || avitoCount != 1 || photoCount != 1 || externalCount != 1 || auditCount != 1 {
+	if variantCount != 2 || sourceCount != 1 || aliasCount != 2 || collectionCount != 1 || avitoCount != 1 || photoCount != 1 || externalCount != 1 || auditCount != 1 {
 		t.Fatalf("lost merged data: variants=%d source=%d aliases=%d collection=%d avito=%d photo=%d external=%d audit=%d", variantCount, sourceCount, aliasCount, collectionCount, avitoCount, photoCount, externalCount, auditCount)
 	}
 	for _, size := range []struct {
