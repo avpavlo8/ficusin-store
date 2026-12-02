@@ -337,6 +337,11 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/ficusin_ci?sslmode=disable
         run: go test -p 1 ./internal/admin/ ./internal/auth/ ./internal/avito/ ./internal/catalog/ ./internal/operations/ ./internal/order/ ./internal/payment/ ./internal/analytics/ ./internal/saby/ ./internal/migrate/ -run 'LiveDatabase|^TestStorefrontHiddenVariantKeepsIncludedSibling$|^TestCatalogHeightAndFilterUseTheDisplayedVariant$|^TestCancelledOutboxIsNotReportedAsStale$|^TestSupersededProcurementFailureIsNotReportedAsCurrent$|^TestDisabledMailClosesPendingOutboxWithoutPretendingItWasSent$|^TestCharacteristicsMappingMatchesMigratedSchema$' -v
+      - name: Verify staged photo and atomic editor commit over HTTP
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/ficusin_ci?sslmode=disable
+        run: go test ./internal/httpapi -run '^TestEditorCommitPhotoLiveDatabase$' -count=1 -v
       - name: Verify isolated editor publication, chat references and file storage
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/ficusin_local_publisher_test?sslmode=disable
