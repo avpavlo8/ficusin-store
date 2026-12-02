@@ -218,16 +218,17 @@ type Review struct {
 }
 
 type Variant struct {
-	ID              int64              `json:"id"`
-	SKU             string             `json:"sku"`
-	Label           string             `json:"label"`
-	Price           float64            `json:"price"`
-	Stock           int                `json:"stock"`
-	HeightCM        *int               `json:"heightCm"`
-	PotDiameterCM   *int               `json:"potDiameterCm"`
-	WholesaleMinQty int                `json:"wholesaleMinQty"`
-	Images          []string           `json:"images"`
-	Attributes      []ProductAttribute `json:"attributes"`
+	ContentOverrides map[string]any     `json:"contentOverrides,omitempty"`
+	ID               int64              `json:"id"`
+	SKU              string             `json:"sku"`
+	Label            string             `json:"label"`
+	Price            float64            `json:"price"`
+	Stock            int                `json:"stock"`
+	HeightCM         *int               `json:"heightCm"`
+	PotDiameterCM    *int               `json:"potDiameterCm"`
+	WholesaleMinQty  int                `json:"wholesaleMinQty"`
+	Images           []string           `json:"images"`
+	Attributes       []ProductAttribute `json:"attributes"`
 
 	HasIncomingStock    bool   `json:"hasIncomingStock,omitempty"`
 	ExpectedArrivalDate string `json:"expectedArrivalDate,omitempty"`

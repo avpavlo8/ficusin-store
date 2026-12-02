@@ -52,10 +52,10 @@ func editorLinkedChannels(ctx context.Context, tx pgx.Tx, variantID int64, mode 
 func editorLinkedArticle(ctx context.Context, tx pgx.Tx, variantID int64, channel, mode string) (string, error) {
 	var article string
 	e := tx.QueryRow(ctx, `SELECT offer_id FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3`, variantID, channel, mode).Scan(&article)
-	if e == nil {
+	if e == nil && article != "" {
 		return article, nil
 	}
-	if e != pgx.ErrNoRows {
+	if e != nil && e != pgx.ErrNoRows {
 		return "", e
 	}
 	var articles []string

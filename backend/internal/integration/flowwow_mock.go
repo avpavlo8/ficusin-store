@@ -74,6 +74,8 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			if !exists {
 				m.next++
 				p.ProductID = 900000 + m.next
+				active := true
+				p.IsActive = &active
 			}
 			p.OfferID = o
 			p.Name, _ = item["name"].(string)
@@ -95,7 +97,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			data = append(data, map[string]any{"offerId": o, "productId": p.ProductID})
 		}
 		response = map[string]any{"shopId": 1, "data": data, "errors": errs}
-	case "/apiseller/prices/put", "/apiseller/stocks/put":
+	case "/apiseller/prices/put", "/apiseller/stocks/put", "/apiseller/products/hide", "/apiseller/products/unhide":
 		var offers []map[string]any
 		_ = json.Unmarshal(body["offers"], &offers)
 		data := []any{}
@@ -109,13 +111,19 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			}
 			if v, ok := item["price"].(string); ok {
 				p.Price = v
-				p.Discount = "0"
+				if discount, ok := item["discount"].(string); ok {
+					p.Discount = discount
+				}
 			}
 			if v, ok := item["stock"].(float64); ok {
 				p.Stock = int(v)
 			}
+			if r.URL.Path == "/apiseller/products/hide" || r.URL.Path == "/apiseller/products/unhide" {
+				active := r.URL.Path == "/apiseller/products/unhide"
+				p.IsActive = &active
+			}
 			m.cards[o] = p
-			data = append(data, map[string]any{"offerId": o, "productId": p.ProductID, "price": p.Price, "stock": p.Stock, "discount": "0", "updated": true})
+			data = append(data, map[string]any{"offerId": o, "productId": p.ProductID, "price": p.Price, "stock": p.Stock, "isActive": p.IsActive, "discount": p.Discount, "updated": true})
 		}
 		response = map[string]any{"shopId": 1, "data": data, "errors": errs}
 	default:

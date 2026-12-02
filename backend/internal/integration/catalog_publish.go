@@ -38,6 +38,12 @@ func catalogContent(r ce.Request) (string, string) {
 	if strings.TrimSpace(d) == "" && !r.Marketplace.ContentFromMarketplace {
 		d = r.Description
 	}
+	if r.Channel.Name != nil {
+		n = *r.Channel.Name
+	}
+	if r.Channel.Description != nil {
+		d = *r.Channel.Description
+	}
 	return strings.TrimSpace(n), strings.TrimSpace(d)
 }
 func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
@@ -365,6 +371,33 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if ch == "wb" && (s.Stage == "wb-content-readback" || s.Stage == "update" && s.Ambiguous) {
+		return p.verifyWBContent(ctx, s)
+	}
+	if ch == "wb" && s.Stage == "wb-media-readback" {
+		ids, err := p.lookup(ctx, ch, s.IDs.OfferID, true)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if ids.ProductID != s.IDs.ProductID || ids.Gallery == nil || ids.Gallery.Incomplete {
+			return ce.Result{Progress: s, Status: "needs_attention", Message: "Wildberries не подтвердил привязку или состав галереи после отправки фото."}, nil
+		}
+		check := s
+		count := len(r.Images)
+		check.PhotoWrite, check.PhotoCount = r.Images, &count
+		confirmed, err := catalogPhotoWriteConfirmed(ctx, nil, ids.Gallery.Photos, check)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if !confirmed || len(r.Images) == 0 {
+			return ce.Result{Progress: s, Status: "needs_attention", Message: "После потери ответа Wildberries не подтвердил фотографии созданной карточки."}, nil
+		}
+		s.Stage, s.Ambiguous = "price", false
+		return ce.Result{Progress: s, Status: "queued", Message: "Wildberries подтвердил отправленные фото. Ожидается первичная отправка цены."}, nil
+	}
+	if s.Stage == "verify-gallery-on-save" {
+		return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+	}
 	if s.Stage == "gallery-update-unknown" {
 		return ce.Result{Progress: s, Status: "needs_attention", Message: "Площадка не подтвердила сохранение. Проверьте карточку и галерею в кабинете"}, nil
 	}
@@ -681,10 +714,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					if r.ProcurementMeasurements {
 						s.Stage = "measurements-readback"
 					} else if updating {
-						s.Stage = "update"
+						s.Stage = "wb-content-readback"
 					}
 					s.Ambiguous = true
-					return result("queued", "Ответ на создание не получен; ищем карточку без повторной отправки.")
+					return result("queued", "Wildberries не подтвердил запись карточки. Проверяем ответ по артикулу.")
 				}
 				return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
 			}
@@ -697,7 +730,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 		}
 		return result("queued", "Данные отправлены. Площадка обрабатывает карточку.")
-	case "ozon-poll":
+	case "ozon-poll", "ozon-check-rejected":
 		var out struct {
 			Result struct {
 				Items []struct {
@@ -722,11 +755,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 			for _, e := range v.Errors {
 				if e.Level != "warning" {
-					return ce.Result{}, fmt.Errorf("Ozon: %s: %s", e.Code, safeRemoteMessage(firstNonEmpty(e.Description, e.Message)))
+					return ozonImportRejected(r, s, fmt.Errorf("Ozon: %s: %s", e.Code, safeRemoteMessage(firstNonEmpty(e.Description, e.Message))))
 				}
 			}
 			if v.Status == "failed" {
-				return ce.Result{}, errors.New("Ozon отклонил импорт")
+				return ozonImportRejected(r, s, errors.New("Ozon отклонил импорт"))
 			}
 			if v.Status == "imported" && v.ProductID > 0 {
 				s.IDs.ProductID = strconv.FormatInt(v.ProductID, 10)
@@ -740,7 +773,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		s.Checks++
 		if s.Checks > 90 {
-			return result("needs_attention", "Ozon долго обрабатывает задание. Повторная отправка не выполнялась.")
+			return result("needs_attention", fmt.Sprintf("Ozon ещё не подтвердил задание №%d по артикулу %s после %d проверок.", s.TaskID, r.SellerArticle(ch), s.Checks))
 		}
 		return result("queued", "Ожидаем результат задания Ozon.")
 	case "measurements-readback":
@@ -829,6 +862,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			ErrorText string `json:"errorText"`
 		}
 		if e := p.write(ctx, ch, "/content/v3/media/save", map[string]any{"nmId": id, "data": media}, &out); e != nil {
+			if r.Action != "updating" && ambiguousCatalogError(e) {
+				s.Stage, s.Ambiguous = "wb-media-readback", true
+				return result("queued", "Ответ Wildberries на отправку фото потерян. Проверяем галерею.")
+			}
 			if r.Action == "updating" && ambiguousCatalogError(e) {
 				s.Stage, s.Ambiguous = "gallery-update-unknown", true
 				return result("needs_attention", "Wildberries не подтвердил запись фотографий. Проверьте галерею в кабинете")
@@ -854,6 +891,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			ErrorText string `json:"errorText"`
 		}
 		if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": int64(math.Ceil(price)), "discount": 0}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
+			if ambiguousCatalogError(e) {
+				s.Stage, s.Ambiguous = "price-readback", true
+				return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
+			}
 			return ce.Result{}, e
 		}
 		if out.Error {

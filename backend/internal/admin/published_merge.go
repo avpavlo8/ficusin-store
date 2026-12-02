@@ -16,13 +16,21 @@ import (
 // caller must review the exact botanical identity and every SKU before any
 // published card can be absorbed. Matching names are not evidence by itself.
 type PublishedMergeRequest struct {
-	TargetProductID  int64    `json:"targetProductId"`
-	SourceProductIDs []int64  `json:"sourceProductIds"`
-	ExpectedSKUs     []string `json:"expectedSkus"`
-	ReviewedIdentity string   `json:"reviewedIdentity"`
+	MergeCards           bool     `json:"mergeCards,omitempty"`
+	SourceVariantID      int64    `json:"sourceVariantId,omitempty"`
+	TargetRevision       string   `json:"targetRevision,omitempty"`
+	SourceRevision       string   `json:"sourceRevision,omitempty"`
+	IdentityConfirmation string   `json:"identityConfirmation,omitempty"`
+	TargetProductID      int64    `json:"targetProductId"`
+	SourceProductIDs     []int64  `json:"sourceProductIds"`
+	ExpectedSKUs         []string `json:"expectedSkus"`
+	ReviewedIdentity     string   `json:"reviewedIdentity"`
 }
 
 type PublishedMergePreview struct {
+	TargetRevision     string   `json:"targetRevision,omitempty"`
+	SourceRevision     string   `json:"sourceRevision,omitempty"`
+	IdentityWarning    string   `json:"identityWarning,omitempty"`
 	Ready              bool     `json:"ready"`
 	TargetProductCode  string   `json:"targetProductCode,omitempty"`
 	SourceProductCodes []string `json:"sourceProductCodes,omitempty"`
@@ -34,6 +42,9 @@ type PublishedMergePreview struct {
 // database-enforced read-only transaction. A preview can become stale after
 // it returns; MergePublishedProducts therefore repeats every check under locks.
 func (repository *PostgresRepository) PreviewPublishedMerge(ctx context.Context, actor Actor, request PublishedMergeRequest) (PublishedMergePreview, error) {
+	if request.MergeCards || request.SourceVariantID != 0 {
+		return repository.mergeCardPair(ctx, actor, request, false)
+	}
 	if actor.Role != RoleOwner {
 		return PublishedMergePreview{}, ErrForbidden
 	}
@@ -94,6 +105,10 @@ type mergeProduct struct {
 // All checks and writes run in one serializable transaction. Any uncertainty
 // rejects the entire merge; no source is deleted on a partial result.
 func (repository *PostgresRepository) MergePublishedProducts(ctx context.Context, actor Actor, request PublishedMergeRequest) error {
+	if request.MergeCards || request.SourceVariantID != 0 {
+		_, err := repository.mergeCardPair(ctx, actor, request, true)
+		return err
+	}
 	if actor.Role != RoleOwner {
 		return ErrForbidden
 	}

@@ -7,7 +7,7 @@ type Item = {
   name: string;
   sku: string;
   priceMinor: number;
-  stock: number;
+  stock: number | null;
   remoteId: string;
   offerId: string;
   status: string;
@@ -164,7 +164,7 @@ export default function AdminFlowwow() {
                       <small>{i.offerId}</small>
                     </td>
                     <td>{(i.priceMinor / 100).toLocaleString("ru-RU")} ₽</td>
-                    <td>{i.stock} шт.</td>
+                    <td>{i.stock === null ? "Нет свежего остатка" : `${i.stock} шт.`}</td>
                     <td>
                       <span role="status">{i.lastError || i.message}</span>
                       {["failed", "needs_attention"].includes(i.status) && (

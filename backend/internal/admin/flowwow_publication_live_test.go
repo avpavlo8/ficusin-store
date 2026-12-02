@@ -121,7 +121,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	}
 
 	// Exercise the inventory worker with a network-isolated API adapter and live
-	// receipt namespace. A stale Saby snapshot must send zero, not its old balance.
+	// receipt namespace. Only a fresh warehouse row authorizes a stock or visibility change.
 	sabyID := "flowwow-test-" + tag
 	if _, e = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,name) VALUES($1,'Test source')`, sabyID); e != nil {
 		t.Fatal(e)
@@ -160,8 +160,53 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 0 || items[0].Price != "3456.78" {
+	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "3456.78" || items[0].IsActive == nil || !*items[0].IsActive {
 		t.Fatalf("stale stock/price %+v %v", items, e)
+	}
+	setQty := func(qty int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE inventory SET available_qty=$2,synced_at=NOW() WHERE variant_id=$1`, id, qty); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(qty int, active bool, marker string) {
+		t.Helper()
+		if err := service.InventoryStep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		result, _, err := client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+		var hidden, reason string
+		if e := pool.QueryRow(ctx, `SELECT hidden_remote_id,last_error FROM flowwow_inventory_sync WHERE variant_id=$1`, id).Scan(&hidden, &reason); e != nil {
+			t.Fatal(e)
+		}
+		if err != nil || len(result) != 1 || result[0].Stock != qty || result[0].IsActive == nil || *result[0].IsActive != active || hidden != marker || reason != "" {
+			t.Fatalf("expected qty=%d active=%v hidden=%q: got %+v %q %q %v", qty, active, marker, result, hidden, reason, err)
+		}
+	}
+	setQty(0)
+	check(0, false, remote)
+	setQty(7)
+	check(7, true, "")
+	// This hide happened outside the worker (as if in the seller dashboard).
+	if _, err := client.HideOutOfStock(ctx, offer, remote, nil); err != nil {
+		t.Fatal(err)
+	}
+	setQty(0)
+	check(0, false, "")
+	setQty(3)
+	check(3, false, "")
+	// A command to follow stock must never override an explicitly protected remote price.
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET preserve_price=true WHERE variant_id=$1 AND channel='flowwow' AND execution_mode='live'`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE product_variants SET base_price_minor=500000 WHERE id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
+	setQty(4)
+	check(4, false, "")
+	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
+	if e != nil || len(items) != 1 || items[0].Price != "3456.78" {
+		t.Fatal("overwrote preserved remote price", items, e)
 	}
 	if e = pool.QueryRow(ctx, `SELECT last_error FROM flowwow_inventory_sync WHERE variant_id=$1`, id).Scan(&status); e != nil || status != "" {
 		t.Fatal("inventory failed", status, e)

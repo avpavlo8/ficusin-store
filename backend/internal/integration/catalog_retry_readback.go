@@ -1,0 +1,131 @@
+package integration
+
+import (
+	"context"
+	"math"
+	"reflect"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+)
+
+// A lost update response is not a rejection. A manager can check the original
+// target again without reposting an import or replacing a marketplace gallery.
+func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channel string, r ce.Request, s ce.Progress) (ce.Result, error) {
+	result := func(status, message string) (ce.Result, error) {
+		return ce.Result{Progress: s, Status: status, Message: message}, nil
+	}
+	if s.IDs.OfferID == "" || s.IDs.ProductID == "" {
+		return result("needs_attention", "Не сохранился идентификатор отправленной карточки. Проверьте связь с площадкой.")
+	}
+	ids, err := p.lookup(ctx, channel, s.IDs.OfferID, true)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Gallery == nil || ids.Gallery.Incomplete {
+		return result("needs_attention", "Площадка пока не подтвердила связь и полный список фото.")
+	}
+	matcher := newCatalogPhotoMatcher(nil)
+	matcher.wildberries = channel == "wb"
+	_, added := catalogSitePhotoDelta(s.SitePhotos, r.Images)
+	changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images, added)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	if channel == "wb" {
+		if len(changes.Added)+len(changes.Removed) > 0 {
+			s.Stage = "media"
+			s.PhotoWrite = added
+			s.Ambiguous = false
+			return result("queued", "Связь проверена. Обновляем оставшиеся изменения фотографий Wildberries.")
+		}
+	} else {
+		// Ozon imports text and characteristics together with the gallery. Seeing
+		// the photos alone does not confirm the entire import when its task ID was lost.
+		if s.UpdateRequest == nil || len(changes.Added)+len(changes.Removed) > 0 {
+			return result("needs_attention", "Ozon пока не подтвердил результат предыдущего импорта.")
+		}
+		live, _, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: s.IDs.OfferID})
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		want := *s.UpdateRequest
+		name, description := catalogContent(want)
+		currentName, currentDescription := catalogContent(live)
+		wantedAttrs, err := catalogAttributes(channel, want)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		currentAttrs, err := catalogAttributes(channel, live)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if name != currentName || description != currentDescription || live.Channel.Category.ID != want.Channel.Category.ID ||
+			live.Channel.Category.TypeID != want.Channel.Category.TypeID || live.Packaging.Length != want.Packaging.Length ||
+			live.Packaging.Width != want.Packaging.Width || live.Packaging.Height != want.Packaging.Height ||
+			live.Packaging.Weight != want.Packaging.Weight || !reflect.DeepEqual(wantedAttrs, currentAttrs) {
+			return result("needs_attention", "Ozon пока не подтвердил все поля предыдущего импорта.")
+		}
+	}
+	s.Ambiguous = false
+	return result("synced", "Площадка подтвердила сохранённые изменения.")
+}
+
+// Retrying a failed status read is different from resubmitting a positively
+// rejected import. A checked rejection can restart an existing-card update;
+// a creation must reconcile its barcode and seller identity first.
+func ozonImportRejected(r ce.Request, s ce.Progress, err error) (ce.Result, error) {
+	if s.Stage == "ozon-check-rejected" {
+		if r.Action == "updating" && r.ExistingID != "" && !s.ReapplyPayload {
+			s.Stage = ""
+			s.UpdateRequest = nil
+			s.TaskID = 0
+			s.Checks = 0
+			return ce.Result{Progress: s, Status: "queued", Message: "Ozon подтвердил отказ. Подготовлено повторное обновление связанной карточки."}, nil
+		}
+		if retry, ok := ce.OzonCreationRetry(r, r, s); ok {
+			return ce.Result{Progress: retry, Status: "queued", Message: "Ozon подтвердил отказ. Проверяем артикул и штрихкод перед повторной отправкой."}, nil
+		}
+	}
+	s.Stage = "ozon-rejected"
+	return ce.Result{Progress: s}, err
+}
+
+// An expired content lease has no WB task ID. Compare the fields we sent
+// against the same seller-owned card before moving on to its media step.
+func (p *CatalogPublisher) verifyWBContent(ctx context.Context, s ce.Progress) (ce.Result, error) {
+	s.Stage, s.Ambiguous = "wb-content-readback", true
+	result := func(status, message string) (ce.Result, error) {
+		return ce.Result{Progress: s, Status: status, Message: message}, nil
+	}
+	if s.UpdateRequest == nil || s.IDs.ProductID == "" || s.IDs.OfferID == "" {
+		return result("needs_attention", "Не удалось определить карточку Wildberries, на которую отправили изменения.")
+	}
+	live, ids, err := p.hydrateCatalogUpdate(ctx, "wb", ce.Request{ExistingID: s.IDs.ProductID})
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	want := *s.UpdateRequest
+	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID {
+		return result("needs_attention", "После отправки содержимого изменилась связь с карточкой Wildberries.")
+	}
+	wantName, wantDescription := catalogContent(want)
+	name, description := catalogContent(live)
+	wantAttrs, err := catalogAttributes("wb", want)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	attrs, err := catalogAttributes("wb", live)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	if name != wantName || description != wantDescription || live.Marketplace.Brand != want.Marketplace.Brand ||
+		live.Channel.Category.ID != want.Channel.Category.ID || live.Packaging.Length != math.Ceil(want.Packaging.Length) || live.Packaging.Width != math.Ceil(want.Packaging.Width) ||
+		live.Packaging.Height != math.Ceil(want.Packaging.Height) || live.Packaging.Weight != want.Packaging.Weight || !reflect.DeepEqual(attrs, wantAttrs) {
+		if err := p.wbCardErrors(ctx, s.IDs.OfferID); err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		return result("needs_attention", "Wildberries не подтвердил значения отправленных полей. Первоначальный запрос мог остаться в обработке.")
+	}
+	s.Stage, s.Ambiguous = "media", false
+	return result("queued", "Wildberries подтвердил изменения карточки. Проверяем фотографии.")
+}

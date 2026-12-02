@@ -1,0 +1,146 @@
+package admin
+
+import (
+	"context"
+
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type previewPrices map[string]int64
+
+func (p previewPrices) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
+	return ce.SellerPrice{Minor: p[ch], Shop: "unit-test", Category: 119}, nil
+}
+
+func TestAtomicRetailPreviewAndRetry(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated local publisher test database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	must(err)
+	defer pool.Close()
+	var db string
+	must(pool.QueryRow(ctx, "SELECT current_database()").Scan(&db))
+	if db != "ficusin_local_publisher_test" {
+		t.Skip("requires isolated local publisher test database")
+	}
+	tag := fmt.Sprint(time.Now().UnixNano())
+	must(migrate.Apply(ctx, pool, "../../../timeweb/migrations"))
+	fee, e := ce.FlowwowRetailPrice(ctx, pool, "255831", 14, 123400)
+	must(e)
+	if fee != 147800 {
+		t.Fatalf("unexpected verified tariff %d", fee)
+	}
+	for _, item := range []struct {
+		shop     string
+		category int64
+	}{{"255831", 15}, {"999999", 14}} {
+		fee, e = ce.FlowwowRetailPrice(ctx, pool, item.shop, item.category, 123400)
+		must(e)
+		if fee != 0 {
+			t.Fatal("unconfirmed tariff leaking", fee)
+		}
+	}
+	var cust int64
+	must(pool.QueryRow(ctx, "INSERT INTO customers(email,phone,full_name,consent_at) VALUES($1,$2,'test',NOW()) RETURNING id", tag+"@example.invalid", "+7"+tag[len(tag)-10:]).Scan(&cust))
+	actor := Actor{CustomerID: cust, Role: RoleOwner}
+	repo := NewPostgresRepository(pool).WithEditorPublicationMode("mock")
+	product, e := repo.CreateProduct(ctx, actor, ProductCreate{Name: "Test price " + tag, PriceMinor: 10000, CatalogSection: "plants"})
+	must(e)
+	variants, e := repo.ListProductVariants(ctx, product.ID)
+	must(e)
+	v := variants[0].ID
+	defer func() {
+		for _, table := range []string{"catalog_editor_remote_links", "catalog_editor_publications", "catalog_editor_price_publications"} {
+			pool.Exec(ctx, "DELETE FROM "+table+" WHERE variant_id=$1", v)
+		}
+		pool.Exec(ctx, "DELETE FROM flowwow_item_tariffs WHERE shop_id='unit-test' AND category_id=119")
+		pool.Exec(ctx, "DELETE FROM admin_audit_log WHERE actor_customer_id=$1", cust)
+		pool.Exec(ctx, "DELETE FROM products WHERE id=$1", product.ID)
+		pool.Exec(ctx, "DELETE FROM customers WHERE id=$1", cust)
+	}()
+	exec := func(sql string, args ...any) { _, e := pool.Exec(ctx, sql, args...); must(e) }
+	exec("UPDATE products SET category_id=(SELECT id FROM categories WHERE name='Растения' ORDER BY id LIMIT 1) WHERE id=$1", product.ID)
+	for _, c := range []string{"wb", "ozon", "flowwow"} {
+		exec("INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id,preserve_price) VALUES($1,$2,'mock',$3,$3,TRUE)", v, c, fmt.Sprint(v+500000))
+	}
+	for _, c := range []string{"package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm"} {
+		exec("INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,'20'::jsonb FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value", v, c)
+	}
+	prices := previewPrices{"wb": 100, "ozon": 100, "flowwow": 100}
+	repo.WithEditorPriceReader(prices)
+	next := int64(123400)
+	packageEdits := map[string]any{"package_length_cm": float64(25), "package_winter_length_cm": float64(25)}
+	changes := []RetailPriceChange{{VariantID: v, SitePriceMinor: next, Attributes: packageEdits}}
+	preview, e := repo.PreviewEditorPrices(ctx, actor, product.ID, changes)
+	must(e)
+	if len(preview.Warnings) != 1 || len(preview.Prices) != 2 {
+		t.Fatal(preview)
+	}
+	exec("INSERT INTO flowwow_item_tariffs VALUES('unit-test',119,false,1100,250,2200,'fixture only',now())")
+	preview, e = repo.PreviewEditorPrices(ctx, actor, product.ID, changes)
+	must(e)
+	if len(preview.Prices) != 3 {
+		t.Fatal(preview)
+	}
+	wantFlow := int64(147800)
+	for _, line := range preview.Prices {
+		if line.Channel == "flowwow" && line.NextMinor != wantFlow {
+			t.Fatalf("Flowwow %d want %d", line.NextMinor, wantFlow)
+		}
+		if line.Channel == "wb" {
+			prices["wb"] = line.NextMinor
+		}
+	}
+	preview, e = repo.PreviewEditorPrices(ctx, actor, product.ID, changes)
+	must(e)
+	if len(preview.Prices) != 2 {
+		t.Fatal("WB should be equal already", preview)
+	}
+	revision := func() int64 {
+		var ver int64
+		must(pool.QueryRow(ctx, "SELECT editor_revision FROM products WHERE id=$1", product.ID).Scan(&ver))
+		return ver
+	}
+	base := revision()
+	cmd := EditorCommit{Base: &base, SaveID: fmt.Sprintf("00000000-0000-4000-8000-%012d", v), Product: ProductUpdate{Variants: []VariantEdit{{ID: v, PriceMinor: &next, Attributes: packageEdits}}}}
+	if _, e = repo.CommitEditor(ctx, actor, product.ID, cmd); e == nil {
+		t.Fatal("unconfirmed site price committed")
+	}
+	cmd.PriceApproval = preview.Fingerprint
+	_, e = repo.CommitEditor(ctx, actor, product.ID, cmd)
+	must(e)
+	_, e = repo.CommitEditor(ctx, actor, product.ID, cmd)
+	must(e)
+	var jobs int
+	must(pool.QueryRow(ctx, "SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND approved_at IS NOT NULL", v).Scan(&jobs))
+	if jobs != 2 {
+		t.Fatal(jobs)
+	}
+	exec("UPDATE catalog_editor_price_publications SET status=CASE WHEN channel='flowwow' THEN 'failed' ELSE 'synced' END,progress='{\"stage\":\"price-rejected\"}' WHERE variant_id=$1 AND approved_at IS NOT NULL", v)
+	base = revision()
+	cmd = EditorCommit{Base: &base, SaveID: fmt.Sprintf("10000000-0000-4000-8000-%012d", v)}
+	_, e = repo.CommitEditor(ctx, actor, product.ID, cmd)
+	must(e)
+	var ch string
+	must(pool.QueryRow(ctx, "SELECT channel FROM catalog_editor_price_publications WHERE variant_id=$1 AND status='queued'", v).Scan(&ch))
+	if ch != "flowwow" {
+		t.Fatal(ch)
+	}
+}

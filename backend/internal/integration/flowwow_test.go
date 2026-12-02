@@ -70,7 +70,13 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	if flowering, ok := remote.Properties["isFlowering"].(bool); !ok || flowering {
 		t.Fatalf("numeric false was not normalized: %#v", remote.Properties["isFlowering"])
 	}
-	if e = c.SyncInventory(ctx, "SITE-1", 340099, 0); e != nil {
+	if e = c.SyncInventoryPrice(ctx, "SITE-1", fmt.Sprint(id), 340099); e != nil {
+		t.Fatal(e)
+	}
+	if _, err := c.HideOutOfStock(ctx, "SITE-1", fmt.Sprint(id), nil); err != nil {
+		t.Fatal(err)
+	}
+	if e = c.SyncStock(ctx, "SITE-1", fmt.Sprint(id), 0); e != nil {
 		t.Fatal(e)
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
@@ -106,7 +112,7 @@ func TestFlowwowLostCreateIsNeverReplayed(t *testing.T) {
 	}
 	p.Stage = "reconcile"
 	out, e = c.Advance(context.Background(), "flowwow", req, p)
-	if e != nil || out.Progress.Stage != "update" || creates != 1 {
+	if e != nil || out.Progress.Stage != "verify" || creates != 1 {
 		t.Fatalf("%+v %v creates=%d", out, e, creates)
 	}
 	p = ce.Progress{Stage: "reconcile", CreateAttempted: true}
@@ -305,7 +311,7 @@ func TestFlowwowDefinitiveCreateRejectionCanBeCorrected(t *testing.T) {
 			t.Fatalf("status=%d result=%+v err=%v", status, out, e)
 		}
 		if status == 429 {
-			if out.Status != "queued" || out.Progress.Stage != "create" {
+			if out.Status != "failed" || out.Progress.Stage != "create" {
 				t.Fatal(out)
 			}
 		} else if out.Status != "failed" || out.Progress.Stage != "" {

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,24 +17,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func prepareProductCopies(raw []byte) (card, large []byte, err error) {
-	large, err = photos.Prepare(raw, photos.SizeLarge.MaxSide)
-	if err != nil {
-		return nil, nil, err
-	}
-	card, err = photos.Prepare(raw, photos.SizeCard.MaxSide)
-	if err != nil {
-		return nil, nil, err
-	}
-	return card, large, nil
-}
-
 // productPhotoStorage is deliberately the tiny slice the HTTP layer needs.
 // S3 credentials remain server-side; the browser only sends an image file.
 type productPhotoStorage interface {
 	Configured() bool
 	Put(context.Context, string, []byte, string) error
 	PublicURL(string) string
+}
+
+type editorUploadRepository interface {
+	BeginEditorUpload(context.Context, admin.Actor, int64, string, string, string) (bool, error)
+	CompleteEditorUpload(context.Context, admin.Actor, int64, string) error
 }
 
 type productMediaRepository interface {
@@ -67,9 +61,14 @@ func listProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 	}
 }
 
+var productUploadSlots = make(chan struct{}, 2)
+
 const maxProductPhotoBytes = 12 << 20
 
 func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStorage) http.HandlerFunc {
+	return productPhotoHandler(adminAPI, storage, false)
+}
+func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, stage bool) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
 		_, actor, ok := adminAPI.authorize(response, request, admin.PermissionProductsEdit)
 		if !ok {
@@ -89,6 +88,12 @@ func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			return
 		}
 
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
+		}
 		request.Body = http.MaxBytesReader(response, request.Body, maxProductPhotoBytes+1<<20)
 		if err := request.ParseMultipartForm(maxProductPhotoBytes); err != nil {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Файл слишком большой или повреждён"})
@@ -111,26 +116,57 @@ func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			return
 		}
 
-		card, large, err := prepareProductCopies(raw)
-		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию"})
-			return
+		var token string
+		var repo editorUploadRepository
+		if stage {
+			hash := sha256.New()
+			fmt.Fprintf(hash, "%d/%d/", productID, actor.CustomerID)
+			hash.Write(raw)
+			token = hex.EncodeToString(hash.Sum(nil))
+			if repo, ok = adminAPI.repository.(editorUploadRepository); !ok {
+				adminAPI.failed(response, "stage photo", errors.New("staging unavailable"))
+				return
+			}
+		} else {
+			tokenBytes := make([]byte, 16)
+			if _, err := rand.Read(tokenBytes); err != nil {
+				adminAPI.failed(response, "create product media token", err)
+				return
+			}
+			token = hex.EncodeToString(tokenBytes)
 		}
-		tokenBytes := make([]byte, 16)
-		if _, err := rand.Read(tokenBytes); err != nil {
-			adminAPI.failed(response, "create product media token", err)
-			return
-		}
-		token := hex.EncodeToString(tokenBytes)
 		prefix := fmt.Sprintf("products/%d/%s", productID, token)
-		cardKey := prefix + "-card.jpg"
-		largeKey := prefix + "-large.jpg"
+		cardKey, largeKey := prefix+"-card.jpg", prefix+"-large.jpg"
+		if stage {
+			ready, err := repo.BeginEditorUpload(request.Context(), actor, productID, token, storage.PublicURL(cardKey), storage.PublicURL(largeKey))
+			if err != nil {
+				adminAPI.failed(response, "stage photo", err)
+				return
+			}
+			if ready {
+				writeJSON(response, 201, map[string]string{"token": token})
+				return
+			}
+		}
+		card, large, err := photos.ProductCopies(raw)
+		if err != nil {
+			writeJSON(response, 400, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
+			return
+		}
 		if err := storage.Put(request.Context(), cardKey, card, "image/jpeg"); err != nil {
 			adminAPI.failed(response, "upload product card image", err)
 			return
 		}
 		if err := storage.Put(request.Context(), largeKey, large, "image/jpeg"); err != nil {
 			adminAPI.failed(response, "upload product large image", err)
+			return
+		}
+		if stage {
+			if err := repo.CompleteEditorUpload(request.Context(), actor, productID, token); err != nil {
+				adminAPI.failed(response, "finish photo", err)
+				return
+			}
+			writeJSON(response, http.StatusCreated, map[string]string{"token": token})
 			return
 		}
 		item, err := provider.AddUploadedProductMedia(

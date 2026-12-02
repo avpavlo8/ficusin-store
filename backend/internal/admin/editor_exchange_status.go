@@ -1,0 +1,48 @@
+package admin
+
+import "context"
+
+type EditorExchangeError struct {
+	VariantID int64  `json:"variantId"`
+	Variant   string `json:"variant"`
+	Channel   string `json:"channel"`
+	Message   string `json:"message"`
+}
+type EditorExchangeStatus struct {
+	ProductID int64                 `json:"productId"`
+	Pending   bool                  `json:"pending"`
+	Errors    []EditorExchangeError `json:"errors"`
+}
+
+func (r *PostgresRepository) EditorExchangeStatuses(ctx context.Context) ([]EditorExchangeStatus, error) {
+	rows, err := r.pool.Query(ctx, `SELECT v.product_id,
+ bool_or(pub.status IN ('prepared','queued','processing')),
+ coalesce(jsonb_agg(jsonb_build_object('variantId',v.id,'variant',v.label,'channel',pub.channel,'message',
+ coalesce(nullif(pub.message,''),'Площадка не подтвердила изменения')) ORDER BY v.id,pub.channel)
+ FILTER (WHERE pub.status IN ('failed','needs_attention','blocked')),'[]')
+ FROM (
+ SELECT variant_id,channel,status,message,execution_mode FROM catalog_editor_publications
+ UNION ALL SELECT variant_id,channel,status,concat('Цена. ',coalesce(nullif(message,''),'Площадка не подтвердила цену')),execution_mode FROM (
+   SELECT DISTINCT ON(variant_id,channel,execution_mode) variant_id,channel,status,message,execution_mode
+   FROM catalog_editor_price_publications WHERE approved_at IS NOT NULL AND payload#>>'{price,afterContent}'='true'
+   ORDER BY variant_id,channel,execution_mode,approved_at DESC,id DESC
+ ) latest
+ ) pub JOIN product_variants v ON v.id=pub.variant_id
+ JOIN products p ON p.id=v.product_id WHERE v.archived_at IS NULL AND p.status<>'archived'
+ AND pub.execution_mode=$1 AND pub.status IN ('failed','needs_attention','blocked','prepared','queued','processing')
+ AND $1 IN ('mock','live')
+ GROUP BY v.product_id ORDER BY v.product_id`, r.editorPublicationMode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	statuses := []EditorExchangeStatus{}
+	for rows.Next() {
+		var s EditorExchangeStatus
+		if err = rows.Scan(&s.ProductID, &s.Pending, &s.Errors); err != nil {
+			return nil, err
+		}
+		statuses = append(statuses, s)
+	}
+	return statuses, rows.Err()
+}

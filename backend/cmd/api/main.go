@@ -297,7 +297,9 @@ func main() {
 		}
 	}
 	if editorPublisher != nil {
-		editorPublisher = &integration.EditorPublisher{Cards: editorPublisher, Prices: &integration.EditorPricePublisher{Marketplaces: editorReferences, Saby: sabyProcurementClient, Avito: avitoService, Mock: cfg.CatalogPublicationMode == "mock"}}
+		prices := &integration.EditorPricePublisher{Flowwow: flowwowService.Client, Marketplaces: editorReferences, Saby: sabyProcurementClient, Avito: avitoService, Mock: cfg.CatalogPublicationMode == "mock"}
+		adminRepository.WithEditorPriceReader(prices)
+		editorPublisher = &integration.EditorPublisher{Cards: editorPublisher, Prices: prices}
 		go catalogeditor.RunPublisher(ctx, pool, editorPublisher, cfg.CatalogPublicationMode, logger)
 	}
 
@@ -307,12 +309,16 @@ func main() {
 	procurementService := procurement.NewServiceWithExecutor(procurementStore, procurementExecutor)
 	photoStorage := photos.NewStorage(cfg.Photos.Endpoint, cfg.Photos.Region, cfg.Photos.Bucket, cfg.Photos.AccessKey, cfg.Photos.SecretKey)
 	var productPhotoStorage interface {
+		Delete(context.Context, string) error
 		Configured() bool
 		Put(context.Context, string, []byte, string) error
 		PublicURL(string) string
 	} = photoStorage
 	if stagingPublicFiles != nil {
 		productPhotoStorage = stagingPublicFiles
+	}
+	if productPhotoStorage.Configured() {
+		go adminRepository.CleanEditorUploads(ctx, logger, productPhotoStorage)
 	}
 	analyticsStore := commerceanalytics.NewStore(pool)
 	metrikaWorker := analyticsStore.WithMetrika(cfg.MetrikaMPToken, cfg.SiteURL, func() string { return shopSettings.All()[settings.MetrikaID] })

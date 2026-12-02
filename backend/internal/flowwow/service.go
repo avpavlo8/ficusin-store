@@ -11,6 +11,7 @@ import (
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -22,13 +23,14 @@ type Service struct {
 
 func (s *Service) Configured() bool { return s.Client.Configured() }
 
-// Match storefront availability, including freshness, warehouse and disabled SKUs.
-const stockSQL = `CASE WHEN p.status='published' AND v.is_active=1 AND v.archived_at IS NULL
- AND NOT EXISTS(SELECT 1 FROM launch_hidden_extra_plant_variants h WHERE h.variant_id=v.id)
- THEN COALESCE((SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0)) FROM order_sale_inventory i
+// NULL indicates missing/stale Saby data. Explicit catalogue deactivation is a
+// separate stop-sale instruction, even when the warehouse has not sent a row.
+const desiredStockSQL = `CASE WHEN p.status<>'published' OR v.is_active=0 OR v.archived_at IS NOT NULL
+ OR EXISTS(SELECT 1 FROM launch_hidden_extra_plant_variants h WHERE h.variant_id=v.id) THEN 0
+ ELSE (SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0))::int FROM order_sale_inventory i
  JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
  JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL
- WHERE i.variant_id=v.id AND 'stock'=ANY(p.saby_fields) AND i.synced_at>=NOW()-INTERVAL '2 hours'),0)::int ELSE 0 END`
+ WHERE i.variant_id=v.id AND 'stock'=ANY(p.saby_fields) AND i.synced_at>=NOW()-INTERVAL '2 hours') END`
 
 func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Progress) (ce.Result, error) {
 	if s.Mode != "live" && s.Mode != "mock" {
@@ -54,9 +56,12 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 			conn.Conn().Close(clean)
 		}
 	}()
+	if e = conn.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2 AND (preserve_price OR editor_managed_price))", r.VariantID, s.Mode).Scan(&r.PreserveSellerPrice); e != nil {
+		return ce.Result{}, e
+	}
 	if p.Stage == "" || p.Stage == "create" || p.Stage == "update" {
-		var stock int
-		if e = conn.QueryRow(ctx, `SELECT `+stockSQL+` FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, r.VariantID).Scan(&stock); e != nil {
+		var stock *int
+		if e = conn.QueryRow(ctx, `SELECT `+desiredStockSQL+` FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, r.VariantID).Scan(&stock); e != nil {
 			return ce.Result{}, e
 		}
 		attrs := map[string]any{}
@@ -64,9 +69,10 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 			attrs[k] = v
 		}
 		delete(attrs, "productionTime")
-		if stock > 0 {
-			attrs["stock"] = stock
-		} else if p.Stage == "" && r.Action != "link" && r.Action != "update" {
+		delete(attrs, "stock")
+		if stock != nil && *stock > 0 {
+			attrs["stock"] = *stock
+		} else if p.Stage == "create" || p.Stage == "" && r.Action != "link" && r.Action != "update" {
 			return ce.Result{}, errors.New("Flowwow: у товара нет свежего остатка для создания. Обновите остатки и повторите отправку")
 		}
 		r.Channel.Attributes = attrs
@@ -102,7 +108,7 @@ type Item struct {
 	Name       string `json:"name"`
 	SKU        string `json:"sku"`
 	PriceMinor int64  `json:"priceMinor"`
-	Stock      int    `json:"stock"`
+	Stock      *int   `json:"stock"`
 	RemoteID   string `json:"remoteId"`
 	OfferID    string `json:"offerId"`
 	Status     string `json:"status"`
@@ -111,7 +117,7 @@ type Item struct {
 }
 
 func (s *Service) List(ctx context.Context) (any, error) {
-	rows, e := s.Pool.Query(ctx, `SELECT v.id,p.id,p.name,v.sku,v.base_price_minor,`+stockSQL+`,COALESCE(l.remote_id,''),COALESCE(l.offer_id,''),pub.status,pub.message,COALESCE(sync.last_error,'') FROM catalog_editor_publications pub JOIN product_variants v ON v.id=pub.variant_id JOIN products p ON p.id=v.product_id LEFT JOIN catalog_editor_remote_links l ON l.variant_id=v.id AND l.channel='flowwow' AND l.execution_mode=pub.execution_mode LEFT JOIN flowwow_inventory_sync sync ON sync.variant_id=v.id WHERE pub.channel='flowwow' ORDER BY p.name,v.id LIMIT 1000`)
+	rows, e := s.Pool.Query(ctx, `SELECT v.id,p.id,p.name,v.sku,v.base_price_minor,`+desiredStockSQL+`,COALESCE(l.remote_id,''),COALESCE(l.offer_id,''),pub.status,pub.message,COALESCE(sync.last_error,'') FROM catalog_editor_publications pub JOIN product_variants v ON v.id=pub.variant_id JOIN products p ON p.id=v.product_id LEFT JOIN catalog_editor_remote_links l ON l.variant_id=v.id AND l.channel='flowwow' AND l.execution_mode=pub.execution_mode LEFT JOIN flowwow_inventory_sync sync ON sync.variant_id=v.id WHERE pub.channel='flowwow' ORDER BY p.name,v.id LIMIT 1000`)
 	if e != nil {
 		return nil, e
 	}
@@ -155,33 +161,21 @@ func (s *Service) InventoryStep(ctx context.Context) error {
 		return e
 	}
 	defer conn.Release()
-	// Only finished live cards qualify. Disabled/mock preparations are never promoted.
-	rows, e := conn.Query(ctx, `SELECT v.id,v.base_price_minor,`+stockSQL+`,l.offer_id FROM catalog_editor_remote_links l JOIN product_variants v ON v.id=l.variant_id JOIN products p ON p.id=v.product_id JOIN catalog_editor_publications pub ON pub.variant_id=v.id AND pub.channel='flowwow' AND pub.execution_mode='live'  LEFT JOIN flowwow_inventory_sync sync ON sync.variant_id=v.id WHERE l.channel='flowwow' AND l.execution_mode='live' AND (sync.next_attempt_at IS NULL OR sync.next_attempt_at<=NOW()) ORDER BY v.id`)
+	// An exact live link is authoritative, including links imported before the publication queue.
+	rows, e := conn.Query(ctx, `SELECT l.variant_id FROM catalog_editor_remote_links l
+ LEFT JOIN flowwow_inventory_sync sync ON sync.variant_id=l.variant_id
+ WHERE l.channel='flowwow' AND l.execution_mode='live'
+ AND (sync.next_attempt_at IS NULL OR sync.next_attempt_at<=NOW()) ORDER BY l.variant_id`)
 	if e != nil {
 		return e
 	}
-	type snapshot struct {
-		id, price int64
-		stock     int
-		offer     string
-	}
-	list := []snapshot{}
-	for rows.Next() {
-		var x snapshot
-		if e = rows.Scan(&x.id, &x.price, &x.stock, &x.offer); e != nil {
-			rows.Close()
-			return e
-		}
-		list = append(list, x)
-	}
-	e = rows.Err()
-	rows.Close()
+	ids, e := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if e != nil {
 		return e
 	}
-	for _, x := range list {
+	for _, variantID := range ids {
 		var locked bool
-		key := int64(620000000000000000) + x.id
+		key := int64(620000000000000000) + variantID
 		if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, key).Scan(&locked); e != nil {
 			return e
 		}
@@ -196,29 +190,10 @@ func (s *Service) InventoryStep(ctx context.Context) error {
 					conn.Conn().Close(clean)
 				}
 			}()
-			err := func() error {
-				// Re-read under the same lock used by the content publisher.
-				if e := conn.QueryRow(ctx, `SELECT v.base_price_minor,`+stockSQL+` FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, x.id).Scan(&x.price, &x.stock); e != nil {
-					return e
-				}
-				var same bool
-				if e := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM flowwow_inventory_sync WHERE variant_id=$1 AND price_minor=$2 AND stock=$3 AND offer_id=$4 AND shop_id=$5 AND last_error='')`, x.id, x.price, x.stock, x.offer, s.Client.ShopID()).Scan(&same); e != nil {
-					return e
-				}
-				if same {
-					return nil
-				}
-				if x.price <= 0 {
-					return errors.New("Цена сайта должна быть положительной")
-				}
-				if e := s.Client.SyncInventory(ctx, x.offer, x.price, x.stock); e != nil {
-					return e
-				}
-				_, e := conn.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,price_minor,stock,offer_id,shop_id,synced_at) VALUES($1,$2,$3,$4,$5,NOW()) ON CONFLICT(variant_id) DO UPDATE SET price_minor=$2,stock=$3,offer_id=$4,shop_id=$5,last_error='',next_attempt_at=NOW(),synced_at=NOW()`, x.id, x.price, x.stock, x.offer, s.Client.ShopID())
-				return e
-			}()
+			err := s.reconcileInventory(ctx, conn, variantID)
+
 			if err != nil {
-				if _, e = conn.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,shop_id,last_error,next_attempt_at) VALUES($1,$2,$3,NOW()+INTERVAL '1 minute') ON CONFLICT(variant_id) DO UPDATE SET last_error=$3,next_attempt_at=NOW()+INTERVAL '1 minute'`, x.id, s.Client.ShopID(), err.Error()); e != nil {
+				if _, e = conn.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,shop_id,last_error,next_attempt_at) VALUES($1,$2,$3,NOW()+INTERVAL '1 minute') ON CONFLICT(variant_id) DO UPDATE SET last_error=$3,next_attempt_at=NOW()+INTERVAL '1 minute'`, variantID, s.Client.ShopID(), err.Error()); e != nil {
 					return e
 				}
 			}
@@ -229,6 +204,79 @@ func (s *Service) InventoryStep(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) reconcileInventory(ctx context.Context, conn *pgxpool.Conn, variantID int64) error {
+	var offer, remote, hidden string
+	var desired, lastStock *int
+	var price int64
+	var lastPrice *int64
+	var preserve bool
+	var synced *time.Time
+	shop := s.Client.ShopID()
+	err := conn.QueryRow(ctx, `SELECT l.offer_id,l.remote_id,l.preserve_price OR l.editor_managed_price,v.base_price_minor,`+desiredStockSQL+`,
+ CASE WHEN sync.synced_remote_id=l.remote_id THEN sync.stock END,
+ CASE WHEN sync.synced_remote_id=l.remote_id THEN sync.price_minor END,
+ CASE WHEN sync.synced_remote_id=l.remote_id AND sync.last_error='' THEN sync.synced_at END,
+ COALESCE(sync.hidden_remote_id,'')
+ FROM catalog_editor_remote_links l JOIN product_variants v ON v.id=l.variant_id JOIN products p ON p.id=v.product_id
+ LEFT JOIN flowwow_inventory_sync sync ON sync.variant_id=l.variant_id AND sync.offer_id=l.offer_id AND sync.shop_id=$2
+ WHERE l.variant_id=$1 AND l.channel='flowwow' AND l.execution_mode='live'`, variantID, shop).Scan(&offer, &remote, &preserve, &price, &desired, &lastStock, &lastPrice, &synced, &hidden)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A link may have been reassigned to another remote product under the same article.
+	if hidden != remote {
+		hidden = ""
+	}
+	priceChanged := !preserve && (lastPrice == nil || *lastPrice != price)
+	stockChanged := desired != nil && (lastStock == nil || *lastStock != *desired || synced == nil || time.Since(*synced) >= time.Hour || *desired > 0 && hidden != "")
+	if !priceChanged && !stockChanged {
+		return nil
+	}
+	if stockChanged {
+		if *desired == 0 {
+			zero, err := s.Client.HideOutOfStock(ctx, offer, remote, func() error {
+				_, err := conn.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,offer_id,shop_id,hidden_remote_id) VALUES($1,$2,$3,$4)
+    ON CONFLICT(variant_id) DO UPDATE SET offer_id=$2,shop_id=$3,hidden_remote_id=$4,synced_remote_id='',stock=NULL,synced_at=NULL`, variantID, offer, shop, remote)
+				if err == nil {
+					hidden = remote
+				}
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			if !zero {
+				if err = s.Client.SyncStock(ctx, offer, remote, 0); err != nil {
+					return err
+				}
+			}
+		} else {
+			if err := s.Client.SyncStock(ctx, offer, remote, *desired); err != nil {
+				return err
+			}
+			if hidden != "" {
+				if err := s.Client.RestoreInStock(ctx, offer, remote, *desired); err != nil {
+					return err
+				}
+				hidden = ""
+			}
+		}
+		lastStock = desired
+	}
+	if priceChanged {
+		if err := s.Client.SyncInventoryPrice(ctx, offer, remote, price); err != nil {
+			return err
+		}
+		lastPrice = &price
+	}
+	_, err = conn.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,offer_id,shop_id,synced_remote_id,hidden_remote_id,stock,price_minor,synced_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NOW()) ON CONFLICT(variant_id) DO UPDATE SET offer_id=$2,shop_id=$3,synced_remote_id=$4,hidden_remote_id=$5,stock=$6,price_minor=$7,synced_at=NOW(),next_attempt_at=NOW(),last_error=''`, variantID, offer, shop, remote, hidden, lastStock, lastPrice)
+	return err
 }
 
 func (s *Service) checkShop(ctx context.Context) error {

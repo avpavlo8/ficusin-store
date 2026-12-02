@@ -67,6 +67,12 @@ func uploadVariantMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			adminAPI.failed(response, "variant media unavailable", errors.New("variant media unavailable"))
 			return
 		}
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
+		}
 		request.Body = http.MaxBytesReader(response, request.Body, maxProductPhotoBytes+1<<20)
 		if err := request.ParseMultipartForm(maxProductPhotoBytes); err != nil {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Файл слишком большой или повреждён"})
@@ -88,12 +94,7 @@ func uploadVariantMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Поддерживаются JPEG, PNG и GIF"})
 			return
 		}
-		large, err := photos.Prepare(raw, photos.SizeLarge.MaxSide)
-		if err != nil {
-			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось прочитать фотографию"})
-			return
-		}
-		card, err := photos.Prepare(raw, photos.SizeCard.MaxSide)
+		card, large, err := photos.ProductCopies(raw)
 		if err != nil {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Не удалось подготовить фотографию"})
 			return
@@ -200,6 +201,12 @@ func copyVariantMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 		var body struct {
 			MediaID int64 `json:"mediaId"`
 		}
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
+		}
 		request.Body = http.MaxBytesReader(response, request.Body, 1024)
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.MediaID < 1 {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректная фотография"})
@@ -237,6 +244,12 @@ func copyProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 		}
 		var body struct {
 			MediaID int64 `json:"mediaId"`
+		}
+		select {
+		case productUploadSlots <- struct{}{}:
+			defer func() { <-productUploadSlots }()
+		case <-request.Context().Done():
+			return
 		}
 		request.Body = http.MaxBytesReader(response, request.Body, 1024)
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.MediaID < 1 {

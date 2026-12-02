@@ -4,35 +4,46 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 
 	"github.com/jackc/pgx/v5"
 )
 
 type SabyLinkCandidate struct {
-	ID              string `json:"id"`
-	Code            string `json:"code"`
-	Article         string `json:"article"`
-	Name            string `json:"name"`
-	Missing         bool   `json:"missing"`
-	LinkedVariantID *int64 `json:"linkedVariantId,omitempty"`
-	LinkedProductID *int64 `json:"linkedProductId,omitempty"`
-	MappedProductID *int64 `json:"mappedProductId,omitempty"`
+	Channels        []string        `json:"channels,omitempty"`
+	Category        *EditorCategory `json:"category,omitempty"`
+	Folder          *EditorCategory `json:"folder,omitempty"`
+	ID              string          `json:"id"`
+	Code            string          `json:"code"`
+	Article         string          `json:"article"`
+	Name            string          `json:"name"`
+	Missing         bool            `json:"missing"`
+	LinkedVariantID *int64          `json:"linkedVariantId,omitempty"`
+	LinkedProductID *int64          `json:"linkedProductId,omitempty"`
+	MappedVariantID *int64          `json:"mappedVariantId,omitempty"`
+	MappedProductID *int64          `json:"mappedProductId,omitempty"`
 }
 
 // SearchSabyLinkCandidates reads the last imported Saby directory. The search
-// does not contact Saby or change catalogue data.
+// enriches an exact match with read-only editor metadata.
 func (repository *PostgresRepository) SearchSabyLinkCandidates(ctx context.Context, query string) ([]SabyLinkCandidate, error) {
 	query = strings.TrimSpace(query)
 	if len([]rune(query)) < 2 || len([]rune(query)) > 100 {
 		return nil, fmt.Errorf("%w: введите от 2 до 100 символов", ErrInvalidInput)
 	}
-	rows, err := repository.pool.Query(ctx, `SELECT n.saby_id,n.code,n.article,n.name,n.missing_since IS NOT NULL,v.id,p.id,e.product_id
-		FROM saby_nomenclature n LEFT JOIN product_variants v ON v.saby_id=n.saby_id
+	rows, err := repository.pool.Query(ctx, `SELECT n.saby_id,n.code,n.article,n.name,n.missing_since IS NOT NULL,v.id,p.id,e.product_id,e.variant_id,COALESCE(f.saby_id,''),COALESCE(NULLIF(array_to_string(f.path,' / '),''),f.name,''),ARRAY(
+			SELECT CASE x.provider WHEN 'wildberries' THEN 'wb' ELSE x.provider END
+			FROM product_external_ids x WHERE x.variant_id=v.id AND x.status='active' AND x.provider IN ('wildberries','ozon','flowwow')
+			UNION SELECT l.channel FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.execution_mode=$2 AND l.channel IN ('wb','ozon','flowwow')
+			ORDER BY 1)
+		FROM saby_nomenclature n LEFT JOIN saby_catalog_folders f ON f.saby_id=n.folder_saby_id AND f.missing_since IS NULL LEFT JOIN product_variants v ON v.saby_id=n.saby_id
 		LEFT JOIN products p ON p.saby_id=n.saby_id
-		LEFT JOIN product_external_ids e ON e.provider='saby' AND e.id_type='id' AND e.external_id=n.saby_id
+		LEFT JOIN product_external_ids e ON e.provider='saby' AND e.id_type='id' AND e.external_id=n.saby_id AND e.status='active'
 		WHERE n.saby_id ILIKE '%' || $1 || '%' OR n.code ILIKE '%' || $1 || '%'
 		   OR n.article ILIKE '%' || $1 || '%' OR n.name ILIKE '%' || $1 || '%'
-		ORDER BY (UPPER(n.code)=UPPER($1)) DESC,(n.saby_id=$1) DESC,(n.missing_since IS NULL) DESC,n.name,n.saby_id LIMIT 30`, query)
+		ORDER BY (UPPER(n.code)=UPPER($1)) DESC,(n.saby_id=$1) DESC,(n.missing_since IS NULL) DESC,n.name,n.saby_id LIMIT 30`, query, repository.editorPublicationMode)
 	if err != nil {
 		return nil, err
 	}
@@ -40,12 +51,41 @@ func (repository *PostgresRepository) SearchSabyLinkCandidates(ctx context.Conte
 	items := make([]SabyLinkCandidate, 0)
 	for rows.Next() {
 		var item SabyLinkCandidate
-		if err := rows.Scan(&item.ID, &item.Code, &item.Article, &item.Name, &item.Missing, &item.LinkedVariantID, &item.LinkedProductID, &item.MappedProductID); err != nil {
+		var folder EditorCategory
+		if err := rows.Scan(&item.ID, &item.Code, &item.Article, &item.Name, &item.Missing, &item.LinkedVariantID, &item.LinkedProductID, &item.MappedProductID, &item.MappedVariantID, &folder.ID, &folder.Name, &item.Channels); err != nil {
 			return nil, err
+		}
+		if folder.ID != "" {
+			item.Folder = &folder
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	var exact *SabyLinkCandidate
+	for i := range items {
+		if !items[i].Missing && strings.EqualFold(items[i].Code, query) {
+			if exact != nil {
+				return items, nil
+			}
+			exact = &items[i]
+		}
+	}
+	if exact != nil {
+		readCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if meta, ok := repository.editorSabyMetadataSnapshot(readCtx, catalogeditor.SabyIdentity{ID: exact.ID, Code: exact.Code}); ok {
+			if meta.Category.ID != "" {
+				exact.Category = &meta.Category
+			}
+			if meta.Folder.ID != "" {
+				exact.Folder = &meta.Folder
+			}
+		}
+	}
+	return items, nil
 }
 
 // LinkVariantToSaby attaches only a previously unlinked site SKU to an

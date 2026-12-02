@@ -73,6 +73,26 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 				return "Формула, скидка или себестоимость изменилась", nil
 			}
 		}
+	case "flowwow":
+		var mapped bool
+		err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links
+			WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2 AND remote_id=$3 AND offer_id=$4)`,
+			r.VariantID, mode, r.Price.TargetID, r.ExistingID).Scan(&mapped)
+		if err != nil {
+			return "", err
+		}
+		if !mapped {
+			return "Связь карточки Flowwow изменилась", nil
+		}
+		if origin == "formula" {
+			amount, err := FlowwowRetailPrice(ctx, q, r.Price.FlowwowShop, r.Price.FlowwowCategory, current)
+			if err != nil {
+				return "", err
+			}
+			if amount != r.Price.PriceMinor {
+				return "Тариф Flowwow изменился", nil
+			}
+		}
 	case "saby":
 		if sabyID == "" || code != r.Price.TargetID || r.SabyID != "" && r.SabyID != sabyID {
 			return "Связь СБИС изменилась", nil
@@ -126,7 +146,7 @@ func PriceContentBusy(ctx context.Context, q PriceQuery, variant int64, channel,
 
 func GuardContentPriceConflict(ctx context.Context, q PriceQuery, variant int64, mode string) error {
 	var busy bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND status IN('queued','processing','needs_attention'))`, variant, mode).Scan(&busy); err != nil {
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND status IN('queued','processing','needs_attention') AND COALESCE(payload#>>'{price,afterContent}','false')<>'true')`, variant, mode).Scan(&busy); err != nil {
 		return err
 	}
 	if busy {
@@ -139,4 +159,15 @@ func GuardContentPriceConflict(ctx context.Context, q PriceQuery, variant int64,
 // automatic price cannot silently become a manually approved stale value.
 func PriceFormula(ctx context.Context, q PriceQuery, variant int64, channel string, site int64) (int64, int64, bool, error) {
 	return procurement.EditorRetailMarketplacePrice(ctx, q, variant, channel, site)
+}
+
+// FlowwowRetailPrice compensates seller charges on the item at its undiscounted price.
+// Delivery, bonus spending and direct-link exceptions are separate settlement bases.
+func FlowwowRetailPrice(ctx context.Context, q PriceQuery, shop string, category, retail int64) (int64, error) {
+	var amount int64
+	err := q.QueryRow(ctx, `SELECT (ceil(($3::numeric/100)*100000000/(100000000-(fixed_bps+variable_bps)*(10000+vat_bps)))*100)::bigint FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=$2`, shop, category, retail).Scan(&amount)
+	if err == pgx.ErrNoRows {
+		return 0, nil
+	}
+	return amount, err
 }

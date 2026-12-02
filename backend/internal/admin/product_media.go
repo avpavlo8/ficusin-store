@@ -23,7 +23,7 @@ func (repository *PostgresRepository) ListProductMedia(ctx context.Context, prod
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE media.product_id = $1
-		ORDER BY media.is_primary DESC, media.sort_order, media.id
+		ORDER BY media.sort_order, media.id
 	`, productID)
 	if err != nil {
 		return nil, fmt.Errorf("query product media: %w", err)

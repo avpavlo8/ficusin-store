@@ -12,6 +12,7 @@ import (
 // from the editable saved plan: reading a card must never replace draft choices
 // or turn a display code into the identifier used by stock/integrations.
 type EditorSabyLink struct {
+	Name     string         `json:"name,omitempty"`
 	ID       string         `json:"id"`
 	Code     string         `json:"code"`
 	Category EditorCategory `json:"category"`
@@ -36,10 +37,10 @@ func (r *PostgresRepository) readEditorSabyLinks(ctx context.Context, productID 
 	    COALESCE(array_agg(DISTINCT external_id) FILTER(WHERE id_type='code'),'{}'::text[]) codes,
 	    COALESCE(array_agg(DISTINCT external_id) FILTER(WHERE id_type IN ('id','code','alias')),'{}'::text[]) aliases
 	   FROM product_external_ids e WHERE e.product_id=v.product_id AND e.provider='saby' AND e.status='active'
-	    AND (e.variant_id=v.id OR (e.variant_id IS NULL AND NOT EXISTS(SELECT 1 FROM product_variants other WHERE other.product_id=v.product_id AND other.id<>v.id)))
+	    AND (e.variant_id=v.id OR (e.variant_id IS NULL AND v.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM product_variants other WHERE other.product_id=v.product_id AND other.id<>v.id AND other.archived_at IS NULL)))
 	  ) e ON TRUE WHERE v.product_id=$1
 	 )
-	 SELECT v.id,v.saby_id,COALESCE(NULLIF(n.code,''),CASE WHEN cardinality(v.codes)=1 THEN v.codes[1] ELSE '' END),
+	 SELECT v.id,v.saby_id,COALESCE(n.name,''),COALESCE(NULLIF(n.code,''),CASE WHEN cardinality(v.codes)=1 THEN v.codes[1] ELSE '' END),
 	  COALESCE(n.folder_saby_id,''),
 	  COALESCE(NULLIF(array_to_string(f.path,' / '),''),f.name,''),v.aliases
 	 FROM variants v LEFT JOIN LATERAL (
@@ -62,7 +63,7 @@ func (r *PostgresRepository) readEditorSabyLinks(ctx context.Context, productID 
 		var variantID int64
 		var link EditorSabyLink
 		var aliases []string
-		if err = rows.Scan(&variantID, &link.ID, &link.Code, &link.Folder.ID, &link.Folder.Name, &aliases); err != nil {
+		if err = rows.Scan(&variantID, &link.ID, &link.Name, &link.Code, &link.Folder.ID, &link.Folder.Name, &aliases); err != nil {
 			return nil, err
 		}
 		// section_path is a folder ancestry, not a nomenclature category. The

@@ -17,7 +17,7 @@ func (repository *PostgresRepository) ListVariantMedia(ctx context.Context, vari
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE media.variant_id = $1
-		ORDER BY media.is_primary DESC, media.sort_order, media.id
+		ORDER BY media.sort_order, media.id
 	`, variantID)
 	if err != nil {
 		return nil, fmt.Errorf("query variant media: %w", err)

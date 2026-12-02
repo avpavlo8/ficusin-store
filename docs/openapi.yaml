@@ -4160,6 +4160,44 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/admin.ProductCreate"
+  /admin/products/exchange-status:
+    get:
+      operationId: get_admin_editor_exchange_status
+      x-source: backend/internal/httpapi/admin_editor_exchange_status.go#editorExchangeStatusHandler
+      tags: [Administration]
+      security:
+        - Session: []
+      x-permissions: [products.read]
+      description: Outstanding content deliveries and errors for active variants in the configured publication environment.
+      responses:
+        "200":
+          description: Products with pending work or a marketplace error.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [products]
+                properties:
+                  products:
+                    type: array
+                    items:
+                      type: object
+                      required: [productId, pending, errors]
+                      properties:
+                        productId: {type: integer, format: int64}
+                        pending: {type: boolean}
+                        errors:
+                          type: array
+                          items:
+                            type: object
+                            required: [variantId, variant, channel, message]
+                            properties:
+                              variantId: {type: integer, format: int64}
+                              variant: {type: string}
+                              channel: {type: string}
+                              message: {type: string}
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/products/{id}/editor-plan:
     get:
       operationId: get_admin_products_id_editor_plan
@@ -4664,6 +4702,143 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/admin.MergeProductsRequest"
+  /admin/products/{id}/editor-commit:
+    post:
+      operationId: editorCommitHandler
+      tags:
+        - Administration
+      x-source: backend/internal/httpapi/admin_editor_commit.go#editorCommitHandler
+      security:
+        - Session: []
+      x-permissions:
+        - products.edit
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Successful authenticated operation.
+        default:
+          $ref: "#/components/responses/ValidationError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/admin.EditorCommit"
+  /admin/products/{id}/editor-commits/{saveId}:
+    get:
+      operationId: editorReceiptHandler
+      tags:
+        - Administration
+      x-source: backend/internal/httpapi/admin_editor_commit.go#editorReceiptHandler
+      security:
+        - Session: []
+      x-permissions:
+        - products.edit
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: saveId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Successful authenticated operation.
+        default:
+          $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/editor-uploads:
+    post:
+      operationId: productPhotoHandler
+      tags:
+        - Administration
+      x-source: backend/internal/httpapi/admin_catalog_tools.go#productPhotoHandler
+      security:
+        - Session: []
+      x-permissions:
+        - products.edit
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Successful authenticated operation.
+        default:
+          $ref: "#/components/responses/ValidationError"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                clientId:
+                  type: string
+                  format: uuid
+  /admin/products/{id}/editor-price-preview:
+    post:
+      operationId: previewEditorPrices
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.manage]
+      x-source: backend/internal/httpapi/admin_editor_commit.go#editorPricePreviewHandler
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variants]
+              properties:
+                variants:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [variantId, sitePriceMinor]
+                    properties:
+                      variantId: { type: integer }
+                      sitePriceMinor: { type: integer, minimum: 0 }
+                      attributes: { type: object, description: Modified package dimensions by code }
+      responses:
+        '200':
+          description: Seller prices in minor currency units. Supply the returned fingerprint in priceApproval when committing the reviewed retail changes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prices, fingerprint]
+                properties:
+                  fingerprint: { type: string }
+                  warnings: { type: array, items: { type: string } }
+                  prices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        variantId: { type: integer }
+                        channel: { type: string, enum: [wb, ozon, flowwow] }
+                        previousMinor: { type: integer }
+                        nextMinor: { type: integer }
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/products/merge-published:
     post:
       operationId: post_admin_products_merge_published
@@ -8065,6 +8240,7 @@ components:
       type: object
     admin.VariantEdit:
       properties:
+        contentOverrides: { type: object }
         active:
           anyOf:
             - type: boolean
@@ -8102,8 +8278,500 @@ components:
             - type: "null"
       type: object
       additionalProperties: false
+    admin.EditorChannel:
+      $ref: "#/components/schemas/catalogeditor.Channel"
+    admin.EditorCommit:
+      properties:
+        baseRevision:
+          anyOf:
+            - type: integer
+            - type: "null"
+        collections:
+          additionalProperties:
+            type: boolean
+          type: object
+        config:
+          anyOf:
+            - $ref: "#/components/schemas/admin.EditorPlan"
+            - type: "null"
+        galleries:
+          items:
+            $ref: "#/components/schemas/admin.EditorGallery"
+          type: array
+        priceApproval:
+          type: string
+        product:
+          $ref: "#/components/schemas/admin.ProductUpdate"
+        remove:
+          items:
+            type: integer
+          type: array
+        saveId:
+          type: string
+      type: object
+    admin.EditorGallery:
+      properties:
+        before:
+          items:
+            type: integer
+          type: array
+        photos:
+          items:
+            $ref: "#/components/schemas/admin.EditorPhotoRef"
+          type: array
+        variantId:
+          type: integer
+      type: object
+    admin.EditorMarketplace:
+      $ref: "#/components/schemas/catalogeditor.Marketplace"
+    admin.EditorPhotoRef:
+      properties:
+        mediaId:
+          type: integer
+        primary:
+          type: boolean
+        source:
+          type: string
+        upload:
+          type: string
+      type: object
+    admin.EditorPlan:
+      properties:
+        variants:
+          items:
+            $ref: "#/components/schemas/admin.EditorVariantPlan"
+          type: array
+      type: object
+    admin.EditorSaby:
+      $ref: "#/components/schemas/catalogeditor.Saby"
+    admin.EditorVariantPlan:
+      properties:
+        flowwow:
+          $ref: "#/components/schemas/admin.EditorChannel"
+        marketplace:
+          $ref: "#/components/schemas/admin.EditorMarketplace"
+        ozonPrice:
+          type: string
+        priceMode:
+          type: string
+        saby:
+          $ref: "#/components/schemas/admin.EditorSaby"
+        variantId:
+          type: integer
+        wbPrice:
+          type: string
+      type: object
+    admin.RetailPriceChange:
+      properties:
+        attributes:
+          additionalProperties: {}
+          type: object
+        sitePriceMinor:
+          type: integer
+        variantId:
+          type: integer
+      type: object
+    analytics.Attribution:
+      properties:
+        analyticsAllowed:
+          type: boolean
+        campaign:
+          type: string
+        content:
+          type: string
+        medium:
+          type: string
+        metrikaClientId:
+          type: string
+        metrikaCounterId:
+          type: string
+        metrikaServer:
+          type: boolean
+        referrer:
+          type: string
+        sessionId:
+          type: string
+        source:
+          type: string
+        term:
+          type: string
+        visitorId:
+          type: string
+      type: object
+    analytics.Event:
+      properties:
+        campaign:
+          type: string
+        content:
+          type: string
+        eventId:
+          type: string
+        medium:
+          type: string
+        name:
+          type: string
+        occurredAt:
+          format: date-time
+          type: string
+        pagePath:
+          type: string
+        pageTitle:
+          type: string
+        productCode:
+          type: string
+        properties:
+          additionalProperties: {}
+          type: object
+        quantity:
+          type: integer
+        referrer:
+          type: string
+        sessionId:
+          type: string
+        sku:
+          type: string
+        source:
+          type: string
+        term:
+          type: string
+        value:
+          type: number
+        visitorId:
+          type: string
+      type: object
+    catalogeditor.Category:
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        typeId:
+          type: integer
+      type: object
+    catalogeditor.Channel:
+      properties:
+        article:
+          anyOf:
+            - type: string
+            - type: "null"
+        attributes:
+          additionalProperties: {}
+          type: object
+        category:
+          $ref: "#/components/schemas/catalogeditor.Category"
+        description:
+          anyOf:
+            - type: string
+            - type: "null"
+        enabled:
+          type: boolean
+        existingId:
+          type: string
+        mode:
+          type: string
+        name:
+          anyOf:
+            - type: string
+            - type: "null"
+        replaceLink:
+          type: boolean
+      type: object
+    catalogeditor.Marketplace:
+      properties:
+        article:
+          type: string
+        brand:
+          type: string
+        brandId:
+          type: integer
+        contentFromMarketplace:
+          type: boolean
+        description:
+          type: string
+        model:
+          type: string
+        name:
+          type: string
+        ozon:
+          $ref: "#/components/schemas/catalogeditor.Channel"
+        tnved:
+          type: string
+        tnvedId:
+          type: integer
+        units:
+          type: integer
+        wb:
+          $ref: "#/components/schemas/catalogeditor.Channel"
+      type: object
+    catalogeditor.Saby:
+      properties:
+        category:
+          $ref: "#/components/schemas/catalogeditor.Category"
+        existingCode:
+          type: string
+        folder:
+          $ref: "#/components/schemas/catalogeditor.Category"
+        mode:
+          type: string
+      type: object
+    chat.AttachmentInput:
+      properties:
+        data:
+          type: string
+        name:
+          type: string
+      type: object
+    chat.Input:
+      properties:
+        attachment:
+          anyOf:
+            - $ref: "#/components/schemas/chat.AttachmentInput"
+            - type: "null"
+        clientId:
+          type: string
+        consent:
+          type: boolean
+        contextLabel:
+          type: string
+        contextUrl:
+          type: string
+        image:
+          type: string
+        reference:
+          anyOf:
+            - $ref: "#/components/schemas/chat.ReferenceInput"
+            - type: "null"
+        text:
+          type: string
+      type: object
+    chat.ReferenceInput:
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+      type: object
+    httpapi.avatarBody:
+      properties:
+        image:
+          type: string
+      type: object
+    httpapi.createOrderBody:
+      properties:
+        attribution:
+          $ref: "#/components/schemas/analytics.Attribution"
+        cdek:
+          properties:
+            cityCode:
+              type: integer
+            cityName:
+              type: string
+            officeCode:
+              type: string
+            repack:
+              type: boolean
+            tariffCode:
+              type: integer
+          type: object
+        consent:
+          type: boolean
+        customer:
+          properties:
+            address:
+              type: string
+            comment:
+              type: string
+            email:
+              type: string
+            name:
+              type: string
+            phone:
+              type: string
+          type: object
+        delivery:
+          type: string
+        items:
+          items:
+            properties:
+              id:
+                type: string
+              quantity:
+                type: integer
+            type: object
+          type: array
+        offerAccepted:
+          type: boolean
+        paymentMethod:
+          type: string
+      type: object
+    httpapi.requestCodeBody:
+      properties:
+        flow:
+          type: string
+        phone:
+          type: string
+      type: object
+    httpapi.verifyCodeBody:
+      properties:
+        accountType:
+          type: string
+        checkId:
+          type: string
+        companyName:
+          type: string
+        consent:
+          type: boolean
+        deliveryAddress:
+          type: string
+        email:
+          type: string
+        flow:
+          type: string
+        fullName:
+          type: string
+        inn:
+          type: string
+        kpp:
+          type: string
+        lastName:
+          type: string
+        legalAddress:
+          type: string
+        patronymic:
+          type: string
+        phone:
+          type: string
+      type: object
+    ordersale.PrepareInput:
+      properties:
+        events:
+          items:
+            $ref: "#/components/schemas/ordersale.Selection"
+          type: array
+        warehouseId:
+          type: integer
+      type: object
+    ordersale.Selection:
+      properties:
+        fingerprint:
+          type: string
+        orderId:
+          type: integer
+        shipmentOfferId:
+          type: integer
+      type: object
+    procurement.SabyFirstPrice:
+      properties:
+        priceRub:
+          type: integer
+        sabyId:
+          type: string
+      type: object
+    reviews.Input:
+      properties:
+        photos:
+          items:
+            $ref: "#/components/schemas/reviews.MediaInput"
+          type: array
+        rating:
+          type: integer
+        text:
+          type: string
+      type: object
+    reviews.MediaInput:
+      properties:
+        contentType:
+          type: string
+        data:
+          type: string
+      type: object
+    saby.CatalogBarcode:
+      properties:
+        code: {}
+        codeType: {}
+      type: object
+    saby.CatalogItem:
+      properties:
+        article: {}
+        attributes: {}
+        balance: {}
+        barcode: {}
+        barcodes:
+          items:
+            $ref: "#/components/schemas/saby.CatalogBarcode"
+          type: array
+        code: {}
+        cost: {}
+        description:
+          type: string
+        externalId: {}
+        hierarchicalId: {}
+        id: {}
+        images:
+          items:
+            type: string
+          type: array
+        isParent:
+          type: boolean
+        name:
+          type: string
+        nomNumber: {}
+        parentFolderId: {}
+        published:
+          anyOf:
+            - type: boolean
+            - type: "null"
+        sectionPath:
+          items:
+            type: string
+          type: array
+        uuid: {}
+      type: object
+    saby.SalesItem:
+      properties:
+        article:
+          type: string
+        crossSourceKey:
+          type: string
+        date:
+          type: string
+        eventStatus:
+          type: string
+        eventType:
+          type: string
+        grossRub:
+          type: number
+        name:
+          type: string
+        sabyId:
+          type: string
+        sourceDocumentId:
+          type: string
+        sourceEventId:
+          type: string
+        sourceLineId:
+          type: string
+        units:
+          type: integer
+      type: object
+    saby.SalesUpload:
+      properties:
+        from:
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/saby.SalesItem"
+          type: array
+        to:
+          type: string
+      type: object
     admin.PublishedMergeRequest:
       properties:
+        mergeCards: { type: boolean, description: Move all active sizes of one source }
+        sourceVariantId: { type: integer, description: Move one selected size }
+        targetRevision: { type: string }
+        sourceRevision: { type: string }
+        identityConfirmation: { type: string, description: Exact warning from preview }
         expectedSkus:
           items:
             type: string

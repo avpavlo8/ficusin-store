@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -44,6 +45,8 @@ func TestEditorPriceKeepsWBTupleAndOzonOldPrice(t *testing.T) {
 						t.Errorf("lost Ozonoldprice: %+v", b)
 					}
 					fmt.Fprint(w, `{"result":[{"offer_id":"123","updated":true,"errors":[]}]}`)
+				case "/api/v2/history/tasks":
+					fmt.Fprint(w, `{"data":{"status":3}}`)
 				case "/api/v2/list/goods/filter":
 					discount := 0
 					if readPrice {
@@ -351,5 +354,45 @@ func TestEditorSabyPriceDoesNotPublishRemoteDraft(t *testing.T) {
 	res, err := p.Advance(context.Background(), "saby", r, ce.Progress{Stage: "price-send"})
 	if err != nil || res.Status != "needs_attention" || f.updates != 0 || f.creates != 0 {
 		t.Fatalf("price action published a draft %+v %v", res, err)
+	}
+}
+
+func TestRejectedWBPriceReceiptReportsUploadWithoutAnotherWrite(t *testing.T) {
+	writes, polls := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/upload/task":
+			writes++
+			fmt.Fprint(w, `{"data":{"id":913}}`)
+		case "/api/v2/history/tasks":
+			if r.Method != http.MethodGet || r.URL.Query().Get("uploadID") != "913" {
+				t.Errorf("invalid receipt lookup: %s %s", r.Method, r.URL)
+			}
+			polls++
+			fmt.Fprint(w, `{"data":{"status":5}}`)
+		case "/api/v2/list/goods/filter":
+			fmt.Fprint(w, `{"data":{"listGoods":[{"nmID":123,"discount":0,"sizes":[{"price":800}]}]}}`)
+		default:
+			t.Errorf("unexpected operation %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	e := NewMarketplaceExecutor("wb", "", "")
+	e.wbBase = server.URL
+	p := &EditorPricePublisher{Marketplaces: e}
+	req := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: "123", PriceMinor: 150000}}
+	var s ce.Progress
+	var res ce.Result
+	var err error
+	for range 3 {
+		res, err = p.Advance(context.Background(), "wb", req, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s = res.Progress
+	}
+	if res.Status != "failed" || s.Stage != "price-rejected" || writes != 1 || polls != 1 || !strings.Contains(res.Message, "913") || !strings.Contains(res.Message, "5") {
+		t.Fatalf("writes=%d polls=%d result=%+v", writes, polls, res)
 	}
 }

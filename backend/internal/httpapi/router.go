@@ -95,6 +95,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	)
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/editor-plan", editorPlanHandler(adminAPI))
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-cards", editorMarketplaceCardsHandler(adminAPI, dependencies.EditorReferences))
+	mux.HandleFunc("GET /api/v1/admin/products/exchange-status", editorExchangeStatusHandler(adminAPI))
 	mux.HandleFunc("PUT /api/v1/admin/products/{id}/editor-plan", editorVersionResponse(editorPlanHandler(adminAPI)))
 	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-plan/sync-existing", editorVersionResponse(editorSyncExistingHandler(adminAPI)))
 	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-publications/{channel}/retry", editorPublicationRetryHandler(adminAPI))

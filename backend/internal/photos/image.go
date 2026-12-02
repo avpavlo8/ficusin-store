@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	// Форматы регистрируются ради их декодировщиков: СБИС отдаёт и то, и другое.
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 	_ "image/gif"
 	_ "image/png"
@@ -101,10 +102,60 @@ func Prepare(raw []byte, maxSide int) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("не разобрать изображение: %w", err)
 	}
+	return encodeJPEG(Fit(source, maxSide))
+}
+
+// ProductCopies decodes and orients a product upload once for both storefront sizes.
+func ProductCopies(raw []byte) (card, large []byte, err error) {
+	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	// Bound the decoded allocation independently of the compressed upload size.
+	const maxPixels = 64_000_000
+	if config.Width <= 0 || config.Height <= 0 || config.Width > maxPixels/config.Height {
+		return nil, nil, fmt.Errorf("разрешение фотографии превышает 64 Мп")
+	}
+	source, err := Decode(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	preview := fitProductPhoto(source, SizeLarge.MaxSide)
+	large, err = encodeJPEG(preview)
+	if err != nil {
+		return nil, nil, err
+	}
+	if preview.Bounds().Dx() <= SizeCard.MaxSide && preview.Bounds().Dy() <= SizeCard.MaxSide {
+		return large, large, nil
+	}
+	card, err = encodeJPEG(fitProductPhoto(preview, SizeCard.MaxSide))
+	return card, large, err
+}
+
+func fitProductPhoto(source image.Image, maxSide int) image.Image {
+	bounds := source.Bounds()
+	original := bounds
+	longest := max(bounds.Dx(), bounds.Dy())
+	if longest <= maxSide {
+		return source
+	}
+	// Halve large originals first. This limits the intermediate buffer of
+	// the final bilinear filter and averages neighbouring pixels at each step.
+	for max(bounds.Dx(), bounds.Dy()) > 2*maxSide {
+		half := image.NewRGBA(image.Rect(0, 0, max(1, bounds.Dx()/2), max(1, bounds.Dy()/2)))
+		draw.ApproxBiLinear.Scale(half, half.Bounds(), source, bounds, draw.Src, nil)
+		source, bounds = half, half.Bounds()
+	}
+	resized := image.NewRGBA(image.Rect(0, 0, max(1, original.Dx()*maxSide/longest), max(1, original.Dy()*maxSide/longest)))
+	draw.BiLinear.Scale(resized, resized.Bounds(), source, bounds, draw.Src, nil)
+	return resized
+}
+
+func encodeJPEG(source image.Image) ([]byte, error) {
 	var out bytes.Buffer
 	// Восемьдесят два — граница, за которой глаз перестаёт замечать разницу,
 	// а вес растёт заметно.
-	if err := jpeg.Encode(&out, Fit(source, maxSide), &jpeg.Options{Quality: 82}); err != nil {
+	if err := jpeg.Encode(&out, source, &jpeg.Options{Quality: 82}); err != nil {
 		return nil, fmt.Errorf("не собрать JPEG: %w", err)
 	}
 	return out.Bytes(), nil

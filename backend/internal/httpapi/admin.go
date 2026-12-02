@@ -403,13 +403,25 @@ func (handlers adminHandlers) updateProduct(response http.ResponseWriter, reques
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректные данные"})
 		return
 	}
+	if !validProductValues(response, update) {
+		return
+	}
+	product, err := handlers.repository.UpdateProduct(request.Context(), actor, id, update)
+	if err != nil {
+		handlers.failed(response, "update admin product", err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"product": product})
+}
+
+func validProductValues(response http.ResponseWriter, update admin.ProductUpdate) bool {
 	if update.Status != nil && !slices.Contains([]string{"draft", "published", "archived"}, *update.Status) {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректный статус товара"})
-		return
+		return false
 	}
 	if update.CatalogSection != nil && !slices.Contains([]string{"plants", "soil", "fertilizer", "pots", "accessories"}, *update.CatalogSection) {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректный раздел каталога"})
-		return
+		return false
 	}
 	optionalAttributes := []struct {
 		value   *string
@@ -427,15 +439,10 @@ func (handlers adminHandlers) updateProduct(response http.ResponseWriter, reques
 	for _, attribute := range optionalAttributes {
 		if attribute.value != nil && *attribute.value != "" && !slices.Contains(attribute.allowed, *attribute.value) {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректное значение характеристики товара"})
-			return
+			return false
 		}
 	}
-	product, err := handlers.repository.UpdateProduct(request.Context(), actor, id, update)
-	if err != nil {
-		handlers.failed(response, "update admin product", err)
-		return
-	}
-	writeJSON(response, http.StatusOK, map[string]any{"product": product})
+	return true
 }
 
 func (handlers adminHandlers) createProduct(response http.ResponseWriter, request *http.Request) {
@@ -553,17 +560,17 @@ type publishedProductMergePreviewer interface {
 }
 
 func (handlers adminHandlers) previewPublishedMerge(response http.ResponseWriter, request *http.Request) {
-	_, actor, ok := handlers.authorize(response, request, admin.PermissionProductsManage)
+	_, actor, ok := handlers.authorize(response, request, admin.PermissionProductsEdit)
 	if !ok {
-		return
-	}
-	if actor.Role != admin.RoleOwner {
-		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Проверка объединения опубликованных карточек доступна владельцу"})
 		return
 	}
 	var body admin.PublishedMergeRequest
 	if decodeJSON(request, &body) != nil {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Неверный запрос проверки объединения"})
+		return
+	}
+	if actor.Role != admin.RoleOwner && !body.MergeCards && body.SourceVariantID == 0 {
+		writeJSON(response, 403, errorResponse{Error: "Недостаточно прав"})
 		return
 	}
 	previewer, ok := handlers.repository.(publishedProductMergePreviewer)
@@ -580,17 +587,17 @@ func (handlers adminHandlers) previewPublishedMerge(response http.ResponseWriter
 }
 
 func (handlers adminHandlers) mergePublishedProducts(response http.ResponseWriter, request *http.Request) {
-	_, actor, ok := handlers.authorize(response, request, admin.PermissionProductsManage)
+	_, actor, ok := handlers.authorize(response, request, admin.PermissionProductsEdit)
 	if !ok {
-		return
-	}
-	if actor.Role != admin.RoleOwner {
-		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Объединение опубликованных карточек доступно владельцу"})
 		return
 	}
 	var body admin.PublishedMergeRequest
 	if decodeJSON(request, &body) != nil {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Неверный запрос объединения"})
+		return
+	}
+	if actor.Role != admin.RoleOwner && !body.MergeCards && body.SourceVariantID == 0 {
+		writeJSON(response, 403, errorResponse{Error: "Недостаточно прав"})
 		return
 	}
 	merger, ok := handlers.repository.(publishedProductMerger)

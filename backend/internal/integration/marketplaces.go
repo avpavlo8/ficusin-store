@@ -532,15 +532,7 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 	if err != nil || uploadID <= 0 {
 		return sameOutcome(items, procurement.ActionExecution{}, errors.New("повреждён идентификатор загрузки Wildberries"))
 	}
-	endpoint := executor.wbBase + "/api/v2/history/tasks?" + url.Values{"uploadID": {strconv.FormatInt(uploadID, 10)}}.Encode()
-	var response struct {
-		Data struct {
-			Status int `json:"status"`
-		} `json:"data"`
-		Error     bool   `json:"error"`
-		ErrorText string `json:"errorText"`
-	}
-	err = executor.request(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &response)
+	status, err := executor.wbPriceTaskStatus(ctx, uploadID)
 	if err != nil {
 		var remote *remoteError
 		if errors.As(err, &remote) && remote.Status == http.StatusNotFound {
@@ -552,20 +544,38 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 		result.ExternalOperationID = items[0].ExternalOperationID
 		return sameOutcome(items, result, err)
 	}
-	if response.Error {
-		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries не подтвердил загрузку: %s", safeRemoteMessage(response.ErrorText)))
-	}
-	switch response.Data.Status {
+	switch status {
 	case 3:
 		return executor.verifyWBPrices(ctx, items)
 	case 4, 5, 6:
-		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries завершил загрузку со статусом %d", response.Data.Status))
+		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries завершил загрузку со статусом %d", status))
 	default:
 		// History can remain pending after the seller price is already live.
 		// Bounded readback also makes missing/deleted cards a visible error
 		// instead of blocking the procurement indefinitely.
 		return executor.verifyWBPrices(ctx, items)
 	}
+}
+
+// A task status is a read. A missing history entry can still be resolved
+// from the actual seller price, even when the upload acknowledgement was lost.
+func (executor *MarketplaceExecutor) wbPriceTaskStatus(ctx context.Context, uploadID int64) (int, error) {
+	endpoint := executor.wbBase + "/api/v2/history/tasks?" + url.Values{"uploadID": {strconv.FormatInt(uploadID, 10)}}.Encode()
+	var response struct {
+		Data struct {
+			Status int `json:"status"`
+		} `json:"data"`
+		Error     bool   `json:"error"`
+		ErrorText string `json:"errorText"`
+	}
+	err := executor.request(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &response)
+	if err != nil {
+		return 0, err
+	}
+	if response.Error {
+		return 0, fmt.Errorf("Wildberries не подтвердил загрузку: %s", safeRemoteMessage(response.ErrorText))
+	}
+	return response.Data.Status, nil
 }
 
 // A processed WB upload is not enough: a task may contain product errors, and

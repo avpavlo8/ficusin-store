@@ -3,6 +3,10 @@ package httpapi
 import "net/http"
 
 func registerAdminCatalogToolRoutes(mux *http.ServeMux, adminAPI adminHandlers, storage productPhotoStorage) {
+	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-uploads", productPhotoHandler(adminAPI, storage, true))
+	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-price-preview", editorPricePreviewHandler(adminAPI))
+	mux.HandleFunc("POST /api/v1/admin/products/{id}/editor-commit", editorCommitHandler(adminAPI))
+	mux.HandleFunc("GET /api/v1/admin/products/{id}/editor-commits/{saveId}", editorReceiptHandler(adminAPI))
 	mux.HandleFunc("GET /api/v1/admin/products/{productId}/editor-prices", editorPricesHandler(adminAPI))
 	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/{priceId}/approve", editorPriceMutationHandler(adminAPI, false))
 	mux.HandleFunc("POST /api/v1/admin/products/{productId}/editor-prices/{priceId}/retry", editorPriceMutationHandler(adminAPI, true))
