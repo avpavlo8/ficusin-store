@@ -47,13 +47,13 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     await editor.getByLabel(`Высота ${season}, см`, { exact: true }).fill(width);
   }
   await editor.locator('input[type="file"]').setInputFiles({ name: "staging-cover.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAE0lEQVR4nGOQy7MJmBbFAMRAFgAcLgQRjyuHXwAAAABJRU5ErkJggg==", "base64") });
-  await expect(editor.getByRole("img", { name: "staging-cover.png", exact: true })).toBeVisible();
+  await expect(editor.getByRole("button", { name: /^Фото 1: staging-cover\.png/ }).locator("img")).toBeVisible();
   await page.reload();
   editor = page.locator(".editor-page");
   await expect(editor.getByLabel("Название товара *", { exact: true })).toHaveValue(name);
   await expect(editor.getByLabel("Ширина летней упаковки, см", { exact: true })).toHaveValue("15");
   await expect(editor.getByLabel("Ширина зимней коробки, см", { exact: true })).toHaveValue("20");
-  await expect(editor.getByRole("img", { name: "staging-cover.png", exact: true })).toBeVisible();
+  await expect(editor.getByRole("button", { name: /^Фото 1: staging-cover\.png/ }).locator("img")).toBeVisible();
   expect(creates, "autosave/reload never creates a server product").toBe(0);
   await editor.getByRole("button", { name: "Закрыть редактор", exact: true }).click();
   await page.getByRole("button", { name: "Добавить товар", exact: true }).click();
