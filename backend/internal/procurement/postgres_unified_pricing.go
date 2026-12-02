@@ -81,6 +81,24 @@ type UnifiedOrderPreview struct {
 	ContributionRUB float64            `json:"contributionRub"`
 }
 
+// A product-level ID is not a second size's identity, but it does prevent
+// us from assigning an old Saby-only invoice to a size by elimination. Keep
+// such competing candidates out of the editor and use them only to veto a match.
+const uniquePricingSabyVariants = `
+ WITH active_sizes AS (
+   SELECT variant_id,product_id,saby_id FROM canonical_product_directory WHERE active
+ ), candidates AS (
+   SELECT variant_id,saby_id,true AS resolved FROM active_sizes WHERE saby_id<>''
+   UNION ALL
+   SELECT d.variant_id,p.saby_id,false FROM active_sizes d JOIN products p ON p.id=d.product_id
+   WHERE d.saby_id='' AND NULLIF(p.saby_id,'') IS NOT NULL
+   UNION ALL
+   SELECT d.variant_id,e.external_id,false FROM active_sizes d JOIN product_external_ids e ON e.product_id=d.product_id
+   WHERE d.saby_id='' AND e.variant_id IS NULL AND e.provider='saby' AND e.id_type='id' AND e.status='active'
+ )
+ SELECT saby_id,MIN(variant_id) AS variant_id FROM candidates GROUP BY saby_id
+ HAVING bool_or(resolved) AND COUNT(DISTINCT variant_id)=1`
+
 func loadUnifiedOrderPreview(ctx context.Context, db pricingReader, s PricingSettings, orderID int64) (*UnifiedOrderPreview, error) {
 	if s.Economics.Unified == nil || !s.Economics.Unified.Enabled {
 		return nil, nil
@@ -88,10 +106,7 @@ func loadUnifiedOrderPreview(ctx context.Context, db pricingReader, s PricingSet
 	// Closed receipts retain their historical identity and acquisition costs.
 	// Resolve a missing identity for this read-only preview through an exact,
 	// confirmed Saby link; ambiguous directory entries must remain unresolved.
-	rows, err := db.Query(ctx, `WITH directory AS (
- SELECT saby_id,MIN(variant_id) AS variant_id FROM canonical_product_directory
- WHERE active AND saby_id<>'' GROUP BY saby_id HAVING COUNT(*)=1
- ), complete_links AS (
+	rows, err := db.Query(ctx, `WITH directory AS (`+uniquePricingSabyVariants+`), complete_links AS (
  SELECT x.order_line_id FROM procurement_pricing_line_links x
  JOIN procurement_order_lines l ON l.id=x.order_line_id
  JOIN procurement_orders o ON o.id=l.procurement_order_id
