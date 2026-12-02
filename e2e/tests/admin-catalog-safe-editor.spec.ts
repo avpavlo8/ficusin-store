@@ -1068,8 +1068,16 @@ test('@desktop @phone архивный размер со старой ценой
  const f=await fixture(page);
  const archived=f.variants.get(1)![1];
  archived.archived=true;
+ const archiveURL='/assets/hero-monstera.webp?archive-only';
+ f.media.push({id:9901,productId:1,variantId:archived.id,primary:true,sortOrder:0,url:archiveURL});
+ // Current API explicitly distinguishes the shared (null) and variant owners.
+ await page.route('**/api/v1/admin/products/1/media',route=>route.fulfill({json:{media:f.media.filter(x=>x.productId===1).map(x=>({...x,variantId:x.variantId??null}))}}));
  await open(page);
  const editor=await edit(page);
+ await expect(editor.getByText('Архив размеров',{exact:true})).toHaveCount(0);
+ await expect(editor.getByRole('button',{name:/^D17/})).toHaveCount(0);
+ await expect(editor.locator('img[src*="archive-only"]')).toHaveCount(0);
+ expect(f.calls).not.toContain('/api/v1/admin/variants/'+archived.id+'/media');
  await page.evaluate(id=>{
    const key='ficusin:product-edit-draft:v2:1:1';
    const draft=JSON.parse(localStorage.getItem(key)!);
@@ -1139,4 +1147,27 @@ test('@desktop @phone менеджер видит оба артикула D17 и
  const saved=f.plans.get(1).variants;
  expect(saved.find((v:any)=>v.variantId===rows[0].id).marketplace.ozon).toMatchObject({article:offers[1],existingId:'id:851',mode:'link',replaceLink:true});
  expect(saved.find((v:any)=>v.variantId===rows[1].id).marketplace.ozon.article).toBe('самшит 25');
+});
+
+test('@desktop карточка только с архивными размерами позволяет начать новый размер без цен и фото архива',async({page})=>{
+ const f=await fixture(page);
+ for(const row of f.variants.get(1)!)row.archived=true;
+ f.media.push({id:9902,productId:1,variantId:11,primary:true,sortOrder:0,url:'/assets/hero-monstera.webp?archive-only'});
+ // The previous API returned an aggregate gallery without ownership metadata.
+ await page.route('**/api/v1/admin/products/1/media',route=>route.fulfill({json:{media:f.media.filter(x=>x.productId===1).map(({variantId,...photo})=>photo)}}));
+ await open(page);
+ await page.getByRole('link',{name:'Аглаонема Мария',exact:true}).click();
+ const editor=page.locator('.editor-page');
+ await expect(editor.getByText('У товара нет рабочих вариантов.')).toBeVisible();
+ await expect(editor.getByText('Архив размеров')).toHaveCount(0);
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toHaveCount(0);
+ expect(f.calls).not.toContain('/api/v1/admin/procurement/pricing/preview');
+ expect(f.calls).not.toContain('/api/v1/admin/products/1/marketplace-cards');
+ // Reading the old ownership endpoint is required to exclude its photos.
+ expect(f.calls).toContain('/api/v1/admin/variants/11/media');
+ await editor.getByRole('button',{name:'Добавить вариант',exact:true}).click();
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+ await expect(editor.getByRole('button',{name:/^D17/})).toHaveCount(0);
+ await expect(editor.locator('img[src*="archive-only"]')).toHaveCount(0);
+ expect(f.mutations).toHaveLength(0);
 });

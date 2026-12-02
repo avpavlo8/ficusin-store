@@ -38,7 +38,7 @@ func (r *PostgresRepository) readEditorSabyLinks(ctx context.Context, productID 
 	    COALESCE(array_agg(DISTINCT external_id) FILTER(WHERE id_type IN ('id','code','alias')),'{}'::text[]) aliases
 	   FROM product_external_ids e WHERE e.product_id=v.product_id AND e.provider='saby' AND e.status='active'
 	    AND (e.variant_id=v.id OR (e.variant_id IS NULL AND v.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM product_variants other WHERE other.product_id=v.product_id AND other.id<>v.id AND other.archived_at IS NULL)))
-	  ) e ON TRUE WHERE v.product_id=$1
+	  ) e ON TRUE WHERE v.product_id=$1 AND v.archived_at IS NULL
 	 )
 	 SELECT v.id,v.saby_id,COALESCE(n.name,''),COALESCE(NULLIF(n.code,''),CASE WHEN cardinality(v.codes)=1 THEN v.codes[1] ELSE '' END),
 	  COALESCE(n.folder_saby_id,''),

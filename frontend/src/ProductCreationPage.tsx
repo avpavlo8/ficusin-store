@@ -325,10 +325,17 @@ export function ProductCreationPage({
     ])
       .then(async ([rows, media]) => {
         const mediaEntries: Array<[number, ProductMedia[]]> = [];
-        for (let offset = 0; offset < (rows.variants || []).length; offset += 2) {
+        const productPhotos = media.media || [];
+        // Older APIs returned an aggregate gallery without ownership. Read all
+        // variant galleries in that case, so archive-only photos stay private.
+        const mediaHasOwners = productPhotos.every((photo) => photo.variantId !== undefined);
+        const galleryVariants = (rows.variants || []).filter(
+          (row) => !row.archived || !mediaHasOwners,
+        );
+        for (let offset = 0; offset < galleryVariants.length; offset += 2) {
           if (!active) return;
           const chunk = await Promise.all(
-            (rows.variants || []).slice(offset, offset + 2).map(async (row) => {
+            galleryVariants.slice(offset, offset + 2).map(async (row) => {
               const data = await api<{ media: ProductMedia[] }>(
                 `/api/v1/admin/variants/${row.id}/media`,
                 { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) },
@@ -343,7 +350,8 @@ export function ProductCreationPage({
         serverVariants.current = rows.variants || [];
         serverVariantMedia.current = new Map(mediaEntries);
         const ownedIds = new Set(mediaEntries.flatMap(([, items]) => items.map((item) => item.id)));
-        serverMedia.current = (media.media || []).filter((item) => !ownedIds.has(item.id));
+        for (const photo of productPhotos) if (photo.variantId) ownedIds.add(photo.id);
+        serverMedia.current = productPhotos.filter((item) => !ownedIds.has(item.id));
         const asDraft = (items: ProductMedia[]): DraftMedia[] =>
           [...items]
             .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
@@ -670,7 +678,7 @@ export function ProductCreationPage({
   const variant =
     variants.find((item) => item.id === draft.selectedVariantId && !item.archived) ||
     variants.find((item) => !item.archived) ||
-    variants[0];
+    seedVariant(draft);
   const content = editorContent(draft, variant);
   const editDraft = (patch: Partial<ProductCreationDraft>) =>
     update({ ...patch, hasUserChanges: true });
@@ -794,7 +802,10 @@ export function ProductCreationPage({
   );
   const marketplacePricing = useProductMarketplacePricing(
     pricingKey,
-    !manualMarketplacePrices && !variant.removePending && !variant.archived,
+    variants.some((row) => !row.archived) &&
+      !manualMarketplacePrices &&
+      !variant.removePending &&
+      !variant.archived,
     applyCalculatedPrices,
   );
   const changeVariant = (patch: Partial<DraftVariant>) =>
@@ -870,7 +881,7 @@ export function ProductCreationPage({
     const next: DraftVariant = {
       ...seedVariant({ ...draft, price: variant.price }),
       id: crypto.randomUUID(),
-      label: `Вариант ${variants.length + 1}`,
+      label: `Вариант ${variants.filter((row) => !row.archived).length + 1}`,
       attributes: {},
       media: [],
       mediaInitialized: true,
@@ -1637,6 +1648,21 @@ export function ProductCreationPage({
         </button>
       </div>
     );
+  if (remoteLoaded && variants.every((row) => row.archived))
+    return (
+      <div className="product-creation-page editor-page">
+        <h1>{draft.name}</h1>
+        <p>У товара нет рабочих вариантов.</p>
+        {canManage && (
+          <button type="button" className="admin-primary" onClick={addVariant}>
+            Добавить вариант
+          </button>
+        )}
+        <button type="button" className="admin-action" onClick={onClose}>
+          Закрыть редактор
+        </button>
+      </div>
+    );
   return (
     <EditorSaveLock
       saving={saving}
@@ -1876,20 +1902,6 @@ export function ProductCreationPage({
           )}
         </div>
       </section>
-      {variants.some((row) => row.archived) && (
-        <details className="editor-archived-sizes">
-          <summary>Архив размеров</summary>
-          <ul>
-            {variants
-              .filter((row) => row.archived)
-              .map((row) => (
-                <li key={row.id}>
-                  {row.label} · {row.sku}
-                </li>
-              ))}
-          </ul>
-        </details>
-      )}
       <div className="editor-layout">
         <ProductPhotoGallery
           items={gallery}

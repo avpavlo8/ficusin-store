@@ -9,6 +9,7 @@ import (
 	"math"
 	urlpkg "net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -90,7 +91,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil && err != pgx.ErrNoRows {
 		return view, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT p.variant_id,p.channel,p.status,p.message,COALESCE(p.progress->'ids','{}'::jsonb),p.execution_mode FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id WHERE v.product_id=$1 ORDER BY p.variant_id,p.channel`, productID)
+	rows, err := r.pool.Query(ctx, `SELECT p.variant_id,p.channel,p.status,p.message,COALESCE(p.progress->'ids','{}'::jsonb),p.execution_mode FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id WHERE v.product_id=$1 AND v.archived_at IS NULL ORDER BY p.variant_id,p.channel`, productID)
 	if err != nil {
 		return view, err
 	}
@@ -107,7 +108,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil {
 		return view, err
 	}
-	rows, err = r.pool.Query(ctx, `SELECT id,generated_barcode FROM product_variants WHERE product_id=$1 AND generated_barcode IS NOT NULL`, productID)
+	rows, err = r.pool.Query(ctx, `SELECT id,generated_barcode FROM product_variants WHERE product_id=$1 AND archived_at IS NULL AND generated_barcode IS NOT NULL`, productID)
 	if err != nil {
 		return view, err
 	}
@@ -129,7 +130,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		return view, err
 	}
 	defer tx.Rollback(ctx)
-	ids, err := tx.Query(ctx, `SELECT id FROM product_variants WHERE product_id=$1`, productID)
+	ids, err := tx.Query(ctx, `SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL`, productID)
 	if err != nil {
 		return view, err
 	}
@@ -186,6 +187,10 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		}
 		view.Articles[id] = articles
 	}
+	view.Config.Variants = slices.DeleteFunc(view.Config.Variants, func(v EditorVariantPlan) bool {
+		_, active := view.Links[v.VariantID]
+		return !active
+	})
 	return view, nil
 }
 func ValidateEditorPlan(plan EditorPlan, submit bool) error {

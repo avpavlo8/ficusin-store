@@ -44,7 +44,7 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 		}
 		links, exists := view.Links[variant]
 		if !exists {
-			writeJSON(w, 404, errorResponse{Error: "Вариант не принадлежит товару"})
+			writeJSON(w, 404, errorResponse{Error: "Рабочий вариант товара не найден"})
 			return
 		}
 		if channel := r.URL.Query().Get("channel"); channel != "" {

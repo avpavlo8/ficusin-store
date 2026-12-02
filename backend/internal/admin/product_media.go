@@ -10,6 +10,7 @@ import (
 // ProductMedia is the manager-facing view of one PDP image. URL is already
 // resolved to our mirrored/uploaded large image when one exists.
 type ProductMedia struct {
+	VariantID *int64 `json:"variantId"`
 	ID        int64  `json:"id"`
 	URL       string `json:"url"`
 	Primary   bool   `json:"primary"`
@@ -19,7 +20,7 @@ type ProductMedia struct {
 func (repository *PostgresRepository) ListProductMedia(ctx context.Context, productID int64) ([]ProductMedia, error) {
 	rows, err := repository.pool.Query(ctx, `
 		SELECT media.id, COALESCE(mirror.large_url, media.object_key),
-			media.is_primary <> 0, media.sort_order
+			media.is_primary <> 0, media.sort_order,media.variant_id
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE media.product_id = $1
@@ -32,7 +33,7 @@ func (repository *PostgresRepository) ListProductMedia(ctx context.Context, prod
 	result := make([]ProductMedia, 0)
 	for rows.Next() {
 		var item ProductMedia
-		if err := rows.Scan(&item.ID, &item.URL, &item.Primary, &item.SortOrder); err != nil {
+		if err := rows.Scan(&item.ID, &item.URL, &item.Primary, &item.SortOrder, &item.VariantID); err != nil {
 			return nil, fmt.Errorf("scan product media: %w", err)
 		}
 		result = append(result, item)

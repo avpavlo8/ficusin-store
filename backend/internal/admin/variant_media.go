@@ -26,6 +26,7 @@ func (repository *PostgresRepository) ListVariantMedia(ctx context.Context, vari
 	items := make([]ProductMedia, 0)
 	for rows.Next() {
 		var item ProductMedia
+		item.VariantID = &variantID
 		if err := rows.Scan(&item.ID, &item.URL, &item.Primary, &item.SortOrder); err != nil {
 			return nil, fmt.Errorf("scan variant media: %w", err)
 		}
