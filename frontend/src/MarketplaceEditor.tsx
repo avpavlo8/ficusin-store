@@ -151,6 +151,7 @@ export function MarketplaceEditor({
   variantId,
   value,
   onChange,
+  onArticleInput,
   onCardResolved,
   name,
   description,
@@ -163,6 +164,7 @@ export function MarketplaceEditor({
   variantId?: number;
   value: MarketplaceCommon;
   onChange: (value: MarketplaceCommon) => void;
+  onArticleInput: (channel: "wb" | "ozon", article: string) => void;
   onCardResolved: (channel: "wb" | "ozon", card: RemoteMarketplaceCard) => void;
   name: string;
   description: string;
@@ -212,6 +214,7 @@ export function MarketplaceEditor({
                 title = channel === "wb" ? "Wildberries" : "Ozon";
               const change = (v: MarketplaceChannel) => patch({ [channel]: v });
               const editArticle = (article: string) => {
+                onArticleInput(channel, article);
                 const same = Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
                 change({
                   ...ch,

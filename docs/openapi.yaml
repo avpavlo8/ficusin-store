@@ -8417,6 +8417,11 @@ components:
       $ref: "#/components/schemas/catalogeditor.Saby"
     admin.EditorVariantPlan:
       properties:
+        articleSelections:
+          description: Однократный выбор проверенной карточки или подтверждение создания при нескольких привязках.
+          type: object
+          additionalProperties:
+            type: string
         flowwow:
           $ref: "#/components/schemas/admin.EditorChannel"
         marketplace:

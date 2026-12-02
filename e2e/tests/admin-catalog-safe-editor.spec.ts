@@ -1155,8 +1155,43 @@ test('@desktop @phone менеджер видит оба артикула D17 и
  await expect(e.getByRole('status',{name:'Карточка Ozon найдена'})).toBeVisible();
  await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e).toHaveCount(0,{timeout:15000});
  const saved=f.plans.get(1).variants;
+ expect(saved.find((v:any)=>v.variantId===rows[0].id).articleSelections).toEqual({ozon:'id:851'});
  expect(saved.find((v:any)=>v.variantId===rows[0].id).marketplace.ozon).toMatchObject({article:offers[1],existingId:'id:851',mode:'link',replaceLink:true});
  expect(saved.find((v:any)=>v.variantId===rows[1].id).marketplace.ozon.article).toBe('самшит 25');
+});
+
+for(const source of ['план','черновик'] as const) test('@desktop старый '+source+' D17 не выбирает артикул при сохранении сайта',async({page})=>{
+ const f=await fixture(page,{role:'manager'}), id=f.variants.get(1)![0].id;
+ const offers=['самшит','Самшит Харланда'];
+ const stale={mode:'link',enabled:true,article:offers[0],linkedArticle:offers[0],existingId:'id:850',replaceLink:true,articleCheck:'found',updateLinkedContent:true};
+ let savedMarketplace:any;
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+   config:{variants:savedMarketplace?[{variantId:id,marketplace:savedMarketplace}]:[]},links:{[id]:{ozon:'!ambiguous',wb:'100'}},
+   articleCandidates:{[id]:{ozon:offers}},publications:[],barcodes:{},publicationMode:'mock'}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>route.fulfill({json:{
+   cards:{},errors:{ozon:'Найдено несколько связей. Уточните соответствие карточки.',wb:'Сервис временно недоступен'}}}));
+ await open(page);const e=await edit(page);
+ const stored=await page.evaluate(({id,stale,source})=>{
+   const key='ficusin:product-edit-draft:v2:1:1';
+   const draft=JSON.parse(localStorage.getItem(key)!);
+   const row=draft.variants.find((v:{serverId:number})=>v.serverId===id);
+   Object.assign(row.marketplace.ozon,stale);
+   row.marketplaceInitialized=true;
+   if(source==='черновик')localStorage.setItem(key,JSON.stringify(draft));else localStorage.removeItem(key);
+   return row.marketplace;
+ },{id,stale,source});
+ if(source==='план')savedMarketplace=stored;
+ await page.reload();await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const input=e.getByLabel('Артикул Ozon',{exact:true});
+ await expect(input).toBeEnabled();await expect(input).toHaveValue('');
+ for(const offer of offers)await expect(e.getByRole('button',{name:offer,exact:true})).toBeVisible();
+ await expect(e.getByText(/Wildberries: Сервис временно недоступен/)).toBeVisible();
+ await expect(e.getByText(/Уточните соответствие карточки/)).toHaveCount(0);
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e).toHaveCount(0,{timeout:15000});
+ const v=f.plans.get(1).variants.find((v:any)=>v.variantId===id);
+ expect(v.articleSelections).toEqual({});
+ expect(v.marketplace.ozon).toMatchObject({article:'',existingId:'',enabled:false,replaceLink:false});
 });
 
 test('@desktop карточка только с архивными размерами позволяет начать новый размер без цен и фото архива',async({page})=>{
