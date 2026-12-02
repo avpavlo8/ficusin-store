@@ -331,6 +331,7 @@ type RemoteIDs struct {
 	Barcode      string         `json:"barcode,omitempty"`
 }
 type Progress struct {
+	InitialWBPrice      string             `json:"initialWbPrice,omitempty"`
 	MissingMeasurements string             `json:"missingMeasurements,omitempty"`
 	WBPhotoMatching     bool               `json:"wbPhotoMatching,omitempty"`
 	PhotoCount          *int               `json:"photoCount,omitempty"`

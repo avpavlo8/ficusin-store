@@ -422,6 +422,12 @@ func (p *CatalogPublisher) searchWBCards(ctx context.Context, identifier string,
 	return nil, errors.New("достигнут предел страниц каталога WB, поиск не завершён")
 }
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
+	if ch == "wb" && s.InitialWBPrice != "" {
+		r.WBPrice = s.InitialWBPrice
+		if s.UpdateRequest != nil && s.UpdateRequest.Action == "creating" {
+			s.UpdateRequest.WBPrice = s.InitialWBPrice
+		}
+	}
 	r.Marketplace = r.Marketplace.WithChannelContent(r.Channel.Content)
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")

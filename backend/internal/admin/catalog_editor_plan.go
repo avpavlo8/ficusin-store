@@ -494,6 +494,12 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 				continue
 			}
+			if channel == "wb" && (action == "create" || action == "resolve") && (v.PriceMode == "auto" || v.PriceMode == "" && strings.TrimSpace(v.WBPrice) == "") {
+				v.WBPrice, err = automaticWBPrice(ctx, tx, v.VariantID, price)
+				if err != nil {
+					return err
+				}
+			}
 			if channel != "saby" && action == "create" {
 				if price <= 0 || len(images) == 0 {
 					return fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
@@ -726,4 +732,15 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 	fingerprintRaw, _ := json.Marshal(fingerprintPayload)
 	sum := sha256.Sum256(fingerprintRaw)
 	return hex.EncodeToString(sum[:])
+}
+
+func automaticWBPrice(ctx context.Context, tx pgx.Tx, variant, retail int64) (string, error) {
+	amount, _, available, err := catalogeditor.PriceFormula(ctx, tx, variant, "wb", retail)
+	if err != nil {
+		return "", err
+	}
+	if !available || amount <= 0 {
+		return "", fmt.Errorf("%w: для расчёта цены WB проверьте розничную цену, габариты упаковки и настройки тарифа", ErrInvalidInput)
+	}
+	return fmt.Sprintf("%d.%02d", amount/100, amount%100), nil
 }

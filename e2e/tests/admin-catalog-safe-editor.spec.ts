@@ -1218,12 +1218,20 @@ test('@desktop @phone менеджер выбирает существующий
  const search=editor.getByRole('combobox',{name:'Карточка для добавления размера'});
  await search.fill('Хлор');await editor.getByRole('option',{name:/Хлорофитум/}).click();
  const dialog=page.getByRole('dialog',{name:'Добавление существующего размера'});
- await expect(dialog.getByRole('button',{name:'Проверить без изменений'})).toBeDisabled();
+ await expect(dialog.getByRole('button',{name:'Перенести размер'})).toBeDisabled();
  await dialog.getByRole('radio',{name:'Перенести D17'}).check();
- await dialog.getByRole('button',{name:'Проверить без изменений'}).click();
  await expect(dialog.getByText('Вариант уже связан с товаром')).toBeVisible();
  expect(checks).toEqual([expect.objectContaining({targetProductId:1,sourceProductIds:[2],sourceVariantId:21})]);
  expect(data.mutations.filter(m=>m.path.endsWith('/merge-published'))).toHaveLength(0);
+ await page.route('**/merge-published/preview',r=>r.fulfill({json:{ready:true,blockers:[],identityWarning:'проверенная пара',targetRevision:'current-target',sourceRevision:'current-source'}}));
+ let applied:Record<string,unknown>|undefined;
+ await page.route('**/merge-published',async r=>{applied=r.request().postDataJSON();await r.fulfill({json:{ok:true}})});
+ await dialog.getByRole('button',{name:'Обновить проверку'}).click();
+ await dialog.getByRole('radio',{name:'Перенести D17'}).check();
+ await expect(dialog.getByRole('button',{name:'Перенести размер'})).toBeDisabled();
+ await dialog.getByRole('checkbox').check();
+ await dialog.getByRole('button',{name:'Перенести размер'}).click();
+ await expect.poll(()=>applied).toEqual(expect.objectContaining({targetRevision:'current-target',sourceRevision:'current-source',sourceVariantId:21,identityConfirmation:'проверенная пара'}));
 });
 
 test('@desktop ручной режим ждёт сохранённую цену WB', async({page})=>{

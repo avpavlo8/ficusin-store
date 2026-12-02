@@ -37,6 +37,8 @@ func (r PublishedMergeRequest) Allowed(role string) bool {
 }
 
 type PublishedMergePreview struct {
+	TargetRevision     string   `json:"targetRevision"`
+	SourceRevision     string   `json:"sourceRevision"`
 	IdentityWarning    string   `json:"identityWarning,omitempty"`
 	Ready              bool     `json:"ready"`
 	TargetProductCode  string   `json:"targetProductCode,omitempty"`
@@ -71,6 +73,19 @@ func (repository *PostgresRepository) PreviewPublishedMerge(ctx context.Context,
 		return preview, err
 	}
 	preview.IdentityWarning = attachmentIdentityWarning(products, request)
+	if request.SourceVariantID != 0 {
+		// The list may predate an editor save. Bind a new preview to the actual revisions read in this snapshot.
+		for _, item := range []struct {
+			id  int64
+			out *string
+		}{{request.TargetProductID, &preview.TargetRevision}, {request.SourceProductIDs[0], &preview.SourceRevision}} {
+			if err = tx.QueryRow(ctx, "SELECT COALESCE((SELECT save_id::text FROM ("+latestEditorSiteSave+") rev),'')", item.id).Scan(item.out); err != nil {
+				return preview, err
+			}
+		}
+		request.TargetRevision, request.SourceRevision = preview.TargetRevision, preview.SourceRevision
+		request.IdentityConfirmation = preview.IdentityWarning
+	}
 	preview.TargetProductCode = products[request.TargetProductID].Code
 	preview.SourceProductCodes = sourceCodes(products, request.SourceProductIDs)
 	for _, check := range []func(context.Context, pgx.Tx) error{
@@ -436,7 +451,7 @@ func attachmentIdentityWarning(products map[int64]*mergeProduct, request Publish
 	if normalizeMergeName(a.Name) == normalizeMergeName(b.Name) && completeMergeLatinIdentity(a.Latin) && strings.EqualFold(strings.TrimSpace(a.Latin), strings.TrimSpace(b.Latin)) {
 		return ""
 	}
-	return fmt.Sprintf("Проверьте вид растения. Основная карточка №%s — %s (%s). Исходная карточка №%s — %s (%s). После переноса размер будет показан под названием основной карточки. При различиях в описании, уходе и общих характеристиках сохранятся значения основной карточки.", a.Code, a.Name, a.Latin, b.Code, b.Name, b.Latin)
+	return fmt.Sprintf("№%s %s (%s) ← №%s %s (%s)", a.Code, a.Name, a.Latin, b.Code, b.Name, b.Latin)
 }
 
 func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*mergeProduct, request PublishedMergeRequest) error {
@@ -502,7 +517,7 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 			if !slices.Contains(item.ActiveIDs, item.VariantIDs[index]) || item.VariantIDs[index] == request.ReplaceVariantID {
 				continue
 			}
-			if strings.TrimSpace(sabyID) == "" {
+			if request.SourceVariantID == 0 && strings.TrimSpace(sabyID) == "" {
 				return fmt.Errorf("%w: SKU %s карточки %s не связан со СБИС", ErrInvalidInput, item.VariantSKUs[index], item.Code)
 			}
 		}
@@ -578,15 +593,15 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 		SELECT EXISTS(SELECT 1 FROM catalog_editor_sync_jobs WHERE product_id=ANY($1)
                    AND site_save_started_at>NOW()-INTERVAL '10 minutes')
                 OR EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN product_variants v ON v.id=pub.variant_id
-                    WHERE v.product_id=ANY($1) AND (pub.status IN ('queued','processing','prepared') OR pub.pending_fingerprint IS NOT NULL AND pub.pending_fingerprint<>''))
+                    WHERE v.product_id=ANY($1) AND (pub.status IN ('queued','processing','prepared') OR (NOT $2 OR pub.status NOT IN ('failed','needs_attention','blocked','cancelled')) AND COALESCE(pub.pending_fingerprint,'')<>''))
                 OR EXISTS(SELECT 1 FROM editor_field_repairs repair JOIN product_variants v ON v.id=repair.variant_id WHERE v.product_id=ANY($1) AND repair.outcome='sending' AND repair.created_at>now()-interval '2 minutes')
                 OR EXISTS(SELECT 1 FROM latest WHERE NOT prepared) OR EXISTS(
 			SELECT 1 FROM latest
 			CROSS JOIN LATERAL jsonb_to_recordset(latest.publications) ref("variantId" bigint,channel text,fingerprint text)
 			JOIN catalog_editor_publications pub ON pub.variant_id=ref."variantId" AND pub.channel=ref.channel
 			WHERE (ref.fingerprint=pub.fingerprint OR ref.fingerprint=pub.pending_fingerprint)
-				AND pub.status IN ('prepared','queued','processing','needs_attention')
-		)`, ids).Scan(&syncBusy); err != nil {
+				AND (pub.status IN ('prepared','queued','processing') OR NOT $2 AND pub.status='needs_attention')
+		)`, ids, request.SourceVariantID != 0).Scan(&syncBusy); err != nil {
 		return err
 	}
 	if syncBusy {
@@ -622,7 +637,7 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
 	)`, ids, request.ReplaceVariantID).Scan(&missingSabyCode); err != nil {
 		return err
 	}
-	if missingSabyCode {
+	if missingSabyCode && request.SourceVariantID == 0 {
 		return fmt.Errorf("%w: у одного или нескольких SKU не подтверждён буквенный X-код СБИС", ErrInvalidInput)
 	}
 	var conflictingAttributeCode string
