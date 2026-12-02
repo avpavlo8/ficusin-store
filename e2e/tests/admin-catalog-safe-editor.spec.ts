@@ -453,6 +453,18 @@ test('@desktop preserves a cover taken from the second photo of a deleted varian
  await e.locator('.editor-photo-thumb').first().press('Alt+ArrowLeft');
  await expect(cover).toHaveAttribute('src',/photo=new-cover/);
  await e.getByRole('button',{name:'Удалить вариант D11',exact:true}).click();
+ let failRead=true;
+ await page.route('**/api/v1/admin/products/1/media',route=>{
+  if(failRead&&route.request().method()==='GET'&&!f.variants.get(1)!.some(row=>row.id===10)){
+   failRead=false;
+   return route.fulfill({status:500,json:{error:'Не удалось перечитать галерею'}});
+  }
+  return route.fallback();
+ });
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e.getByText('Не удалось перечитать галерею. HTTP 500',{exact:false})).toBeVisible();
+ await page.reload();
+ await expect(e.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
  await saveEditor(e);
  expect(f.variants.get(1)!.some(row=>row.id===10)).toBe(false);
  expect(f.media.filter(row=>row.productId===1&&!row.variantId&&row.primary).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=new-cover']);
@@ -464,8 +476,8 @@ test('@desktop preserves a cover taken from the second photo of a deleted varian
  expect(retained?.variantId).toBeUndefined();
  expect(retained).toBeTruthy();
  await page.reload();
- const reopened=await edit(page);
- await saveEditor(reopened);
+ await expect(e.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+ await saveEditor(e);
  expect(f.media.some(row=>row.id===100001)).toBe(true);
  expect(f.media.filter(row=>row.productId===1&&!row.variantId&&row.primary).map(row=>row.url)).toEqual(['/assets/hero-monstera.webp?photo=new-cover']);
 });

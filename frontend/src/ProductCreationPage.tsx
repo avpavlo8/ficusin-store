@@ -129,6 +129,16 @@ function EditorSaveLock({
   );
 }
 
+function sharedPhotoToDraft(photo: ProductMedia): DraftMedia {
+  return {
+    id: `server-${photo.id}`,
+    name: "Фото товара",
+    type: "image/jpeg",
+    source: photo.url,
+    serverId: photo.id,
+  };
+}
+
 export function ProductCreationPage({
   onClose,
   product,
@@ -455,13 +465,7 @@ export function ProductCreationPage({
                         (a, b) =>
                           Number(b.primary) - Number(a.primary) || a.sortOrder - b.sortOrder,
                       )
-                      .map((item) => ({
-                        id: `server-${item.id}`,
-                        serverId: item.id,
-                        source: item.url,
-                        name: "Фото товара",
-                        type: "image/jpeg",
-                      })),
+                      .map(sharedPhotoToDraft),
                     ...localMedia,
                   ],
                 }
@@ -1047,6 +1051,20 @@ export function ProductCreationPage({
       const attrs = attributeDelta(productSchema, draft.attributes, base.attributes || {});
       if (Object.keys(attrs).length) body.attributes = attrs;
       const removed = variants.filter((item) => item.removePending && item.serverId);
+      const productPath = `/api/v1/admin/products/${targetProduct.id}`;
+      const readVariants = () =>
+        saveRequest<{ variants: AdminVariant[] }>(`${productPath}/variants`);
+      const promotedIds = new Set<number>();
+      if (removed.length) {
+        serverVariants.current = (await readVariants()).variants;
+        for (const item of removed) {
+          if (
+            item.removalCoverId &&
+            !serverVariants.current.some((row) => row.id === item.serverId)
+          )
+            promotedIds.add(item.removalCoverId);
+        }
+      }
       const edits = [];
       for (const item of variants) {
         if (item.removePending) continue;
@@ -1148,6 +1166,7 @@ export function ProductCreationPage({
                   mediaInitialized: previous.mediaInitialized,
                   mediaCustomized: previous.mediaCustomized,
                   removePending: previous.removePending,
+                  removalCoverId: previous.removalCoverId,
                 }
               : {}),
           };
@@ -1163,7 +1182,7 @@ export function ProductCreationPage({
         items.find((item) => item.type.startsWith("image/"))?.serverId !==
           known.find((photo) => photo.primary)?.id;
       saveStep = "Сохранение фотографий";
-      if (refreshGalleryOnSave.current) {
+      if (refreshGalleryOnSave.current || promotedIds.size) {
         const productGallery = `/api/v1/admin/products/${targetProduct.id}/media`;
         const remainingVariants = serverVariants.current;
         const { media } = await saveRequest<{ media: ProductMedia[] }>(productGallery);
@@ -1177,6 +1196,12 @@ export function ProductCreationPage({
         const variantMediaIds = new Set([...variantMedia.values()].flat().map((item) => item.id));
         serverMedia.current = media.filter((item) => !variantMediaIds.has(item.id));
         serverVariantMedia.current = variantMedia;
+        const existingIds = new Set(latest.current.media.map((photo) => photo.serverId));
+        const promoted = serverMedia.current.filter(
+          (photo) => promotedIds.has(photo.id) && !existingIds.has(photo.id),
+        );
+        if (promoted.length)
+          update({ media: [...latest.current.media, ...promoted.map(sharedPhotoToDraft)] });
       }
       if (
         save &&
@@ -1357,14 +1382,11 @@ export function ProductCreationPage({
       for (const finish of finishGalleries) await finish();
       if (removed.length) {
         saveStep = "Удаление вариантов";
-        const path = `/api/v1/admin/products/${targetProduct.id}`;
-        const readVariants = () => saveRequest<{ variants: AdminVariant[] }>(`${path}/variants`);
-        const { variants: current } = await readVariants();
         const toRemove = removed.filter((item) =>
-          current.some((row) => row.id === item.serverId && !row.archived),
+          serverVariants.current.some((row) => row.id === item.serverId && !row.archived),
         );
         if (toRemove.length) {
-          const result = await saveRequest<{ product: Product }>(path, {
+          const result = await saveRequest<{ product: Product }>(productPath, {
             method: "PATCH",
             body: JSON.stringify({
               variants: toRemove.map((item) => ({ id: item.serverId, remove: true })),
@@ -1372,25 +1394,18 @@ export function ProductCreationPage({
           });
           original.current = result.product;
         }
-        serverVariants.current = toRemove.length ? (await readVariants()).variants : current;
+        if (toRemove.length) serverVariants.current = (await readVariants()).variants;
         const variantMediaIds = new Set(
           serverVariants.current.flatMap((row) =>
             (serverVariantMedia.current.get(row.id) || []).map((photo) => photo.id),
           ),
         );
-        const { media } = await saveRequest<{ media: ProductMedia[] }>(`${path}/media`);
+        const { media } = await saveRequest<{ media: ProductMedia[] }>(`${productPath}/media`);
         serverMedia.current = media.filter((photo) => !variantMediaIds.has(photo.id));
         const draftMedia = new Map(latest.current.media.map((photo) => [photo.serverId, photo]));
         update({
           media: serverMedia.current.map(
-            (photo) =>
-              draftMedia.get(photo.id) ?? {
-                id: `server-${photo.id}`,
-                name: "Фото товара",
-                type: "image/jpeg",
-                source: photo.url,
-                serverId: photo.id,
-              },
+            (photo) => draftMedia.get(photo.id) ?? sharedPhotoToDraft(photo),
           ),
           variants: latest.current.variants?.flatMap((item) => {
             if (!item.removePending) return [item];
@@ -2223,7 +2238,15 @@ export function ProductCreationPage({
                       variants: item.serverId
                         ? variants.map((row) =>
                             row.id === item.id
-                              ? { ...row, removePending: !row.removePending }
+                              ? {
+                                  ...row,
+                                  removePending: !row.removePending,
+                                  removalCoverId: row.removePending
+                                    ? undefined
+                                    : serverVariantMedia.current
+                                        .get(row.serverId!)
+                                        ?.find((photo) => photo.primary)?.id,
+                                }
                               : row,
                           )
                         : variants.filter((row) => row.id !== item.id),
