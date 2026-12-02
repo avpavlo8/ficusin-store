@@ -311,9 +311,12 @@ type Saby struct {
 
 // RemoteGallery is returned by a live read and never written to a receipt.
 type RemoteGallery struct {
-	Photos     []string
-	Incomplete bool
-	Video      string
+	OzonAuxKnown bool
+	OzonColor    string
+	Ozon360      []string
+	Photos       []string
+	Incomplete   bool
+	Video        string
 }
 
 type RemoteIDs struct {

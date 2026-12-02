@@ -47,7 +47,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	var channel, status string
 	var raw, stateRaw []byte
 	var attempts int
-	e = tx.QueryRow(ctx, `SELECT variant_id,channel,payload,progress,status,attempts FROM catalog_editor_publications WHERE (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1 AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,variant_id,channel FOR UPDATE SKIP LOCKED LIMIT 1`, mode).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
+	e = tx.QueryRow(ctx, `SELECT variant_id,channel,payload,progress,status,attempts FROM catalog_editor_publications pub WHERE NOT EXISTS(SELECT 1 FROM editor_field_repairs repair WHERE repair.variant_id=pub.variant_id AND repair.channel=pub.channel AND repair.outcome='sending' AND repair.created_at>NOW()-INTERVAL '2 minutes') AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1 AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,variant_id,channel FOR UPDATE SKIP LOCKED LIMIT 1`, mode).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
 	if e == pgx.ErrNoRows {
 		return nil
 	}
@@ -310,7 +310,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	linkConflict := false
 	if result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" {
-		occupied, err := remoteCardOccupied(ctx, tx, variant, channel, mode, result.Progress.IDs)
+		occupied, err := RemoteCardOccupied(ctx, tx, variant, channel, mode, result.Progress.IDs)
 		if err != nil {
 			return err
 		}
@@ -415,7 +415,7 @@ func decodePublicationRequest(channel string, raw []byte, request *Request) erro
 	return nil
 }
 
-func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, mode string, ids RemoteIDs) (bool, error) {
+func RemoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, mode string, ids RemoteIDs) (bool, error) {
 	if channel == "saby" {
 		var occupied bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants WHERE saby_id=$2 AND id<>$1) OR EXISTS(SELECT 1 FROM products WHERE saby_id=$2 AND id<>(SELECT product_id FROM product_variants WHERE id=$1)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider='saby' AND status='active' AND (product_id<>(SELECT product_id FROM product_variants WHERE id=$1) OR (variant_id IS NOT NULL AND variant_id<>$1)) AND ((id_type='id' AND external_id=$2) OR (id_type='code' AND external_id=$3) OR (id_type='alias' AND external_id=$5 AND $5<>''))) OR EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel='saby' AND execution_mode=$4 AND variant_id<>$1 AND (remote_id=$2 OR offer_id=$3))`, variant, ids.ProductID, ids.OfferID, mode, ids.UUID).Scan(&occupied)
@@ -429,7 +429,9 @@ func remoteCardOccupied(ctx context.Context, tx pgx.Tx, variant int64, channel, 
 	if channel == "ozon" {
 		provider = "ozon"
 	}
-	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (remote_id=$4 OR offer_id=$5)) OR EXISTS(SELECT 1 FROM product_external_ids WHERE provider=$6 AND variant_id IS DISTINCT FROM $1 AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
+	e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_remote_links WHERE channel=$2 AND execution_mode=$3 AND variant_id<>$1 AND (remote_id=$4 OR offer_id=$5)) OR EXISTS(SELECT 1 FROM product_external_ids e WHERE provider=$6 AND variant_id IS DISTINCT FROM $1
+ AND NOT (variant_id IS NULL AND product_id=(SELECT product_id FROM product_variants WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM product_variants sibling WHERE sibling.product_id=e.product_id AND sibling.id<>$1))
+ AND ((id_type IN ('sku','nm_id') AND external_id=$4 AND $2='wb') OR (id_type IN ('vendor_code','offer_id') AND external_id=$5)))`, variant, channel, mode, ids.ProductID, ids.OfferID, provider).Scan(&occupied)
 	return occupied, e
 }
 func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, channel string, ids RemoteIDs) error {
@@ -464,7 +466,9 @@ func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, 
 		if _, e = tx.Exec(ctx, `UPDATE product_external_ids SET status='legacy',is_primary=FALSE,updated_at=NOW() WHERE variant_id=$1 AND provider=$2 AND (id_type=$3 OR ($3='sku' AND id_type='nm_id')) AND external_id<>$4`, variant, provider, typ, external); e != nil {
 			return e
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,source,status,is_primary) VALUES($1,$2,$3,$4,$5,'catalog-editor','active',TRUE) ON CONFLICT(provider,id_type,external_id) DO UPDATE SET status='active',is_primary=TRUE,source='catalog-editor',updated_at=NOW() WHERE product_external_ids.variant_id=EXCLUDED.variant_id`, product, variant, provider, typ, external)
+		tag, err := tx.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,source,status,is_primary) VALUES($1,$2,$3,$4,$5,'catalog-editor','active',TRUE) ON CONFLICT(provider,id_type,external_id) DO UPDATE SET variant_id=EXCLUDED.variant_id,status='active',is_primary=TRUE,source='catalog-editor',updated_at=NOW()
+ WHERE product_external_ids.variant_id=EXCLUDED.variant_id OR (product_external_ids.variant_id IS NULL AND product_external_ids.product_id=$1
+ AND NOT EXISTS(SELECT 1 FROM product_variants sibling WHERE sibling.product_id=$1 AND sibling.id<>$2))`, product, variant, provider, typ, external)
 		if err != nil {
 			return err
 		}

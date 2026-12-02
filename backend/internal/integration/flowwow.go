@@ -541,13 +541,30 @@ func (c *FlowwowClient) advanceContent(ctx context.Context, r ce.Request, p ce.P
 				}
 			}
 		}
-		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description ||
-			(r.Action == "create" && p.PhotoCount == nil && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || remote.Discount != "0")) || !photosVerified {
-			if p.Checks >= 100 {
-				return result("verify", "needs_attention", "Flowwow пока не подтвердил все поля и фотографии; проверьте карточку"), nil
+		var differences []string
+		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
+			differences = append(differences, "привязка карточки")
+		} else {
+			if strings.TrimSpace(remote.Name) != strings.TrimSpace(r.Name) {
+				differences = append(differences, "название")
 			}
-			return result("verify", "queued", "Ожидаем обновления данных и обработки фото Flowwow (до 30 минут)"), nil
+			if flowwowPlainText(remote.Description) != flowwowPlainText(r.Description) {
+				differences = append(differences, "описание")
+			}
+			if r.Action == "create" && p.PhotoCount == nil && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || !flowwowPriceEqual(remote.Discount, 0)) {
+				differences = append(differences, "цена или скидка")
+			}
+			if !photosVerified {
+				differences = append(differences, fmt.Sprintf("фотографии (получено %d, ожидается %d)", len(remote.Images), len(flowwowImages(r.Images))))
+			}
 		}
+		if len(differences) > 0 {
+			if p.Checks >= 100 {
+				return result("verify", "needs_attention", "Flowwow не подтвердил: "+strings.Join(differences, ", ")), nil
+			}
+			return result("verify", "queued", "Ожидаем подтверждения Flowwow: "+strings.Join(differences, ", ")), nil
+		}
+
 		if r.SavedContent {
 			if receiptErr != nil {
 				return result("verify", "needs_attention", "Не удалось проверить отправленные характеристики Flowwow"), nil
@@ -880,3 +897,7 @@ func (c *FlowwowClient) setStockVisibility(ctx context.Context, card flowwowStoc
 type FlowwowValidationError struct{ Message string }
 
 func (e *FlowwowValidationError) Error() string { return e.Message }
+
+func flowwowPlainText(value string) string {
+	return strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
+}

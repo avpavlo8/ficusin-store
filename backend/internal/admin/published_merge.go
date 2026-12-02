@@ -579,6 +579,7 @@ func checkMergeProducts(ctx context.Context, tx pgx.Tx, products map[int64]*merg
                    AND site_save_started_at>NOW()-INTERVAL '10 minutes')
                 OR EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN product_variants v ON v.id=pub.variant_id
                     WHERE v.product_id=ANY($1) AND (pub.status IN ('queued','processing','prepared') OR pub.pending_fingerprint IS NOT NULL AND pub.pending_fingerprint<>''))
+                OR EXISTS(SELECT 1 FROM editor_field_repairs repair JOIN product_variants v ON v.id=repair.variant_id WHERE v.product_id=ANY($1) AND repair.outcome='sending' AND repair.created_at>now()-interval '2 minutes')
                 OR EXISTS(SELECT 1 FROM latest WHERE NOT prepared) OR EXISTS(
 			SELECT 1 FROM latest
 			CROSS JOIN LATERAL jsonb_to_recordset(latest.publications) ref("variantId" bigint,channel text,fingerprint text)
