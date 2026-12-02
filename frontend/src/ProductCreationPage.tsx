@@ -9,6 +9,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
+import { EditorPriceConfirmation, type EditorPricePreview } from "./EditorPriceConfirmation";
 import { EditorPricePublications } from "./EditorPricePublications";
 import { NumericInput } from "./NumericInput";
 import { AutoTextarea } from "./AutoTextarea";
@@ -194,6 +195,7 @@ export function ProductCreationPage({
   const loadedMarketplaceCards = useRef(new Set<string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
+  const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
   const [saving, setSaving] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
@@ -932,7 +934,7 @@ export function ProductCreationPage({
       controller.abort();
     };
   }, [initial, accountId, completeSave]);
-  const apply = async (created?: Product) => {
+  const apply = async (created?: Product, approvedPrices?: string) => {
     const targetProduct = created || product;
     const section = submissionSection();
     if (!section) return;
@@ -997,6 +999,32 @@ export function ProductCreationPage({
     setSaving(true);
     setRemoteError("");
     try {
+      let priceApproval = approvedPrices;
+      if (!created && !priceApproval) {
+        const changed = variants.flatMap((item) => {
+          const old = serverVariants.current.find((row) => row.id === item.serverId);
+          const sitePriceMinor = Math.round(Number(item.price) * 100);
+          if (!old || item.removePending || item.archived || sitePriceMinor === Math.round(old.price * 100)) return [];
+          return [{ variantId: old.id, sitePriceMinor }];
+        });
+        if (changed.length) {
+          let preview: EditorPricePreview;
+          try {
+            preview = await api<EditorPricePreview>(`/api/v1/admin/products/${targetProduct.id}/editor-price-preview`, {
+              method: "POST", body: JSON.stringify({variants: changed}), signal: AbortSignal.timeout(30000),
+            });
+          } catch (error) {
+            throw new Error("Не удалось сверить цены продавца. " + (error as Error).message);
+          }
+          if (!Array.isArray(preview.prices) || (preview.prices.length && !preview.fingerprint))
+            throw new Error("Площадка не подтвердила расчёт цен. Сохраните ещё раз.");
+          if (preview.prices.length) {
+            setPricePreview(preview);
+            return;
+          }
+          priceApproval = preview.fingerprint;
+        }
+      }
       const base = original.current!;
       const body: Record<string, unknown> = {};
       if (draft.name !== base.name) body.name = draft.name.trim();
@@ -1186,6 +1214,7 @@ export function ProductCreationPage({
         body: JSON.stringify({
           saveId,
           baseRevision,
+          ...(priceApproval && { priceApproval }),
           product: body,
           remove: removed.map((row) => row.serverId),
           galleries,
@@ -1428,7 +1457,8 @@ export function ProductCreationPage({
       </div>
     );
   return (
-    <EditorSaveLock saving={saving} blocked={saving || mediaBusy || !!saveError}>
+    <>
+    <EditorSaveLock saving={saving} blocked={saving || mediaBusy || !!saveError || !!pricePreview}>
       <header className="editor-heading">
         <div>
           <h1>{product ? draft.name || "Редактирование товара" : "Новый товар"}</h1>
@@ -2194,5 +2224,10 @@ export function ProductCreationPage({
         </button>
       </footer>
     </EditorSaveLock>
+    {pricePreview && <EditorPriceConfirmation preview={pricePreview}
+      labels={new Map(variants.map((row) => [row.serverId || 0, row.label]))}
+      onCancel={() => setPricePreview(undefined)}
+      onConfirm={() => {setPricePreview(undefined); void apply(undefined, pricePreview.fingerprint);}} />}
+    </>
   );
 }

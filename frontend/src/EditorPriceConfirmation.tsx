@@ -1,0 +1,74 @@
+import { useEffect, useRef } from "react";
+
+export type EditorPricePreview = {
+  fingerprint: string;
+  prices: {
+    variantId: number;
+    channel: "wb" | "wildberries" | "ozon" | "flowwow";
+    previousMinor: number;
+    nextMinor: number;
+  }[];
+};
+
+const titles = { wb: "Wildberries", wildberries: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" };
+const money = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" });
+
+export function EditorPriceConfirmation({
+  preview,
+  labels,
+  onCancel,
+  onConfirm,
+}: {
+  preview: EditorPricePreview;
+  labels: Map<number, string>;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="editor-price-confirmation"
+      aria-labelledby="editor-price-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        onCancel();
+      }}
+    >
+      <h2 id="editor-price-title">Изменение цен продавца</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Вариант</th>
+            <th>Площадка</th>
+            <th>Сейчас</th>
+            <th>После сохранения</th>
+          </tr>
+        </thead>
+        <tbody>
+          {preview.prices.map((row) => (
+            <tr key={row.variantId + ":" + row.channel}>
+              <td>{labels.get(row.variantId)}</td>
+              <td>{titles[row.channel]}</td>
+              <td>{money.format(row.previousMinor / 100)}</td>
+              <td>{money.format(row.nextMinor / 100)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="dialog-actions">
+        <button type="button" className="admin-action" onClick={onCancel}>
+          Отмена
+        </button>
+        <button type="button" className="admin-primary" onClick={onConfirm}>
+          Сохранить и отправить
+        </button>
+      </div>
+    </dialog>
+  );
+}

@@ -1376,3 +1376,28 @@
   color: #66725e;
   font-weight: 600;
 }
+
+.editor-price-confirmation {
+  width: min(38rem, calc(100vw - 2rem));
+  max-height: 85dvh;
+  overflow: auto;
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid #d5ded6;
+  border-radius: 1rem;
+  color: #233d2e;
+}
+.editor-price-confirmation::backdrop { background: rgb(25 39 30 / 48%); }
+.editor-price-confirmation h2 { margin: 0 0 1rem; }
+.editor-price-confirmation table { width: 100%; border-collapse: collapse; }
+.editor-price-confirmation th, .editor-price-confirmation td {
+  text-align: left;
+  padding: .5rem .3rem;
+  border-bottom: 1px solid #d5ded6;
+}
+.editor-price-confirmation .dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: 1rem;
+}

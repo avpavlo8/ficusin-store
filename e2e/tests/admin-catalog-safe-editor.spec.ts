@@ -14,7 +14,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  const media:Array<{id:number;productId:number;variantId?:number;url:string;primary:boolean;sortOrder:number}>=products.map(p=>({id:p.id*100,productId:p.id,url:p.image,primary:true,sortOrder:0}));
  if(sharedGalleryPhoto)media.push({id:++nextMediaId,productId:1,url:'/assets/hero-monstera.webp?photo=own',primary:false,sortOrder:1});
  if(variantGalleryPhoto)media.push({id:++nextMediaId,productId:1,variantId:10,url:'/assets/hero-monstera.webp?photo=variant',primary:true,sortOrder:0});
- await page.route('**/api/v1/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname,method=req.method();calls.push(path);if(path.endsWith('/editor-uploads'))return route.fulfill({status:201,json:{token:'fixture-upload'}});if(!['GET','HEAD'].includes(method)&&!path.endsWith('/pricing/preview'))mutations.push({path,method,body:req.postDataJSON()});const expected=req.headers()['x-editor-revision'];
+ await page.route('**/api/v1/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname,method=req.method();calls.push(path);if(path.endsWith('/editor-price-preview'))return route.fulfill({json:{prices:[],fingerprint:''}});if(path.endsWith('/editor-uploads'))return route.fulfill({status:201,json:{token:'fixture-upload'}});if(!['GET','HEAD'].includes(method)&&!path.endsWith('/pricing/preview'))mutations.push({path,method,body:req.postDataJSON()});const expected=req.headers()['x-editor-revision'];
  const ownerId=Number(path.match(/products\/(\d+)/)?.[1]) || [...variants].find(([,rows])=>rows.some(v=>v.id===Number(path.match(/variants\/(\d+)/)?.[1])))?.[0];
  const card=products.find(p=>p.id===ownerId);
  if(expected!==undefined && (!card || card.editorRevision!==Number(expected)))return route.fulfill({status:409,json:{error:'Карточка уже изменилась'}});
@@ -894,4 +894,23 @@ test('@desktop @phone точный код СБИС подставляет дан
  await e.getByRole('button',{name:/^D13/}).click();await expect(code).toHaveValue('X13');await expect(category).toHaveValue('Категория X13');await expect(folder).toHaveValue('Раздел X13');
  await saveEditor(e);await expect(e.getByText('Самшит X13',{exact:true})).toBeVisible();await expect(folder).toHaveValue('Раздел X13');
  await e.getByRole('button',{name:/^D17/}).click();await expect(e.getByText('Самшит X17',{exact:true})).toBeVisible();await expect(code).toHaveValue('X17');
+});
+
+test('@desktop @phone одна проверка цены выбранного варианта, отмена сохраняет черновик',async({page})=>{
+ const f=await fixture(page);const previews:any[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-price-preview',route=>{
+   previews.push(route.request().postDataJSON());
+   return route.fulfill({json:{prices:[{variantId:11,channel:'wb',previousMinor:234000,nextMinor:241000},{variantId:11,channel:'flowwow',previousMinor:169000,nextMinor:175000}],fingerprint:'approval-11'}});
+ });
+ await open(page);const e=await edit(page);await e.getByRole('button',{name:/^D17/}).click();
+ const price=e.getByLabel('Цена на сайте, ₽ *',{exact:true});await price.fill('1750');
+ const save=e.getByRole('button',{name:'Сохранить',exact:true});await save.click();
+ const d=page.getByRole('dialog',{name:'Изменение цен продавца'});
+ await expect(d.getByRole('row').filter({hasText:'Wildberries'})).toContainText('D17');
+ await expect(d.getByText('Flowwow',{exact:true})).toBeVisible();await expect(d.getByText('Ozon',{exact:true})).toHaveCount(0);
+ await d.getByRole('button',{name:'Отмена'}).click();await expect(price).toHaveValue('1750');expect(f.mutations).toHaveLength(0);
+ await save.click();await d.getByRole('button',{name:'Сохранить и отправить'}).click();await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await edit(page);
+ await expect.poll(()=>f.mutations.filter(x=>x.path.endsWith('/editor-commit')).length).toBe(1);const command=f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body;
+ expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000}]}));
+ await saveEditor(e);expect(previews).toHaveLength(2);await expect(d).toHaveCount(0);
 });
