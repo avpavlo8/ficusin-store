@@ -213,7 +213,9 @@ export function ProductCreationPage({
   const [marketplaceCardError, setMarketplaceCardError] = useState("");
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
-  const loadedMarketplaceCards = useRef(new Set<string>());
+  type VerifiedArticles = Partial<Record<"wb" | "ozon", string>>;
+  const loadedMarketplaceCards = useRef(new Map<string, VerifiedArticles>());
+  const [verifiedCards, setVerifiedCards] = useState<{ key: string; articles: VerifiedArticles }>();
   const [publicationMode, setPublicationMode] = useState<string>();
   useEffect(() => {
     if (productId || tab !== "channels" || publicationMode) return;
@@ -682,6 +684,12 @@ export function ProductCreationPage({
   const changeContent = (patch: Partial<ProductCreationDraft>) =>
     editDraft(editContent(latest.current, variant, patch));
   const marketplaceLinkKey = JSON.stringify(channelLinks[String(variant.serverId)] || {});
+  const cardReadKey = JSON.stringify([
+    productId,
+    variant.serverId,
+    marketplaceLinkKey,
+    marketplaceCardRevision,
+  ]);
   useEffect(() => {
     const variantId = variant.serverId;
     if (!variantId || !productId || !remoteLoaded || marketplaceLinkKey === "{}") {
@@ -691,9 +699,11 @@ export function ProductCreationPage({
       }, 0);
       return () => clearTimeout(reset);
     }
-    const key = `articles-v2:${variantId}:${marketplaceLinkKey}:${marketplaceCardRevision}`;
-    if (loadedMarketplaceCards.current.has(key)) {
+    const key = cardReadKey;
+    const cached = loadedMarketplaceCards.current.get(key);
+    if (cached) {
       const reset = setTimeout(() => {
+        setVerifiedCards({ key, articles: cached });
         setMarketplaceCardBusy(false);
         setMarketplaceCardError("");
       }, 0);
@@ -701,6 +711,7 @@ export function ProductCreationPage({
     }
     let active = true;
     const timer = setTimeout(() => {
+      setVerifiedCards(undefined);
       setMarketplaceCardBusy(true);
       setMarketplaceCardError("");
       api<{
@@ -714,11 +725,36 @@ export function ProductCreationPage({
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
           const value = row.marketplace;
+          const verified: VerifiedArticles = {};
+          const cards = { ...data.cards };
+          const links: Record<string, string> = JSON.parse(marketplaceLinkKey);
+          for (const channel of ["wb", "ozon"] as const) {
+            const card = cards[channel];
+            if (!card) continue;
+            const expected = value[channel].linkedArticle;
+            if (
+              data.errors[channel] ||
+              !card.card?.channel ||
+              !card.externalIds?.productId ||
+              !card.externalIds.offerId ||
+              (expected && card.externalIds.offerId !== expected) ||
+              (channel === "wb" &&
+                /^\d+$/.test(links.wb) &&
+                card.externalIds.productId !== links.wb)
+            ) {
+              delete cards[channel];
+              data.errors[channel] ||=
+                "Ответ площадки не соответствует сохранённому артикулу варианта.";
+              continue;
+            }
+            verified[channel] = card.externalIds.offerId;
+          }
+          setVerifiedCards({ key, articles: verified });
           const selectedContent = editorContent(current, row);
           const initialContent = serverVariants.current.find(
             (item) => item.id === variantId,
           )?.contentOverrides;
-          const merged = mergeMarketplaceCards(value, data.cards, {
+          const merged = mergeMarketplaceCards(value, cards, {
             name: selectedContent.name,
             description: selectedContent.description,
             originalName: initialContent?.name ?? original.current?.name,
@@ -733,7 +769,8 @@ export function ProductCreationPage({
                   : item,
               ),
             });
-          if (Object.keys(data.errors).length === 0) loadedMarketplaceCards.current.add(key);
+          if (Object.keys(data.errors).length === 0)
+            loadedMarketplaceCards.current.set(key, verified);
           setMarketplaceCardError(
             Object.entries(data.errors)
               .map(([channel, error]) => `${channel === "wb" ? "Wildberries" : "Ozon"}: ${error}`)
@@ -757,6 +794,7 @@ export function ProductCreationPage({
     remoteLoaded,
     marketplaceLinkKey,
     marketplaceCardRevision,
+    cardReadKey,
     update,
   ]);
   const manualMarketplacePrices = variant.marketplacePriceMode === "manual";
@@ -2333,6 +2371,9 @@ export function ProductCreationPage({
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor
+                  verifiedArticles={
+                    verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
+                  }
                   productId={productId || undefined}
                   variantId={variant.serverId}
                   linked={linkedMarketplaces}

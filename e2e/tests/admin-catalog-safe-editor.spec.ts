@@ -904,7 +904,11 @@ test('@desktop @phone D13 и D17 сохраняют собственные пр�
  const articles=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{ozon:'oz-'+row.label,wb:'wb-'+row.label}]));
  const sabyLinks=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{id:row.sabyId,code:'X-'+row.label,name:'Самшит '+row.label,category:{id:'plants',name:'Растения'},folder:{id:row.label,name:'Горшки '+row.label}}]));
  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articles,sabyLinks,publicationMode:'mock',publications:[],barcodes:{}}}));
- await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>route.fulfill({json:{cards:{},errors:{}}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(q.get('channel')==='flowwow') return route.fulfill({json:{found:true,card:{externalIds:{offerId:q.get('article'),productId:'418'},card:{channel:{category:{id:'101'}}}}}});
+   return route.fulfill({json:{cards:{},errors:{}}});
+ });
  await open(page);const e=await edit(page);const tab=(name:string)=>e.getByRole('tab',{name,exact:true}).click();
  await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-D13');await tab('Маркетплейсы');
  for(const label of ['D13','D17']){
@@ -1233,4 +1237,35 @@ test('@desktop @phone ранний ввод цены после открытия
  expect(commits).toHaveLength(1);
  expect(commits[0].body.product).toMatchObject({description:'Описание во время загрузки размера',variants:[{id:10,priceMinor:100001}]});
  expect(f.variants.get(1)![0].price).toBe(1000.01);
+});
+
+test('@desktop linked D17 only shows a check after the marketplace confirms that variant and article',async({page})=>{
+ const f=await fixture(page);const sizes=f.variants.get(1)!;
+ sizes[0].label='D17';sizes[0].attributes.pot_diameter_cm=17;sizes[1].label='D13';sizes[1].attributes.pot_diameter_cm=13;
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:{data:[]}}));
+ const links={10:{wb:'389678151',flowwow:'flow-D17'},11:{wb:'900701130'}};
+ const articles={10:{wb:'самшит'},11:{wb:'самшит 25'}};
+ let resolve!:()=>void;
+ const wait=new Promise<void>(r=>{resolve=r});let wbReads=0;
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:{variants:[]},links,articles,publicationMode:'live',publications:[],barcodes:{}}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',async route=>{
+   const q=new URL(route.request().url()).searchParams;
+   if(q.get('channel')==='flowwow') return route.fulfill({json:{found:false,card:null}});
+   if(q.get('variantId')==='11') return route.fulfill({json:{cards:{},errors:{wb:'Ошибка второго размера'}}});
+   wbReads++;if(wbReads===1){await wait;return route.fulfill({json:{cards:{},errors:{wb:'связанная карточка не найдена на площадке'}}});}
+   const offerId=wbReads===2?'другой артикул':'самшит';
+   return route.fulfill({json:{cards:{wb:{externalIds:{offerId,productId:'389678151'},card:{marketplace:{},channel:{category:{id:'101'},attributes:{}}}}},errors:{}}});
+ });
+ await open(page);const e=await edit(page);await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const badge=e.getByRole('status',{name:'Карточка Wildberries найдена'});
+ await expect(e.getByLabel('Артикул Wildberries',{exact:true})).toHaveValue('самшит');
+ await expect(e.getByText('Загружаем данные карточек площадок…')).toBeVisible();
+ await expect(badge).toHaveCount(0);resolve();
+ await expect(e.getByText(/Wildberries: связанная карточка не найдена на площадке/)).toBeVisible();await expect(badge).toHaveCount(0);
+ await expect(e.getByText(/Связанная карточка Flowwow не найдена/)).toBeVisible();
+ await expect(e.getByRole('status',{name:'Карточка Flowwow найдена'})).toHaveCount(0);
+ await e.getByRole('alert').filter({hasText:'Wildberries:'}).getByRole('button',{name:'Повторить загрузку',exact:true}).click();
+ await expect(e.getByText(/Ответ площадки не соответствует/)).toBeVisible();await expect(badge).toHaveCount(0);
+ await e.getByRole('alert').filter({hasText:'Wildberries:'}).getByRole('button',{name:'Повторить загрузку',exact:true}).click();await expect(badge).toBeVisible();
+ await e.getByRole('button',{name:/^D13/}).click();await expect(e.getByLabel('Артикул Wildberries',{exact:true})).toHaveValue('самшит 25');await expect(badge).toHaveCount(0);
 });

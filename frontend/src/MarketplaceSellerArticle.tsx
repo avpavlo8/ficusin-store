@@ -12,7 +12,8 @@ export function MarketplaceSellerArticle({
   onInput,
   onResult,
   onFailure,
-  linked = false,
+  verifiedArticle,
+  readLinkedArticle,
   existingOnly = false,
   readOnly = false,
 }: {
@@ -21,7 +22,8 @@ export function MarketplaceSellerArticle({
   check?: ArticleCheck;
   productId?: number;
   variantId?: number;
-  linked?: boolean;
+  verifiedArticle?: string;
+  readLinkedArticle?: string;
   existingOnly?: boolean;
   readOnly?: boolean;
   onInput: (article: string) => void;
@@ -32,8 +34,15 @@ export function MarketplaceSellerArticle({
   const callbacks = useRef({ onResult, onFailure });
   callbacks.current = { onResult, onFailure };
   const [failure, setFailure] = useState("");
+  const [manualReceipt, setManualReceipt] = useState("");
+  const [linkedReceipt, setLinkedReceipt] = useState<{ key: string; error?: string }>();
+  const [readRevision, setReadRevision] = useState(0);
+  const identity = JSON.stringify([productId, variantId, channel, article.trim()]);
+  const linkedKey = JSON.stringify([identity, readLinkedArticle, readRevision]);
   useEffect(() => {
-    if (check !== "pending" || !article.trim()) return;
+    const manual = check === "pending";
+    const readLinked = !check && readLinkedArticle === article.trim() && !!readLinkedArticle;
+    if ((!manual && !readLinked) || !article.trim()) return;
     let active = true;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -59,11 +68,21 @@ export function MarketplaceSellerArticle({
         ) {
           throw new Error("Площадка вернула неполную карточку. Повторите поиск.");
         }
-        callbacks.current.onResult(result.card);
+        if (manual) {
+          setManualReceipt(result.card ? identity : "");
+          callbacks.current.onResult(result.card);
+        } else {
+          setLinkedReceipt({
+            key: linkedKey,
+            ...(!result.card && { error: "Связанная карточка Flowwow не найдена на площадке." }),
+          });
+        }
       } catch (e) {
         if (active) {
-          setFailure((e as Error).message);
-          callbacks.current.onFailure();
+          if (manual) {
+            setFailure((e as Error).message);
+            callbacks.current.onFailure();
+          } else setLinkedReceipt({ key: linkedKey, error: (e as Error).message });
         }
       }
     }, 350);
@@ -72,7 +91,7 @@ export function MarketplaceSellerArticle({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [article, channel, check, productId, variantId]);
+  }, [article, channel, check, productId, variantId, identity, linkedKey, readLinkedArticle]);
   return (
     <div className="editor-existing-card">
       <label>
@@ -82,17 +101,24 @@ export function MarketplaceSellerArticle({
             aria-label={`Артикул ${title}`}
             value={article}
             readOnly={readOnly}
-            onChange={(e) => onInput(e.target.value)}
+            onChange={(e) => {
+              setManualReceipt("");
+              setLinkedReceipt(undefined);
+              onInput(e.target.value);
+            }}
           />
-          {article.trim() && (check === "found" || (linked && !check)) && (
-            <span
-              className="editor-article-linked"
-              role="status"
-              aria-label={`Карточка ${title} найдена`}
-            >
-              ✓
-            </span>
-          )}
+          {article.trim() &&
+            ((check === "found" && manualReceipt === identity) ||
+              ((!check || check === "found") && verifiedArticle === article.trim()) ||
+              (!check && linkedReceipt?.key === linkedKey && !linkedReceipt.error)) && (
+              <span
+                className="editor-article-linked"
+                role="status"
+                aria-label={`Карточка ${title} найдена`}
+              >
+                ✓
+              </span>
+            )}
           {check === "absent" && (
             <span className="editor-article-new" role="status">
               {existingOnly ? "Не найден" : "Новая"}
@@ -100,6 +126,18 @@ export function MarketplaceSellerArticle({
           )}
         </span>
       </label>
+      {!check && linkedReceipt?.key === linkedKey && linkedReceipt.error && (
+        <p role="alert">
+          {linkedReceipt.error}{" "}
+          <button
+            type="button"
+            className="admin-action"
+            onClick={() => setReadRevision((n) => n + 1)}
+          >
+            Повторить проверку
+          </button>
+        </p>
+      )}
       {check === "pending" && <p role="status">Проверяем артикул…</p>}
       {check === "failed" && (
         <p role="alert">

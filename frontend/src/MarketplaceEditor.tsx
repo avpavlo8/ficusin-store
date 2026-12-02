@@ -144,6 +144,7 @@ function DictionaryField({
   );
 }
 export function MarketplaceEditor({
+  verifiedArticles = {},
   linked = {},
   candidates = {},
   productId,
@@ -156,6 +157,7 @@ export function MarketplaceEditor({
   prices,
 }: {
   linked?: Partial<Record<"wb" | "ozon", string>>;
+  verifiedArticles?: Partial<Record<"wb" | "ozon", string>>;
   candidates?: Partial<Record<"wb" | "ozon", string[]>>;
   productId?: number;
   variantId?: number;
@@ -252,7 +254,7 @@ export function MarketplaceEditor({
                     }
                     existingOnly={linked[channel] === "!ambiguous" && !ch.confirmedNewArticle}
                     check={ch.articleCheck}
-                    linked={Boolean(linked[channel]) && linked[channel] !== "!ambiguous"}
+                    verifiedArticle={verifiedArticles[channel]}
                     productId={productId}
                     variantId={variantId}
                     onInput={editArticle}
