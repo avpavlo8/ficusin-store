@@ -48,9 +48,14 @@ test("менеджер открывает опубликованную карт�
     await expect(sizes).toHaveCount(active.length);
     await editor.getByRole("tab", { name: "Маркетплейсы", exact: true }).click();
     await expect(editor.getByText("Локальная проверка API.", { exact: false })).toBeVisible();
-    if (active.length > 1) {
-      await sizes.nth(1).click();
-      await expect(sizes.nth(1)).toHaveAttribute("aria-pressed", "true");
+    const flowwowLogo = editor.getByRole("region", { name: "Flowwow", exact: true })
+      .locator("h3 img, h2 img");
+    await expect(flowwowLogo).toBeVisible();
+    await expect.poll(() => flowwowLogo.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBeGreaterThan(0);
+    for (const button of await sizes.all()) {
+      await button.click();
+      await expect(button).toHaveAttribute("aria-pressed", "true");
     }
     await expect(page.locator("html")).not.toHaveAttribute("data-false-publication-notice", "true");
     await expect(editor.getByText(/HTTP 405|Cannot read properties|Мои предыдущие черновики|Архив размеров|Отправка на площадки отключена/)).toHaveCount(0);
