@@ -65,6 +65,18 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 		if v.SitePriceMinor < 0 || v.SitePriceMinor > 100000000000 || seen[v.VariantID] {
 			return nil, ErrInvalidInput
 		}
+		for key, val := range v.Attributes {
+			switch key {
+			case "package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm":
+				if val != nil && val != "" {
+					if err := validatePackageMeasurement(key, val); err != nil {
+						return nil, err
+					}
+				}
+			default:
+				return nil, ErrInvalidInput
+			}
+		}
 		seen[v.VariantID] = true
 		if site == v.SitePriceMinor {
 			continue
@@ -129,20 +141,6 @@ func (r *PostgresRepository) PreviewEditorPrices(ctx context.Context, actor Acto
 	}
 	if len(changes) == 0 || len(changes) > 100 {
 		return out, ErrInvalidInput
-	}
-	for _, v := range changes {
-		for key, val := range v.Attributes {
-			switch key {
-			case "package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm":
-				if val != nil && val != "" {
-					if err := validatePackageMeasurement(key, val); err != nil {
-						return out, err
-					}
-				}
-			default:
-				return out, ErrInvalidInput
-			}
-		}
 	}
 	tx, e := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if e != nil {

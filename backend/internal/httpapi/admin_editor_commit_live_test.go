@@ -200,4 +200,26 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 		t.Fatal(final, err)
 	}
 
+	// A tab opened before archiving may still submit the old row and gallery.
+	var archive int64
+	if err = pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,sku,label,base_price_minor,archived_at)
+        VALUES($1,DEFAULT,'Архив',17200,NOW()) RETURNING id`, product.ID).Scan(&archive); err != nil {
+		t.Fatal(err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&revision, &nextID); err != nil {
+		t.Fatal(err)
+	}
+	preview := fmt.Sprintf(`{"variants":[{"variantId":%d,"sitePriceMinor":-1,"attributes":{"retired":0}}]}`, archive)
+	if w := serve("POST", path+"/editor-price-preview", preview); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	withArchive := fmt.Sprintf(`{"saveId":%q,"baseRevision":%d,"product":{"description":"Рабочая правка","variants":[{"id":%d,"priceMinor":-1,"archived":false}]},"remove":[%d],"galleries":[{"variantId":%d,"before":[1],"photos":[]}]}`, nextID, revision, archive, archive, archive)
+	if w := serve("POST", path+"/editor-commit", withArchive); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var untouched bool
+	if err = pool.QueryRow(ctx, `SELECT v.base_price_minor=17200 AND v.archived_at IS NOT NULL AND p.description='Рабочая правка' FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, archive).Scan(&untouched); err != nil || !untouched {
+		t.Fatal("archived variant changed or current changes missing", err)
+	}
+
 }

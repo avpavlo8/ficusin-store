@@ -141,16 +141,53 @@ export function loadEditorDraft(
   revision: number,
   productId: number,
 ) {
+  if (!Number.isSafeInteger(revision) || revision < 0)
+    return {
+      draft: fallback,
+      error: "Обновите страницу. Сервер не передал версию карточки, необходимую для сохранения.",
+      blocked: true,
+    };
   const clean = { ...fallback, baseRevision: revision };
+  const account = /^ficusin:product-edit-draft:v2:(\d+):\d+$/.exec(key)?.[1];
   try {
-    localStorage.removeItem(`ficusin:product-edit-draft:v1:${productId}`);
+    const legacy = `ficusin:product-edit-draft:v1:${productId}`;
+    // Older tabs used save UUIDs (or no version), neither of which proves
+    // equivalence to the current numeric revision. Never promote these drafts.
+    localStorage.removeItem(legacy);
+    if (account) {
+      const owned = `${legacy}:account:${account}`;
+      for (let index = localStorage.length - 1; index >= 0; index--) {
+        const name = localStorage.key(index);
+        if (
+          name === owned ||
+          name?.startsWith(owned + ":") ||
+          name?.startsWith(legacy + ":conflict:")
+        )
+          localStorage.removeItem(name);
+      }
+    }
+  } catch {
+    // Cleanup of unsupported keys is independent from reading the active draft.
+  }
+  try {
     const raw = localStorage.getItem(key);
     if (raw) {
       const stored = JSON.parse(raw);
-      if (!stored.pendingSave && stored.baseRevision !== revision) localStorage.removeItem(key);
+      const pending = stored.pendingSave;
+      const ownReceipt =
+        pending && pending.productId === productId && String(pending.accountId) === account;
+      if ((pending && !ownReceipt) || (!pending && stored.baseRevision !== revision)) {
+        localStorage.removeItem(key);
+        return { draft: clean, error: "" };
+      }
     }
   } catch {
-    /* The ordinary loader reports unreadable storage. */
+    return {
+      draft: clean,
+      error:
+        "Не удалось проверить сохранённый черновик. Обновите страницу и проверьте доступ к хранилищу браузера.",
+      blocked: true,
+    };
   }
   return loadProductDraft(key, clean);
 }

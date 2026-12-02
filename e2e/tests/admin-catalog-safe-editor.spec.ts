@@ -1010,3 +1010,30 @@ test('@desktop две выделенные карточки позволяют �
  expect(previews).toEqual([first,first===1?2:1]);
  await d.getByRole('button',{name:'Отмена'}).click();expect(f.mutations).toHaveLength(0);
 });
+
+test('@desktop @phone архивный размер со старой ценой и черновиком не участвует в сохранении',async({page})=>{
+ const f=await fixture(page);
+ const archived=f.variants.get(1)![1];
+ archived.archived=true;
+ await open(page);
+ const editor=await edit(page);
+ await page.evaluate(id=>{
+   const key='ficusin:product-edit-draft:v2:1:1';
+   const draft=JSON.parse(localStorage.getItem(key)!);
+   const item=draft.variants.find((row:{serverId:number})=>row.serverId===id);
+   Object.assign(item,{price:'',label:'Архив из старого черновика',removePending:true});
+   localStorage.setItem(key,JSON.stringify(draft));
+ },archived.id);
+ await page.reload();
+ const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+ await expect(save).toBeEnabled();
+ await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Только рабочая карточка');
+ await save.click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ const command=f.mutations.find(row=>row.path.endsWith('/editor-commit'))?.body;
+ expect(command.product.description).toBe('Только рабочая карточка');
+ expect(command.remove).not.toContain(archived.id);
+ for(const row of command.product.variants||[]) expect(row.id).not.toBe(archived.id);
+ for(const row of [...command.galleries,...command.config.variants]) expect(row.variantId).not.toBe(archived.id);
+ expect(f.calls.filter(path=>path.endsWith('/editor-price-preview'))).toHaveLength(0);
+});
