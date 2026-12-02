@@ -41,7 +41,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		response = map[string]any{"shopId": 255831, "data": []any{map[string]any{"name": "Высота", "field": "height", "type": "measure", "required": true, "measure": []any{map[string]any{"id": 3}}}, map[string]any{"name": "Остаток", "field": "stock", "type": "decimal", "required": true, "minValue": 1}}}
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Документ соответствия", "field": "complianceDocuments", "type": "compliance_documents", "maxItems": 50, "values": []any{map[string]any{"id": 4, "name": "Товар не подлежит подтверждению соответствия"}}})
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Цветущее растение", "field": "isFlowering", "type": "bool"})
-		if m.postal {
+		if m.postal || r.URL.Query().Get("subCategoryId") == "14" {
 			data := response.(map[string]any)["data"].([]any)
 			data = append(data, map[string]any{"name": "Почтовая доставка", "field": "isPostDelivery", "type": "bool"})
 			for _, field := range []string{"postLength", "postWidth", "postHeight", "postWeight"} {
@@ -68,7 +68,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			offer := fmt.Sprintf("STG-PRICE-%d", id-fixtureBase)
 			if _, exists := m.cards[offer]; !exists {
 				active := true
-				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Type: 1, SubCategoryID: 14, Price: "1490.99", Discount: "0", Currency: "RUB", Stock: 1, IsActive: &active}
+				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Type: 1, SubCategoryID: 14, IsPostDelivery: true, Price: "1490.99", Discount: "0", Currency: "RUB", Stock: 1, IsActive: &active}
 			}
 		}
 		items := []FlowwowProduct{}

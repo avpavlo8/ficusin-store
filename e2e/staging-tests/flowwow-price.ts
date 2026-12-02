@@ -1,7 +1,7 @@
 import {expect, type BrowserContext, type Page} from "@playwright/test";
 import {randomUUID} from "node:crypto";
 
-export async function verifyFlowwowPrice(page:Page, context:BrowserContext, productId:number, variantId:number) {
+export async function verifyFlowwowPrice(page:Page, context:BrowserContext, productId:number, variantId:number, checkSeason:boolean) {
   const request = context.request;
   const root = `/api/v1/admin/products/${productId}`;
   const access = await request.get("/api/v1/admin/flowwow");
@@ -51,4 +51,33 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   const site=await (await request.get(root+"/variants")).json();
   expect(Math.round(site.variants.find((row:{id:number})=>row.id===variantId).price*100)).toBe(100001);
   await expect.poll(async()=>Number((await remote())?.price),{timeout:90_000}).toBe(1201);
+  if (!checkSeason) return;
+
+  // The runner is serial. Exercise this global setting once, on isolated
+  // staging only, and restore it even if publication or readback fails.
+  const key = "cdek.packaging_season";
+  const settings = await request.get("/api/v1/admin/catalog-editor/settings");
+  expect(settings.ok()).toBe(true);
+  const original = (await settings.json()).values[key];
+  expect(["winter","summer"]).toContain(original);
+  const next = original === "winter" ? "summer" : "winter";
+  const changeSeason = async (season:string) => {
+    const response = await request.put("/api/v1/admin/settings",{
+      headers:{Origin:new URL(page.url()).origin},data:{values:{[key]:season}},
+    });
+    expect(response.ok(),await response.text()).toBe(true);
+  };
+  const expectedBox = (season:string) => {
+    const side = season === "winter" ? 20 : 15;
+    return {postLength:{val:40,measure:3},postWidth:{val:side,measure:3},postHeight:{val:side,measure:3},postWeight:{val:1250,measure:2}};
+  };
+  const before = await remote();
+  const stableFields = {productId:remoteId,offerId:offer,price:before.price,discount:before.discount,images:before.images,name:before.name,description:before.description};
+  try {
+    await changeSeason(next);
+    await expect.poll(remote,{timeout:120_000}).toMatchObject({...stableFields,properties:expectedBox(next)});
+  } finally {
+    await changeSeason(original);
+  }
+  await expect.poll(remote,{timeout:120_000}).toMatchObject({...stableFields,properties:expectedBox(original)});
 }
