@@ -59,3 +59,38 @@ func editorSyncJobHandler(h adminHandlers) http.HandlerFunc {
 		}
 	}
 }
+
+func editorSiteSaveHandler(h adminHandlers) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, actor, ok := h.authorize(w, r, admin.PermissionProductsEdit)
+		if !ok {
+			return
+		}
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		var input admin.EditorSiteSaveInput
+		if decodeJSONWithLimit(r, &input, 4096) != nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "Проверьте параметры сохранения карточки"})
+			return
+		}
+		repo, ok := h.repository.(interface {
+			EditorSiteSave(context.Context, admin.Actor, int64, admin.EditorSiteSaveInput) error
+		})
+		if !ok {
+			h.failed(w, "editor site save unavailable", errors.New("editor site save repository unavailable"))
+			return
+		}
+		switch err := repo.EditorSiteSave(r.Context(), actor, id, input); {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, admin.ErrEditorSiteSaveChanged):
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Карточку уже сохранили. Откройте актуальную версию."})
+		case errors.Is(err, admin.ErrEditorSiteSaveBusy):
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Карточку уже сохраняет другой редактор. Повторите после завершения."})
+		default:
+			h.failed(w, "editor site save", err)
+		}
+	}
+}

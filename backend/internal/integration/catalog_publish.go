@@ -82,13 +82,16 @@ func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
 	}
 	return nil
 }
+
+const ozonCatalogPhotoLimit = 15
+
 func validateCatalogPhotos(ch string, images []string, allowLocal bool) error {
 	if len(images) == 0 {
 		return errors.New("добавьте фотографию")
 	}
 	max := 30
 	if ch == "ozon" {
-		max = 15
+		max = ozonCatalogPhotoLimit
 	}
 	if len(images) > max {
 		return fmt.Errorf("для %s допустимо максимум %d фото", ch, max)
@@ -631,11 +634,24 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if r.ProcurementMeasurements || r.PackagingOnly {
 					r.Images = live.Gallery.Photos
 				} else {
-					changes, err := catalogGalleryDelta(ctx, nil, live.Gallery.Photos, s.SitePhotos, r.Images)
+					matcher := newCatalogPhotoMatcher(nil)
+					matcher.deduplicateAdditions = !p.Mock
+					changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images, nil)
 					if err != nil {
 						return ce.Result{Progress: s}, err
 					}
 					r.Images = changes.apply(live.Gallery.Photos)
+					if len(r.Images) > ozonCatalogPhotoLimit {
+						return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, fmt.Errorf(
+							"Ozon: на площадке %d фото, добавляем %d, удаляем %d. Получится %d при лимите %d. Изменения в Ozon не отправлены",
+							len(live.Gallery.Photos), len(changes.Added), len(changes.Removed), len(r.Images), ozonCatalogPhotoLimit)
+					}
+					if s.SitePhotos != nil {
+						s.SitePhotos.Unmanaged = slices.DeleteFunc(s.SitePhotos.Unmanaged, func(source string) bool {
+							return slices.Contains(changes.AdoptedAliases, source)
+						})
+						s.SitePhotos.Unmanaged = append(s.SitePhotos.Unmanaged, changes.AlreadyPresent...)
+					}
 					if len(changes.Added)+len(changes.Removed) > 0 {
 						count := len(r.Images)
 						s.PhotoCount, s.PhotoWrite = &count, changes.Added

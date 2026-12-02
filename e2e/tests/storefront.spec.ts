@@ -34,6 +34,10 @@ test("@desktop главная сохраняет утверждённую виз
   });
   expect(railGeometry).toEqual({ overflows: true, fourthStartsInside: true, fourthContinuesOutside: true });
   await expect(page.locator(".home-catalog-toolbar")).toBeVisible();
+  const cover = page.locator(".storefront-image img").first();
+  await expect(cover).toHaveCSS("object-fit", "contain");
+  await cover.hover();
+  await expect(cover).toHaveCSS("transform", "none");
   const headerMenus = page.locator(".header-dropdown");
   await headerMenus.first().locator(":scope > summary").click();
   await expect(headerMenus.first().locator(".header-submenu > summary").filter({hasText:"Растения"}).first()).toBeVisible();

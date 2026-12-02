@@ -110,7 +110,7 @@ func (r *PostgresRepository) QueueEditorSync(ctx context.Context, actor Actor, p
 
 func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor Actor, productID int64, saveID pgtype.UUID) error {
 	command, err := r.pool.Exec(ctx, `
-		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, gallery_before)
+		INSERT INTO catalog_editor_sync_jobs(product_id, save_id, actor_id, actor_role, gallery_before, gallery_captured_at)
 		SELECT p.id,$2,$3,$4,COALESCE((
 			SELECT jsonb_object_agg(COALESCE(variant_id,0), images) FROM (
 				SELECT media.variant_id,jsonb_agg(COALESCE(mirror.large_url,media.object_key)
@@ -118,8 +118,11 @@ func (r *PostgresRepository) captureEditorSyncGallery(ctx context.Context, actor
 				FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
 				WHERE media.product_id=p.id GROUP BY media.variant_id
 			) galleries
-		),'{}'::jsonb)
-		FROM products p WHERE p.id=$1 AND p.status <> 'archived' ON CONFLICT(save_id) DO NOTHING`,
+		),'{}'::jsonb),clock_timestamp()
+		FROM products p WHERE p.id=$1 AND p.status <> 'archived'
+		ON CONFLICT(save_id) DO UPDATE SET gallery_before=EXCLUDED.gallery_before,gallery_captured_at=EXCLUDED.gallery_captured_at
+		WHERE catalog_editor_sync_jobs.product_id=$1 AND catalog_editor_sync_jobs.actor_id=$3
+			AND catalog_editor_sync_jobs.gallery_before IS NULL AND catalog_editor_sync_jobs.queued_at IS NULL`,
 		productID, saveID, actor.CustomerID, actor.Role)
 	if err != nil || command.RowsAffected() > 0 {
 		return err

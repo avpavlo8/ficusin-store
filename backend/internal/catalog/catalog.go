@@ -99,6 +99,7 @@ type ProductDetail struct {
 	Description       string        `json:"description"`
 	CareInstructions  string        `json:"careInstructions"`
 	Images            []string      `json:"images"`
+	CoverImage        string        `json:"coverImage,omitempty"`
 	Variants          []Variant     `json:"variants"`
 	Recommendations   []Product     `json:"recommendations"`
 	CatalogSection    string        `json:"catalogSection"`

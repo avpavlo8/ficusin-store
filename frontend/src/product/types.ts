@@ -74,6 +74,7 @@ export type ProductDetail = {
   description: string;
   careInstructions: string;
   images: string[];
+  coverImage?: string;
   variants: ProductVariant[];
   recommendations: CatalogProduct[];
   catalogSection: string;

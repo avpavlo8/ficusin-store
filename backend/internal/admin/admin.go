@@ -187,6 +187,8 @@ type Product struct {
 	VariantCount         int                   `json:"variantCount"`
 	StockUpdatedAt       *time.Time            `json:"stockUpdatedAt"`
 	UpdatedAt            time.Time             `json:"updatedAt"`
+	EditorSaveID         string                `json:"editorSaveId,omitempty"`
+	EditorSavedAt        *time.Time            `json:"editorSavedAt,omitempty"`
 	ID                   int64                 `json:"id"`
 	Slug                 string                `json:"slug"`
 	ProductCode          string                `json:"productCode"`

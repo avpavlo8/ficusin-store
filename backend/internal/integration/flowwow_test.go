@@ -389,9 +389,9 @@ func TestFlowwowSixPhotosAndAllowedUpdateFields(t *testing.T) {
 		}
 	}
 	remote.Images[0], remote.Images[1] = remote.Images[1], remote.Images[0]
-	confirmed, err := confirmFlowwowGallery(context.Background(), r.Images[:6], remote.Images)
-	if err != nil || confirmed {
-		t.Fatalf("a misplaced cover passed readback: %t, %v", confirmed, err)
+	confirmed, err := confirmFlowwowGallery(context.Background(), nil, r.Images[:6], remote.Images)
+	if err != nil || !confirmed {
+		t.Fatalf("equivalent Flowwow readback order was not accepted: %t, %v", confirmed, err)
 	}
 }
 

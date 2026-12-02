@@ -10,6 +10,7 @@ export type RemoteMarketplaceCard = {
     marketplace: MarketplaceCommon;
     channel: MarketplaceChannel;
     wbPrice?: string;
+    images?: string[];
     ozonPrice?: string;
   };
   externalIds: { productId: string; offerId: string };

@@ -263,6 +263,8 @@ export type Product = {
   variantCount?: number;
   stockUpdatedAt?: string;
   updatedAt?: string;
+  editorSaveId?: string;
+  editorSavedAt?: string;
   variantStage1Missing?: boolean;
   unknownEnumValues?: boolean;
 };

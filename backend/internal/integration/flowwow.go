@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -527,7 +526,7 @@ func (c *FlowwowClient) advanceContent(ctx context.Context, r ce.Request, p ce.P
 		if remote != nil && fmt.Sprint(remote.ProductID) == p.IDs.ProductID {
 			photosVerified = len(remote.Images) == len(flowwowImages(r.Images))
 			if len(receipt.Images) != 0 {
-				photosVerified, e = confirmFlowwowGallery(ctx, receipt.Images, remote.Images)
+				photosVerified, e = confirmFlowwowGallery(ctx, nil, receipt.Images, remote.Images)
 				if e != nil {
 					if p.Checks >= 100 {
 						return result("verify", "needs_attention", "Не удалось прочитать фотографии из галереи Flowwow для сверки"), nil
@@ -715,21 +714,23 @@ func flowwowImages(images []string) []string {
 	return images
 }
 
-func confirmFlowwowGallery(ctx context.Context, expected, actual []string) (bool, error) {
+func confirmFlowwowGallery(ctx context.Context, client *http.Client, expected, actual []string) (bool, error) {
 	if len(expected) != len(actual) {
 		return false, nil
 	}
-	matcher := newCatalogPhotoMatcher(nil)
-	for i, source := range expected {
-		if source != actual[i] && slices.Contains(actual, source) {
-			return false, nil
-		}
-		matches, err := matcher.matches(ctx, source, actual[i:i+1], false)
+	// The API serves square renditions and can list the cover last.
+	// Confirm that each submitted photo has a distinct gallery entry.
+	matcher := newCatalogPhotoMatcher(client)
+	matcher.flowwow = true
+	candidates := make([][]int, 0, len(expected))
+	for _, source := range expected {
+		matches, err := matcher.matches(ctx, source, actual, false)
 		if err != nil || len(matches) == 0 {
 			return false, err
 		}
+		candidates = append(candidates, matches)
 	}
-	return true, nil
+	return distinctCatalogPhotoMatches(candidates, len(actual)), nil
 }
 
 type FlowwowField struct {

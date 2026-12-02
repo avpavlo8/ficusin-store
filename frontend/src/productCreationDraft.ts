@@ -27,6 +27,7 @@ export type DraftVariant = {
   // an explicit choice that a late editor-plan response must not replace.
   sabyEditorTouched?: SabyEditorTouched;
   removePending?: boolean;
+  removalCoverId?: number;
   marketplacePriceMode?: "auto" | "manual";
   id: string;
   serverId?: number;
@@ -46,6 +47,7 @@ export type DraftVariant = {
   wb: ChannelDraft;
 };
 export type ProductCreationDraft = {
+  baseSaveId?: string;
   creationId?: string;
   remoteCreatedProductId?: number;
   sabyDefaults?: { category?: ChannelCategory; folder?: ChannelCategory };
@@ -96,7 +98,7 @@ export const emptyProductDraft = (): ProductCreationDraft => {
 export function loadProductDraft(
   key = draftStorageKey,
   fallback = emptyProductDraft(),
-): { draft: ProductCreationDraft; error: string; blocked?: boolean } {
+): { draft: ProductCreationDraft; error: string; blocked?: boolean; stored?: boolean } {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return { draft: normalizeProductDraft(fallback, emptyProductDraft()), error: "" };
@@ -107,7 +109,7 @@ export function loadProductDraft(
       if (localStorage.getItem(key) !== raw) throw new Error("Draft changed in another tab");
       localStorage.setItem(key, JSON.stringify(draft));
     }
-    return { draft, error: "" };
+    return { draft, error: "", stored: true };
   } catch {
     return {
       draft: normalizeProductDraft(fallback, emptyProductDraft()),

@@ -48,6 +48,12 @@ test("@desktop владелец открывает из PDP общий реда�
     const send=(json:unknown)=>route.fulfill({json});
     if(path.endsWith('/dashboard'))return send({role:'owner',user:adminOwner.user,permissions:['products.read','products.edit','products.manage'],dashboard:{products:1,variants:1,orders:0,customers:1,wholesalePending:0,recentOrders:[]}});
     if(path==='/api/v1/admin/products')return send({products:[saved]});
+    if(path==='/api/v1/admin/products/1'&&req.method()==='GET')return send({product:saved});
+    if(path==='/api/v1/admin/products/1/editor-save'&&req.method()==='PUT'){
+      const {action,saveId}=req.postDataJSON();
+      if(action==='finish')Object.assign(saved,{editorSaveId:saveId,editorSavedAt:new Date().toISOString()});
+      return route.fulfill({status:204});
+    }
     if(path.endsWith('/categories'))return send({categories:[{id:1,parentId:null,name:'Растения',slug:'plants',sortOrder:1,productsCount:1}]});
     if(path.endsWith('/attributes'))return send({attributes:[]});
     if(path.endsWith('/variants'))return send({variants:[variant]});
@@ -92,6 +98,12 @@ async function unifiedPhotoFixture(page: import('@playwright/test').Page, role: 
     if(!['GET','HEAD'].includes(method))mutations.push({path,method});
     if(path.endsWith('/dashboard'))return send({role,user:user.user,permissions:['products.read','products.edit','products.manage'],dashboard:{products:1,variants:1,orders:0,customers:1,wholesalePending:0,recentOrders:[]}});
     if(path==='/api/v1/admin/products')return send({products:[saved]});
+    if(path==='/api/v1/admin/products/1'&&method==='GET')return send({product:saved});
+    if(path==='/api/v1/admin/products/1/editor-save'&&method==='PUT'){
+      const {action,saveId}=req.postDataJSON();
+      if(action==='finish')Object.assign(saved,{editorSaveId:saveId,editorSavedAt:new Date().toISOString()});
+      return route.fulfill({status:204});
+    }
     if(path==='/api/v1/admin/categories')return send({categories:[{id:1,parentId:null,name:'Растения',slug:'plants',sortOrder:1,productsCount:1}]});
     if(path.endsWith('/attributes'))return send({attributes:[]});
     if(path.endsWith('/variants'))return send({variants:[variant]});
@@ -102,11 +114,12 @@ async function unifiedPhotoFixture(page: import('@playwright/test').Page, role: 
     if(path.endsWith('/editor-plan')){if(method==='PUT'){plan=req.postDataJSON().config;}return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/catalog-editor/settings'))return send({values:{'cdek.packaging_season':'summer'}});
     if(path==='/api/v1/admin/products/1'&&method==='PATCH'){saved={...saved,...req.postDataJSON()};return send({product:saved});}
-    const photoRoute=path.match(/\/(products|variants)\/(\d+)\/media(?:\/(copy|\d+)(?:\/(primary))?)?$/);
+    const photoRoute=path.match(/\/(products|variants)\/(\d+)\/media(?:\/(copy|order|\d+)(?:\/(primary))?)?$/);
     if(photoRoute){
       const [,kind,rawID,action,primary]=photoRoute,id=Number(rawID);
       const belongs=(photo:Photo)=>kind==='products'?photo.productId===id&&photo.variantId===undefined:photo.variantId===id;
-      if(method==='GET')return send({media:media.filter(belongs)});
+      if(method==='GET')return send({media:media.filter(belongs).sort((a,b)=>Number(b.primary)-Number(a.primary)||a.sortOrder-b.sortOrder)});
+      if(action==='order'&&method==='PUT'){const {mediaIds,primaryId}=req.postDataJSON(); for(const photo of media.filter(belongs)){photo.sortOrder=mediaIds.indexOf(photo.id);photo.primary=photo.id===primaryId;}return route.fulfill({status:204});}
       if(action==='copy'&&method==='POST'){
         const source=media.find(photo=>photo.id===req.postDataJSON().mediaId);
         if(!source||kind!=='variants'||id!==10)return send({error:'Чужое фото'},400);

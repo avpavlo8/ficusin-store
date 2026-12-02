@@ -43,6 +43,66 @@ type productMediaRepository interface {
 	SetPrimaryProductMedia(context.Context, admin.Actor, int64, int64) error
 }
 
+func readAdminProductHandler(h adminHandlers) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
+			return
+		}
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		repo, ok := h.repository.(interface {
+			ReadProduct(context.Context, int64) (admin.Product, error)
+		})
+		if !ok {
+			h.failed(w, "read editor product", errors.New("product reader unavailable"))
+			return
+		}
+		product, err := repo.ReadProduct(r.Context(), id)
+		if err != nil {
+			h.failed(w, "read editor product", err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"product": product})
+	}
+}
+
+func mediaOrderHandler(h adminHandlers, variant bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, actor, ok := h.authorize(w, r, admin.PermissionProductsEdit)
+		if !ok {
+			return
+		}
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		var input admin.MediaOrder
+		if decodeJSONWithLimit(r, &input, 12000) != nil || input.MediaIDs == nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "Укажите порядок фотографий"})
+			return
+		}
+		repo, ok := h.repository.(interface {
+			SetMediaOrder(context.Context, admin.Actor, int64, bool, admin.MediaOrder) error
+		})
+		if !ok {
+			h.failed(w, "save gallery order", errors.New("gallery order unavailable"))
+			return
+		}
+		if err := repo.SetMediaOrder(r.Context(), actor, id, variant, input); err != nil {
+			if errors.Is(err, admin.ErrMediaOrderChanged) {
+				writeJSON(w, http.StatusConflict, errorResponse{Error: "Состав галереи изменился. Откройте карточку заново."})
+				return
+			}
+			h.failed(w, "save gallery order", err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func listProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
 		_, _, ok := adminAPI.authorize(response, request, admin.PermissionProductsRead)

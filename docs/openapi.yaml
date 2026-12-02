@@ -4306,6 +4306,31 @@ paths:
                               message: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/products/{id}/editor-save:
+    put:
+      operationId: put_admin_products_id_editor_save
+      x-source: backend/internal/httpapi/admin_editor_sync_jobs.go#editorSiteSaveHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.edit]
+      description: Serialize UI edits of this card. Begin compares baseSaveId, finish records the completed site revision independently from marketplace exchange, and release ends the edit lease.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [saveId, action]
+              properties:
+                saveId: { type: string, format: uuid }
+                action: { type: string, enum: [begin, finish, release] }
+                baseSaveId: { type: string, description: Required for begin. Empty for a card without an editor revision. }
+      responses:
+        "204": { description: The requested site save step succeeded. }
+        "409": { description: Another editor has changed the card or is currently saving. }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/editor-sync:
     post:
       operationId: post_admin_products_id_editor_sync
@@ -4584,6 +4609,18 @@ paths:
         default:
           $ref: "#/components/responses/ValidationError"
   /admin/products/{id}:
+    get:
+      operationId: get_admin_products_id
+      x-source: backend/internal/httpapi/admin_catalog_tools.go#readAdminProductHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Read a product and the latest accepted editor save revision for draft recovery.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Current product with optional editorSaveId and editorSavedAt. }
+        default: { $ref: "#/components/responses/ValidationError" }
     delete:
       operationId: delete_admin_products_id
       x-source: backend/internal/httpapi/admin_product_removal.go#removeProduct
@@ -4653,6 +4690,29 @@ paths:
           required: true
           schema:
             type: string
+  /admin/products/{id}/media/order:
+    put:
+      operationId: put_admin_products_id_media_order
+      x-source: backend/internal/httpapi/admin_catalog_tools.go#mediaOrderHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.edit]
+      description: Set the ordered IDs and optional cover of the current media collection. A changed set is rejected with HTTP 409.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mediaIds]
+              properties:
+                mediaIds: { type: array, items: { type: integer, minimum: 1 }, uniqueItems: true, maxItems: 500 }
+                primaryId: { type: integer, minimum: 1 }
+      responses:
+        "204": { description: Order and cover saved. }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/media:
     get:
       operationId: get_admin_products_id_media
@@ -5713,6 +5773,29 @@ paths:
           required: true
           schema:
             type: string
+  /admin/variants/{id}/media/order:
+    put:
+      operationId: put_admin_variants_id_media_order
+      x-source: backend/internal/httpapi/admin_catalog_tools.go#mediaOrderHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.edit]
+      description: Set the ordered IDs and optional cover of the current media collection. A changed set is rejected with HTTP 409.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mediaIds]
+              properties:
+                mediaIds: { type: array, items: { type: integer, minimum: 1 }, uniqueItems: true, maxItems: 500 }
+                primaryId: { type: integer, minimum: 1 }
+      responses:
+        "204": { description: Order and cover saved. }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/variants/{id}/media:
     get:
       operationId: get_admin_variants_id_media
@@ -7630,6 +7713,9 @@ components:
           type: array
           items:
             type: string
+        coverImage:
+          type: string
+          description: Shared product cover, when the product has its own gallery.
         variants:
           type: array
           items:
