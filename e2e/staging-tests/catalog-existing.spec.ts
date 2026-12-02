@@ -40,7 +40,7 @@ test("менеджер открывает опубликованную карт�
     expect(active.length).toBeGreaterThan(0);
 
     await page.goto("/admin?section=products");
-    await page.getByLabel("Поиск товаров", { exact: true }).fill(product.sku);
+    await page.getByLabel("Поиск товаров", { exact: true }).fill(product.name);
     await page.getByRole("button", { name: "Изменить " + product.name, exact: true }).click();
     const editor = page.locator(".editor-page");
     await expect(editor.getByRole("heading", { name: product.name, exact: true })).toBeVisible();

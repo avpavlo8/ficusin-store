@@ -151,22 +151,19 @@ export function ProductCreationPage({
       variants: recovered.variants?.length ? recovered.variants : [seedVariant(recovered)],
     };
   });
-  const [tab, setTab] = useState<"product" | "channels" | "faq">(() =>
-    new URLSearchParams(location.search).get("editor") === "media"
-      ? "product"
-      : new URLSearchParams(location.search).get("editor") === "faq" ||
-          initial.draft.editorTab === "faq"
-        ? "faq"
-        : new URLSearchParams(location.search).get("editor") === "channels" ||
-            initial.draft.editorTab === "channels" ||
-            ["ozon", "wb", "saby", "relationships"].includes(
-              new URLSearchParams(location.search).get("step") ||
-                new URLSearchParams(location.search).get("tab") ||
-                "",
-            )
-          ? "channels"
-          : "product",
-  );
+  const [tab, setTab] = useState<"product" | "channels" | "faq">(() => {
+    const params = new URLSearchParams(location.search);
+    const requested = params.get("editor");
+    if (requested === "media" || requested === "product") return "product";
+    if (requested === "faq" || requested === "channels") return requested;
+    if (
+      ["ozon", "wb", "saby", "relationships"].includes(
+        params.get("step") || params.get("tab") || "",
+      )
+    )
+      return "channels";
+    return initial.draft.editorTab || "product";
+  });
   const [saveError, setSaveError] = useState(initial.error);
   const [migrationBlocked, setMigrationBlocked] = useState(Boolean(initial.blocked));
   const writeBlocked = useRef(Boolean(initial.blocked));

@@ -55,6 +55,7 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   await checkExchange("initial-link",()=>expect.poll(async()=> (await (await request.get(root+"/editor-plan")).json()).links[String(variantId)]?.flowwow,{timeout:60_000}).toBe(offer));
   expect(await remote()).toMatchObject({productId:remoteId,subCategoryId:14,price:"1490.99"});
   await page.goto(`/admin?section=products&product=${productId}&editor=product`);
+  await expect(editor.getByRole("tab", {name:"Товар",exact:true})).toHaveAttribute("aria-selected", "true");
   await editor.getByLabel("Цена на сайте, ₽ *",{exact:true}).fill("1000.01");
   const save=editor.getByRole("button",{name:"Сохранить",exact:true});
   const [preview] = await Promise.all([
