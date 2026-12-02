@@ -93,7 +93,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		}
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || fmt.Sprint(items[0].ProductID) != remote || items[0].Price != "2345.67" {
+	if e != nil || len(items) != 1 || fmt.Sprint(items[0].ProductID) != remote || items[0].Price != "1234.00" {
 		t.Fatalf("linked update %+v %v", items, e)
 	}
 
@@ -142,12 +142,16 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_publications SET execution_mode='live' WHERE variant_id=$1 AND channel='flowwow'`, id); e != nil {
 		t.Fatal(e)
 	}
+	// Upgraded main receipts have an empty synced_remote_id and no managed-price flag.
+	if _, e = pool.Exec(ctx, `INSERT INTO flowwow_inventory_sync(variant_id,shop_id,offer_id,stock,price_minor,synced_at) VALUES($1,$2,$3,2,9988,NOW())`, id, client.ShopID(), offer); e != nil {
+		t.Fatal(e)
+	}
 	service := &fw.Service{Pool: pool, Client: client, Mode: "live"}
 	if e = service.InventoryStep(ctx); e != nil {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 5 {
+	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "1234.00" {
 		t.Fatalf("fresh stock %+v %v", items, e)
 	}
 	if _, e = pool.Exec(ctx, `UPDATE inventory SET synced_at=NOW()-INTERVAL '3 hours' WHERE variant_id=$1`, id); e != nil {
@@ -160,7 +164,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "3456.78" || items[0].IsActive == nil || !*items[0].IsActive {
+	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "1234.00" || items[0].IsActive == nil || !*items[0].IsActive {
 		t.Fatalf("stale stock/price %+v %v", items, e)
 	}
 	setQty := func(qty int) {
@@ -205,7 +209,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	setQty(4)
 	check(4, false, "")
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Price != "3456.78" {
+	if e != nil || len(items) != 1 || items[0].Price != "1234.00" {
 		t.Fatal("overwrote preserved remote price", items, e)
 	}
 	if e = pool.QueryRow(ctx, `SELECT last_error FROM flowwow_inventory_sync WHERE variant_id=$1`, id).Scan(&status); e != nil || status != "" {

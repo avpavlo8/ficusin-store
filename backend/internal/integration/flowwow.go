@@ -391,10 +391,6 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{}, e
 			}
 		}
-		if remote != nil {
-			item["price"] = remote.Price
-			item["discount"] = remote.Discount
-		}
 		path := "products/" + p.Stage
 		b, e := c.batch(ctx, "POST", path, "products", item)
 		if e != nil {
@@ -451,7 +447,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				}
 			}
 		}
-		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description || !photosVerified {
+		verifyInitialPrice := r.Action == "create" && p.PhotoCount == nil
+		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description || !photosVerified ||
+			(verifyInitialPrice && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || !flowwowPriceEqual(remote.Discount, 0))) {
 			if p.Checks >= 100 {
 				return result("verify", "needs_attention", "Flowwow пока не подтвердил все поля и фотографии; проверьте карточку"), nil
 			}
@@ -550,16 +548,13 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	}
 	item["offerId"], item["productType"], item["subCategoryId"] = offer, 1, mustFlowwowID(category)
 	item["name"], item["description"], item["price"], item["discount"], item["images"] = r.Name, r.Description, fmt.Sprintf("%d.%02d", r.PriceMinor/100, r.PriceMinor%100), "0", r.Images
-	if r.PackagingOnly && remote != nil {
+	if remote != nil {
 		item["price"], item["discount"] = remote.Price, remote.Discount
 	}
-	if r.ProcurementMeasurements {
-		if len(measurements) == 0 {
-			return nil, errFlowwowPlantMeasurementsUnavailable
-		}
-		item["price"], item["discount"] = remote.Price, remote.Discount
+	if r.ProcurementMeasurements && len(measurements) == 0 {
+		return nil, errFlowwowPlantMeasurementsUnavailable
 	}
-	if r.PriceMinor <= 0 || strings.TrimSpace(r.Name) == "" || len([]rune(r.Name)) > 255 || len([]rune(r.Description)) > 5000 || len(r.Images) == 0 {
+	if (r.PriceMinor <= 0 && remote == nil) || strings.TrimSpace(r.Name) == "" || len([]rune(r.Name)) > 255 || len([]rune(r.Description)) > 5000 || len(r.Images) == 0 {
 		return nil, errors.New("Flowwow: нужны название до 255 символов, описание до 5000, положительная цена и фото")
 	}
 	for _, image := range r.Images {
@@ -615,7 +610,6 @@ type FlowwowField struct {
 	} `json:"measure"`
 }
 
-// Keep the catalogue's existing price policy independent of availability.
 func (c *FlowwowClient) SyncStock(ctx context.Context, offer, remoteID string, stock int) error {
 	if stock < 0 {
 		return errors.New("Flowwow: неверный остаток")

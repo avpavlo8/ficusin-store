@@ -261,7 +261,6 @@ type PriceRequest struct {
 
 type Request struct {
 	PackagingOnly           bool           `json:"packagingOnly,omitempty"`
-	PreserveSellerPrice     bool           `json:"preserveSellerPrice,omitempty"`
 	ProcurementMeasurements bool           `json:"procurementMeasurements,omitempty"`
 	Price                   *PriceRequest  `json:"price,omitempty"`
 	Saby                    Saby           `json:"saby,omitempty"`

@@ -46,6 +46,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	card := mock.cards["SITE-1"]
 	card.Properties["complianceDocuments"] = []any{map[string]any{"type": 4, "link": nil}}
 	card.Properties["isFlowering"] = 0
+	card.Discount = "12"
 	mock.cards["SITE-1"] = card
 	r.Name = "Новое название"
 	r.Description = "Новое описание"
@@ -60,7 +61,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		p = out.Progress
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "2233.44" {
+	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" || remote.Discount != "12" {
 		t.Fatalf("update %+v", remote)
 	}
 	documents, _ := json.Marshal(remote.Properties["complianceDocuments"])
@@ -70,9 +71,16 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	if flowering, ok := remote.Properties["isFlowering"].(bool); !ok || flowering {
 		t.Fatalf("numeric false was not normalized: %#v", remote.Properties["isFlowering"])
 	}
-	if e = c.SyncInventoryPrice(ctx, "SITE-1", fmt.Sprint(id), 340099); e != nil {
-		t.Fatal(e)
-	}
+	transport := c.client.Transport
+	c.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/apiseller/products", "/apiseller/stocks/put", "/apiseller/products/hide", "/apiseller/products/unhide":
+			return transport.RoundTrip(req)
+		default:
+			t.Fatalf("unexpected stock/visibility request %s %s", req.Method, req.URL.Path)
+			return nil, nil
+		}
+	})
 	if _, err := c.HideOutOfStock(ctx, "SITE-1", fmt.Sprint(id), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +88,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		t.Fatal(e)
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.Price != "3400.99" || remote.Stock != 0 {
+	if remote.Price != "1234.56" || remote.Discount != "12" || remote.Stock != 0 {
 		t.Fatalf("inventory %+v", remote)
 	}
 }
