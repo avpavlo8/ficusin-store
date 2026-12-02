@@ -494,16 +494,26 @@ for (const role of ['administrator', 'manager'] as const) {
       const offerId = q.get('article'), channel=q.get('channel');
       if(!offerId) return route.fulfill({json:{cards:{},errors:{}}});
       expect(q.get('variantId')).toBe('10');
-      return route.fulfill({json:{found:true,card:{externalIds:{offerId,productId:channel==='wb'?'510':'610'},card:{name:'Найден '+offerId,description:'Описание площадки',marketplace:{},channel:{category:{id:'10',name:'Растения'}}}}}});
+      return route.fulfill({json:{found:true,card:{externalIds:{offerId,productId:channel==='wb'?'510':'610'},card:{name:'Найден '+offerId,description:'Описание площадки',marketplace:{},channel:{category:{id:'10',name:'Растения'},attributes:{'888':'Прежнее значение'}}}}}});
+    });
+    await page.route('**/api/v1/admin/catalog-editor/references?*',route=>{
+      const q = new URL(route.request().url()).searchParams;
+      if(q.get('kind')!=='attributes') return route.fallback();
+      const wb=q.get('channel')==='wb';
+      const attr={id:71,charcID:71,name:'Комментарий '+(wb?'WB':'Ozon'),required:true,type:'String',maxCount:1,max_value_count:1};
+      return route.fulfill({json:{data:wb?{data:[attr]}:{result:[attr]}}});
     });
     for (const [channel, article] of [['Ozon', 'ozon-card'], ['Wildberries', 'wb-card']]) {
       await editor.getByLabel(`Артикул ${channel}`, {exact: true}).fill(article);
       await expect(editor.getByRole('status',{name:`Карточка ${channel} найдена`})).toBeVisible();
       await expect(editor.getByLabel(`Название ${channel}`,{exact:true})).toHaveValue('Найден '+article);
+      const required=editor.getByLabel('Комментарий '+(channel==='Ozon'?'Ozon':'WB')+' *',{exact:true});
+      await expect(required).toBeEmpty();await required.fill('Дополнено');
     }
     await saveEditor(editor);
     const plan = f.plans.get(1).variants.find((variant: {variantId: number}) => variant.variantId === 10);
     expect(plan.saby).toMatchObject({mode: 'link', existingCode: 'X100'});
+    for(const c of ['ozon','wb']) expect(plan.marketplace[c].attributes).toMatchObject({'71':'Дополнено','888':'Прежнее значение'});
     expect(plan.marketplace.ozon).toMatchObject({mode: 'link', existingId: 'id:610', article:'ozon-card'});
     expect(plan.marketplace.wb).toMatchObject({mode: 'link', existingId: '510', article:'wb-card'});
   });
@@ -1079,4 +1089,22 @@ test('@desktop @phone архивный размер со старой ценой
  for(const row of command.product.variants||[]) expect(row.id).not.toBe(archived.id);
  for(const row of [...command.galleries,...command.config.variants]) expect(row.variantId).not.toBe(archived.id);
  expect(f.calls.filter(path=>path.endsWith('/editor-price-preview'))).toHaveLength(0);
+});
+
+test('@desktop cleared linked articles stay empty after saving and reopening',async({page})=>{
+ const f=await fixture(page);
+ const links={10:{ozon:'oz-old',wb:'903',flowwow:'704'}};
+ const articles={10:{ozon:'oz-old',wb:'wb-old'}};
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articles,publicationMode:'mock',publications:[],barcodes:{}}}));
+ await open(page);let editor=await edit(page);
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ for(const [name,value] of [['Ozon','oz-old'],['Wildberries','wb-old'],['Flowwow','704']]){
+   const field=editor.getByLabel('Артикул '+name,{exact:true});
+   await expect(field).toHaveValue(value);await field.fill('');
+ }
+ await saveEditor(editor);
+ const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
+ for(const ch of [v.marketplace.ozon,v.marketplace.wb,v.flowwow]) expect(ch).toMatchObject({publicationPaused:true,enabled:false,article:''});
+ await open(page);editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ for(const name of ['Ozon','Wildberries','Flowwow']) await expect(editor.getByLabel('Артикул '+name,{exact:true})).toHaveValue('');
 });

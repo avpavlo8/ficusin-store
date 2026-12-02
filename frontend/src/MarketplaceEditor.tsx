@@ -23,7 +23,7 @@ function AdditionalAttributes({
   const id = value.category.id,
     typeId = value.category.typeId || 0;
   useEffect(() => {
-    if (!id || value.mode === "link") return;
+    if (!id) return;
     let active = true;
     api<{ data: { result?: OzonAttribute[]; data?: OzonAttribute[] } }>(
       `/api/v1/admin/catalog-editor/references?channel=${channel}&kind=attributes&category=${id}&typeId=${typeId}`,
@@ -40,7 +40,7 @@ function AdditionalAttributes({
     return () => {
       active = false;
     };
-  }, [channel, id, typeId, value.mode]);
+  }, [channel, id, typeId]);
   const extra = attributes.filter(
     (a) =>
       (a.is_required || a.required) &&
@@ -84,7 +84,7 @@ function DictionaryField({
   onChange: (value: string, id?: number) => void;
 }) {
   const channel =
-    marketplace.ozon.mode === "create" &&
+    !marketplace.ozon.publicationPaused &&
     (marketplace.ozon.enabled || !!marketplace.ozon.category.id || !marketplace.wb.category.id)
       ? "ozon"
       : "wb";
@@ -145,6 +145,7 @@ function DictionaryField({
 }
 export function MarketplaceEditor({
   linked = {},
+  candidates = {},
   productId,
   variantId,
   value,
@@ -155,6 +156,7 @@ export function MarketplaceEditor({
   prices,
 }: {
   linked?: Partial<Record<"wb" | "ozon", string>>;
+  candidates?: Partial<Record<"wb" | "ozon", string[]>>;
   productId?: number;
   variantId?: number;
   value: MarketplaceCommon;
@@ -166,9 +168,10 @@ export function MarketplaceEditor({
 }) {
   const patch = (p: Partial<MarketplaceCommon>) => onChange({ ...value, ...p });
   const showFields = (channel: "wb" | "ozon") =>
+    !value[channel].publicationPaused &&
     value[channel].articleCheck !== "pending" &&
     value[channel].articleCheck !== "failed" &&
-    linked[channel] !== "!ambiguous" &&
+    (linked[channel] !== "!ambiguous" || value[channel].articleCheck === "found") &&
     Boolean(
       linked[channel] ||
         value[channel].article?.trim() ||
@@ -190,54 +193,66 @@ export function MarketplaceEditor({
               const ch = value[channel],
                 title = channel === "wb" ? "Wildberries" : "Ozon";
               const change = (v: MarketplaceChannel) => patch({ [channel]: v });
+              const editArticle = (article: string) => {
+                const same = Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
+                change({
+                  ...ch,
+                  article,
+                  publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
+                  mode: "create",
+                  enabled: Boolean(article.trim()) && !same,
+                  existingId: "",
+                  replaceLink: Boolean(linked[channel]) && !same && Boolean(article.trim()),
+                  articleCheck: article.trim() ? "pending" : undefined,
+                });
+              };
               return (
                 <td key={channel}>
                   {linked[channel] === "!ambiguous" && (
-                    <p className="editor-secondary">
-                      У этого размера несколько связей {title}. Откройте «Связи с каналами» в
-                      каталоге.
-                    </p>
+                    <div className="editor-secondary">
+                      <p>
+                        У размера несколько артикулов {title}. Выберите один или введите другой для
+                        проверки.
+                      </p>
+                      {(candidates[channel] || []).map((article) => (
+                        <button
+                          type="button"
+                          className="admin-action"
+                          key={article}
+                          onClick={() => editArticle(article)}
+                        >
+                          {article}
+                        </button>
+                      ))}
+                    </div>
                   )}
-                  {linked[channel] !== "!ambiguous" && (
-                    <MarketplaceSellerArticle
-                      key={`${channel}:${variantId}`}
-                      channel={channel}
-                      article={
-                        ch.article ?? ch.linkedArticle ?? (ch.mode === "link" ? ch.existingId : "")
-                      }
-                      check={ch.articleCheck}
-                      linked={Boolean(linked[channel])}
-                      productId={productId}
-                      variantId={variantId}
-                      onInput={(article) => {
-                        const same =
-                          Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
+                  <MarketplaceSellerArticle
+                    key={`${channel}:${variantId}`}
+                    channel={channel}
+                    article={
+                      ch.article ?? ch.linkedArticle ?? (ch.mode === "link" ? ch.existingId : "")
+                    }
+                    existingOnly={linked[channel] === "!ambiguous"}
+                    check={ch.articleCheck}
+                    linked={Boolean(linked[channel]) && linked[channel] !== "!ambiguous"}
+                    productId={productId}
+                    variantId={variantId}
+                    onInput={editArticle}
+                    onFailure={() => change({ ...ch, articleCheck: "failed" })}
+                    onResult={(remote) => {
+                      if (remote) onCardResolved(channel, remote);
+                      else
                         change({
                           ...ch,
-                          article,
                           mode: "create",
-                          enabled: Boolean(article.trim()) && !same,
+                          enabled: true,
                           existingId: "",
-                          replaceLink: Boolean(linked[channel]) && !same && Boolean(article.trim()),
-                          articleCheck: article.trim() ? "pending" : undefined,
+                          articleCheck: "absent",
+                          category: { id: "", name: "" },
+                          attributes: {},
                         });
-                      }}
-                      onFailure={() => change({ ...ch, articleCheck: "failed" })}
-                      onResult={(remote) => {
-                        if (remote) onCardResolved(channel, remote);
-                        else
-                          change({
-                            ...ch,
-                            mode: "create",
-                            enabled: true,
-                            existingId: "",
-                            articleCheck: "absent",
-                            category: { id: "", name: "" },
-                            attributes: {},
-                          });
-                      }}
-                    />
-                  )}
+                    }}
+                  />
                 </td>
               );
             })}

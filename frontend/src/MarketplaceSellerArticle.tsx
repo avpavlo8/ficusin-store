@@ -13,6 +13,7 @@ export function MarketplaceSellerArticle({
   onResult,
   onFailure,
   linked = false,
+  existingOnly = false,
   readOnly = false,
 }: {
   channel: "wb" | "ozon" | "flowwow";
@@ -21,6 +22,7 @@ export function MarketplaceSellerArticle({
   productId?: number;
   variantId?: number;
   linked?: boolean;
+  existingOnly?: boolean;
   readOnly?: boolean;
   onInput: (article: string) => void;
   onResult: (card: RemoteMarketplaceCard | null) => void;
@@ -93,7 +95,7 @@ export function MarketplaceSellerArticle({
           )}
           {check === "absent" && (
             <span className="editor-article-new" role="status">
-              Новая
+              {existingOnly ? "Не найден" : "Новая"}
             </span>
           )}
         </span>

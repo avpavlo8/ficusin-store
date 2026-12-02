@@ -513,6 +513,9 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			item[f.Field] = value
 		}
 		if v, ok := r.Channel.Attributes[f.Field]; ok {
+			if n, ok := v.(float64); f.Type == "bool" && ok && (n == 0 || n == 1) {
+				v = n == 1
+			}
 			item[f.Field] = v
 		}
 		if r.ProcurementMeasurements && measurements != nil {

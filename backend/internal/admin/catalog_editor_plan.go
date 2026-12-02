@@ -41,6 +41,22 @@ type EditorVariantPlan struct {
 	OzonPrice   string            `json:"ozonPrice"`
 	WBPrice     string            `json:"wbPrice"`
 }
+
+// A retained external identity is still used by stock and order history after
+// a manager clears this destination in the editor.
+func (v EditorVariantPlan) PublicationPaused(channel string) bool {
+	switch channel {
+	case "wb":
+		return v.Marketplace.WB.PublicationPaused
+	case "ozon":
+		return v.Marketplace.Ozon.PublicationPaused
+	case "flowwow":
+		return v.Flowwow.PublicationPaused
+	default:
+		return false
+	}
+}
+
 type EditorPlan struct {
 	Variants []EditorVariantPlan `json:"variants"`
 }
@@ -53,13 +69,14 @@ type EditorPublication struct {
 	Message       string                  `json:"message"`
 }
 type EditorPlanView struct {
-	Articles        map[int64]map[string]string `json:"articles"`
-	SabyLinks       map[int64]EditorSabyLink    `json:"sabyLinks"`
-	Links           map[int64]map[string]string `json:"links"`
-	Config          EditorPlan                  `json:"config"`
-	Publications    []EditorPublication         `json:"publications"`
-	Barcodes        map[int64]string            `json:"barcodes"`
-	PublicationMode string                      `json:"publicationMode"`
+	ArticleCandidates map[int64]map[string][]string `json:"articleCandidates,omitempty"`
+	Articles          map[int64]map[string]string   `json:"articles"`
+	SabyLinks         map[int64]EditorSabyLink      `json:"sabyLinks"`
+	Links             map[int64]map[string]string   `json:"links"`
+	Config            EditorPlan                    `json:"config"`
+	Publications      []EditorPublication           `json:"publications"`
+	Barcodes          map[int64]string              `json:"barcodes"`
+	PublicationMode   string                        `json:"publicationMode"`
 }
 
 func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64) (EditorPlanView, error) {
@@ -138,7 +155,25 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		view.Links[id] = links
 		articles := map[string]string{}
 		for _, channel := range []string{"wb", "ozon"} {
-			if links[channel] == "" || links[channel] == "!ambiguous" {
+			if links[channel] == "!ambiguous" {
+				var wb, ozon []string
+				if err := tx.QueryRow(ctx, `SELECT wb_articles,ozon_articles FROM canonical_product_directory WHERE variant_id=$1`, id).Scan(&wb, &ozon); err != nil {
+					return view, err
+				}
+				if view.ArticleCandidates == nil {
+					view.ArticleCandidates = map[int64]map[string][]string{}
+				}
+				if view.ArticleCandidates[id] == nil {
+					view.ArticleCandidates[id] = map[string][]string{}
+				}
+				if channel == "ozon" {
+					view.ArticleCandidates[id][channel] = ozon
+				} else {
+					view.ArticleCandidates[id][channel] = wb
+				}
+				continue
+			}
+			if links[channel] == "" {
 				continue
 			}
 			article, err := editorLinkedArticle(ctx, tx, id, channel, r.editorPublicationMode)
@@ -270,11 +305,6 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		linked, err := editorLinkedChannels(ctx, tx, v.VariantID, r.editorPublicationMode)
 		if err != nil {
 			return err
-		}
-		for channel, id := range linked {
-			if id == "!ambiguous" {
-				return fmt.Errorf("%w: у варианта несколько связей %s; проверьте соответствие карточек", ErrInvalidInput, channel)
-			}
 		}
 		replacing := map[string]bool{}
 		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon} {
@@ -445,6 +475,33 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if linked[channel] == "!ambiguous" && !ch.PublicationPaused {
+				target := ch.ExistingID
+				if channel == "ozon" {
+					target, _ = strings.CutPrefix(target, "id:")
+					if !strings.HasPrefix(ch.ExistingID, "id:") {
+						target = ""
+					}
+				}
+				id, e := strconv.ParseInt(target, 10, 64)
+				if ch.Mode != "link" || ch.Article == nil || strings.TrimSpace(*ch.Article) == "" || e != nil || id <= 0 || !ch.ReplaceLink {
+					continue
+				}
+				replacing[channel] = true
+			}
+			if ch.PublicationPaused {
+				// Drop follow-up payloads and cancel unclaimed writes. An already
+				// claimed request retains its receipt for verification.
+				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications
+ SET pending_payload=NULL,pending_fingerprint=NULL,
+ status=CASE WHEN attempts=0 AND status IN ('queued','prepared') THEN 'cancelled' ELSE status END,
+ message=CASE WHEN attempts=0 AND status IN ('queued','prepared') THEN 'Артикул очищен до отправки' ELSE message END,
+ updated_at=now() WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3
+ AND (pending_payload IS NOT NULL OR (attempts=0 AND status IN ('queued','prepared')))`, v.VariantID, channel, mode); err != nil {
+					return err
+				}
+				continue
+			}
 			action := "create"
 			existing := linked[channel]
 			if channel == "saby" {

@@ -5,6 +5,7 @@ export type FlowwowChannel = {
   existingId: string;
   article?: string;
   articleCheck?: ArticleCheck;
+  publicationPaused?: boolean;
   replaceLink?: boolean;
   category: { id: string; name: string };
   attributes?: Record<string, unknown>;

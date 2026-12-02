@@ -16,15 +16,16 @@ type Category struct {
 	TypeID int64  `json:"typeId,omitempty"`
 }
 type Channel struct {
-	Name        *string        `json:"name,omitempty"`
-	Description *string        `json:"description,omitempty"`
-	Article     *string        `json:"article,omitempty"`
-	ReplaceLink bool           `json:"replaceLink,omitempty"`
-	Enabled     bool           `json:"enabled"`
-	Mode        string         `json:"mode"`
-	ExistingID  string         `json:"existingId"`
-	Category    Category       `json:"category"`
-	Attributes  map[string]any `json:"attributes,omitempty"`
+	PublicationPaused bool           `json:"publicationPaused,omitempty"`
+	Name              *string        `json:"name,omitempty"`
+	Description       *string        `json:"description,omitempty"`
+	Article           *string        `json:"article,omitempty"`
+	ReplaceLink       bool           `json:"replaceLink,omitempty"`
+	Enabled           bool           `json:"enabled"`
+	Mode              string         `json:"mode"`
+	ExistingID        string         `json:"existingId"`
+	Category          Category       `json:"category"`
+	Attributes        map[string]any `json:"attributes,omitempty"`
 }
 type Marketplace struct {
 	ContentFromMarketplace bool    `json:"contentFromMarketplace,omitempty"`

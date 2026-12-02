@@ -8,6 +8,13 @@ func canonicalEditableEditorPlan(plan EditorPlan) EditorPlan {
 	plan.Variants = append([]EditorVariantPlan(nil), plan.Variants...)
 	for i := range plan.Variants {
 		v := &plan.Variants[i]
+		for _, c := range []*EditorChannel{&v.Marketplace.WB, &v.Marketplace.Ozon, &v.Flowwow} {
+			if c.PublicationPaused {
+				empty := ""
+				c.Article = &empty
+				c.Enabled, c.ReplaceLink, c.ExistingID, c.Mode = false, false, "", "create"
+			}
+		}
 		if v.PriceMode == "" && (strings.TrimSpace(v.WBPrice) != "" || strings.TrimSpace(v.OzonPrice) != "") {
 			v.PriceMode = "manual"
 		}

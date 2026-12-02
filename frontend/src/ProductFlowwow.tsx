@@ -50,9 +50,10 @@ export function ProductFlowwow({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
-  const article = value.article ?? linked ?? "";
+  const article = value.publicationPaused ? "" : (value.article ?? linked ?? "");
   const showFields = Boolean(
-    article.trim() &&
+    !value.publicationPaused &&
+      article.trim() &&
       (linked ||
         value.articleCheck === "found" ||
         value.articleCheck === "absent" ||
@@ -257,6 +258,7 @@ export function ProductFlowwow({
           const same = Boolean(linked) && typed.trim() === linked;
           change({
             article: typed,
+            publicationPaused: !typed.trim() && (Boolean(linked) || undefined),
             articleCheck: typed.trim() ? "pending" : undefined,
             enabled: Boolean(typed.trim()) && !same,
             existingId: "",

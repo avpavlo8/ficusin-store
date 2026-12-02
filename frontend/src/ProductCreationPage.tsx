@@ -209,6 +209,9 @@ export function ProductCreationPage({
   const [channelLinks, setChannelLinks] = useState<
     Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>
   >({});
+  const [articleCandidates, setArticleCandidates] = useState<
+    Record<string, Partial<Record<"wb" | "ozon", string[]>>>
+  >({});
   const [sabyLinks, setSabyLinks] = useState<Record<string, SabyReadLink>>({});
   const [marketplaceCardError, setMarketplaceCardError] = useState("");
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
@@ -492,6 +495,7 @@ export function ProductCreationPage({
           externalIds?: { productId: string; offerId?: string };
         }>;
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
+        articleCandidates?: Record<string, Partial<Record<"wb" | "ozon", string[]>>>;
         articles?: Record<string, Partial<Record<"wb" | "ozon", string>>>;
         sabyLinks?: Record<string, SabyReadLink>;
         publicationMode: string;
@@ -501,6 +505,7 @@ export function ProductCreationPage({
           if (!active) return;
           setPlanState("ready");
           setChannelLinks(data.links || {});
+          setArticleCandidates(data.articleCandidates || {});
           setSabyLinks(data.sabyLinks || {});
           setPublicationMode(data.publicationMode);
           setChannelStatuses(data.publications || []);
@@ -538,12 +543,23 @@ export function ProductCreationPage({
                 )
                 .map((id) => id.externalId);
               const link = data.links?.[String(row.serverId)]?.[channel];
+              if (link === "!ambiguous" && !row.marketplaceInitialized && !ch.replaceLink) {
+                ch.article = "";
+                ch.linkedArticle = "";
+                ch.existingId = "";
+                ch.mode = "create";
+                ch.enabled = false;
+              }
               const article =
                 link &&
                 link !== "!ambiguous" &&
                 (data.articles?.[String(row.serverId)]?.[channel] ||
                   (new Set(ids).size === 1 ? ids[0] : channel === "ozon" ? link : ""));
-              if (article && (!row.marketplaceInitialized || !ch.articleCheck || !ch.replaceLink)) {
+              if (
+                article &&
+                !ch.publicationPaused &&
+                (!row.marketplaceInitialized || !ch.articleCheck || !ch.replaceLink)
+              ) {
                 ch.replaceLink = false;
                 ch.article = article;
                 ch.linkedArticle = article;
@@ -568,9 +584,18 @@ export function ProductCreationPage({
               marketplace,
               marketplaceInitialized: row.marketplaceInitialized || Boolean(saved?.marketplace),
               flowwow: (() => {
-                const local = row.flowwow || saved?.flowwow;
+                const current = row.flowwow;
+                const hasLocalChoice =
+                  current &&
+                  (current.article !== undefined ||
+                    current.enabled ||
+                    current.existingId ||
+                    current.category.id ||
+                    current.publicationPaused ||
+                    Object.keys(current.attributes || {}).length > 0);
+                const local = hasLocalChoice ? current : saved?.flowwow || current;
                 const article = data.links?.[String(row.serverId)]?.flowwow;
-                return article && !local?.articleCheck
+                return article && !local?.publicationPaused && !local?.articleCheck
                   ? { ...(local || blankFlowwow()), article, replaceLink: false }
                   : local;
               })(),
@@ -1093,6 +1118,12 @@ export function ProductCreationPage({
             {
               variantId: old.id,
               sitePriceMinor,
+              ...(canManage && {
+                excludedChannels: (["wb", "ozon", "flowwow"] as const).filter((ch) => {
+                  const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
+                  return config?.publicationPaused || config?.replaceLink;
+                }),
+              }),
               ...(Object.keys(attributes).length && { attributes }),
             },
           ];
@@ -2283,6 +2314,7 @@ export function ProductCreationPage({
                   productId={productId || undefined}
                   variantId={variant.serverId}
                   linked={linkedMarketplaces}
+                  candidates={articleCandidates[String(variant.serverId)]}
                   value={marketplace}
                   onChange={changeMarketplace}
                   onCardResolved={(channel, remote) => {

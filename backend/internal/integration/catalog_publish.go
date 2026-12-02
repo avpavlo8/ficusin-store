@@ -333,13 +333,16 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		Cursor struct {
 			UpdatedAt string `json:"updatedAt"`
 			NmID      int64  `json:"nmID"`
-			Total     int    `json:"total"`
+			Total     *int   `json:"total"`
 		} `json:"cursor"`
 	}
 	cursor := map[string]any{"limit": 100}
 	var found []ce.RemoteIDs
 	for page := 0; page < 100; page++ {
 		out.Cards = nil
+		out.Cursor.Total = nil
+		out.Cursor.UpdatedAt = ""
+		out.Cursor.NmID = 0
 		if e := p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
 			return ce.RemoteIDs{}, e
 		}
@@ -361,7 +364,10 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 			}
 			found = append(found, ids)
 		}
-		if len(out.Cards) < 100 || out.Cursor.Total < 100 {
+		if (out.Cursor.Total != nil && *out.Cursor.Total > len(out.Cards)) || (len(out.Cards) == 100 && (out.Cursor.Total == nil || *out.Cursor.Total != 100)) {
+			return ce.RemoteIDs{}, errors.New("WB вернул неполную страницу поиска")
+		}
+		if len(out.Cards) < 100 {
 			break
 		}
 		if out.Cursor.UpdatedAt == "" {

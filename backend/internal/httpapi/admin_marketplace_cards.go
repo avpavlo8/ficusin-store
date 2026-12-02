@@ -63,7 +63,17 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 		}
 		pending := make(chan answer, 2)
 		count := 0
+		var saved admin.EditorVariantPlan
+		for _, item := range view.Config.Variants {
+			if item.VariantID == variant {
+				saved = item
+				break
+			}
+		}
 		for channel, identifier := range links {
+			if saved.PublicationPaused(channel) {
+				continue
+			}
 			// A receipt from another provider must never be sent to the WB/Ozon
 			// reader or reported as a marketplace credential failure.
 			if channel != "wb" && channel != "ozon" {

@@ -17,6 +17,7 @@ func TestEditorSellerArticleRequiresCompleteSearch(t *testing.T) {
 		absent   bool
 	}{
 		{"ozon", `{"items":[]}`, true}, {"wb", `{"cards":[]}`, true}, {"flowwow", `{"items":[],"total":0}`, true},
+		{"wb", `{"cards":[],"cursor":{"total":5}}`, false},
 		{"ozon", `{}`, false}, {"wb", `{}`, false}, {"flowwow", `{}`, false},
 		{"ozon", `{"items":[{"id":21,"offer_id":"19"}]}`, false},
 		{"wb", `{"cards":[{"nmID":0,"vendorCode":"81"}]}`, false},

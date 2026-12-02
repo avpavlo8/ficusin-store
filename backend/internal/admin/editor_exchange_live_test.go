@@ -206,3 +206,65 @@ func TestOwnerSaveResumesOnlySelectedFailedChannelOnLiveDatabase(t *testing.T) {
 		t.Fatal("owner save reset in-flight lease")
 	}
 }
+
+func TestClearingLinkedArticlesPreservesLinksAndSkipsEditorQueue(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(q string, args ...any) { t.Helper(); _, err := pool.Exec(ctx, q, args...); must(err) }
+	tag := fmt.Sprint(time.Now().UnixNano())
+	actor := Actor{Role: RoleAdministrator}
+	must(pool.QueryRow(ctx, "INSERT INTO customers(phone,full_name,consent_at) VALUES($1,'Paused articles',now()) RETURNING id", "pause-"+tag).Scan(&actor.CustomerID))
+	defer exec("DELETE FROM customers WHERE id=$1", actor.CustomerID)
+	repo := NewPostgresRepository(pool).WithEditorPublicationMode("mock")
+	p, err := repo.CreateProduct(ctx, actor, ProductCreate{Name: "Pause " + tag, CatalogSection: "plants", PriceMinor: 10000})
+	must(err)
+	defer exec("DELETE FROM products WHERE id=$1", p.ID)
+	defer exec("DELETE FROM admin_audit_log WHERE actor_customer_id=$1", actor.CustomerID)
+	var variant int64
+	must(pool.QueryRow(ctx, "SELECT id FROM product_variants WHERE product_id=$1", p.ID).Scan(&variant))
+	defer exec("DELETE FROM catalog_editor_publications WHERE variant_id=$1", variant)
+	defer exec("DELETE FROM catalog_editor_remote_links WHERE variant_id=$1", variant)
+	for _, ch := range []string{"wb", "ozon", "flowwow"} {
+		exec("INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,$2,'mock',$3,$3)", variant, ch, tag+ch)
+	}
+	exec("INSERT INTO catalog_editor_publications(variant_id,channel,fingerprint,payload,status,execution_mode) VALUES($1,'wb','before-clear','{}','queued','mock'),($1,'ozon','before-clear','{}','failed','mock')", variant)
+	ch := EditorChannel{PublicationPaused: true}
+	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: variant, Marketplace: EditorMarketplace{WB: ch, Ozon: ch}, Flowwow: ch}}}
+	for i, config := range []*EditorPlan{&plan, nil} {
+		var rev int64
+		must(pool.QueryRow(ctx, "SELECT editor_revision FROM products WHERE id=$1", p.ID).Scan(&rev))
+		name := fmt.Sprintf("Saved locally %s %d", tag, i)
+		result, err := repo.CommitEditor(ctx, actor, p.ID, EditorCommit{SaveID: fmt.Sprintf("00000000-0000-4000-8000-%012d", p.ID*10+int64(i)), Base: &rev, Config: config, Product: ProductUpdate{Name: &name}})
+		must(err)
+		if result.Product.Name != name {
+			t.Fatal("site edit omitted")
+		}
+		var links, pubs, unchanged int
+		must(pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM catalog_editor_remote_links WHERE variant_id=$1),count(*),count(*) FILTER(WHERE fingerprint='before-clear' AND ((channel='ozon' AND status='failed') OR (channel='wb' AND status='cancelled'))) FROM catalog_editor_publications WHERE variant_id=$1", variant).Scan(&links, &pubs, &unchanged))
+		if links != 3 || pubs != 2 || unchanged != 2 {
+			t.Fatalf("save %d: links=%d publications=%d expected states=%d", i, links, pubs, unchanged)
+		}
+		view, err := repo.ReadEditorPlan(ctx, p.ID)
+		must(err)
+		for _, c := range []string{"wb", "ozon", "flowwow"} {
+			if len(view.Config.Variants) != 1 || !view.Config.Variants[0].PublicationPaused(c) {
+				t.Fatalf("saved pause missing for %s", c)
+			}
+		}
+	}
+}

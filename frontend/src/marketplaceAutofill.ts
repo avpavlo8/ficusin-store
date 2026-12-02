@@ -31,6 +31,7 @@ export function mergeMarketplaceCards(
       continue;
     const source = remote.card.marketplace,
       local = merged[channel];
+    if (local.publicationPaused) continue;
     const remoteArticle = remote.externalIds.offerId;
     const switching = local.replaceLink && local.article?.trim() !== remoteArticle;
     if (switching) continue;
