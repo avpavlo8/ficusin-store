@@ -16,8 +16,15 @@ def get(path):
         return json.load(response)
 
 for attempt in range(40):
-    runs = get(f'/repos/{repository}/actions/workflows/staging-verification.yml/runs?head_sha={sha}&status=success&per_page=100')['workflow_runs']
-    verified_run = any(run['head_sha'] == sha and run['conclusion'] == 'success' and run['path'] == '.github/workflows/staging-verification.yml' for run in runs)
+    # The API's status filter can lag behind completed workflow runs.
+    runs = get(f'/repos/{repository}/actions/workflows/staging-verification.yml/runs?head_sha={sha}&per_page=100')['workflow_runs']
+    verified_run = any(
+        run['head_sha'] == sha
+        and run['status'] == 'completed'
+        and run['conclusion'] == 'success'
+        and run['path'] == '.github/workflows/staging-verification.yml'
+        for run in runs
+    )
     deployments = get(f'/repos/{repository}/deployments?sha={sha}&environment=staging&per_page=100')
     for deployment in deployments:
         if deployment['sha'] != sha or deployment['environment'] != 'staging':
