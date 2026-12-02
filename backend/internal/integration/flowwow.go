@@ -242,19 +242,24 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		return result(p.Stage, "failed", "Flowwow API не подключён"), nil
 	}
 	offer := strings.TrimSpace(r.SKU)
+	if r.PackagingOnly {
+		offer = r.ExistingID
+	}
 	if r.Channel.Article != nil {
 		offer = strings.TrimSpace(*r.Channel.Article)
 	}
 	if p.IDs.OfferID != "" {
 		offer = p.IDs.OfferID
 	}
-	if r.ProcurementMeasurements && (r.Action != "update" || r.ExistingID == "" || r.ExistingID != offer) {
+	if (r.ProcurementMeasurements || r.PackagingOnly) && (r.Action != "update" || r.ExistingID == "" || r.ExistingID != offer) {
 		return result(p.Stage, "needs_attention", "Для изменения размеров нужна прежняя подтверждённая связь с карточкой Flowwow"), nil
 	}
 	if offer == "" || len(offer) > 50 {
 		return ce.Result{}, errors.New("Flowwow: артикул должен содержать от 1 до 50 символов")
 	}
 	switch p.Stage {
+	case "packaging-obsolete":
+		return result("done", "synced", "Упаковка или связь карточки изменилась. Старая отправка пропущена."), nil
 	case "gallery-update-unknown":
 		return result(p.Stage, "needs_attention", "Flowwow не подтвердил сохранение. Проверьте карточку и галерею в кабинете"), nil
 	case "":
@@ -340,6 +345,24 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			if stock, ok := r.Channel.Attributes["stock"]; ok && item["stock"] != nil {
 				item["stock"] = stock
 			}
+		} else if r.PackagingOnly {
+			if remote.IsArchived || !remote.IsPostDelivery || len(remote.Images) > 6 {
+				return result("update", "failed", errFlowwowPostalPackaging.Error()), nil
+			}
+			r.Name, r.Description, r.Images = remote.Name, remote.Description, remote.Images
+			fields := map[string]string{}
+			item, e = c.productPayloadWithMeasurements(ctx, r, offer, remote, fields)
+			if errors.Is(e, errFlowwowPostalPackaging) {
+				return result("update", "failed", e.Error()), nil
+			}
+			if e != nil {
+				return ce.Result{Progress: p}, e
+			}
+			verified := map[string]any{}
+			for field := range fields {
+				verified[field] = item[field]
+			}
+			p.Native, _ = json.Marshal(verified)
 		} else if r.ProcurementMeasurements {
 			item, p.Native, e = c.flowwowMeasurementUpdate(ctx, r, offer, remote)
 			if errors.Is(e, errFlowwowPlantMeasurementsUnavailable) {
@@ -368,7 +391,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{}, e
 			}
 		}
-		if r.PreserveSellerPrice && remote != nil {
+		if remote != nil {
 			item["price"] = remote.Price
 			item["discount"] = remote.Discount
 		}
@@ -401,6 +424,20 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			return ce.Result{}, e
 		}
 		p.Checks++
+		if r.PackagingOnly {
+			ok, err := c.flowwowPackagingReadback(ctx, r, p, remote)
+			if err != nil {
+				return ce.Result{Progress: p}, err
+			}
+			if ok {
+				p.Ambiguous = false
+				return result("done", "synced", "Flowwow подтвердил габариты почтовой упаковки"), nil
+			}
+			if p.Checks >= 10 {
+				return result("verify", "needs_attention", "Flowwow не подтвердил габариты почтовой упаковки"), nil
+			}
+			return result("verify", "queued", "Ожидаем подтверждения габаритов упаковки Flowwow"), nil
+		}
 		if r.ProcurementMeasurements {
 			return flowwowMeasurementReadback(r, p, remote), nil
 		}
@@ -414,13 +451,13 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				}
 			}
 		}
-		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description || !r.PreserveSellerPrice && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || remote.Discount != "0") || !photosVerified {
+		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description || !photosVerified {
 			if p.Checks >= 100 {
 				return result("verify", "needs_attention", "Flowwow пока не подтвердил все поля и фотографии; проверьте карточку"), nil
 			}
 			return result("verify", "queued", "Ожидаем обновления данных и обработки фото Flowwow (до 30 минут)"), nil
 		}
-		return result("done", "synced", "Название, описание, цена и фотографии отправлены в Flowwow"), nil
+		return result("done", "synced", "Название, описание и фотографии подтверждены в Flowwow"), nil
 	case "done":
 		return result("done", "synced", "Данные Flowwow обновлены"), nil
 	}
@@ -497,8 +534,25 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			return nil, errors.New("Flowwow: API категории не позволяет сохранить почтовую доставку; проверьте карточку")
 		}
 	}
+	if r.PackagingOnly || (!r.ProcurementMeasurements && item["isPostDelivery"] == true) {
+		fields := flowwowPostalMeasurements(schema.Data, r.Packaging)
+		if len(fields) != 0 {
+			delete(item, "approximateWeight")
+			for field, value := range fields {
+				item[field] = value
+				if measurements != nil {
+					measurements[field] = "packaging"
+				}
+			}
+		} else if r.PackagingOnly {
+			return nil, errFlowwowPostalPackaging
+		}
+	}
 	item["offerId"], item["productType"], item["subCategoryId"] = offer, 1, mustFlowwowID(category)
 	item["name"], item["description"], item["price"], item["discount"], item["images"] = r.Name, r.Description, fmt.Sprintf("%d.%02d", r.PriceMinor/100, r.PriceMinor%100), "0", r.Images
+	if r.PackagingOnly && remote != nil {
+		item["price"], item["discount"] = remote.Price, remote.Discount
+	}
 	if r.ProcurementMeasurements {
 		if len(measurements) == 0 {
 			return nil, errFlowwowPlantMeasurementsUnavailable
@@ -517,6 +571,20 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		return nil, e
 	}
 	return item, nil
+}
+
+func (c *FlowwowClient) readFlowwowFields(ctx context.Context, category string) ([]FlowwowField, error) {
+	raw, err := c.Reference(ctx, "attributes", category)
+	if err != nil {
+		return nil, err
+	}
+	var schema struct {
+		Data []FlowwowField `json:"data"`
+	}
+	if json.Unmarshal(raw, &schema) != nil || len(schema.Data) == 0 {
+		return nil, errors.New("Flowwow: не получены правила подкатегории")
+	}
+	return schema.Data, nil
 }
 
 // Flowwow accepts at most six photos, ordered with the cover first.
@@ -548,30 +616,6 @@ type FlowwowField struct {
 }
 
 // Keep the catalogue's existing price policy independent of availability.
-func (c *FlowwowClient) SyncInventoryPrice(ctx context.Context, offer, remoteID string, price int64) error {
-	if price <= 0 {
-		return errors.New("Flowwow: цена сайта должна быть положительной")
-	}
-	card, err := c.stockCard(ctx, offer, remoteID)
-	if err != nil {
-		return err
-	}
-	if flowwowPriceEqual(card.Price, price) && card.Discount == "0" {
-		return nil
-	}
-	if _, err = c.batch(ctx, "PUT", "prices/put", "offers", map[string]any{"offerId": offer, "price": fmt.Sprintf("%d.%02d", price/100, price%100), "discount": "0"}); err != nil {
-		return err
-	}
-	card, err = c.stockCard(ctx, offer, remoteID)
-	if err != nil {
-		return err
-	}
-	if !flowwowPriceEqual(card.Price, price) || card.Discount != "0" {
-		return errors.New("Flowwow: цена пока не подтверждена чтением карточки")
-	}
-	return nil
-}
-
 func (c *FlowwowClient) SyncStock(ctx context.Context, offer, remoteID string, stock int) error {
 	if stock < 0 {
 		return errors.New("Flowwow: неверный остаток")

@@ -71,7 +71,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
 	}
-	if request.ProcurementMeasurements {
+	if request.ProcurementMeasurements || request.PackagingOnly {
 		// An Ozon content import includes a readback copy of the current price.
 		// A combined approval queues both jobs. Let its price upload finish
 		// before taking the first content lease to avoid restoring an old price.
@@ -92,6 +92,8 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 				return tx.Commit(ctx)
 			}
 		}
+	}
+	if request.ProcurementMeasurements {
 		// Confirm that the queued physical data still belongs to this card.
 		// Complete readback for an already-sent revision before promoting its
 		// pending replacement. Never replay a stale write after a lost reply.
@@ -115,6 +117,26 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 				return e
 			}
 			return tx.Commit(ctx)
+		}
+	}
+	if request.PackagingOnly && (progress.Stage == "" || progress.Stage == "update" && status != "processing") {
+		var current bool
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM product_variants v WHERE v.id=$1
+			AND v.archived_at IS NULL
+			AND COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer')=$2
+			AND shipping_package_dimension(v.id,'package_length_cm')=$3
+			AND shipping_package_dimension(v.id,'package_width_cm')=$4
+			AND shipping_package_dimension(v.id,'package_height_cm')=$5
+			AND variant_numeric_attribute(v.id,'package_weight_grams')=$6
+			AND COALESCE(
+                (SELECT (CASE WHEN l.channel='wb' THEN l.remote_id ELSE l.offer_id END)=$9 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=$7 AND l.execution_mode=$8),
+                (SELECT CASE WHEN $7='wb' THEN CASE WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END=ARRAY[$9] WHEN $7='ozon' THEN ozon_articles=ARRAY[$9] ELSE false END FROM canonical_product_directory WHERE variant_id=v.id)
+            ))`, variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width,
+			request.Packaging.Height, request.Packaging.Weight, channel, mode, request.ExistingID).Scan(&current); e != nil {
+			return e
+		}
+		if !current {
+			progress.Stage = "packaging-obsolete"
 		}
 	}
 	if progress.Stage == "" && request.Channel.Mode != "link" && request.Action != "resolve" {
@@ -160,7 +182,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if status == "processing" && channel == "wb" {
 		switch progress.Stage {
 		case "update":
-			if (progress.UpdateRequest != nil || request.Action != "update") && !request.ProcurementMeasurements {
+			if (progress.UpdateRequest != nil || request.Action != "update") && !request.ProcurementMeasurements && !request.PackagingOnly {
 				progress.Stage = "wb-content-readback"
 				progress.Ambiguous = true
 			}
@@ -175,6 +197,12 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if status == "processing" && (request.Action == "update" || progress.UpdateRequest != nil && progress.UpdateRequest.Action == "updating") {
 		switch {
+		case request.PackagingOnly && channel == "flowwow" && progress.Stage == "update":
+			progress.Stage = "verify"
+			progress.Ambiguous = true
+		case request.PackagingOnly && progress.Stage == "update" && progress.UpdateRequest != nil:
+			progress.Stage = "packaging-readback"
+			progress.Ambiguous = true
 		case (channel == "ozon" || channel == "wb") && request.ProcurementMeasurements && progress.Stage == "update" && progress.UpdateRequest != nil:
 			progress.Stage = "measurements-readback"
 			progress.Ambiguous = true
