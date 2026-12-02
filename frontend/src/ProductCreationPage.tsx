@@ -238,6 +238,7 @@ export function ProductCreationPage({
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   const loadedMarketplaceCards = useRef(new Set<string>());
+  const [submittedInitialPrice, setSubmittedInitialPrice] = useState<Record<string, boolean>>({});
   const unpricedWBLinks = useRef(new Map<number, string>());
   const [publicationMode, setPublicationMode] = useState("disabled");
   const planLoaded = useRef(false);
@@ -1694,6 +1695,57 @@ export function ProductCreationPage({
     const link = channelLinks[String(variantId)]?.wb;
     return Boolean(link && unpricedWBLinks.current.get(variantId) === link);
   };
+  const initialPriceKey = variant.serverId + "/" + marketplaceWBLink;
+  const initialPriceMinor = positivePriceMinor(marketplacePricing.result?.wb);
+  const initialSitePriceMinor = positivePriceMinor(variant.price);
+  const canSendInitialWBPrice = Boolean(
+    product &&
+      variant.serverId &&
+      marketplaceWBLink &&
+      wbNeedsInitialPrice(variant.serverId) &&
+      canManage &&
+      !variant.archived &&
+      !variant.removePending &&
+      !variant.marketplace?.wb.replaceLink &&
+      !manualMarketplacePrices &&
+      savedPrices.current.get(variant.serverId)?.mode !== "manual" &&
+      initialPriceMinor &&
+      initialSitePriceMinor &&
+      serverVariants.current.find((item) => item.id === variant.serverId)?.price ===
+        Number(variant.price),
+  );
+  const sendInitialWBPrice = async () => {
+    if (!canSendInitialWBPrice || saving || !product) return;
+    setSaving(true);
+    setRemoteError("");
+    try {
+      await api(`/api/v1/admin/products/${product.id}/editor-prices/confirm`, {
+        method: "POST",
+        body: JSON.stringify({
+          variants: [
+            {
+              variantId: variant.serverId,
+              sitePriceMinor: initialSitePriceMinor,
+              prices: [
+                {
+                  channel: "wb",
+                  priceMinor: initialPriceMinor,
+                  formula: true,
+                  initialWbTargetId: marketplaceWBLink,
+                },
+              ],
+            },
+          ],
+        }),
+      });
+      setSubmittedInitialPrice((current) => ({ ...current, [initialPriceKey]: true }));
+      setCollectionsRevision((current) => current + 1);
+    } catch (cause) {
+      setRemoteError((cause as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
   const openPriceConfirmation = async (lines: PriceConfirmationLine[]) => {
     const autoPriced = lines.filter(
       (line) => line.formula && ("wb" in line.amounts || "ozon" in line.amounts),
@@ -2339,6 +2391,18 @@ export function ProductCreationPage({
                       />
                     </label>
                   </div>
+                  {canSendInitialWBPrice &&
+                    (submittedInitialPrice[initialPriceKey] ? (
+                      <p role="status">Цена WB поставлена в очередь.</p>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void sendInitialWBPrice()}
+                      >
+                        Отправить первую цену WB
+                      </button>
+                    ))}
                   <div
                     className="editor-marketplace-price-mode"
                     role="group"

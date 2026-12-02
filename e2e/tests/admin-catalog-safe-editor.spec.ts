@@ -1092,7 +1092,7 @@ test('@desktop saves reordered variant photos without resending the images',asyn
  await expect(reopened.getByRole('button',{name:/Фото 1: Фото варианта/}).locator('img')).toHaveAttribute('src',/photo=second/);
 });
 
-test('@desktop @phone a linked WB card without a price gets an explicit initial price proposal',async({page})=>{
+for (const priceOnly of [true,false]) test('@desktop @phone a linked WB card without a price gets an explicit initial price proposal '+(priceOnly?'without publishing content':'when saving'),async({page})=>{
  const f=await fixture(page);
  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
   config:{variants:[]},publications:[],links:{10:{wb:'100',ozon:'OZ-100'}},barcodes:{},publicationMode:'live',
@@ -1117,6 +1117,15 @@ test('@desktop @phone a linked WB card without a price gets an explicit initial 
  await open(page);
  const editor=await edit(page);
  await expect(editor.getByLabel('Цена Wildberries, ₽',{exact:true})).toHaveValue('2490');
+ if(priceOnly){
+  await editor.getByRole('button',{name:'Отправить первую цену WB'}).click();
+  await expect(editor.getByRole('status').filter({hasText:'Цена WB поставлена в очередь.'})).toBeVisible();
+  expect(f.mutations.some(x=>x.path.endsWith('/editor-commit'))).toBe(false);
+  expect(approvals).toEqual([{variants:[{variantId:10,sitePriceMinor:149000,prices:[
+   {channel:'wb',priceMinor:249000,formula:true,initialWbTargetId:'100'},
+  ]}]}]);
+  return;
+ }
  await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Изменилось только описание');
  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
  const confirmation=page.getByRole('dialog',{name:'Подтвердить новые цены'});
