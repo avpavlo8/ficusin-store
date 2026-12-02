@@ -799,7 +799,8 @@ export function ProductCreationPage({
   );
   const marketplacePricing = useProductMarketplacePricing(
     pricingKey,
-    variants.some((row) => !row.archived) &&
+    remoteLoaded &&
+      variants.some((row) => !row.archived) &&
       !manualMarketplacePrices &&
       !variant.removePending &&
       !variant.archived,
@@ -1780,7 +1781,10 @@ export function ProductCreationPage({
           </h2>
           <span>Размер, фасовка или исполнение</span>
         </div>
-        <div className="editor-variant-buttons">
+        <fieldset
+          className="editor-protected-fields editor-variant-buttons"
+          disabled={!remoteLoaded}
+        >
           {variants
             .filter((item) => !item.archived)
             .map((item) => (
@@ -1897,7 +1901,7 @@ export function ProductCreationPage({
               Объединить с карточкой
             </button>
           )}
-        </div>
+        </fieldset>
       </section>
       <div className="editor-layout">
         <ProductPhotoGallery
@@ -2036,7 +2040,10 @@ export function ProductCreationPage({
               </section>
               <section className="editor-section">
                 <h2>Цена и вариант</h2>
-                <div className="editor-fields">
+                <fieldset
+                  className="editor-protected-fields editor-fields"
+                  disabled={!remoteLoaded}
+                >
                   {!plant && (
                     <label>
                       Название варианта
@@ -2113,11 +2120,13 @@ export function ProductCreationPage({
                       "Рассчитываем цены WB и Ozon…"
                     )}
                   </div>
-                </div>
+                </fieldset>
               </section>
               <section className="editor-section">
                 <h2>Габариты упаковки</h2>
-                {packagingSchema.length ? (
+                {!remoteLoaded ? (
+                  <p role="status">Загружаем данные размера…</p>
+                ) : packagingSchema.length ? (
                   <ProductPackagingEditor
                     schema={packagingSchema}
                     values={variant.attributes}
@@ -2129,7 +2138,9 @@ export function ProductCreationPage({
               </section>
               <section className="editor-section">
                 <h2>{plant ? "Характеристики растения" : "Характеристики"}</h2>
-                {!draft.categoryId ? (
+                {!remoteLoaded ? (
+                  <p role="status">Загружаем характеристики размера…</p>
+                ) : !draft.categoryId ? (
                   <p className="editor-secondary">
                     Выберите категорию, чтобы появились характеристики товара.
                   </p>
@@ -2316,7 +2327,9 @@ export function ProductCreationPage({
               )}
               <fieldset
                 className="editor-protected-fields"
-                disabled={!canManage}
+                disabled={
+                  !canManage || !remoteLoaded || planState !== "ready" || marketplaceCardBusy
+                }
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor

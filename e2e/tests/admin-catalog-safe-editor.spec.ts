@@ -995,7 +995,7 @@ test('@desktop @phone одна проверка цены выбранного в
  await d.getByRole('button',{name:'Отмена'}).click();await expect(price).toHaveValue('1750');expect(f.mutations).toHaveLength(0);
  await save.click();await d.getByRole('button',{name:'Сохранить и отправить'}).click();await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await edit(page);
  await expect.poll(()=>f.mutations.filter(x=>x.path.endsWith('/editor-commit')).length).toBe(1);const command=f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body;
- expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000,attributes:{package_length_cm:30}}]}));
+ expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000,excludedChannels:[],attributes:{package_length_cm:30}}]}));
  await saveEditor(e);expect(previews).toHaveLength(2);await expect(d).toHaveCount(0);
 });
 
@@ -1193,4 +1193,44 @@ test('@desktop found Flowwow article restores its texts and category fields',asy
  await fw.getByRole('spinbutton',{name:'Высота: значение',exact:true}).fill('45');
  await saveEditor(e);const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
  expect(v.flowwow).toMatchObject({name:'Самшит для Flowwow',description:'Собственное описание',existingId:'702',attributes:{height:{val:45,measure:3},extra:{id:99}}});
+});
+
+test('@desktop @phone ранний ввод цены после открытия по ссылке сохраняет цену загруженного размера',async({page})=>{
+ const f=await fixture(page,{role:'manager'});
+ await open(page);
+ const first=await edit(page);
+ await first.getByRole('button',{name:/^D11/}).click();
+ await first.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ const cached=await page.evaluate(()=>JSON.parse(localStorage.getItem('ficusin:product-edit-draft:v2:1:1')!));
+ expect(cached).toMatchObject({remoteInitialized:false,variants:[{serverId:10}]});
+ f.mutations.length=0;
+ const previews:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-price-preview',async route=>{previews.push(route.request().postDataJSON());await route.fallback()});
+ const media=Promise.withResolvers<void>(),plan=Promise.withResolvers<void>();
+ await page.route('**/api/v1/admin/variants/10/media',async route=>{await media.promise;await route.fallback()});
+ await page.route('**/api/v1/admin/products/1/editor-plan',async route=>{await plan.promise;await route.fallback()});
+ await page.goto('/admin?section=products&product=1&editor=product');
+ const editor=page.locator('.editor-page');
+ const price=editor.getByLabel('Цена на сайте, ₽ *',{exact:true});
+ const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+ await expect(price).toBeDisabled();
+ await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Описание во время загрузки размера');
+ await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const article=editor.getByLabel('Артикул Ozon',{exact:true});
+ await expect(article).toBeDisabled();
+ media.resolve();
+ await expect(editor.getByRole('button',{name:/^D11/})).toBeEnabled();
+ await expect(article).toBeDisabled();
+ await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+ await price.fill('1000.01');
+ await expect(save).toBeDisabled();
+ plan.resolve();
+ await save.click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ expect(previews).toEqual([{variants:[{variantId:10,sitePriceMinor:100001,excludedChannels:[]}]}]);
+ const commits=f.mutations.filter(row=>row.path.endsWith('/editor-commit'));
+ expect(commits).toHaveLength(1);
+ expect(commits[0].body.product).toMatchObject({description:'Описание во время загрузки размера',variants:[{id:10,priceMinor:100001}]});
+ expect(f.variants.get(1)![0].price).toBe(1000.01);
 });
