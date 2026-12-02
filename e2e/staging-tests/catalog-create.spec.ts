@@ -219,7 +219,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await editor.getByRole("textbox", { name: "Артикул Ozon", exact: true }).fill(missingArticle);
   await expect(editor.getByRole("button", { name: "Сохранить", exact: true })).toBeDisabled();
   await editor.getByRole("button", { name: "Проверить товар", exact: true }).click();
-  await expect(editor.getByRole("alert").filter({ hasText: /не найден/ })).toBeVisible();
+  await expect(editor.getByRole("alert").filter({ hasText: `по сохранённой связи "${missingArticle}" площадка ozon не вернула карточку` })).toBeVisible();
   await editor.getByRole("button", { name: "Закрыть редактор", exact: true }).click();
 
   // A legacy client can enqueue an article without checking it. Verify the
@@ -239,12 +239,12 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   await errorTrigger.click();
   await expect(error).toBeVisible();
   await expect(error).toContainText("Ozon");
-  await expect(error).toContainText(/не найден/);
+  await expect(error).toContainText(/не найден|не вернула карточку/);
   await expect(error.getByRole("button", { name: "Открыть обмен" })).toBeVisible();
   await page.reload();
   await errorTrigger.click();
   await expect(error).toContainText("Ozon");
-  await expect(error).toContainText(/не найден/);
+  await expect(error).toContainText(/не найден|не вернула карточку/);
   const summaries = await context.request.get("/api/v1/admin/products/editor-sync");
   expect(summaries.ok()).toBeTruthy();
   expect((await summaries.json()).products).toEqual(expect.arrayContaining([
@@ -252,7 +252,7 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
       productId: product.id,
       saveId: failedSaveID,
       errors: expect.arrayContaining([expect.objectContaining({
-        channel: "ozon", message: expect.stringMatching(/не найден/),
+        channel: "ozon", message: expect.stringMatching(/не найден|не вернула карточку/),
       })]),
     }),
   ]));
