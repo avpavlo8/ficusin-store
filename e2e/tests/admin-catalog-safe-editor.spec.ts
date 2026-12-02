@@ -1227,7 +1227,7 @@ test('@desktop @phone менеджер выбирает существующий
  let applied:Record<string,unknown>|undefined;
  await page.route('**/merge-published',async r=>{applied=r.request().postDataJSON();await r.fulfill({json:{ok:true}})});
  await dialog.getByRole('button',{name:'Обновить проверку'}).click();
- await dialog.getByRole('radio',{name:'Перенести D17'}).check();
+ await expect(dialog.getByRole('radio',{name:'Перенести D17'})).toBeChecked();
  await expect(dialog.getByRole('button',{name:'Перенести размер'})).toBeDisabled();
  await dialog.getByRole('checkbox').check();
  await dialog.getByRole('button',{name:'Перенести размер'}).click();

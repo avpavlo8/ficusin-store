@@ -31,7 +31,6 @@ export function AttachSizeDialog({
   useEffect(() => {
     let active = true;
     setSizes([]);
-    select(0);
     setPreview(null);
     confirm(false);
     setError("");
@@ -45,7 +44,9 @@ export function AttachSizeDialog({
         if (!active) return;
         const [dest, src] = result.map((r) => r.variants.filter((v) => !v.archived));
         setSizes([...dest, ...src]);
-        if (src.length === 1) select(src[0].id);
+        select((previous) =>
+          src.some((v) => v.id === previous) ? previous : src.length === 1 ? src[0].id : 0,
+        );
         if (!src.length) setError("В исходной карточке нет активных размеров.");
       })
       .catch((e: Error) => {
@@ -64,7 +65,7 @@ export function AttachSizeDialog({
     let active = true;
     setPreview(null);
     confirm(false);
-    if (!selected) return;
+    if (!sizes.some((v) => v.id === selected && v.productId === source.id)) return;
     setError("");
     setWorking(true);
     api<Preview>("/api/v1/admin/products/merge-published/preview", {
