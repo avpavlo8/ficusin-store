@@ -144,23 +144,27 @@ function DictionaryField({
   );
 }
 export function MarketplaceEditor({
+  verifiedArticles = {},
   linked = {},
   candidates = {},
   productId,
   variantId,
   value,
   onChange,
+  onArticleInput,
   onCardResolved,
   name,
   description,
   prices,
 }: {
   linked?: Partial<Record<"wb" | "ozon", string>>;
+  verifiedArticles?: Partial<Record<"wb" | "ozon", string>>;
   candidates?: Partial<Record<"wb" | "ozon", string[]>>;
   productId?: number;
   variantId?: number;
   value: MarketplaceCommon;
   onChange: (value: MarketplaceCommon) => void;
+  onArticleInput: (channel: "wb" | "ozon", article: string) => void;
   onCardResolved: (channel: "wb" | "ozon", card: RemoteMarketplaceCard) => void;
   name: string;
   description: string;
@@ -210,6 +214,7 @@ export function MarketplaceEditor({
                 title = channel === "wb" ? "Wildberries" : "Ozon";
               const change = (v: MarketplaceChannel) => patch({ [channel]: v });
               const editArticle = (article: string) => {
+                onArticleInput(channel, article);
                 const same = Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
                 change({
                   ...ch,
@@ -252,7 +257,7 @@ export function MarketplaceEditor({
                     }
                     existingOnly={linked[channel] === "!ambiguous" && !ch.confirmedNewArticle}
                     check={ch.articleCheck}
-                    linked={Boolean(linked[channel]) && linked[channel] !== "!ambiguous"}
+                    verifiedArticle={verifiedArticles[channel]}
                     productId={productId}
                     variantId={variantId}
                     onInput={editArticle}

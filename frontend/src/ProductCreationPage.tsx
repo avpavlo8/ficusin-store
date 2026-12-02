@@ -206,6 +206,7 @@ export function ProductCreationPage({
   const [channelLinks, setChannelLinks] = useState<
     Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>
   >({});
+  const editedConflictArticles = useRef(new Map<string, string>());
   const [articleCandidates, setArticleCandidates] = useState<
     Record<string, Partial<Record<"wb" | "ozon", string[]>>>
   >({});
@@ -213,7 +214,9 @@ export function ProductCreationPage({
   const [marketplaceCardError, setMarketplaceCardError] = useState("");
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
-  const loadedMarketplaceCards = useRef(new Set<string>());
+  type VerifiedArticles = Partial<Record<"wb" | "ozon", string>>;
+  const loadedMarketplaceCards = useRef(new Map<string, VerifiedArticles>());
+  const [verifiedCards, setVerifiedCards] = useState<{ key: string; articles: VerifiedArticles }>();
   const [publicationMode, setPublicationMode] = useState<string>();
   useEffect(() => {
     if (productId || tab !== "channels" || publicationMode) return;
@@ -548,12 +551,20 @@ export function ProductCreationPage({
                 )
                 .map((id) => id.externalId);
               const link = data.links?.[String(row.serverId)]?.[channel];
-              if (link === "!ambiguous" && !row.marketplaceInitialized && !ch.replaceLink) {
+              if (
+                link === "!ambiguous" &&
+                !editedConflictArticles.current.has(`${productId}/${row.serverId}/${channel}`)
+              ) {
                 ch.article = "";
                 ch.linkedArticle = "";
                 ch.existingId = "";
                 ch.mode = "create";
                 ch.enabled = false;
+                ch.replaceLink = false;
+                ch.articleCheck = undefined;
+                ch.confirmedNewArticle = undefined;
+                ch.updateLinkedContent = undefined;
+                ch.publicationPaused = saved?.marketplace?.[channel]?.publicationPaused;
               }
               const article =
                 link &&
@@ -682,6 +693,21 @@ export function ProductCreationPage({
   const changeContent = (patch: Partial<ProductCreationDraft>) =>
     editDraft(editContent(latest.current, variant, patch));
   const marketplaceLinkKey = JSON.stringify(channelLinks[String(variant.serverId)] || {});
+  const variantLinks = channelLinks[String(variant.serverId)];
+  const variantCandidates = articleCandidates[String(variant.serverId)];
+  const ambiguousChannels = (["ozon", "wb"] as const)
+    .filter((channel) => variantLinks?.[channel] === "!ambiguous")
+    .join(",");
+  const candidateKey = (["ozon", "wb"] as const)
+    .filter((channel) => variantCandidates?.[channel]?.length)
+    .join(",");
+  const cardReadKey = JSON.stringify([
+    productId,
+    variant.serverId,
+    marketplaceLinkKey,
+    candidateKey,
+    marketplaceCardRevision,
+  ]);
   useEffect(() => {
     const variantId = variant.serverId;
     if (!variantId || !productId || !remoteLoaded || marketplaceLinkKey === "{}") {
@@ -691,9 +717,11 @@ export function ProductCreationPage({
       }, 0);
       return () => clearTimeout(reset);
     }
-    const key = `articles-v2:${variantId}:${marketplaceLinkKey}:${marketplaceCardRevision}`;
-    if (loadedMarketplaceCards.current.has(key)) {
+    const key = cardReadKey;
+    const cached = loadedMarketplaceCards.current.get(key);
+    if (cached) {
       const reset = setTimeout(() => {
+        setVerifiedCards({ key, articles: cached });
         setMarketplaceCardBusy(false);
         setMarketplaceCardError("");
       }, 0);
@@ -701,6 +729,7 @@ export function ProductCreationPage({
     }
     let active = true;
     const timer = setTimeout(() => {
+      setVerifiedCards(undefined);
       setMarketplaceCardBusy(true);
       setMarketplaceCardError("");
       api<{
@@ -714,11 +743,45 @@ export function ProductCreationPage({
           const row = rows.find((item) => item.serverId === variantId);
           if (!row) return;
           const value = row.marketplace;
+          const verified: VerifiedArticles = {};
+          const cards = { ...data.cards };
+          const links: Record<string, string> = JSON.parse(marketplaceLinkKey);
+          for (const channel of ["wb", "ozon"] as const) {
+            if (ambiguousChannels.includes(channel)) {
+              delete cards[channel];
+              if (
+                candidateKey.includes(channel) &&
+                data.errors[channel] === "Найдено несколько связей. Уточните соответствие карточки."
+              )
+                delete data.errors[channel];
+              continue;
+            }
+            const card = cards[channel];
+            if (!card) continue;
+            const expected = value[channel].linkedArticle;
+            if (
+              data.errors[channel] ||
+              !card.card?.channel ||
+              !card.externalIds?.productId ||
+              !card.externalIds.offerId ||
+              (expected && card.externalIds.offerId !== expected) ||
+              (channel === "wb" &&
+                /^\d+$/.test(links.wb) &&
+                card.externalIds.productId !== links.wb)
+            ) {
+              delete cards[channel];
+              data.errors[channel] ||=
+                "Ответ площадки не соответствует сохранённому артикулу варианта.";
+              continue;
+            }
+            verified[channel] = card.externalIds.offerId;
+          }
+          setVerifiedCards({ key, articles: verified });
           const selectedContent = editorContent(current, row);
           const initialContent = serverVariants.current.find(
             (item) => item.id === variantId,
           )?.contentOverrides;
-          const merged = mergeMarketplaceCards(value, data.cards, {
+          const merged = mergeMarketplaceCards(value, cards, {
             name: selectedContent.name,
             description: selectedContent.description,
             originalName: initialContent?.name ?? original.current?.name,
@@ -733,11 +796,12 @@ export function ProductCreationPage({
                   : item,
               ),
             });
-          if (Object.keys(data.errors).length === 0) loadedMarketplaceCards.current.add(key);
+          if (Object.keys(data.errors).length === 0)
+            loadedMarketplaceCards.current.set(key, verified);
           setMarketplaceCardError(
             Object.entries(data.errors)
               .map(([channel, error]) => `${channel === "wb" ? "Wildberries" : "Ozon"}: ${error}`)
-              .join(". "),
+              .join(" "),
           );
         })
         .catch((e) => {
@@ -756,7 +820,10 @@ export function ProductCreationPage({
     productId,
     remoteLoaded,
     marketplaceLinkKey,
+    ambiguousChannels,
+    candidateKey,
     marketplaceCardRevision,
+    cardReadKey,
     update,
   ]);
   const manualMarketplacePrices = variant.marketplacePriceMode === "manual";
@@ -1345,6 +1412,24 @@ export function ProductCreationPage({
           priceMode: row.marketplacePriceMode || "auto",
           saby: sabyOf(row),
           marketplace: marketplaceOf(row),
+          articleSelections: Object.fromEntries(
+            (["ozon", "wb"] as const).flatMap((channel) => {
+              const ch = row.marketplace[channel];
+              const entered = editedConflictArticles.current.get(
+                `${productId}/${row.serverId}/${channel}`,
+              );
+              if (
+                channelLinks[String(row.serverId)]?.[channel] !== "!ambiguous" ||
+                !entered ||
+                entered !== ch.article?.trim()
+              )
+                return [];
+              if (ch.articleCheck === "found" && ch.existingId) return [[channel, ch.existingId]];
+              if (ch.articleCheck === "absent" && ch.confirmedNewArticle === entered)
+                return [[channel, "new:" + entered]];
+              return [];
+            }),
+          ),
           ozonPrice: row.ozon.price,
           wbPrice: row.wb.price,
           flowwow: flowwowPlan(row.flowwow || blankFlowwow()),
@@ -2333,11 +2418,21 @@ export function ProductCreationPage({
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor
+                  verifiedArticles={
+                    verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
+                  }
                   productId={productId || undefined}
                   variantId={variant.serverId}
                   linked={linkedMarketplaces}
                   candidates={articleCandidates[String(variant.serverId)]}
                   value={marketplace}
+                  onArticleInput={(channel, article) => {
+                    if (linkedMarketplaces[channel] === "!ambiguous")
+                      editedConflictArticles.current.set(
+                        `${productId}/${variant.serverId}/${channel}`,
+                        article.trim(),
+                      );
+                  }}
                   onChange={changeMarketplace}
                   onCardResolved={(channel, remote) => {
                     const current = latest.current;

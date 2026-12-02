@@ -34,13 +34,18 @@ type EditorChannel = catalogeditor.Channel
 type EditorMarketplace = catalogeditor.Marketplace
 type EditorSaby = catalogeditor.Saby
 type EditorVariantPlan struct {
-	PriceMode   string            `json:"priceMode,omitempty"`
-	Flowwow     EditorChannel     `json:"flowwow"`
-	VariantID   int64             `json:"variantId"`
-	Saby        EditorSaby        `json:"saby"`
-	Marketplace EditorMarketplace `json:"marketplace"`
-	OzonPrice   string            `json:"ozonPrice"`
-	WBPrice     string            `json:"wbPrice"`
+	ArticleSelections map[string]string `json:"articleSelections,omitempty"`
+	PriceMode         string            `json:"priceMode,omitempty"`
+	Flowwow           EditorChannel     `json:"flowwow"`
+	VariantID         int64             `json:"variantId"`
+	Saby              EditorSaby        `json:"saby"`
+	Marketplace       EditorMarketplace `json:"marketplace"`
+	OzonPrice         string            `json:"ozonPrice"`
+	WBPrice           string            `json:"wbPrice"`
+}
+
+func (v EditorVariantPlan) selectsNewArticle(channel string, ch EditorChannel) bool {
+	return ch.CreatesConfirmedArticle() && v.ArticleSelections[channel] == "new:"+ch.ConfirmedNewArticle
 }
 
 // A retained external identity is still used by stock and order history after
@@ -313,7 +318,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		replacing := map[string]bool{}
 		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon} {
-			if !ch.ReplaceLink || ch.Article == nil {
+			if linked[channel] == "!ambiguous" || !ch.ReplaceLink || ch.Article == nil {
 				continue
 			}
 			if strings.TrimSpace(*ch.Article) == "" {
@@ -331,7 +336,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		// If a seller reused an article, the ID chosen by the manager must win
 		// over an older receipt for the same offer. Recheck it through link.
 		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon, "flowwow": v.Flowwow} {
-			if linked[channel] == "" || ch.Mode != "link" || ch.Article == nil || *ch.Article == "" {
+			if linked[channel] == "!ambiguous" || linked[channel] == "" || ch.Mode != "link" || ch.Article == nil || *ch.Article == "" {
 				continue
 			}
 			target := ch.ExistingID
@@ -361,10 +366,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			validation.Marketplace.Ozon.Enabled = true
 		}
 		if linked["wb"] != "" {
-			validation.Marketplace.WB.Enabled = linked["wb"] == "!ambiguous" && v.Marketplace.WB.CreatesConfirmedArticle()
+			validation.Marketplace.WB.Enabled = linked["wb"] == "!ambiguous" && v.selectsNewArticle("wb", v.Marketplace.WB)
 		}
 		if linked["ozon"] != "" {
-			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.Marketplace.Ozon.CreatesConfirmedArticle()
+			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.selectsNewArticle("ozon", v.Marketplace.Ozon)
 		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
 			return err
@@ -480,7 +485,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
-			newFromConflict := linked[channel] == "!ambiguous" && ch.CreatesConfirmedArticle()
+			newFromConflict := linked[channel] == "!ambiguous" && v.selectsNewArticle(channel, ch)
 			if newFromConflict {
 				var known bool
 				if err := tx.QueryRow(ctx, `SELECT $3=ANY(CASE WHEN $2='ozon' THEN ozon_articles ELSE wb_articles END) FROM canonical_product_directory WHERE variant_id=$1`, v.VariantID, channel, ch.ConfirmedNewArticle).Scan(&known); err != nil {
@@ -491,7 +496,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			if linked[channel] == "!ambiguous" && !ch.PublicationPaused {
-				if !newFromConflict && (ch.ConfirmedArticleID(channel) == "" || !ch.ReplaceLink) {
+				if !newFromConflict && (ch.ConfirmedArticleID(channel) == "" || !ch.ReplaceLink || v.ArticleSelections[channel] != ch.ExistingID) {
 					continue
 				}
 				replacing[channel] = true
@@ -685,6 +690,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				return err
 			}
 		}
+	}
+	// A choice authorizes this save only, never a later save of the restored plan.
+	for i := range plan.Variants {
+		plan.Variants[i].ArticleSelections = nil
 	}
 	raw, _ := json.Marshal(plan)
 	if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,catalog_editor_canonical_plan($2)) ON CONFLICT(product_id) DO UPDATE SET config=EXCLUDED.config,updated_at=NOW()`, productID, raw); err != nil {

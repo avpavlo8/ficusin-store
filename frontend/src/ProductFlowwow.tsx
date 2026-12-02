@@ -255,7 +255,7 @@ export function ProductFlowwow({
       <MarketplaceSellerArticle
         channel="flowwow"
         article={article}
-        linked={Boolean(linked)}
+        readLinkedArticle={linked === article && !value.publicationPaused ? linked : undefined}
         check={value.articleCheck}
         productId={productId}
         variantId={variantId}

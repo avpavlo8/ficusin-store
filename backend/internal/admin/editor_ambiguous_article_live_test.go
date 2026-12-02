@@ -75,11 +75,11 @@ func TestAmbiguousOzonSelectionScopeAndSiteSave(t *testing.T) {
 		t.Fatal("old ambiguous publication reached vendor")
 		return ce.Result{}, nil
 	}), "mock"))
-	save := func(ch EditorChannel, price *int64) {
+	save := func(ch EditorChannel, price *int64, selections map[string]string) {
 		var rev int64
 		var saveID string
 		must(pool.QueryRow(ctx, "SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1", product.ID).Scan(&rev, &saveID))
-		v := EditorVariantPlan{VariantID: d17, Marketplace: EditorMarketplace{Ozon: ch}}
+		v := EditorVariantPlan{VariantID: d17, ArticleSelections: selections, Marketplace: EditorMarketplace{Ozon: ch}}
 		in := EditorCommit{SaveID: saveID, Base: &rev, Config: &EditorPlan{Variants: []EditorVariantPlan{v}}}
 		if price != nil {
 			in.Product.Variants = []VariantEdit{{ID: d17, PriceMinor: price}}
@@ -87,7 +87,8 @@ func TestAmbiguousOzonSelectionScopeAndSiteSave(t *testing.T) {
 		_, err := repo.CommitEditor(ctx, actor, product.ID, in)
 		must(err)
 	}
-	save(EditorChannel{}, &retail)
+	save(EditorChannel{Mode: "link", Enabled: true, ReplaceLink: true, Article: &first, ExistingID: "id:850"}, &retail, nil)
+	save(EditorChannel{Mode: "create", Enabled: true, ReplaceLink: true, Article: &first, ConfirmedNewArticle: first}, nil, nil)
 	var state string
 	must(pool.QueryRow(ctx, "SELECT status FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'", d17).Scan(&state))
 	if state != "failed" {
@@ -108,6 +109,7 @@ func TestAmbiguousOzonSelectionScopeAndSiteSave(t *testing.T) {
 		must(err)
 		v := EditorVariantPlan{VariantID: d17, OzonPrice: "2500", Marketplace: EditorMarketplace{Units: 1, Model: "Бонсай", Name: "Самшит", Description: "Маленькое дерево", TNVED: "0602909900", Brand: "Фикусин"}}
 		setOffer := func(offer string) {
+			v.ArticleSelections = map[string]string{"ozon": "new:" + offer}
 			v.Marketplace.Ozon = EditorChannel{Mode: "create", Enabled: true, ReplaceLink: true, ConfirmedNewArticle: offer, Article: &offer, Category: EditorCategory{ID: cat, TypeID: 900002}}
 		}
 		setOffer(first)
@@ -138,7 +140,7 @@ func TestAmbiguousOzonSelectionScopeAndSiteSave(t *testing.T) {
 		}
 	})
 	choice := EditorChannel{Mode: "link", Enabled: true, ReplaceLink: true, Article: &second, ExistingID: "id:851"}
-	save(choice, nil)
+	save(choice, nil, map[string]string{"ozon": choice.ExistingID})
 	must(ce.PublicationStep(ctx, pool, editorPublisherFunc(func(_ context.Context, ch string, r ce.Request, _ ce.Progress) (ce.Result, error) {
 		if r.Action != "link" || r.Channel.ExistingID != "id:851" || r.SellerArticle(ch) != second || r.VariantID != d17 {
 			t.Fatalf("wrong link request %+v", r)
@@ -147,6 +149,11 @@ func TestAmbiguousOzonSelectionScopeAndSiteSave(t *testing.T) {
 	}), "mock"))
 	after, e := repo.ReadEditorPlan(ctx, product.ID)
 	must(e)
+	for _, v := range after.Config.Variants {
+		if len(v.ArticleSelections) != 0 {
+			t.Fatal("restored plan retained a previous article confirmation")
+		}
+	}
 	if after.Links[d17]["ozon"] != second || len(after.ArticleCandidates[d17]) != 0 || after.Links[d13]["ozon"] != small {
 		t.Fatalf("selection lost or leaked %+v", after.Links)
 	}
