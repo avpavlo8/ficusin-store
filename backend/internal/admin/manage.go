@@ -514,8 +514,12 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 }
 
 func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Product, error) {
+	return repository.ListEditorProducts(ctx, 0)
+}
+
+func (repository *PostgresRepository) ListEditorProducts(ctx context.Context, id int64) ([]Product, error) {
 	rows, err := repository.pool.Query(ctx, `
-		SELECT p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
+		SELECT p.editor_revision, p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
 			p.short_description, p.description, p.care_instructions, p.status,
 			p.is_featured <> 0, p.catalog_section, COALESCE(p.plant_kind, ''),
 			COALESCE(p.light_level, ''), COALESCE(p.watering, ''),
@@ -621,8 +625,9 @@ func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Produ
 				FILTER(WHERE variant_id IS NOT NULL),'[]'::jsonb) variant_tasks
 			FROM invalid
 		) invalid_enums
+		WHERE ($1::bigint=0 OR p.id=$1)
 		ORDER BY p.updated_at DESC, p.name
-	`)
+	`, id)
 	if err != nil {
 		return nil, fmt.Errorf("query admin products: %w", err)
 	}
@@ -633,7 +638,7 @@ func (repository *PostgresRepository) ListProducts(ctx context.Context) ([]Produ
 		var externalIDs []byte
 		var attributes []byte
 		var variantTasks, variantEnumTasks []byte
-		if err := rows.Scan(&item.ID, &item.Slug, &item.ProductCode, &item.Name,
+		if err := rows.Scan(&item.EditorRevision, &item.ID, &item.Slug, &item.ProductCode, &item.Name,
 			&item.LatinName, &item.ShortDescription, &item.Description,
 			&item.CareInstructions, &item.Status, &item.Featured,
 			&item.CatalogSection, &item.PlantKind, &item.LightLevel, &item.Watering,
@@ -746,6 +751,9 @@ func (repository *PostgresRepository) UpdateProduct(
 		return Product{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, id, false); err != nil {
+		return Product{}, err
+	}
 	before, err := productAuditData(ctx, tx, id)
 	if err != nil {
 		return Product{}, err
@@ -831,7 +839,7 @@ func (repository *PostgresRepository) UpdateProduct(
 	if err := insertAudit(ctx, tx, actor, "product.update", "product", fmt.Sprint(id), before, after); err != nil {
 		return Product{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return Product{}, err
 	}
 	return repository.productByID(ctx, id)
@@ -972,7 +980,7 @@ func (repository *PostgresRepository) categoryByID(ctx context.Context, id int64
 }
 
 func (repository *PostgresRepository) productByID(ctx context.Context, id int64) (Product, error) {
-	products, err := repository.ListProducts(ctx)
+	products, err := repository.ListEditorProducts(ctx, id)
 	if err != nil {
 		return Product{}, err
 	}

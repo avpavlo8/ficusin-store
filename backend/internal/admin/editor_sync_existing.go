@@ -30,6 +30,9 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 		return out, err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return out, err
+	}
 	var name, description string
 	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&name, &description); err != nil {
 		return out, err
@@ -153,7 +156,7 @@ func (r *PostgresRepository) SyncExistingEditorPlan(ctx context.Context, actor A
 	if err = insertAudit(ctx, tx, actor, "catalog.editor.sync-existing", "product", fmt.Sprint(productID), nil, out); err != nil {
 		return out, err
 	}
-	if err = tx.Commit(ctx); err != nil {
+	if err = commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return out, err
 	}
 	return out, nil

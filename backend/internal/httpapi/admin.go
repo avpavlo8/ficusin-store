@@ -305,7 +305,25 @@ func (handlers adminHandlers) products(response http.ResponseWriter, request *ht
 	if !ok {
 		return
 	}
-	products, err := handlers.repository.ListProducts(request.Context())
+	var products []admin.Product
+	var err error
+	if raw := request.URL.Query().Get("id"); raw != "" {
+		id, e := strconv.ParseInt(raw, 10, 64)
+		if e != nil || id < 1 {
+			writeJSON(response, 400, errorResponse{Error: "Некорректный товар"})
+			return
+		}
+		if repo, ok := handlers.repository.(interface {
+			ListEditorProducts(context.Context, int64) ([]admin.Product, error)
+		}); ok {
+			products, err = repo.ListEditorProducts(request.Context(), id)
+		} else {
+			products, err = handlers.repository.ListProducts(request.Context())
+			products = slices.DeleteFunc(slices.Clone(products), func(p admin.Product) bool { return p.ID != id })
+		}
+	} else {
+		products, err = handlers.repository.ListProducts(request.Context())
+	}
 	if err != nil {
 		handlers.failed(response, "list admin products", err)
 		return
@@ -711,10 +729,25 @@ func (handlers adminHandlers) authorize(
 		writeJSON(response, http.StatusForbidden, errorResponse{Error: "Недостаточно прав"})
 		return nil, admin.Actor{}, false
 	}
-	return user, admin.Actor{CustomerID: user.ID, Role: role}, true
+	actor := admin.Actor{CustomerID: user.ID, Role: role}
+	raw := request.Header.Get("X-Editor-Revision")
+	if w, ok := response.(*editorRevisionWriter); ok && raw != "" {
+		n, e := strconv.ParseInt(raw, 10, 64)
+		if e != nil || n < 0 {
+			writeJSON(response, 400, errorResponse{Error: "Некорректная версия карточки"})
+			return nil, admin.Actor{}, false
+		}
+		actor.EditorRevision = &admin.EditorRevision{Expected: n}
+		w.revision = actor.EditorRevision
+	}
+	return user, actor, true
 }
 
 func (handlers adminHandlers) failed(response http.ResponseWriter, operation string, err error) {
+	if errors.Is(err, admin.ErrEditorConflict) {
+		writeJSON(response, http.StatusConflict, errorResponse{Error: "Карточка уже изменилась"})
+		return
+	}
 	if privateFileUnavailable(response, err) {
 		return
 	}

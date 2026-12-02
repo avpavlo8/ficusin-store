@@ -217,6 +217,9 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 		return EditorPlanView{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return EditorPlanView{}, err
+	}
 	var productName, description string
 	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&productName, &description); err != nil {
 		return EditorPlanView{}, err
@@ -526,7 +529,7 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 	if err = insertAudit(ctx, tx, actor, "catalog.editor.plan.save", "product", fmt.Sprint(productID), nil, plan); err != nil {
 		return EditorPlanView{}, err
 	}
-	if err = tx.Commit(ctx); err != nil {
+	if err = commitEditorRevision(ctx, tx, actor.EditorRevision); err != nil {
 		return EditorPlanView{}, err
 	}
 	return r.ReadEditorPlan(ctx, productID)

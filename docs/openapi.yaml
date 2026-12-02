@@ -1608,6 +1608,7 @@ paths:
         - Session: []
       x-permissions: [products.edit]
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - name: id
           in: path
           required: true
@@ -1635,6 +1636,7 @@ paths:
         - Session: []
       x-permissions: [products.edit]
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - name: id
           in: path
           required: true
@@ -1663,6 +1665,7 @@ paths:
       x-permissions: [products.edit]
       x-source: backend/internal/httpapi/admin_product_collection.go#productCollectionHandler
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - name: id
           in: path
           required: true
@@ -4114,6 +4117,11 @@ paths:
               $ref: "#/components/schemas/admin.DeleteDraftProductsRequest"
     get:
       operationId: get_admin_products
+      parameters:
+        - name: id
+          in: query
+          description: Return the current editor card and its editorRevision.
+          schema: { type: integer, minimum: 1 }
       responses:
         2XX:
           description: Successful response. Payload and business rules are implemented by the source handler.
@@ -4195,6 +4203,7 @@ paths:
         default:
           $ref: "#/components/responses/ValidationError"
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4239,6 +4248,7 @@ paths:
       x-permissions: [products.edit]
       description: Refresh saved product content, photos, attributes and seasonal packaging for already linked channels using their established publication payload. For photos, the worker applies site additions and confirmed removals to the vendor gallery. Accepts no configuration. Preserves prices, seller articles, categories, links and draft plans; never creates or relinks a vendor card. Missing configuration or unresolved operations are reported as skipped warnings while site content remains saved. In-flight updates retain their receipts and coalesce the latest content snapshot.
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4419,6 +4429,7 @@ paths:
             schema:
               $ref: "#/components/schemas/admin.ProductUpdate"
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4466,6 +4477,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4490,6 +4502,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.manage."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -4519,6 +4532,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -5526,6 +5540,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -5550,6 +5565,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.manage."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -5579,6 +5595,7 @@ paths:
         "Requires an authenticated administrator. Permission checks in the handler depend on
         the operation: products.edit."
       parameters:
+        - $ref: "#/components/parameters/EditorRevision"
         - in: path
           name: id
           required: true
@@ -7025,6 +7042,12 @@ paths:
       x-permissions:
         - payments.refund
 components:
+  parameters:
+    EditorRevision:
+      name: X-Editor-Revision
+      in: header
+      description: Version read from editorRevision. A stale write returns 409. Successful guarded writes return the resulting version in this header.
+      schema: { type: integer, format: int64, minimum: 0 }
   responses:
     PrivateFileStorageUnavailable:
       description: Private object storage is not configured or available. No new file reference is committed; text-only operations remain available.

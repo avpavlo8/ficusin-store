@@ -46,7 +46,7 @@ export type CategoryAttribute = {
 };
 
 export type AdminData = {
-  user: { fullName: string; avatarUpdatedAt?: string };
+  user: { id: number; fullName: string; avatarUpdatedAt?: string };
   role: Role;
   permissions: string[];
   dashboard: {
@@ -208,6 +208,7 @@ export type Order = {
 };
 
 export type Product = {
+  editorRevision?: number;
   totalStock?: number;
   minPrice?: number;
   maxPrice?: number;

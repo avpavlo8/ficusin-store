@@ -47,7 +47,11 @@ export const statusLabels: Record<string, string> = {
   archived: "В архиве",
 };
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+export async function api<T>(
+  path: string,
+  options?: RequestInit,
+  onSuccess?: (response: Response) => void,
+): Promise<T> {
   const headers = new Headers(options?.headers);
   if (!(options?.body instanceof FormData) && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
@@ -86,6 +90,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
       result.error,
       response.headers.get("x-request-id"),
     );
+  onSuccess?.(response);
   return result;
 }
 

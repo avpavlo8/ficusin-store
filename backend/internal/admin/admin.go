@@ -98,8 +98,9 @@ type RecentOrder struct {
 }
 
 type Actor struct {
-	CustomerID int64
-	Role       string
+	EditorRevision *EditorRevision `json:"-"`
+	CustomerID     int64
+	Role           string
 }
 
 type Customer struct {
@@ -178,6 +179,7 @@ type OrderItem struct {
 }
 
 type Product struct {
+	EditorRevision       int64                 `json:"editorRevision"`
 	TotalStock           int                   `json:"totalStock"`
 	MinPrice             float64               `json:"minPrice"`
 	MaxPrice             float64               `json:"maxPrice"`

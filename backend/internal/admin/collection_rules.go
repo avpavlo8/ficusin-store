@@ -340,6 +340,9 @@ func (repository *PostgresRepository) SetProductCollectionMembership(ctx context
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
+		return err
+	}
 	var mode string
 	if err := tx.QueryRow(ctx, "SELECT mode FROM collections WHERE id=$1 FOR UPDATE", collectionID).Scan(&mode); err != nil {
 		return err
@@ -364,5 +367,5 @@ func (repository *PostgresRepository) SetProductCollectionMembership(ctx context
 	if err := insertAudit(ctx, tx, actor, "collection.membership.updated", "collection", fmt.Sprint(collectionID), nil, map[string]any{"productId": productID, "included": included}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return commitEditorRevision(ctx, tx, actor.EditorRevision)
 }

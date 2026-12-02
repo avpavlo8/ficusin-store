@@ -373,10 +373,12 @@ function catalogURL(patch: Record<string, string | null>) {
   return url.pathname + url.search;
 }
 export function Products({
+  accountId,
   can,
   onError,
   registerBeforeLeave,
 }: {
+  accountId: number;
   can: (permission: string) => boolean;
   onError: (value: string) => void;
   registerBeforeLeave?: (fn: () => Promise<boolean>) => () => void;
@@ -619,6 +621,29 @@ export function Products({
   const selectedArePublishedPlants =
     selectedProducts.length >= 2 &&
     selectedProducts.every((x) => x.status === "published" && x.catalogSection === "plants");
+  const [fresh, setFresh] = useState<Product | null>(null);
+  const [openError, setOpenError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setFresh(null);
+    setOpenError("");
+    if (editingId) {
+      api<{ products: Product[] }>(`/api/v1/admin/products?id=${editingId}`)
+        .then(({ products }) => {
+          if (!active) return;
+          const row = products.find((p) => p.id === editingId);
+          if (!row || !Number.isSafeInteger(row.editorRevision))
+            throw new Error("Не удалось получить актуальную версию товара.");
+          setFresh(row);
+        })
+        .catch((e) => {
+          if (active) setOpenError((e as Error).message);
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [editingId]);
   const editing = items.find((x) => x.id === editingId);
   const open = (productId: number, section: ProductEditorSection = "main") => {
     setEditingId(productId);
@@ -771,12 +796,21 @@ export function Products({
     (filters.quality !== "all" && filters.quality !== "attention" ? 1 : 0);
   if ((editingId && !can("products.edit")) || (creating && !can("products.manage")))
     return <p role="alert">Нет доступа к редактору товара.</p>;
-  if (editing)
+  if (editingId && fresh?.id !== editingId)
+    return openError ? (
+      <p role="alert">
+        {openError} <button onClick={close}>Закрыть</button>
+      </p>
+    ) : (
+      <p role="status">Загружаем карточку…</p>
+    );
+  if (editingId && fresh)
     return (
       <Suspense fallback={<p role="status">Загружаем редактор товара…</p>}>
         <ProductCreationPage
-          key={editing.id}
-          product={editing}
+          key={fresh.id}
+          accountId={accountId}
+          product={fresh}
           canManage={can("products.manage")}
           onClose={close}
           onSaved={saved}

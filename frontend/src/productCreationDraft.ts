@@ -65,6 +65,7 @@ export type ProductCreationDraft = {
   faq: Array<{ id: string; question: string; answer: string }>;
   media: DraftMedia[];
   cover?: DraftMedia | null;
+  baseRevision?: number;
   remoteInitialized?: boolean;
   editorTab?: "product" | "channels" | "faq";
   variants?: DraftVariant[];
@@ -116,6 +117,22 @@ export function loadProductDraft(
       blocked: true,
     };
   }
+}
+export function loadEditorDraft(
+  key: string,
+  fallback: ProductCreationDraft,
+  revision: number,
+  productId: number,
+) {
+  const clean = { ...fallback, baseRevision: revision };
+  try {
+    localStorage.removeItem(`ficusin:product-edit-draft:v1:${productId}`);
+    const raw = localStorage.getItem(key);
+    if (raw && JSON.parse(raw).baseRevision !== revision) localStorage.removeItem(key);
+  } catch {
+    /* The ordinary loader reports unreadable storage. */
+  }
+  return loadProductDraft(key, clean);
 }
 function preserveDraftBackup(key: string, raw: string) {
   const prefix = `${key}:migration-backup:v1`;
