@@ -49,8 +49,12 @@ func (r *PostgresRepository) prepareSeasonPackaging(ctx context.Context, tx pgx.
 	if err != nil {
 		return nil, nil, err
 	}
+	lookup := editorLinkedChannels
+	if r.editorPublicationMode == "mock" {
+		lookup = editorRemoteLinks
+	}
 	for _, v := range variants {
-		links, err := editorLinkedChannels(ctx, tx, v.id, r.editorPublicationMode)
+		links, err := lookup(ctx, tx, v.id, r.editorPublicationMode)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -173,11 +177,32 @@ func (r *PostgresRepository) prepareNextSeasonPackaging(ctx context.Context) (bo
 		return false, e
 	}
 	defer tx.Rollback(ctx)
+	// The season trigger serves both deployment modes. Imported live catalog
+	// identifiers have no counterpart in the in-memory seller emulators.
+	var skipped int64
+	if r.editorPublicationMode == "mock" {
+		tag, err := tx.Exec(ctx, `WITH candidates AS MATERIALIZED (
+			SELECT j.id,j.product_id FROM catalog_editor_sync_jobs j
+			WHERE j.packaging_only AND NOT j.prepared AND j.queued_at IS NOT NULL AND j.next_attempt_at<=now()
+			ORDER BY j.next_attempt_at,j.id LIMIT 512 FOR UPDATE OF j SKIP LOCKED),
+			irrelevant AS (SELECT j.id FROM candidates j
+			WHERE NOT EXISTS (SELECT 1 FROM product_variants v JOIN catalog_editor_remote_links l ON l.variant_id=v.id
+				WHERE v.product_id=j.product_id AND v.archived_at IS NULL AND l.execution_mode='mock'
+				AND l.channel IN ('ozon','wb','flowwow')))
+			UPDATE catalog_editor_sync_jobs j SET prepared=true FROM irrelevant WHERE j.id=irrelevant.id`)
+		if err != nil {
+			return false, err
+		}
+		skipped = tag.RowsAffected()
+		if skipped == 512 {
+			return true, tx.Commit(ctx)
+		}
+	}
 	var id, product int64
 	var attempts int
 	e = tx.QueryRow(ctx, `SELECT id,product_id,attempts FROM catalog_editor_sync_jobs WHERE packaging_only AND NOT prepared AND queued_at IS NOT NULL AND next_attempt_at<=now() ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &product, &attempts)
 	if errors.Is(e, pgx.ErrNoRows) {
-		return false, nil
+		return skipped > 0, tx.Commit(ctx)
 	}
 	if e != nil {
 		return false, e

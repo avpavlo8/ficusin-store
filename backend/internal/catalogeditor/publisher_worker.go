@@ -21,10 +21,28 @@ func RunPublisher(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, 
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	// Reserve every fourth claim for season-wide packaging. Each lane can
+	// borrow the other lane's slot when its preferred work is not due.
+	slot := 0
+	limit := 1
+	if mode == "mock" {
+		limit = 16
+	}
 	for {
 		logPriceStep(ctx, pool, publisher, mode, logger)
-		if err := PublicationStep(ctx, pool, publisher, mode); err != nil && ctx.Err() == nil {
-			logger.Error("catalog publication worker", "error", err)
+		for i := 0; i < limit && ctx.Err() == nil; i++ {
+			seasonFirst := slot == 3
+			slot = (slot + 1) % 4
+			err := publicationStep(ctx, pool, publisher, mode, seasonFirst)
+			if errors.Is(err, errNoPublication) {
+				break
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Error("catalog publication worker", "error", err)
+				}
+				break
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -33,7 +51,18 @@ func RunPublisher(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, 
 		}
 	}
 }
+
+var errNoPublication = errors.New("no due catalog publication")
+
 func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string) error {
+	err := publicationStep(ctx, pool, publisher, mode, false)
+	if errors.Is(err, errNoPublication) {
+		return nil
+	}
+	return err
+}
+
+func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string, seasonFirst bool) error {
 	if publisher == nil || mode != "mock" && mode != "live" {
 		return nil
 	}
@@ -46,9 +75,18 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	var channel, status string
 	var raw, stateRaw []byte
 	var attempts int
-	e = tx.QueryRow(ctx, `SELECT variant_id,channel,payload,progress,status,attempts FROM catalog_editor_publications pub WHERE EXISTS(SELECT 1 FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=pub.variant_id AND v.archived_at IS NULL AND p.status<>'archived') AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1 AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,variant_id,channel FOR UPDATE SKIP LOCKED LIMIT 1`, mode).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
+	e = tx.QueryRow(ctx, `SELECT variant_id,channel,payload,progress,status,attempts
+		FROM catalog_editor_publications pub
+		WHERE EXISTS(SELECT 1 FROM product_variants v JOIN products p ON p.id=v.product_id
+			WHERE v.id=pub.variant_id AND v.archived_at IS NULL AND p.status<>'archived')
+		AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1
+		AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW()))
+		ORDER BY ((COALESCE(payload->>'packagingOnly','false')='true'
+			AND (pending_payload IS NULL OR COALESCE(pending_payload->>'packagingOnly','false')='true'))=$2) DESC,
+			next_attempt_at,variant_id,channel
+		FOR UPDATE SKIP LOCKED LIMIT 1`, mode, seasonFirst).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
 	if e == pgx.ErrNoRows {
-		return nil
+		return errNoPublication
 	}
 	if e != nil {
 		return e
@@ -130,7 +168,7 @@ func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			AND variant_numeric_attribute(v.id,'package_weight_grams')=$6
 			AND COALESCE(
                 (SELECT (CASE WHEN l.channel='wb' THEN l.remote_id ELSE l.offer_id END)=$9 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=$7 AND l.execution_mode=$8),
-                (SELECT CASE WHEN $7='wb' THEN CASE WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END=ARRAY[$9] WHEN $7='ozon' THEN ozon_articles=ARRAY[$9] ELSE false END FROM canonical_product_directory WHERE variant_id=v.id)
+                CASE WHEN $8='live' THEN (SELECT CASE WHEN $7='wb' THEN CASE WHEN cardinality(wb_nm_ids)>0 THEN wb_nm_ids ELSE wb_articles END=ARRAY[$9] WHEN $7='ozon' THEN ozon_articles=ARRAY[$9] ELSE false END FROM canonical_product_directory WHERE variant_id=v.id) ELSE false END
             ))`, variant, request.Packaging.Season, request.Packaging.Length, request.Packaging.Width,
 			request.Packaging.Height, request.Packaging.Weight, channel, mode, request.ExistingID).Scan(&current); e != nil {
 			return e

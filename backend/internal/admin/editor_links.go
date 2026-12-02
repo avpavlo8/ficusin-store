@@ -8,7 +8,7 @@ import (
 
 // A creation checkbox never disables an established channel. Live and mock
 // receipts stay separate; canonical catalogue links also identify existing cards.
-func editorLinkedChannels(ctx context.Context, tx pgx.Tx, variantID int64, mode string) (map[string]string, error) {
+func editorRemoteLinks(ctx context.Context, tx pgx.Tx, variantID int64, mode string) (map[string]string, error) {
 	links := map[string]string{}
 	// Saby metadata belongs to EditorPlanView.SabyLinks, not marketplace cards.
 	rows, e := tx.Query(ctx, `SELECT channel,CASE WHEN channel='wb' THEN remote_id ELSE offer_id END FROM catalog_editor_remote_links WHERE variant_id=$1 AND execution_mode=$2 AND channel IN ('wb','ozon','flowwow')`, variantID, mode)
@@ -25,6 +25,14 @@ func editorLinkedChannels(ctx context.Context, tx pgx.Tx, variantID int64, mode 
 	}
 	e = rows.Err()
 	rows.Close()
+	if e != nil {
+		return nil, e
+	}
+	return links, nil
+}
+
+func editorLinkedChannels(ctx context.Context, tx pgx.Tx, variantID int64, mode string) (map[string]string, error) {
+	links, e := editorRemoteLinks(ctx, tx, variantID, mode)
 	if e != nil {
 		return nil, e
 	}

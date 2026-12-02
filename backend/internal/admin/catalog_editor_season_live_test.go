@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -50,6 +52,7 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 	if err = pool.QueryRow(ctx, "SELECT id FROM product_variants WHERE product_id=$1", product.ID).Scan(&variantID); err != nil {
 		t.Fatal(err)
 	}
+	prefix := fmt.Sprintf("season-load-%d-", product.ID)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -59,6 +62,12 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 			return
 		}
 		defer cleanup.Close()
+		if _, err := cleanup.Exec(ctx, `DELETE FROM catalog_editor_publications pub USING products p,product_variants v WHERE starts_with(p.slug,$1) AND v.product_id=p.id AND pub.variant_id=v.id`, prefix); err != nil {
+			t.Error(err)
+		}
+		if _, err := cleanup.Exec(ctx, "DELETE FROM products WHERE starts_with(slug,$1)", prefix); err != nil {
+			t.Error(err)
+		}
 		for _, step := range []struct {
 			query string
 			id    int64
@@ -92,6 +101,11 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 	exec(`INSERT INTO settings(key,value) VALUES('cdek.packaging_season','summer')
 		ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`)
 	exec("DELETE FROM catalog_editor_sync_jobs WHERE product_id=$1", product.ID)
+	exec(`WITH p AS (INSERT INTO products(name,slug)
+	SELECT 'Season import', $1::text||n FROM generate_series(1,2048) n RETURNING id),
+	v AS (INSERT INTO product_variants(product_id,label) SELECT id,'D13' FROM p RETURNING id,product_id)
+	INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id)
+	SELECT product_id,id,'ozon','offer_id',$1||id FROM v`, prefix)
 	exec("UPDATE settings SET value='winter' WHERE key='cdek.packaging_season'")
 	exec("UPDATE settings SET value='winter' WHERE key='cdek.packaging_season'")
 	var jobs int
@@ -101,18 +115,28 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 1000; i++ {
+	var drained bool
+	for i := 0; i < 8; i++ {
 		var prepared bool
 		if err = pool.QueryRow(ctx, "SELECT prepared FROM catalog_editor_sync_jobs WHERE product_id=$1 AND packaging_only", product.ID).Scan(&prepared); err != nil {
 			t.Fatal(err)
 		}
-		if prepared {
+		var irrelevant int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_sync_jobs j JOIN products p ON p.id=j.product_id
+			WHERE starts_with(p.slug,$1) AND prepared AND publications='[]' AND errors='[]'`, prefix).Scan(&irrelevant); err != nil {
+			t.Fatal(err)
+		}
+		if prepared && irrelevant == 2048 {
+			drained = true
 			break
 		}
 		found, err := repo.prepareNextSeasonPackaging(ctx)
 		if err != nil || !found {
 			t.Fatalf("worker didn't claim job: found=%t err=%v", found, err)
 		}
+	}
+	if !drained {
+		t.Fatal("2048 unrelated imports blocked a linked seasonal update")
 	}
 	var refs []editorSyncPublication
 	var issues []EditorSyncIssue
@@ -145,6 +169,34 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 	}
 	if len(sent) != 3 {
 		t.Fatalf("published channels %v", sent)
+	}
+
+	// Reproduce a backlog already materialized by the previous deployment.
+	// Older bulk work must not hold up a new card or starve under new edits.
+	if _, err := pool.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,fingerprint,payload,status,next_attempt_at)
+		SELECT v.id,'flowwow','mock','load-'||v.id,jsonb_build_object('variantId',v.id,'productId',p.id,
+		'packagingOnly',mod(v.id,2)=0),'prepared',CASE WHEN mod(v.id,2)=0 THEN now()-interval '1 hour' ELSE now() END
+		FROM products p JOIN product_variants v ON p.id=v.product_id WHERE starts_with(p.slug,$1)`, prefix); err != nil {
+		t.Fatal(err)
+	}
+	workerCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var lanes []bool
+	fake := editorPublisherFunc(func(_ context.Context, _ string, req ce.Request, _ ce.Progress) (ce.Result, error) {
+		lanes = append(lanes, req.PackagingOnly)
+		if len(lanes) == 16 {
+			cancel()
+		}
+		return ce.Result{Status: "synced"}, nil
+	})
+	ce.RunPublisher(workerCtx, pool, fake, "mock", slog.Default())
+	if len(lanes) != 16 {
+		t.Fatalf("processed %d ready rows in a mock batch", len(lanes))
+	}
+	for i, bulk := range lanes {
+		if bulk != (i%4 == 3) {
+			t.Fatalf("worker order %v", lanes)
+		}
 	}
 
 }
