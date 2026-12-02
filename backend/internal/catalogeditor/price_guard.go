@@ -161,11 +161,16 @@ func PriceFormula(ctx context.Context, q PriceQuery, variant int64, channel stri
 	return procurement.EditorRetailMarketplacePrice(ctx, q, variant, channel, site)
 }
 
-// FlowwowRetailPrice compensates seller charges on the item at its undiscounted price.
-// Delivery, bonus spending and direct-link exceptions are separate settlement bases.
+// FlowwowRetailPrice applies the configured seller markup or commission formula,
+// rounding up once to a whole ruble. Both input and result are in kopecks.
 func FlowwowRetailPrice(ctx context.Context, q PriceQuery, shop string, category, retail int64) (int64, error) {
 	var amount int64
-	err := q.QueryRow(ctx, `SELECT (ceil(($3::numeric/100)*100000000/(100000000-(fixed_bps+variable_bps)*(10000+vat_bps)))*100)::bigint FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=$2`, shop, category, retail).Scan(&amount)
+	err := q.QueryRow(ctx, `
+		SELECT (100 * ceil(CASE WHEN retail_markup_percent IS NOT NULL
+			THEN $3::numeric * (100 + retail_markup_percent) / 10000
+			ELSE ($3::numeric/100)*100000000/(100000000-(fixed_bps+variable_bps)*(10000+vat_bps))
+		END))::bigint
+		FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=$2`, shop, category, retail).Scan(&amount)
 	if err == pgx.ErrNoRows {
 		return 0, nil
 	}

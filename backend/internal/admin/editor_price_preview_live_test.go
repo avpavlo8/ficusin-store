@@ -42,16 +42,20 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	}
 	tag := fmt.Sprint(time.Now().UnixNano())
 	must(migrate.Apply(ctx, pool, "../../../timeweb/migrations"))
-	fee, e := ce.FlowwowRetailPrice(ctx, pool, "255831", 14, 123400)
-	must(e)
-	if fee != 147800 {
-		t.Fatalf("unexpected verified tariff %d", fee)
+	for _, price := range []struct{ retail, want int64 }{
+		{100000, 120000}, {100001, 120100}, {123400, 148100}, {1, 100},
+	} {
+		got, err := ce.FlowwowRetailPrice(ctx, pool, "255831", 14, price.retail)
+		must(err)
+		if got != price.want {
+			t.Fatalf("Flowwow markup for %d kopecks: got %d, want %d", price.retail, got, price.want)
+		}
 	}
 	for _, item := range []struct {
 		shop     string
 		category int64
 	}{{"255831", 15}, {"999999", 14}} {
-		fee, e = ce.FlowwowRetailPrice(ctx, pool, item.shop, item.category, 123400)
+		fee, e := ce.FlowwowRetailPrice(ctx, pool, item.shop, item.category, 123400)
 		must(e)
 		if fee != 0 {
 			t.Fatal("unconfirmed tariff leaking", fee)
@@ -93,13 +97,13 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	if len(preview.Warnings) != 1 || len(preview.Prices) != 2 {
 		t.Fatal(preview)
 	}
-	exec("INSERT INTO flowwow_item_tariffs VALUES('unit-test',119,false,1100,250,2200,'fixture only',now())")
+	exec("INSERT INTO flowwow_item_tariffs VALUES('unit-test',119,false,1100,250,2200,'fixture only',now(),20)")
 	preview, e = repo.PreviewEditorPrices(ctx, actor, product.ID, changes)
 	must(e)
 	if len(preview.Prices) != 3 {
 		t.Fatal(preview)
 	}
-	wantFlow := int64(147800)
+	wantFlow := int64(148100)
 	for _, line := range preview.Prices {
 		if line.Channel == "flowwow" && line.NextMinor != wantFlow {
 			t.Fatalf("Flowwow %d want %d", line.NextMinor, wantFlow)
