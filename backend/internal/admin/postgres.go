@@ -31,6 +31,7 @@ type PostgresRepository struct {
 	editorEnvironment        string
 	fileStorage              fileassets.Storage
 	editorPublicationMode    string
+	editorFlowwowShop        string
 	pool                     *pgxpool.Pool
 	notifier                 OrderNotifier
 	shipmentQuotes           ShipmentQuoteService
@@ -124,6 +125,11 @@ func (r *PostgresRepository) WithEditorPublicationMode(mode string) *PostgresRep
 	r.editorPublicationMode = mode
 	return r
 }
+func (r *PostgresRepository) WithEditorFlowwowShop(shop string) *PostgresRepository {
+	r.editorFlowwowShop = shop
+	return r
+}
+
 func editorReferenceKind(mode, kind string) string {
 	if mode == "mock" {
 		return "mock/" + kind

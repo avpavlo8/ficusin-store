@@ -165,6 +165,24 @@ func PriceFormula(ctx context.Context, q PriceQuery, variant int64, channel stri
 	return procurement.EditorRetailMarketplacePrice(ctx, q, variant, channel, site)
 }
 
+var ErrFlowwowFirstPriceUnavailable = errors.New("не задан тариф первой цены Flowwow для комнатных растений")
+
+// FlowwowFirstPrice freezes the first seller price in a new publication. The
+// markup is currently authorized only for this shop's potted-plant category.
+func FlowwowFirstPrice(ctx context.Context, q PriceQuery, shop string, category, retail int64) (int64, error) {
+	if shop != "255831" || category != 14 {
+		return retail, nil
+	}
+	amount, err := FlowwowRetailPrice(ctx, q, shop, category, retail)
+	if err != nil {
+		return 0, err
+	}
+	if amount == 0 {
+		return 0, ErrFlowwowFirstPriceUnavailable
+	}
+	return amount, nil
+}
+
 // FlowwowRetailPrice applies the configured seller markup or commission formula,
 // rounding up once to a whole ruble. Both input and result are in kopecks.
 func FlowwowRetailPrice(ctx context.Context, q PriceQuery, shop string, category, retail int64) (int64, error) {

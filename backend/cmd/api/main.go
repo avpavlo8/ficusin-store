@@ -281,7 +281,6 @@ func main() {
 	editorReferences := integration.NewMarketplaceExecutor(cfg.CatalogMarketplaces.WBToken, cfg.CatalogMarketplaces.OzonClientID, cfg.CatalogMarketplaces.OzonAPIKey).WithWBRequestLimiter(procurementStore).WithIntegrationRequestLimiter(procurementStore)
 	avitoService := avito.New(pool, cfg.Marketplaces.AvitoClientID, cfg.Marketplaces.AvitoClientSecret, cfg.SiteURL, cfg.Marketplaces.AvitoAddress, cfg.Marketplaces.AvitoManagerName, cfg.Marketplaces.AvitoContactPhone, cfg.Marketplaces.AvitoCategory, cfg.Marketplaces.AvitoGoodsType)
 	flowwowService := &flowwow.Service{Pool: pool, Client: flowwowClient, Mode: cfg.CatalogPublicationMode}
-	go flowwowService.Run(ctx, logger)
 
 	var editorPublisher catalogeditor.Publisher
 	if cfg.CatalogPublicationMode == "mock" {
@@ -301,6 +300,8 @@ func main() {
 			"saby": &integration.SabyEditorPublisher{Client: sabyProcurementClient},
 		}
 	}
+	adminRepository.WithEditorFlowwowShop(flowwowService.Client.ShopID())
+	go flowwowService.Run(ctx, logger)
 	if editorPublisher != nil {
 		prices := &integration.EditorPricePublisher{Flowwow: flowwowService.Client, Marketplaces: editorReferences, Saby: sabyProcurementClient, Avito: avitoService, Mock: cfg.CatalogPublicationMode == "mock"}
 		adminRepository.WithEditorPriceReader(prices)

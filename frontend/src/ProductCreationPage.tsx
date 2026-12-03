@@ -832,9 +832,11 @@ export function ProductCreationPage({
     variant.flowwow.mode === "create" &&
     variant.flowwow.articleCheck === "absent" &&
     !variant.flowwow.publicationPaused;
+  const flowwowCategory = variant.flowwow?.category.id || "";
   const flowwowQuote = useFlowwowRetailQuote(
-    remoteLoaded && !creatingFlowwowCard ? variant.flowwow?.category.id || "" : "",
+    remoteLoaded ? flowwowCategory : "",
     variant.price,
+    Boolean(creatingFlowwowCard),
   );
   const manualMarketplacePrices = variant.marketplacePriceMode === "manual";
   const pricingKey = JSON.stringify({
@@ -2160,8 +2162,8 @@ export function ProductCreationPage({
                         title={
                           creatingFlowwowCard ? "При создании карточки" : "Расчёт по цене сайта"
                         }
-                        value={creatingFlowwowCard ? variant.price : flowwowQuote.price}
-                        placeholder={creatingFlowwowCard ? "" : flowwowQuote.placeholder}
+                        value={flowwowQuote.price}
+                        placeholder={flowwowQuote.placeholder}
                       />
                       {creatingFlowwowCard && (
                         <small className="editor-secondary">При создании карточки</small>

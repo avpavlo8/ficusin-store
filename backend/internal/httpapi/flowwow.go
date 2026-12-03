@@ -3,13 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 	"net/http"
 	"strconv"
+
+	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 )
 
 type flowwowService interface {
-	RetailQuote(context.Context, int64, int64) (int64, error)
+	RetailQuote(context.Context, int64, int64, bool) (int64, error)
 	List(context.Context) (any, error)
 	Reference(context.Context, string, string) (json.RawMessage, error)
 	Remote(context.Context, int) (any, error)
@@ -34,7 +35,12 @@ func flowwowHandler(h adminHandlers, s flowwowService, kind string) http.Handler
 				writeJSON(w, http.StatusBadRequest, errorResponse{Error: "Проверьте подкатегорию Flowwow и цену сайта"})
 				return
 			}
-			price, err := s.RetailQuote(r.Context(), category, retail)
+			operation := r.URL.Query().Get("operation")
+			if r.URL.Query().Has("operation") && operation != "create" {
+				writeJSON(w, http.StatusBadRequest, errorResponse{Error: "Неизвестная операция расчёта цены Flowwow"})
+				return
+			}
+			price, err := s.RetailQuote(r.Context(), category, retail, operation == "create")
 			if err != nil {
 				h.logger.Error("flowwow retail quote", "error", err)
 				writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "Не удалось рассчитать цену Flowwow"})

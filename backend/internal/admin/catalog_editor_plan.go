@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	urlpkg "net/url"
@@ -371,6 +372,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if linked["ozon"] != "" {
 			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.selectsNewArticle("ozon", v.Marketplace.Ozon)
 		}
+		// A replacement can resolve to an existing Flowwow card, whose category
+		// is then authoritative. The adapter requires a category before creating.
+		if replacing["flowwow"] && v.Flowwow.Mode != "link" && v.Flowwow.Category.ID == "" {
+			validation.Flowwow.Enabled = false
+		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
 			return err
 		}
@@ -584,7 +590,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			channelBarcode := barcode
 			if action == "resolve" || newFromConflict {
 				// A replacement card cannot reuse a barcode still owned by the old card.
-				e := tx.QueryRow(ctx, `SELECT payload->>'barcode' FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND payload->>'action'=$4 AND payload->'channel'->>'article'=$3`, v.VariantID, channel, v.Marketplace.SellerArticle(channel), action).Scan(&channelBarcode)
+				article := v.Marketplace.SellerArticle(channel)
+				if ch.Article != nil {
+					article = strings.TrimSpace(*ch.Article)
+				}
+				e := tx.QueryRow(ctx, `SELECT payload->>'barcode' FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND payload->>'action'=$4 AND payload->'channel'->>'article'=$3`, v.VariantID, channel, article, action).Scan(&channelBarcode)
 				if e == pgx.ErrNoRows {
 					e = tx.QueryRow(ctx, `SELECT catalog_editor_barcode()`).Scan(&channelBarcode)
 				}
@@ -612,6 +622,29 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			if channel == "flowwow" {
 				payload["name"], payload["description"] = productName, description
+				// For resolve the adapter uses this price only when no existing card is found.
+				if action == "create" || action == "resolve" {
+					if action == "resolve" && ch.Category.ID == "" {
+						// Only an existing remote card can be linked without its category.
+						payload["priceMinor"] = int64(0)
+					} else {
+						categoryID, err := strconv.ParseInt(ch.Category.ID, 10, 64)
+						if err != nil || categoryID <= 0 {
+							return fmt.Errorf("%w: выберите подкатегорию Flowwow", ErrInvalidInput)
+						}
+						if price <= 0 {
+							return fmt.Errorf("%w: для первой цены Flowwow нужна положительная цена сайта", ErrInvalidInput)
+						}
+						amount, err := catalogeditor.FlowwowFirstPrice(ctx, tx, r.editorFlowwowShop, categoryID, price)
+						if errors.Is(err, catalogeditor.ErrFlowwowFirstPriceUnavailable) {
+							return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+						}
+						if err != nil {
+							return err
+						}
+						payload["priceMinor"] = amount
+					}
+				}
 			}
 			raw, _ := json.Marshal(payload)
 			hash := editorPublicationFingerprint(channel, raw)

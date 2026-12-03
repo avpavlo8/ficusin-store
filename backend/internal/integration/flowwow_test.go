@@ -92,6 +92,65 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		t.Fatalf("inventory %+v", remote)
 	}
 }
+func TestFlowwowReplacementVerifiesFirstPriceOnlyForNewCard(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	request.Action = "resolve"
+	request.Channel.Category.ID = "14"
+	request.PriceMinor = 148100
+	advance := func(p ce.Progress) ce.Result {
+		t.Helper()
+		result, err := client.Advance(ctx, "flowwow", request, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	create := advance(ce.Progress{})
+	if create.Progress.Stage != "create" {
+		t.Fatalf("expected new card: %+v", create)
+	}
+	accepted := advance(create.Progress)
+	mock := client.client.Transport.(*flowwowMockTransport)
+	card := mock.cards[request.SKU]
+	if card.Price != "1481.00" {
+		t.Fatalf("first price %q", card.Price)
+	}
+	card.Price = "1234.00"
+	mock.cards[request.SKU] = card
+	if read := advance(accepted.Progress); read.Status != "queued" || read.Progress.Stage != "verify" {
+		t.Fatalf("wrong first price accepted: %+v", read)
+	}
+	card.Price = "1481.00"
+	mock.cards[request.SKU] = card
+	if read := advance(accepted.Progress); read.Status != "synced" {
+		t.Fatalf("correct first price rejected: %+v", read)
+	}
+	request.PriceMinor = 250000
+	found := advance(ce.Progress{})
+	if found.Progress.Stage != "update" {
+		t.Fatalf("existing card not found: %+v", found)
+	}
+	updated := advance(found.Progress)
+	if read := advance(updated.Progress); read.Status != "synced" || mock.cards[request.SKU].Price != "1481.00" {
+		t.Fatalf("existing external price changed or rejected: %+v, %s", read, mock.cards[request.SKU].Price)
+	}
+	// A replacement may not know the category until it has found the target.
+	request.PriceMinor = 0
+	request.Channel.Category.ID = ""
+	found = advance(ce.Progress{})
+	updated = advance(found.Progress)
+	if read := advance(updated.Progress); read.Status != "synced" || mock.cards[request.SKU].Price != "1481.00" {
+		t.Fatalf("unknown category blocked an existing card: %+v", read)
+	}
+	request.SKU = "MISSING"
+	if out, err := client.Advance(ctx, "flowwow", request, ce.Progress{}); err == nil || out.Progress.Stage == "create" {
+		t.Fatalf("missing category allowed creation: %+v %v", out, err)
+	}
+
+}
+
 func TestFlowwowLostCreateIsNeverReplayed(t *testing.T) {
 	c := NewMockFlowwowClient()
 	transport := c.client.Transport
