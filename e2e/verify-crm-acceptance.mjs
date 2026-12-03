@@ -152,7 +152,7 @@ try {
     await page.locator('#workspace-content').getByRole('button',{name:'Закупки',exact:true}).click();
     await expect(page.getByRole('combobox',{name:'Статус закупки',exact:true})).toHaveValue('active');
     const purchaseSnapshot=await api.get('/api/v1/admin/procurement');expect(purchaseSnapshot.status()).toBe(200);
-    const activePurchases=(await purchaseSnapshot.json()).orders.filter(order=>!['received','cancelled'].includes(order.status));
+    const activePurchases=(await purchaseSnapshot.json()).orders.filter(order=>!['received','cancelled','draft'].includes(order.status));
     expect(activePurchases.map(order=>order.orderNumber)).toEqual(expect.arrayContaining(['CRM-STAGE-06','CRM-STAGE-07']));
     await expect(page.locator('.procurement-orders tbody tr')).toHaveCount(Math.min(5,activePurchases.length));
     await expect(page.getByText(`Закупок: ${activePurchases.length}`,{exact:true})).toBeVisible();
