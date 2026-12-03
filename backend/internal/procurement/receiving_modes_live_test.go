@@ -239,6 +239,8 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	must(err)
 	_, err = store.ResolveAlias(ctx, actor, pendingAlias, AliasResolution{MatchStatus: "confirmed", SabyID: cards[0]})
 	must(err)
+	_, err = store.UpdateOrderLine(ctx, actor, pendingLine, OrderLineUpdate{PotDiameterCM: &pot, HeightCM: &height})
+	must(err)
 	awaiting := "awaiting_catalog"
 	pendingDetail, err = store.UpdateOrderLine(ctx, actor, pendingLine, OrderLineUpdate{ReceivingMode: &awaiting})
 	must(err)

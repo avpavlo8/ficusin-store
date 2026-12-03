@@ -58,7 +58,7 @@ func TestCatalogReviewOnlyIncludesUnresolvedActivePurchaseLines(t *testing.T) {
 	if line.MatchAlias == nil || line.MatchAlias.ID != invoiceAliasID || line.MatchAlias.RawName != "Citr Mix" || line.MatchAlias.SupplierName != detail.Order.SupplierName {
 		t.Fatalf("wrong actionable alias %+v", line.MatchAlias)
 	}
-	if !strings.Contains(strings.Join(detail.Validation.Blockers, "|"), "Не выбраны товары СБИС: 1") {
+	if !strings.Contains(strings.Join(detail.Validation.Blockers, "|"), "Не сопоставлены позиции: 1") {
 		t.Fatalf("ambiguous blocker %v", detail.Validation.Blockers)
 	}
 	// Historical names and rows remain stored, but must not become work items.

@@ -163,7 +163,9 @@ try {
     const invoiceOrder=activePurchases.find(order=>order.orderNumber==='CRM-STAGE-06');
     const invoiceDialog=page.getByRole('dialog',{name:`Закупка № ${invoiceOrder.id}`,exact:true});
     await expect(invoiceDialog).toBeVisible();
-    await expect(invoiceDialog.getByRole('tab',{name:/^Только в закупке/})).toHaveAttribute('aria-selected','true');
+    await invoiceDialog.getByLabel('Фильтр строк закупки').click();
+    await expect(invoiceDialog.getByRole('tab',{name:/^Требуют решения/})).toHaveAttribute('aria-selected','true');
+    await invoiceDialog.getByRole('tab',{name:/^Только в закупке/}).click();
     const missingPlant=invoiceDialog.getByRole('row').filter({hasText:'NL-V-09'});
     await expect(missingPlant).toContainText('8 шт.');
     await expect(missingPlant.getByRole('button',{name:'Выбрать из инвойса',exact:true})).toBeEnabled();
@@ -184,6 +186,8 @@ try {
     const readyOrder=activePurchases.find(order=>order.orderNumber==='CRM-STAGE-07');
     const costDialog=page.getByRole('dialog',{name:`Закупка № ${readyOrder.id}`,exact:true});
     await expect(costDialog).toBeVisible();
+    await costDialog.getByLabel('Фильтр строк закупки').click();
+    await costDialog.getByRole('tab',{name:/^Все/}).click();
     await expect(costDialog.getByText('В учёте (отдельно от партии): 945 ₽',{exact:true})).toBeVisible();
     await expect(costDialog.getByText('Черновик создан · ждёт проведения',{exact:true})).toBeVisible();
     await expect(costDialog.getByRole('button',{name:'Завершить приёмку',exact:true})).toHaveCount(0);

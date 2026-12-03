@@ -33,8 +33,8 @@ export function ProcurementLineEditor({
   const reviewingDimensions =
     kind === "dimensions" && (line.invoicedQuantity ?? 0) > 0 && !line.dimensionsReviewed;
   const siteDimensions = [
-    line.cataloguePotDiameterCm && `D${line.cataloguePotDiameterCm}`,
-    line.catalogueHeightCm && `H${line.catalogueHeightCm} см`,
+    line.cataloguePotDiameterCm && `горшок ${line.cataloguePotDiameterCm} см`,
+    line.catalogueHeightCm && `высота ${line.catalogueHeightCm} см`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -116,9 +116,12 @@ export function ProcurementLineEditor({
                 <p>
                   Инвойс:{" "}
                   {line.matchAlias?.potDiameterCm
-                    ? `D${line.matchAlias.potDiameterCm}`
-                    : "D не указан"}
-                  , {line.matchAlias?.heightCm ? `H${line.matchAlias.heightCm} см` : "H не указана"}
+                    ? `горшок ${line.matchAlias.potDiameterCm} см`
+                    : "горшок не указан"}
+                  ,{" "}
+                  {line.matchAlias?.heightCm
+                    ? `высота ${line.matchAlias.heightCm} см`
+                    : "высота не указана"}
                   . Карточка сайта: {siteDimensions || line.catalogueLabel || "размеры не указаны"}.
                 </p>
                 {reviewingDimensions && (

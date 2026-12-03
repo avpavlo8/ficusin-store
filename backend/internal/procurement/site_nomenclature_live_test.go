@@ -79,4 +79,87 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 		t.Fatal("legacy invoice-only row without an alias could not select the site variant")
 	}
 
+	// Reproduce purchase 23: first pair an unknown plan with two invoice names,
+	// then reload and select one site variant for the whole group.
+	store = store.WithFileStorage(newPrivateTestFileStorage())
+	buyer := Actor{CustomerID: actor, Role: "owner"}
+	pot, height := 9.0, 20.0
+	input := PlanCreate{SupplierID: supplier, SourceKind: "manual", Items: []PlanItem{{RawName: "Аглаонема микс", Quantity: 12, ExpectedUnitPrice: 4.25, PotDiameterCM: &pot, HeightCM: &height}}}
+	plan, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", plan.ID)
+	parsed := ParsedDocument{ParserKind: "domestic_payment_invoice", DocumentNumber: code, Currency: "RUB", ArithmeticOK: true, ProductSubtotal: 51, DocumentTotal: 51, CalculatedTotal: 51}
+	for i, name := range []string{"Aglao Mix", "Aglao Assorted"} {
+		parsed.Lines = append(parsed.Lines, ParsedLine{SourcePage: 1, SourceLine: i + 1, RawName: name, Quantity: 6, UnitPrice: 4.25, LineTotal: 25.5, PotDiameterCM: &pot, HeightCM: &height, LoadUnit: "1"})
+	}
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: plan.ID, FileName: "aglao.pdf", ContentType: "application/pdf", Content: []byte("%PDF-" + code)}, parsed)
+	must(err)
+	detail, err := store.OrderDetail(ctx, plan.ID)
+	must(err)
+	var parent int64
+	var ids []int64
+	for _, row := range detail.Lines {
+		if row.OrderedQuantity > 0 {
+			parent = row.ID
+		} else {
+			ids = append(ids, row.ID)
+		}
+	}
+	if len(ids) != 2 || parent == 0 {
+		t.Fatalf("missing invoice fixture: %+v", detail.Lines)
+	}
+	_, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{InvoiceLineIDs: ids})
+	must(err)
+	detail, err = store.OrderDetail(ctx, plan.ID)
+	must(err)
+	if len(detail.Lines) != 1 || detail.Lines[0].CanonicalVariantID != nil || detail.Lines[0].MatchStatus != "unmatched" || detail.Lines[0].ReconciliationStatus != "matched" || detail.Lines[0].Quantity != 12 || detail.Lines[0].UnitPrice != 4.25 || detail.Validation.CanCalculate {
+		t.Fatalf("pending site selection after reload: %+v", detail)
+	}
+	if _, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{InvoiceLineIDs: ids}); err == nil {
+		t.Fatal("duplicate invoice selection succeeded")
+	}
+	var learned int
+	countLearned := func() int {
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM procurement_supplier_aliases WHERE supplier_id=$1 AND raw_name IN ('Aglao Mix','Aglao Assorted','Аглаонема микс') AND canonical_variant_id=$2 AND match_status='confirmed'`, supplier, variant).Scan(&learned))
+		return learned
+	}
+	if countLearned() != 0 {
+		t.Fatal("prematurely learned supplier names")
+	}
+	_, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{SiteVariantID: &variant})
+	must(err)
+	if countLearned() != 3 {
+		t.Fatalf("learned %d of 3 names", learned)
+	}
+
+	input.Items[0].SiteVariantID = variant
+	known, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", known.ID)
+	parsed.DocumentNumber += "-2"
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: known.ID, FileName: "aglao-repeat.pdf", ContentType: "application/pdf", Content: []byte("%PDF-repeat-" + code)}, parsed)
+	must(err)
+	detail, err = store.OrderDetail(ctx, known.ID)
+	must(err)
+	if len(detail.Lines) != 1 || detail.Lines[0].CanonicalVariantID == nil || *detail.Lines[0].CanonicalVariantID != variant || detail.Lines[0].Quantity != 12 || detail.Lines[0].MatchStatus != "confirmed" {
+		t.Fatalf("next order lost the site card: %+v", detail.Lines)
+	}
+
+	if detail.Validation.CanCalculate {
+		t.Fatal("unreviewed dimensions allowed calculation")
+	}
+	if _, err = store.CalculateOrder(ctx, buyer, known.ID, CalculationInput{ExchangeRate: 1}); err == nil {
+		t.Fatal("calculated without measurements")
+	}
+	_, err = store.UpdateOrderLine(ctx, buyer, detail.Lines[0].ID, OrderLineUpdate{PotDiameterCM: &pot, HeightCM: &height})
+	must(err)
+	// Older invoices store an absent packaging amount as NULL.
+	_, err = pool.Exec(ctx, `UPDATE procurement_documents SET package_total=NULL WHERE procurement_order_id=$1`, known.ID)
+	must(err)
+	detail, err = store.CalculateOrder(ctx, buyer, known.ID, CalculationInput{ExchangeRate: 1})
+	must(err)
+	if detail.Order.Status != "ready_to_receive" || detail.Lines[0].ProposedRetailRUB == nil {
+		t.Fatal("measured site-only plant did not reach pricing")
+	}
+
 }

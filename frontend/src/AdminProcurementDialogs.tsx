@@ -1,9 +1,9 @@
 import { AdminProductSearch } from "./AdminProductSearch";
 import { NumericInput } from "./NumericInput";
 import { currentActionFailures, recommendedPackageCount } from "./lib/procurement-state";
-import { receivingModeLabel } from "./procurementUX";
+import { receivingModeLabel, formatOrderUnitPrice } from "./procurementUX";
 import type { PublicationNotice } from "./ProcurementChangesTable";
-import { ProcurementLineEditor } from "./ProcurementLineEditor";
+
 import { ProcurementReceivingDialog } from "./ProcurementReceivingDialog";
 import {
   lazy,
@@ -39,6 +39,10 @@ import type {
   ProcurementSettings,
 } from "./adminTypes";
 
+const ProcurementLineEditor = lazy(() =>
+  import("./ProcurementLineEditor").then((module) => ({ default: module.ProcurementLineEditor })),
+);
+const ProcurementDecisionList = lazy(() => import("./ProcurementDecisionList"));
 const ProcurementOrderDocuments = lazy(() => import("./ProcurementOrderDocuments"));
 const ProcurementSiteMatchDialog = lazy(() => import("./ProcurementSiteMatchDialog"));
 const ProcurementOrderCosts = lazy(() => import("./ProcurementOrderCosts"));
@@ -62,11 +66,6 @@ const reconciliationLabel = (value: string) =>
     excluded: "Исключено",
     superseded: "Прошлая версия",
   })[value] || value;
-const formatOrderUnitPrice = (value: number) =>
-  value.toLocaleString("ru-RU", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 4,
-  });
 const decimalNumber = (value: string) => Number(value.trim().replace(",", "."));
 const displayPrice = (value: string | number | null | undefined) => {
   const text = String(value ?? "")
@@ -131,6 +130,7 @@ export function ProcurementPlanDialog({
   });
   type NumericDraft = string;
   type DraftLine = {
+    siteVariantId?: number;
     id: string;
     sabyId: string;
     sabyName: string;
@@ -434,13 +434,17 @@ export function ProcurementPlanDialog({
         ? [makeLine(recommendation)]
         : [...current, makeLine(recommendation)],
     );
-  const addSabyProduct = (candidate: NomenclatureCandidate) => {
+  const addSiteProduct = (candidate: NomenclatureCandidate) => {
     const recommendation = recommendationsFor(supplierId).find(
-      (item) => item.sabyId === candidate.sabyId,
+      (item) => candidate.sabyId && item.sabyId === candidate.sabyId,
     );
-    const line = recommendation
-      ? makeLine(recommendation)
-      : { ...makeLine(), id: candidate.sabyId, sabyId: candidate.sabyId, sabyName: candidate.name };
+    const line = {
+      ...makeLine(recommendation),
+      id: `variant-${candidate.variantId}`,
+      siteVariantId: candidate.variantId,
+      sabyId: candidate.sabyId,
+      sabyName: candidate.name,
+    };
     setItems((current) =>
       current.length === 1 && isEmptyLine(current[0]) ? [line] : [...current, line],
     );
@@ -520,6 +524,7 @@ export function ProcurementPlanDialog({
     },
     items: selected.map((item) => ({
       sabyId: item.sabyId,
+      siteVariantId: item.siteVariantId,
       rawName: item.sabyName || item.category,
       category: item.category,
       supplierArticle: item.article,
@@ -576,14 +581,19 @@ export function ProcurementPlanDialog({
       setSearchingSaby(true);
       requestTimeout = window.setTimeout(() => controller.abort(), 8000);
       void api<{ items: NomenclatureCandidate[] }>(
-        `/api/v1/admin/procurement/nomenclature?q=${encodeURIComponent(sabyQuery.trim())}`,
+        `/api/v1/admin/procurement/nomenclature?source=site&q=${encodeURIComponent(sabyQuery.trim())}`,
         { signal: controller.signal },
       )
         .then((result) => {
           if (!cancelled)
             setSabyResults(
               result.items.filter(
-                (candidate) => !items.some((line) => line.sabyId === candidate.sabyId),
+                (candidate) =>
+                  !items.some(
+                    (line) =>
+                      line.siteVariantId === candidate.variantId ||
+                      (!line.siteVariantId && candidate.sabyId && line.sabyId === candidate.sabyId),
+                  ),
               ),
             );
         })
@@ -591,7 +601,7 @@ export function ProcurementPlanDialog({
           if (!cancelled)
             onError(
               (error as Error).name === "AbortError"
-                ? "Поиск занял слишком много времени. Попробуйте точный код СБИС."
+                ? "Поиск занял слишком много времени. Попробуйте артикул сайта."
                 : (error as Error).message,
             );
         })
@@ -870,7 +880,7 @@ export function ProcurementPlanDialog({
                 <thead>
                   <tr>
                     <th scope="col">Название у поставщика</th>
-                    <th scope="col">Товар / связь с СБИС</th>
+                    <th scope="col">Товар сайта</th>
                     <th scope="col">Артикул</th>
                     <th scope="col">
                       Горшок · высота<small>см</small>
@@ -921,9 +931,9 @@ export function ProcurementPlanDialog({
                             placeholder="Например, Ficus lyrata"
                           />
                         </td>
-                        <td data-label="Товар / связь с СБИС">
+                        <td data-label="Товар сайта">
                           <div className="procurement-composition-product-name">
-                            {item.sabyId ? (
+                            {item.siteVariantId || item.sabyId ? (
                               <strong>{item.sabyName}</strong>
                             ) : (
                               <input
@@ -1191,23 +1201,22 @@ export function ProcurementPlanDialog({
             </button>
           </header>
           <label className="procurement-saby-search">
-            <span>Добавить товар из СБИС</span>
+            <span>Добавить товар с сайта</span>
             <input
               value={sabyQuery}
               onChange={(event) => setSabyQuery(event.target.value)}
               placeholder="Название, код или артикул"
             />
-            <small>Каталог СБИС</small>
           </label>
           <div className="procurement-recommendation-list">
             {sabyQuery.trim().length >= 2 ? (
               searchingSaby ? (
                 <div className="procurement-plan-empty">
-                  <span>Ищем в каталоге СБИС…</span>
+                  <span>Ищем в каталоге сайта…</span>
                 </div>
               ) : sabyResults.length ? (
                 sabyResults.map((item) => (
-                  <article key={item.sabyId} className="procurement-saby-result">
+                  <article key={item.variantId} className="procurement-saby-result">
                     <div>
                       <div className="procurement-saby-title">
                         <strong>{item.name}</strong>
@@ -1223,7 +1232,7 @@ export function ProcurementPlanDialog({
                         Продажи и рекомендация подтянутся после добавления товара.
                       </small>
                     </div>
-                    <button className="admin-primary" onClick={() => addSabyProduct(item)}>
+                    <button className="admin-primary" onClick={() => addSiteProduct(item)}>
                       + Добавить
                     </button>
                   </article>
@@ -1231,7 +1240,7 @@ export function ProcurementPlanDialog({
               ) : (
                 <div className="procurement-plan-empty">
                   <strong>Товар не найден</strong>
-                  <span>Проверьте название или обновите каталог СБИС.</span>
+                  <span>Проверьте название или артикул на сайте.</span>
                 </div>
               )
             ) : availableRecommendations.length ? (
@@ -1285,6 +1294,7 @@ export function ProcurementPlanDialog({
 
 export function ProcurementOrderDetailDialog({
   orderId,
+  initialSection,
   documents = [],
   settings,
   canDelete,
@@ -1293,6 +1303,7 @@ export function ProcurementOrderDetailDialog({
   onError: externalError,
 }: {
   orderId: number;
+  initialSection?: "lines" | "documents" | "costs";
   documents?: ProcurementDocument[];
   settings?: ProcurementSettings;
   canDelete: boolean;
@@ -1311,8 +1322,8 @@ export function ProcurementOrderDetailDialog({
   const [lineWindow, setLineWindow] = useState({ scope: "", count: 5 });
   const [batchWindows, setBatchWindows] = useState<Record<number, number>>({});
   const [selectedLineFilter, setLineFilter] = useState<string>();
-  const [orderSection, setOrderSection] = useState<"lines" | "documents" | "costs">(() =>
-    window.location.hash === "#procurement-prices" ? "costs" : "lines",
+  const [orderSection, setOrderSection] = useState<"lines" | "documents" | "costs">(
+    () => initialSection ?? (window.location.hash === "#procurement-prices" ? "costs" : "lines"),
   );
   const [rowPricesVisible, setRowPricesVisible] = useState<boolean>();
   const lineTabsID = useId();
@@ -1671,8 +1682,15 @@ export function ProcurementOrderDetailDialog({
           body: JSON.stringify({ invoiceLineIds: invoiceLines.map((line) => line.id) }),
         },
       );
-      setDetail(normalizeProcurementOrderDetail(item));
+      const refreshed = normalizeProcurementOrderDetail(item);
+      setDetail(refreshed);
       setPairingLineID(null);
+      const paired = refreshed.lines.find((line) => line.id === plannedLine.id);
+      if (paired && !paired.canonicalVariantId) {
+        setLineFilter("decisions");
+        setLineQuery("");
+        setMatchingLine(paired);
+      }
       onSaved();
     } finally {
       setSaving(false);
@@ -1890,12 +1908,27 @@ export function ProcurementOrderDetailDialog({
                     0,
                   ) !== line.invoicedQuantity)
               : !line.invoiceExcluded && line.reconciliationStatus === filter);
-  const linesForFilter = (filter: string) =>
-    filter === "invoice_only"
-      ? pendingInvoiceLines
-      : filter === "all"
-        ? [...purchaseLines, ...pendingInvoiceLines]
-        : purchaseLines.filter((line) => matchesFilter(line, filter));
+  const decisionFor = (line: ProcurementOrderLine) => {
+    if (line.invoiceExcluded) return "";
+    if (line.reconciliationStatus === "missing") return "missing";
+    if (pendingInvoiceIDs.has(line.id)) return "invoice_only";
+    if (needsSiteCard(line) || line.receivingMode === "awaiting_catalog") return "unmatched";
+    if (matchesFilter(line, "changed")) return "changed";
+    if (needsCalculationData(line)) return "calculation_data";
+    if (needsDimensionReview(line)) return "dimensions";
+    if (matchesFilter(line, "receiving_assortment")) return "receiving_assortment";
+    if (matchesFilter(line, "receiving_customer_handoff")) return "receiving_customer_handoff";
+    return "";
+  };
+  const decisions = (detail?.lines || []).filter((line) => decisionFor(line));
+  const linesForFilter = (filter: string): ProcurementOrderLine[] =>
+    filter === "decisions"
+      ? decisions
+      : filter === "invoice_only"
+        ? pendingInvoiceLines
+        : filter === "all"
+          ? [...purchaseLines, ...pendingInvoiceLines]
+          : purchaseLines.filter((line) => matchesFilter(line, filter));
   const reviewGroups = [
     {
       value: "missing",
@@ -1938,7 +1971,7 @@ export function ProcurementOrderDetailDialog({
     { value: "receiving_awaiting_catalog", label: "Выбрать карточки" },
   ].map((group) => ({ ...group, count: linesForFilter(group.value).length }));
   const nextReview = isReviewing && reviewGroups.find((group) => group.hint && group.count > 0);
-  const lineFilter = selectedLineFilter ?? (nextReview ? nextReview.value : "all");
+  const lineFilter = selectedLineFilter ?? (isReviewing && decisions.length ? "decisions" : "all");
   const missingInvoiceView = lineFilter === "missing";
   useEffect(() => {
     if (orderSection !== "lines") return;
@@ -1952,6 +1985,9 @@ export function ProcurementOrderDetailDialog({
   }, [lineFilter, orderSection]);
   const activeReview = reviewGroups.find((group) => group.value === lineFilter && group.count > 0);
   const lineTabs = [
+    ...(isReviewing
+      ? [{ value: "decisions", label: "Требуют решения", count: decisions.length }]
+      : []),
     { value: "all", label: "Все", count: linesForFilter("all").length },
     ...reviewGroups.filter(
       (group) =>
@@ -1964,7 +2000,9 @@ export function ProcurementOrderDetailDialog({
     (blocker) =>
       blocker !== "Не загружен инвойс или счёт" &&
       !dimensionBlockers.has(blocker) &&
+      !blocker.startsWith("Не сопоставлены позиции:") &&
       !blocker.startsWith("Не выбраны товары СБИС:") &&
+      !blocker.startsWith("Проверьте размеры растений:") &&
       !blocker.startsWith("Не заполнены размеры:"),
   );
   const filteredLines = linesForFilter(lineFilter).filter(matchesSearch);
@@ -1973,12 +2011,13 @@ export function ProcurementOrderDetailDialog({
   const shownLines = visibleLines.length + visibleInvoiceLines.length;
   const lineScope = JSON.stringify([orderId, lineFilter, lineQuery]);
   const lineLimit = lineWindow.scope === lineScope ? lineWindow.count : 5;
-  const pagedLines = visibleLines.slice(0, lineLimit);
-  const pagedInvoiceLines = visibleInvoiceLines.slice(
-    0,
-    Math.max(0, lineLimit - pagedLines.length),
-  );
-  const displayedLines = pagedLines.length + pagedInvoiceLines.length;
+  const inDecisions = lineFilter === "decisions";
+  const pagedLines = inDecisions ? [] : visibleLines.slice(0, lineLimit);
+  const pagedInvoiceLines = inDecisions
+    ? []
+    : visibleInvoiceLines.slice(0, Math.max(0, lineLimit - pagedLines.length));
+  const decisionPage = inDecisions ? filteredLines.slice(0, lineLimit) : [];
+  const displayedLines = pagedLines.length + pagedInvoiceLines.length + decisionPage.length;
   const selectLineTab = (value: string) => {
     setLineQuery("");
     setLineFilter(value);
@@ -1989,8 +2028,9 @@ export function ProcurementOrderDetailDialog({
       const tab = lineTabsRef.current?.querySelector<HTMLElement>(
         '[role="tab"][aria-selected="true"]',
       );
-      tab?.focus();
-      tab?.scrollIntoView({ block: "nearest" });
+      const target = tab?.closest("details:not([open])")?.querySelector("summary") ?? tab;
+      (target as HTMLElement | null)?.focus();
+      target?.scrollIntoView({ block: "nearest" });
     });
   };
   const changedLines = linesForFilter("changed").filter(
@@ -2230,11 +2270,26 @@ export function ProcurementOrderDetailDialog({
             <nav className="procurement-order-sections" aria-label="Разделы закупки">
               <button
                 type="button"
-                aria-pressed={orderSection === "lines"}
-                onClick={() => setOrderSection("lines")}
+                aria-pressed={orderSection === "lines" && lineFilter !== "dimensions"}
+                onClick={() => {
+                  setOrderSection("lines");
+                  if (lineFilter === "dimensions") setLineFilter(undefined);
+                }}
               >
                 {closed ? "Состав" : "Сверка"}
               </button>
+              {isReviewing && (
+                <button
+                  type="button"
+                  aria-pressed={orderSection === "lines" && lineFilter === "dimensions"}
+                  onClick={() => {
+                    setOrderSection("lines");
+                    selectLineTab("dimensions");
+                  }}
+                >
+                  Приёмка
+                </button>
+              )}
               <button
                 type="button"
                 aria-pressed={orderSection === "documents"}
@@ -2292,14 +2347,22 @@ export function ProcurementOrderDetailDialog({
               {!closed && (
                 <div className="procurement-review-heading">
                   <div>
-                    <h3>{needsInvoice ? "Загрузите инвойс" : "Сверка инвойса"}</h3>
+                    <h3>
+                      {needsInvoice
+                        ? "Загрузите инвойс"
+                        : lineFilter === "dimensions"
+                          ? "Приёмка и замеры"
+                          : "Сверка инвойса"}
+                    </h3>
                     {needsInvoice ? (
                       <p>После загрузки здесь появятся расхождения с планом.</p>
                     ) : activeReview?.hint ? (
                       <p>{activeReview.hint}</p>
-                    ) : nextReview ? (
+                    ) : nextReview && !inDecisions ? (
                       <p>Следующий шаг · {nextReview.label.toLocaleLowerCase("ru")}</p>
-                    ) : !detail.validation.canCalculate && otherBlockers.length > 0 ? (
+                    ) : !inDecisions &&
+                      !detail.validation.canCalculate &&
+                      otherBlockers.length > 0 ? (
                       <p>Проверьте данные, которые мешают расчёту.</p>
                     ) : null}
                   </div>
@@ -2307,7 +2370,7 @@ export function ProcurementOrderDetailDialog({
                     <button className="admin-primary" onClick={() => openOrderSection("documents")}>
                       Открыть документы
                     </button>
-                  ) : !activeReview?.hint && nextReview ? (
+                  ) : !inDecisions && !activeReview?.hint && nextReview ? (
                     <button
                       className="admin-primary"
                       onClick={() => {
@@ -2340,7 +2403,7 @@ export function ProcurementOrderDetailDialog({
                   </button>
                 </div>
               )}
-              {!closed && otherBlockers.length > 0 && (
+              {!closed && otherBlockers.length > 0 && (!inDecisions || invoiceTotalMismatch) && (
                 <details className="procurement-review-blockers" open={invoiceTotalMismatch}>
                   <summary>Что мешает расчёту</summary>
                   <ul>
@@ -2350,49 +2413,55 @@ export function ProcurementOrderDetailDialog({
                   </ul>
                 </details>
               )}
-              <div
-                ref={lineTabsRef}
-                className="procurement-line-tabs"
-                role="tablist"
-                aria-label="Строки закупки"
-              >
-                {lineTabs.map((tab, index) => (
-                  <button
-                    key={tab.value}
-                    id={`${lineTabsID}-${tab.value}`}
-                    role="tab"
-                    aria-selected={lineFilter === tab.value}
-                    aria-controls={`${lineTabsID}-panel`}
-                    tabIndex={lineFilter === tab.value ? 0 : -1}
-                    onClick={() => selectLineTab(tab.value)}
-                    onKeyDown={(event) => {
-                      const next =
-                        event.key === "ArrowRight"
-                          ? (index + 1) % lineTabs.length
-                          : event.key === "ArrowLeft"
-                            ? (index + lineTabs.length - 1) % lineTabs.length
-                            : event.key === "Home"
-                              ? 0
-                              : event.key === "End"
-                                ? lineTabs.length - 1
-                                : null;
-                      if (next == null) return;
-                      event.preventDefault();
-                      selectLineTab(lineTabs[next].value);
-                      event.currentTarget.parentElement
-                        ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-                        [next]?.focus();
-                    }}
-                  >
-                    {tab.label}
-                    <span>{tab.count}</span>
-                  </button>
-                ))}
-              </div>
+              <details className="procurement-review-filter">
+                <summary id={`${lineTabsID}-filter`} aria-label="Фильтр строк закупки">
+                  {lineTabs.find((group) => group.value === lineFilter)?.label} ·{" "}
+                  {linesForFilter(lineFilter).length}
+                </summary>
+                <div
+                  ref={lineTabsRef}
+                  className="procurement-line-tabs"
+                  role="tablist"
+                  aria-label="Строки закупки"
+                >
+                  {lineTabs.map((tab, index) => (
+                    <button
+                      key={tab.value}
+                      id={`${lineTabsID}-${tab.value}`}
+                      role="tab"
+                      aria-selected={lineFilter === tab.value}
+                      aria-controls={`${lineTabsID}-panel`}
+                      tabIndex={lineFilter === tab.value ? 0 : -1}
+                      onClick={() => selectLineTab(tab.value)}
+                      onKeyDown={(event) => {
+                        const next =
+                          event.key === "ArrowRight"
+                            ? (index + 1) % lineTabs.length
+                            : event.key === "ArrowLeft"
+                              ? (index + lineTabs.length - 1) % lineTabs.length
+                              : event.key === "Home"
+                                ? 0
+                                : event.key === "End"
+                                  ? lineTabs.length - 1
+                                  : null;
+                        if (next == null) return;
+                        event.preventDefault();
+                        selectLineTab(lineTabs[next].value);
+                        event.currentTarget.parentElement
+                          ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+                          [next]?.focus();
+                      }}
+                    >
+                      {tab.label}
+                      <span>{tab.count}</span>
+                    </button>
+                  ))}
+                </div>
+              </details>
               <div
                 id={`${lineTabsID}-panel`}
                 role="tabpanel"
-                aria-labelledby={`${lineTabsID}-${lineFilter}`}
+                aria-labelledby={`${lineTabsID}-filter`}
               >
                 <div className="procurement-filter-bar">
                   <input
@@ -2407,6 +2476,7 @@ export function ProcurementOrderDetailDialog({
                   />
                   {purchaseLines.length > 0 &&
                     !missingInvoiceView &&
+                    !inDecisions &&
                     lineFilter !== "invoice_only" && (
                       <button
                         type="button"
@@ -2432,6 +2502,46 @@ export function ProcurementOrderDetailDialog({
                         ? "В закупке пока нет позиций."
                         : "В этой группе больше нет строк."}
                   </p>
+                )}
+                {decisionPage.length > 0 && (
+                  <Suspense fallback={<p role="status">Загружаем строки…</p>}>
+                    <ProcurementDecisionList
+                      lines={decisionPage}
+                      currency={detail.order.currency}
+                      decisionFor={decisionFor}
+                      labels={new Map(reviewGroups.map((group) => [group.value, group.label]))}
+                      canPair={pendingInvoiceLines.length > 0}
+                      saving={saving}
+                      act={(action, line) => {
+                        switch (action) {
+                          case "pair":
+                            setPairingLineID(line.id);
+                            break;
+                          case "remove":
+                            void removeMissingLine(line);
+                            break;
+                          case "card":
+                            setMatchingLine(line);
+                            break;
+                          case "receiving":
+                            setReceivingLine(line);
+                            break;
+                          case "handOver":
+                            void handOver(line);
+                            break;
+                          case "accept":
+                            void acceptMismatch(line);
+                            break;
+                          case "invoiceData":
+                            selectLineTab("calculation_data");
+                            break;
+                          case "dimensions":
+                            editLine(line);
+                            break;
+                        }
+                      }}
+                    />
+                  </Suspense>
                 )}
                 {pagedLines.length > 0 && (
                   <div className="admin-table-wrap">
@@ -3052,22 +3162,24 @@ export function ProcurementOrderDetailDialog({
         </Suspense>
       )}{" "}
       {lineEditor && (
-        <ProcurementLineEditor
-          key={`${lineEditor.line.id}-${lineEditor.kind}`}
-          {...lineEditor}
-          currency={detail?.order.currency || "EUR"}
-          onClose={() => setLineEditor(null)}
-          onSaved={() => {
-            const reviewing = lineEditor.kind === "dimensions" && lineFilter === "dimensions";
-            if (reviewing) setLineFilter("dimensions");
-            setLineEditor(null);
-            void load(true).then(() => {
-              if (reviewing) focusLineTab();
-            });
-            onSaved();
-          }}
-          onError={externalError}
-        />
+        <Suspense fallback={<p role="status">Загружаем позицию…</p>}>
+          <ProcurementLineEditor
+            key={`${lineEditor.line.id}-${lineEditor.kind}`}
+            {...lineEditor}
+            currency={detail?.order.currency || "EUR"}
+            onClose={() => setLineEditor(null)}
+            onSaved={() => {
+              const reviewing = lineEditor.kind === "dimensions" && lineFilter === "dimensions";
+              if (reviewing) setLineFilter("dimensions");
+              setLineEditor(null);
+              void load(true).then(() => {
+                if (reviewing) focusLineTab();
+              });
+              onSaved();
+            }}
+            onError={externalError}
+          />
+        </Suspense>
       )}{" "}
       {pairingLine && detail && (
         <Suspense fallback={<p role="status">Загружаем строки инвойса…</p>}>

@@ -882,10 +882,10 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 	}
 	if input.MatchStatus == "confirmed" {
 		var orderIDs []int64
+		if err := confirmOriginalPlanAliases(ctx, tx, actor.CustomerID, aliasID, input.SabyID, canonicalVariantID); err != nil {
+			return AliasReview{}, err
+		}
 		if input.SabyID != "" {
-			if err := confirmOriginalPlanAliases(ctx, tx, actor.CustomerID, aliasID, input.SabyID, canonicalVariantID); err != nil {
-				return AliasReview{}, err
-			}
 			var err error
 			if input.VariantID == 0 {
 				orderIDs, err = reconcileLateAliasMatches(ctx, tx, aliasID, input.SabyID)

@@ -195,6 +195,7 @@ export function Procurement({
 }) {
   const [data, setData] = useState<ProcurementData | null>(null);
   const { view, setView, selectedOrder, setSelectedOrder } = useProcurementRoute();
+  const [initialSection, setInitialSection] = useState<"lines" | "documents" | "costs">();
   const [recommendationView, setRecommendationView] = useState<RecommendationView>("soldOut");
   const [selectedRecommendations, setSelectedRecommendations] = useState<string[]>([]);
   const [recommendationSupplierFilter, setRecommendationSupplierFilter] = useState(0);
@@ -214,7 +215,7 @@ export function Procurement({
   } | null>(null);
   const [syncingCatalog, setSyncingCatalog] = useState("");
   const [supplierDialog, setSupplierDialog] = useState(false);
-  const [reviewExpanded, setReviewExpanded] = useState(false);
+
   const [uploadDialog, setUploadDialog] = useState(false);
   const [requestDialog, setRequestDialog] = useState(false);
   const [planDialog, setPlanDialog] = useState(false);
@@ -881,21 +882,6 @@ export function Procurement({
           </button>
         </div>
       </div>
-      {data.summary.unresolvedAliases > 0 && (
-        <div className="procurement-summary-links">
-          <button
-            onClick={() => {
-              setView("orders");
-              setReviewExpanded(true);
-              window.requestAnimationFrame(() =>
-                document.getElementById("procurement-review")?.scrollIntoView({ block: "start" }),
-              );
-            }}
-          >
-            Выбрать товары СБИС <strong>{data.summary.unresolvedAliases}</strong>
-          </button>
-        </div>
-      )}
       {integrationNotice?.channel === "saby" && (
         <p
           className={`integration-check-result ${integrationNotice.ok ? "success" : "error"}`}
@@ -1033,7 +1019,7 @@ export function Procurement({
                           <th>Статус</th>
                           <th>Состав</th>
                           <th>Сумма</th>
-                          <th>Проверка</th>
+                          <th>Следующее действие</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1046,6 +1032,7 @@ export function Procurement({
                                 onClick={(event) => {
                                   if (!event.metaKey && !event.ctrlKey) {
                                     event.preventDefault();
+                                    setInitialSection(undefined);
                                     setSelectedOrder(item.id);
                                   }
                                 }}
@@ -1083,32 +1070,35 @@ export function Procurement({
                               ) : null}
                             </td>
                             <td>
-                              {item.status === "cancelled" ? (
-                                <span>Отменена</span>
-                              ) : item.failedActions ? (
-                                <span className="procurement-warning">
-                                  Ошибки в журнале · {item.failedActions}
-                                  <small>
-                                    Включая прошлые попытки — проверьте результат по каналам
-                                  </small>
-                                </span>
-                              ) : item.pendingReview ? (
-                                <span className="procurement-warning">
-                                  Сверить · {item.pendingReview}
-                                </span>
-                              ) : item.unmatched ? (
-                                <span className="procurement-warning">
-                                  Нет связи с СБИС: {item.unmatched}
-                                  <small>Выберите карточки товаров в закупке</small>
-                                </span>
+                              {["received", "cancelled"].includes(item.status) ? (
+                                "—"
                               ) : (
-                                <span>
-                                  {item.status === "received"
-                                    ? "Закрыта"
-                                    : item.status === "cancelled"
-                                      ? "Отменена"
-                                      : "—"}
-                                </span>
+                                <button
+                                  className="table-action"
+                                  onClick={() => {
+                                    setInitialSection(
+                                      item.status === "ordered"
+                                        ? "documents"
+                                        : item.status === "ready_to_receive"
+                                          ? "costs"
+                                          : "lines",
+                                    );
+                                    setSelectedOrder(item.id);
+                                  }}
+                                >
+                                  {item.status === "ordered"
+                                    ? "Загрузить инвойс"
+                                    : item.status === "ready_to_receive"
+                                      ? "Открыть цены"
+                                      : item.status === "draft"
+                                        ? "Открыть план"
+                                        : "Продолжить сверку"}
+                                </button>
+                              )}
+                              {Boolean(item.failedActions) && (
+                                <small className="procurement-warning">
+                                  Ошибки в журнале · {item.failedActions}
+                                </small>
                               )}
                             </td>
                           </tr>
@@ -1156,70 +1146,6 @@ export function Procurement({
                   </div>
                 )}
               </section>
-
-              {data.review.length > 0 && (
-                <details
-                  className="procurement-section-details procurement-review-details"
-                  id="procurement-review"
-                  open={reviewExpanded}
-                  onToggle={(event) => setReviewExpanded(event.currentTarget.open)}
-                >
-                  <summary>
-                    Связи с товарами СБИС <span>{data.review.length}</span>
-                  </summary>
-                  <section className="admin-block procurement-block">
-                    {data.review.length ? (
-                      <div className="admin-table-wrap">
-                        <table className="admin-table procurement-review">
-                          <thead>
-                            <tr>
-                              <th>Поставщик</th>
-                              <th>Название в документе</th>
-                              <th>Размер</th>
-                              <th>Предложенный товар</th>
-                              <th></th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {data.review.map((item) => (
-                              <tr key={item.id}>
-                                <td>{item.supplierName}</td>
-                                <td>
-                                  <strong>{item.rawName}</strong>
-                                  {item.supplierArticle && (
-                                    <small>Артикул: {item.supplierArticle}</small>
-                                  )}
-                                </td>
-                                <td>
-                                  {[
-                                    item.potDiameterCm && `D${item.potDiameterCm}`,
-                                    item.heightCm && `${item.heightCm} см`,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ") || "—"}
-                                </td>
-                                <td>{item.suggestedSabyName || "—"}</td>
-                                <td>
-                                  <button
-                                    className="table-action"
-                                    onClick={() => setMatchDialog(item)}
-                                  >
-                                    Выбрать товар СБИС
-                                  </button>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <div className="procurement-zero">
-                        <strong>Нет позиций для сопоставления</strong>
-                      </div>
-                    )}
-                  </section>
-                </details>
-              )}
             </>
           )}
 
@@ -1487,6 +1413,64 @@ export function Procurement({
             </section>
           )}
 
+          {view === "integrations" && canIntegrations && data.review.length > 0 && (
+            <details
+              className="procurement-section-details procurement-review-details"
+              id="procurement-review"
+            >
+              <summary>
+                Связи с товарами СБИС <span>{data.review.length}</span>
+              </summary>
+              <section className="admin-block procurement-block">
+                {data.review.length ? (
+                  <div className="admin-table-wrap">
+                    <table className="admin-table procurement-review">
+                      <thead>
+                        <tr>
+                          <th>Поставщик</th>
+                          <th>Название в документе</th>
+                          <th>Размер</th>
+                          <th>Предложенный товар</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.review.map((item) => (
+                          <tr key={item.id}>
+                            <td>{item.supplierName}</td>
+                            <td>
+                              <strong>{item.rawName}</strong>
+                              {item.supplierArticle && (
+                                <small>Артикул: {item.supplierArticle}</small>
+                              )}
+                            </td>
+                            <td>
+                              {[
+                                item.potDiameterCm && `D${item.potDiameterCm}`,
+                                item.heightCm && `${item.heightCm} см`,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") || "—"}
+                            </td>
+                            <td>{item.suggestedSabyName || "—"}</td>
+                            <td>
+                              <button className="table-action" onClick={() => setMatchDialog(item)}>
+                                Выбрать товар СБИС
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="procurement-zero">
+                    <strong>Нет позиций для сопоставления</strong>
+                  </div>
+                )}
+              </section>
+            </details>
+          )}
           {view === "integrations" && canIntegrations && (
             <section className="admin-block procurement-block">
               <div className="admin-block-heading">
@@ -1666,7 +1650,11 @@ export function Procurement({
           orderId={selectedOrder}
           documents={data.documents.filter((item) => item.orderId === selectedOrder)}
           canDelete={canDelete}
-          onClose={() => setSelectedOrder(null)}
+          initialSection={initialSection}
+          onClose={() => {
+            setInitialSection(undefined);
+            setSelectedOrder(null);
+          }}
           onSaved={() => {
             void load();
           }}

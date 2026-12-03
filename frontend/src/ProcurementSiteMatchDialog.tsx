@@ -87,7 +87,10 @@ export default function ProcurementSiteMatchDialog({
             ×
           </button>
         </header>
-        <p>Инвойс: {line.invoiceRawName || line.rawName}</p>
+        <p>
+          {line.orderedQuantity > 0 ? "Строка инвойса связана с планом" : "В инвойсе"} ·{" "}
+          {line.invoiceRawName || line.rawName}
+        </p>
         <label>
           Название или артикул на сайте
           <input
@@ -129,6 +132,9 @@ export default function ProcurementSiteMatchDialog({
           )}
         </div>
         <div className="dialog-actions">
+          <button type="button" disabled={saving} onClick={close}>
+            Выбрать позже
+          </button>
           <a href="/admin?section=products&create=1" target="_blank" rel="noreferrer">
             Создать карточку сайта
           </a>

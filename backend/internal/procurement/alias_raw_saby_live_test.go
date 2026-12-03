@@ -142,8 +142,8 @@ func TestStage13CalculationUsesConfirmedAliasIdentityForSabyOnlyProductOnLiveDat
 	// Saby product, while the invoice/order line still carries its old identity.
 	if err = pool.QueryRow(ctx, `INSERT INTO procurement_order_lines(
 		procurement_order_id,procurement_document_id,supplier_alias_id,saby_id,raw_name,
-		ordered_qty,invoiced_qty,unit_price,line_total,match_status,reconciliation_status
-	) VALUES($1,$2,$3,$4,'Anthurium Beauty Black',4,4,1200,4800,'confirmed','matched') RETURNING id`,
+		ordered_qty,invoiced_qty,unit_price,line_total,match_status,reconciliation_status,pot_diameter_cm,height_cm,dimensions_reviewed
+	) VALUES($1,$2,$3,$4,'Anthurium Beauty Black',4,4,1200,4800,'confirmed','matched',17,45,TRUE) RETURNING id`,
 		orderID, documentID, aliasID, oldSabyID).Scan(&lineID); err != nil {
 		t.Fatal(err)
 	}

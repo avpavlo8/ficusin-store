@@ -187,3 +187,9 @@ export function useProcurementLineNavigation(
   }, []);
   return { setFirstField, pendingNewLine, rememberRow };
 }
+
+export const formatOrderUnitPrice = (value: number) =>
+  value.toLocaleString("ru-RU", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  });

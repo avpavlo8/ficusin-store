@@ -9619,6 +9619,9 @@ components:
       type: object
     procurement.PlanItem:
       properties:
+        siteVariantId:
+          type: integer
+          description: Вариант товара из каталога сайта.
         category:
           type: string
         expectedUnitPrice:

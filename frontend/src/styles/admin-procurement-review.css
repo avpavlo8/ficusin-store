@@ -9,27 +9,6 @@
 .admin-page .procurement-page-heading .account-title {
   margin: 0;
 }
-.admin-page .procurement-summary-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-.admin-page .procurement-summary-links button {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 10px 14px;
-  border: 1px solid #cdcfd2;
-  border-radius: 8px;
-  background: #fbfbfc;
-  color: #3f4247;
-  font-size: 14px;
-}
-.admin-page .procurement-summary-links strong {
-  font-variant-numeric: tabular-nums;
-  color: #7d4f12;
-}
 .admin-page .procurement-workspace {
   display: block;
 }
@@ -309,16 +288,6 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     margin-bottom: 14px;
-  }
-  .admin-page .procurement-summary-links {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-  }
-  .admin-page .procurement-summary-links button {
-    justify-content: space-between;
-    padding: 9px;
-    font-size: 13px;
   }
   .admin-page .procurement-page-heading .procurement-inline-actions {
     flex-wrap: wrap;

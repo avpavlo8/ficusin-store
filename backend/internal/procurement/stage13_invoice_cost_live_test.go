@@ -79,8 +79,8 @@ func TestStage13InvoiceCalculationDoesNotRevalueExistingStock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,procurement_document_id,saby_id,
-		canonical_variant_id,raw_name,ordered_qty,invoiced_qty,unit_price,line_total,match_status,reconciliation_status)
-		VALUES($1,$2,$3,$4,'Stage 13 invoice cost',20,20,350,7000,'confirmed','matched')`, orderID, documentID, sabyID, variantID); err != nil {
+		canonical_variant_id,raw_name,ordered_qty,invoiced_qty,unit_price,line_total,match_status,reconciliation_status,pot_diameter_cm,height_cm,dimensions_reviewed)
+		VALUES($1,$2,$3,$4,'Stage 13 invoice cost',20,20,350,7000,'confirmed','matched',12,25,TRUE)`, orderID, documentID, sabyID, variantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.CalculateOrder(ctx, Actor{CustomerID: actorID, Role: "owner"}, orderID, CalculationInput{}); err != nil {

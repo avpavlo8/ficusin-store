@@ -15,19 +15,19 @@ func propagateProcurementAlias(ctx context.Context, tx pgx.Tx, aliasID int64, sa
  JOIN procurement_orders o ON o.id=l.procurement_order_id
  JOIN procurement_action_batches b ON b.procurement_order_id=o.id
  WHERE l.supplier_alias_id=$1 AND l.receiving_mode IN ('catalog','awaiting_catalog') AND o.status NOT IN ('received','cancelled')
- AND l.saby_id IS DISTINCT FROM $2 AND (b.status='processing' OR EXISTS
- (SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.status='completed')))`, aliasID, sabyID).Scan(&busy); err != nil {
+ AND (l.saby_id IS DISTINCT FROM NULLIF($2,'') OR l.canonical_variant_id IS DISTINCT FROM NULLIF($3::bigint,0)) AND (b.status='processing' OR EXISTS
+ (SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.status='completed')))`, aliasID, sabyID, canonical).Scan(&busy); err != nil {
 		return err
 	}
 	if busy {
 		return &UserFacingError{Message: "По этому названию уже выполняется или выполнена отправка. Сначала сверьте документы связанной закупки."}
 	}
-	rows, err := tx.Query(ctx, `UPDATE procurement_order_lines l SET saby_id=$2,canonical_variant_id=NULLIF($3,0),match_status='confirmed',receiving_mode='catalog',
+	rows, err := tx.Query(ctx, `UPDATE procurement_order_lines l SET dimensions_reviewed=dimensions_reviewed AND canonical_variant_id IS NOT DISTINCT FROM NULLIF($3,0),saby_id=NULLIF($2,''),canonical_variant_id=NULLIF($3,0),match_status='confirmed',receiving_mode='catalog',
  purchase_unit_rub=NULL,additional_purchase_unit_rub=NULL,trolley_delivery_unit_rub=NULL,ryazan_delivery_unit_rub=NULL,unit_cost_rub=NULL,
  proposed_retail_rub=NULL,proposed_marketplace_rub=NULL,proposed_marketplace_strike_rub=NULL,channel_quotes='{}'::JSONB,updated_at=CURRENT_TIMESTAMP
  FROM procurement_orders o WHERE l.procurement_order_id=o.id AND l.supplier_alias_id=$1
  AND o.status NOT IN ('received','cancelled') AND l.receiving_mode IN ('catalog','awaiting_catalog') AND l.reconciliation_status<>'superseded'
- AND (l.saby_id IS DISTINCT FROM $2 OR l.canonical_variant_id IS DISTINCT FROM NULLIF($3,0) OR l.match_status<>'confirmed')
+ AND (l.saby_id IS DISTINCT FROM NULLIF($2,'') OR l.canonical_variant_id IS DISTINCT FROM NULLIF($3,0) OR l.match_status<>'confirmed')
  RETURNING o.id`, aliasID, sabyID, canonical)
 	if err != nil {
 		return err
@@ -66,15 +66,24 @@ func appendInvoiceLinesToPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, 
 	var canonical, planAlias, documentID int64
 	var loadUnit string
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),COALESCE(canonical_variant_id,
- (SELECT variant_id FROM canonical_product_directory WHERE active AND saby_id=l.saby_id ORDER BY variant_id LIMIT 1),0),
+ (SELECT MIN(variant_id) FROM canonical_product_directory WHERE active AND saby_id=l.saby_id HAVING COUNT(*)=1),0),
  COALESCE(supplier_alias_id,0),COALESCE(procurement_document_id,0),load_unit
  FROM procurement_order_lines l WHERE id=$1 AND procurement_order_id=$2 AND ordered_qty>0
  AND NOT invoice_excluded AND reconciliation_status IN ('missing','matched','changed') FOR UPDATE`, plannedID, orderID).
 		Scan(&sabyID, &canonical, &planAlias, &documentID, &loadUnit); err != nil {
 		return &UserFacingError{Message: "Обновите закупку и выберите существующую позицию плана."}
 	}
+	// The document can be reconciled before the buyer identifies the plant.
+	// Reuse a known invoice card only when every selected source agrees.
 	if sabyID == "" && canonical == 0 {
-		return &UserFacingError{Message: "Сначала свяжите позицию плана с карточкой сайта."}
+		if err := tx.QueryRow(ctx, `SELECT
+ CASE WHEN bool_and(match_status='confirmed' AND canonical_variant_id IS NOT NULL)
+ AND count(DISTINCT canonical_variant_id)=1 THEN min(canonical_variant_id) ELSE 0 END,
+ CASE WHEN bool_and(match_status='confirmed' AND saby_id IS NOT NULL)
+ AND count(DISTINCT saby_id)=1 AND count(DISTINCT canonical_variant_id)<=1 THEN min(saby_id) ELSE '' END
+ FROM procurement_order_lines WHERE id=ANY($1) OR (id=$2 AND procurement_document_id IS NOT NULL)`, invoiceIDs, plannedID).Scan(&canonical, &sabyID); err != nil {
+			return err
+		}
 	}
 	var count int
 	var valid bool
@@ -124,9 +133,11 @@ func appendInvoiceLinesToPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, 
 	if planAlias > 0 {
 		aliases = append(aliases, planAlias)
 	}
-	for _, alias := range aliases {
-		if err := remapProcurementAlias(ctx, tx, actorID, alias, sabyID, canonical); err != nil {
-			return err
+	if canonical > 0 || sabyID != "" {
+		for _, alias := range aliases {
+			if err := remapProcurementAlias(ctx, tx, actorID, alias, sabyID, canonical); err != nil {
+				return err
+			}
 		}
 	}
 	// Capture the original first assignment before changing its totals.
@@ -154,14 +165,15 @@ func appendInvoiceLinesToPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, 
  invoice_raw_name=t.names,invoice_supplier_article=COALESCE(t.data->0->>'article',''),
  procurement_document_id=(t.data->0->>'documentId')::BIGINT,supplier_alias_id=(t.data->0->>'aliasId')::BIGINT,
  source_page=(t.data->0->>'sourcePage')::INTEGER,source_line=(t.data->0->>'sourceLine')::INTEGER,
- load_unit=t.data->0->>'loadUnit',match_status='confirmed',canonical_variant_id=NULLIF($3,0),
+ load_unit=t.data->0->>'loadUnit',match_status=CASE WHEN $3::BIGINT>0 OR $4<>'' THEN 'confirmed' ELSE 'unmatched' END,
+ canonical_variant_id=NULLIF($3,0),saby_id=NULLIF($4,''),
  comparison_accepted=FALSE,comparison_note='',
  reconciliation_status=CASE WHEN l.ordered_qty<>t.qty OR l.expected_unit_price IS NULL OR
  EXISTS(SELECT 1 FROM jsonb_array_elements(t.data) v WHERE ABS(l.expected_unit_price-(v->>'unitPrice')::NUMERIC)>.005)
  THEN 'changed' ELSE 'matched' END,
  purchase_unit_rub=NULL,additional_purchase_unit_rub=NULL,trolley_delivery_unit_rub=NULL,ryazan_delivery_unit_rub=NULL,unit_cost_rub=NULL,
  proposed_retail_rub=NULL,proposed_marketplace_rub=NULL,proposed_marketplace_strike_rub=NULL,channel_quotes='{}'::JSONB,updated_at=CURRENT_TIMESTAMP
- FROM totals t WHERE l.id=$1`, plannedID, string(components), canonical); err != nil {
+ FROM totals t WHERE l.id=$1`, plannedID, string(components), canonical, sabyID); err != nil {
 		return fmt.Errorf("aggregate invoice rows: %w", err)
 	}
 	return nil
