@@ -210,12 +210,10 @@ func fillSellerCalculation(ctx context.Context, q ce.PriceQuery, f *frozenSeller
 	}
 	f.Amount, f.Compare, f.NextMinor = amount, compare, amount
 	if f.Channel == "wb" {
-		if f.WBRecovery != nil && f.Target == "" {
-			// Creation uses whole rubles and no discount, not the update price tuple.
-			f.NextMinor = ((amount + 99) / 100) * 100
-			return nil
-		}
 		base, discount := procurement.WildberriesPriceFields(amount, compare)
+		if base <= 0 || discount < 0 || discount > 99 {
+			return fmt.Errorf("%w: цена или скидка Wildberries не поддерживается площадкой", ErrInvalidInput)
+		}
 		f.NextMinor = base * (100 - discount)
 	}
 	return nil
@@ -452,7 +450,7 @@ func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, a
 		if err := fillSellerCalculation(ctx, tx, &now, nil); err != nil {
 			return err
 		}
-		if now.Amount != f.Amount || now.Compare != f.Compare {
+		if now.Amount != f.Amount || now.Compare != f.Compare || now.NextMinor != f.NextMinor {
 			return fmt.Errorf("%w: расчёт изменился, повторите проверку цен", ErrInvalidInput)
 		}
 		if f.Channel == "flowwow" {

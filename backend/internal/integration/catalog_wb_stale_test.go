@@ -22,7 +22,11 @@ func TestWBStaleLinkRequiresCompleteExactSearchBeforeCreating(t *testing.T) {
 		deadline, missing  bool
 	}{
 		{"empty", `{"cards":[]}`, 200, false, true},
-		{"near match", `{"cards":[{"nmID":913,"vendorCode":"нефролепис коттон кэнди другой"}]}`, 200, false, false},
+		{"near match", `{"cards":[{"nmID":913,"vendorCode":"нефролепис коттон кэнди другой"}]}`, 200, false, true},
+		{"unknown offer", `{"cards":[{"nmID":913}]}`, 200, false, false},
+		{"missing nmID", `{"cards":[{"vendorCode":"другой"}]}`, 200, false, false},
+		{"null row", `{"cards":[null]}`, 200, false, false},
+		{"two exact matches", `{"cards":[{"nmID":913,"vendorCode":"нефролепис коттон кэнди"},{"nmID":914,"vendorCode":"нефролепис коттон кэнди"}]}`, 200, false, false},
 		{"incomplete", `{"cards":[],"cursor":{"total":3}}`, 200, false, false},
 		{"timeout", "", 0, true, false},
 		{"forbidden", `{"error":"forbidden"}`, 403, false, false},
@@ -140,5 +144,63 @@ func TestWBStaleResolutionFencesLateCardAndAmbiguousUpload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWBRecoveryCreatesOneExactArticleDespiteSimilarSearchResults(t *testing.T) {
+	const article = "нефролепис коттон кэнди"
+	const similar = article + " большой"
+	p := NewMockCatalog()
+	store := p.Executor.client.Transport.(*catalogMockTransport)
+	store.cards["wb:"+similar] = mockCard{Offer: similar, ID: 913, Barcode: "unrelated", Price: 900}
+	writes := 0
+	p.Executor.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/content/v2/cards/upload" {
+			writes++
+		}
+		response, err := store.RoundTrip(r)
+		if err != nil || r.URL.Path != "/content/v2/get/cards/list" {
+			return response, err
+		}
+		// The WB API includes fuzzy hits in addition to the exact result, including after upload.
+		var page struct {
+			Cards  []json.RawMessage `json:"cards"`
+			Cursor struct {
+				Total int `json:"total"`
+			} `json:"cursor"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		page.Cards = append(page.Cards, json.RawMessage(`{"nmID":913,"vendorCode":"нефролепис коттон кэнди большой"}`))
+		page.Cursor.Total = len(page.Cards)
+		body, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body = io.NopCloser(strings.NewReader(string(body)))
+		return response, nil
+	})
+	r := cardFixture("wb")
+	r.Action = "resolve"
+	r.Channel.StaleLinkID = "593921114"
+	sellerArticle := article
+	r.Channel.Article = &sellerArticle
+	progress := ce.Progress{}
+	for step := 0; step < 7; step++ {
+		out, err := p.Advance(t.Context(), "wb", r, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress = out.Progress
+		if progress.IDs.ProductID != "" {
+			break
+		}
+	}
+	created := store.cards["wb:"+article]
+	other := store.cards["wb:"+similar]
+	if writes != 1 || created.Offer != article || progress.IDs.ProductID != fmt.Sprint(created.ID) || created.ID == other.ID || other.Barcode != "unrelated" || other.Price != 900 || len(store.cards) != 2 {
+		t.Fatalf("uploads=%d created=%+v similar=%+v receipt=%+v", writes, created, other, progress)
 	}
 }

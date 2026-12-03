@@ -198,44 +198,48 @@ func wbEditorPrice(item procurement.ActionItem) (int64, int64) {
 	}
 	return procurement.WildberriesPriceFields(int64(math.Round(item.NewValue*100)), compare)
 }
-func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
-	if ch == "wb" {
-		id, e := strconv.ParseInt(item.ExternalArticle, 10, 64)
-		if e != nil || id <= 0 {
-			return false, errors.New("Нужен точный nmID Wildberries")
+func (executor *MarketplaceExecutor) verifyWBPriceTuple(ctx context.Context, target string, base, discount int64) (bool, error) {
+	id, e := strconv.ParseInt(target, 10, 64)
+	if e != nil || id <= 0 {
+		return false, errors.New("Нужен точный nmID Wildberries")
+	}
+	var out struct {
+		Data struct {
+			ListGoods []struct {
+				ID       int64 `json:"nmID"`
+				Discount int64 `json:"discount"`
+				Sizes    []struct {
+					Price      marketplaceNumber `json:"price"`
+					Discounted marketplaceNumber `json:"discountedPrice"`
+				} `json:"sizes"`
+			} `json:"listGoods"`
+		} `json:"data"`
+	}
+	endpoint := executor.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {target}}.Encode()
+	if e = executor.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &out); e != nil {
+		return false, e
+	}
+	for _, g := range out.Data.ListGoods {
+		if g.ID != id {
+			continue
 		}
-		var out struct {
-			Data struct {
-				ListGoods []struct {
-					ID       int64 `json:"nmID"`
-					Discount int64 `json:"discount"`
-					Sizes    []struct {
-						Price      marketplaceNumber `json:"price"`
-						Discounted marketplaceNumber `json:"discountedPrice"`
-					} `json:"sizes"`
-				} `json:"listGoods"`
-			} `json:"data"`
+		if g.Discount != discount || len(g.Sizes) == 0 {
+			return false, nil
 		}
-		endpoint := p.Marketplaces.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {item.ExternalArticle}}.Encode()
-		if e = p.Marketplaces.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": p.Marketplaces.wbToken}, &out); e != nil {
-			return false, e
-		}
-		base, discount := wbEditorPrice(item)
-		for _, g := range out.Data.ListGoods {
-			if g.ID != id {
-				continue
-			}
-			if g.Discount != discount || len(g.Sizes) == 0 {
+		for _, size := range g.Sizes {
+			if math.Abs(float64(size.Price)-float64(base)) > .01 || int64(math.Round(float64(size.Discounted)*100)) != base*(100-discount) {
 				return false, nil
 			}
-			for _, size := range g.Sizes {
-				if math.Abs(float64(size.Price)-float64(base)) > .01 || int64(math.Round(float64(size.Discounted)*100)) != base*(100-discount) {
-					return false, nil
-				}
-			}
-			return true, nil
 		}
-		return false, nil
+		return true, nil
+	}
+	return false, nil
+}
+
+func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
+	if ch == "wb" {
+		base, discount := wbEditorPrice(item)
+		return p.Marketplaces.verifyWBPriceTuple(ctx, item.ExternalArticle, base, discount)
 	}
 	price, old, e := p.Marketplaces.readEditorOzonPrice(ctx, item.ExternalArticle)
 	if e != nil {

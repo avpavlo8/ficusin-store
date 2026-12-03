@@ -267,6 +267,11 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 			return nil, err
 		}
 		size["price"] = int64(math.Ceil(price))
+		if r.WBInitialPrice != nil {
+			// Creation accepts whole rubles. The normal price stage applies the
+			// approved base and discount after WB assigns the new nmID.
+			size["price"] = (r.WBInitialPrice.SellerMinor() + 99) / 100
+		}
 	}
 	attrs, e := catalogAttributes("wb", r)
 	if e != nil {
@@ -399,11 +404,10 @@ const (
 	wbArticleOrID wbMatch = iota
 	wbExactArticle
 	wbExactID
-	wbRecoveryArticle
 )
 
 func (m wbMatch) accepts(identifier, article, id string) bool {
-	return m != wbExactID && article == identifier || (m == wbExactID || m == wbArticleOrID) && id == identifier
+	return m != wbExactID && article == identifier || m != wbExactArticle && id == identifier
 }
 
 func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, match wbMatch) (*wbCatalogCard, error) {
@@ -418,7 +422,6 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 	}
 	cursor := map[string]any{"limit": 100}
 	var found *wbCatalogCard
-	sawRows := false
 	for page := 0; page < 100; page++ {
 		out.Cards = nil
 		out.Cursor.Total = nil
@@ -430,7 +433,6 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 		if out.Cards == nil {
 			return nil, errors.New("WB вернул неполный ответ поиска")
 		}
-		sawRows = sawRows || len(out.Cards) > 0
 		for _, raw := range out.Cards {
 			var v struct {
 				ID      int64  `json:"nmID"`
@@ -444,11 +446,11 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return nil, err
 			}
+			if v.ID <= 0 || strings.TrimSpace(v.Article) == "" {
+				return nil, errors.New("WB не вернул nmID или артикул карточки; поиск не подтверждён")
+			}
 			if !match.accepts(identifier, v.Article, strconv.FormatInt(v.ID, 10)) {
 				continue
-			}
-			if v.ID <= 0 {
-				return nil, errors.New("WB не вернул идентификатор карточки")
 			}
 			photos, ok := catalogPhotoURLs(v.Photos)
 			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,
@@ -461,22 +463,19 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 			}
 			found = &wbCatalogCard{ids: ids, raw: raw}
 		}
-		if (out.Cursor.Total != nil && *out.Cursor.Total > len(out.Cards)) || (len(out.Cards) == 100 && (out.Cursor.Total == nil || *out.Cursor.Total != 100)) {
+		if (out.Cursor.Total != nil && *out.Cursor.Total != len(out.Cards)) || (len(out.Cards) == 100 && (out.Cursor.Total == nil || *out.Cursor.Total != 100)) {
 			return nil, errors.New("WB вернул неполную страницу поиска")
 		}
 		if len(out.Cards) < 100 {
 			break
 		}
-		if out.Cursor.UpdatedAt == "" {
+		if out.Cursor.UpdatedAt == "" || out.Cursor.NmID <= 0 {
 			return nil, errors.New("WB не вернул курсор поиска")
 		}
 		cursor = map[string]any{"limit": 100, "updatedAt": out.Cursor.UpdatedAt, "nmID": out.Cursor.NmID}
 		if page == 99 {
 			return nil, errors.New("слишком много совпадений WB; уточните артикул")
 		}
-	}
-	if match == wbRecoveryArticle && found == nil && sawRows {
-		return nil, errors.New("WB нашёл только похожие артикулы. Проверьте точный артикул перед созданием карточки")
 	}
 	return found, nil
 }
@@ -1115,11 +1114,15 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if e != nil {
 			return ce.Result{}, e
 		}
+		base, discount := int64(math.Ceil(price)), int64(0)
+		if r.WBInitialPrice != nil {
+			base, discount = r.WBInitialPrice.BaseRubles, r.WBInitialPrice.Discount
+		}
 		var out struct {
 			Error     bool   `json:"error"`
 			ErrorText string `json:"errorText"`
 		}
-		if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": int64(math.Ceil(price)), "discount": 0}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
+		if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": base, "discount": discount}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
 			if ambiguousCatalogError(e) {
 				s.Stage, s.Ambiguous = "price-readback", true
 				return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
@@ -1132,33 +1135,43 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		s.Stage = "price-readback"
 		return result("queued", "Цена отправлена. Проверяем её применение.")
 	case "price-readback":
-		prices, e := p.Executor.readWBProductPrices(ctx, s.IDs.ProductID)
-		if e != nil {
-			return ce.Result{}, e
-		}
-		wanted, _ := catalogPrice(r.WBPrice)
-		if len(prices) > 0 {
-			all := true
+		confirmed := false
+		if r.WBInitialPrice != nil {
+			var err error
+			confirmed, err = p.Executor.verifyWBPriceTuple(ctx, s.IDs.ProductID, r.WBInitialPrice.BaseRubles, r.WBInitialPrice.Discount)
+			if err != nil {
+				return ce.Result{}, err
+			}
+		} else {
+			prices, err := p.Executor.readWBProductPrices(ctx, s.IDs.ProductID)
+			if err != nil {
+				return ce.Result{}, err
+			}
+			wanted, _ := catalogPrice(r.WBPrice)
+			confirmed = len(prices) > 0
 			for _, price := range prices {
 				if math.Abs(price-math.Ceil(wanted)) > .01 {
-					all = false
+					confirmed = false
 				}
 			}
-			if all {
-				ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
-				if err != nil {
-					return ce.Result{}, err
-				}
-				if ids.ImageCount < len(r.Images) {
-					s.Checks++
-					if s.Checks > 90 {
-						return result("needs_attention", "WB создал карточку и применил цену, но не подтвердил все фотографии.")
-					}
-					return result("queued", "Ожидаем обработки фотографий Wildberries.")
-				}
-				s.IDs = ids
-				return result("created", "Карточка Wildberries создана, фото отправлены, цена подтверждена. Допуск к продаже проверяется площадкой.")
+		}
+		if confirmed {
+			ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+			if err != nil {
+				return ce.Result{}, err
 			}
+			if r.WBInitialPrice != nil && ids.ProductID != s.IDs.ProductID {
+				return result("needs_attention", "Артикул на Wildberries указывает на другую карточку после проверки цены.")
+			}
+			if ids.ImageCount < len(r.Images) {
+				s.Checks++
+				if s.Checks > 90 {
+					return result("needs_attention", "WB создал карточку и применил цену, но не подтвердил все фотографии.")
+				}
+				return result("queued", "Ожидаем обработки фотографий Wildberries.")
+			}
+			s.IDs = ids
+			return result("created", "Карточка Wildberries создана, фото отправлены, цена подтверждена. Допуск к продаже проверяется площадкой.")
 		}
 		s.Checks++
 		if s.Checks > 90 {

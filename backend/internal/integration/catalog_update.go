@@ -391,7 +391,7 @@ func (p *CatalogPublisher) findLinkedWBCard(ctx context.Context, id, article str
 	}
 	// The old nmID can now belong to a different seller article. Route by the
 	// saved article and never write to that unrelated card.
-	return p.findWBCard(ctx, article, wbRecoveryArticle)
+	return p.findWBCard(ctx, article, wbExactArticle)
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.

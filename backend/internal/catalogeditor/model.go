@@ -270,7 +270,16 @@ type OzonAttributeGroup struct {
 	Attributes []map[string]any `json:"attributes"`
 }
 
+// WBInitialPrice is the authorized price tuple for a newly recreated card.
+type WBInitialPrice struct {
+	BaseRubles int64 `json:"baseRubles"`
+	Discount   int64 `json:"discount"`
+}
+
+func (price WBInitialPrice) SellerMinor() int64 { return price.BaseRubles * (100 - price.Discount) }
+
 type Request struct {
+	WBInitialPrice          *WBInitialPrice      `json:"wbInitialPrice,omitempty"`
 	OzonUnlistedAttributes  []map[string]any     `json:"ozonUnlistedAttributes,omitempty"`
 	OzonOriginalGroups      []OzonAttributeGroup `json:"ozonOriginalGroups,omitempty"`
 	PackagingOnly           bool                 `json:"packagingOnly,omitempty"`

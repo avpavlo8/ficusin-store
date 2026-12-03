@@ -135,3 +135,26 @@ func TestWBConfirmedPriceCanDecreaseIncreaseOrStartFromExplicitZero(t *testing.T
 		})
 	}
 }
+
+func TestWBRecoveryReadbackVerifiesApprovedBaseAndDiscount(t *testing.T) {
+	ctx := context.Background()
+	p := NewMockCatalog()
+	r := cardFixture("wb")
+	r.Action = "create"
+	r.WBInitialPrice = &ce.WBInitialPrice{BaseRubles: 2000, Discount: 25}
+	tr := p.Executor.client.Transport.(*catalogMockTransport)
+	key := "wb:" + r.SellerArticle("wb")
+	card := mockCard{ID: 123, Offer: r.SellerArticle("wb"), Barcode: r.Barcode, Images: r.Images, Price: 1500, BasePrice: 1500}
+	tr.cards[key] = card
+	state := ce.Progress{Stage: "price-readback", IDs: ce.RemoteIDs{ProductID: "123", OfferID: card.Offer}}
+	got, err := p.Advance(ctx, "wb", r, state)
+	if err != nil || got.Status != "queued" || got.Progress.Stage != "price-readback" {
+		t.Fatalf("same effective price with wrong base and discount: %+v, %v", got, err)
+	}
+	card.BasePrice, card.Discount = 2000, 25
+	tr.cards[key] = card
+	got, err = p.Advance(ctx, "wb", r, got.Progress)
+	if err != nil || got.Status != "created" {
+		t.Fatalf("correct tuple: %+v, %v", got, err)
+	}
+}

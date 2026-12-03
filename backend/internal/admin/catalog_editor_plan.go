@@ -35,14 +35,15 @@ type EditorChannel = catalogeditor.Channel
 type EditorMarketplace = catalogeditor.Marketplace
 type EditorSaby = catalogeditor.Saby
 type EditorVariantPlan struct {
-	ArticleSelections map[string]string `json:"articleSelections,omitempty"`
-	PriceMode         string            `json:"priceMode,omitempty"`
-	Flowwow           EditorChannel     `json:"flowwow"`
-	VariantID         int64             `json:"variantId"`
-	Saby              EditorSaby        `json:"saby"`
-	Marketplace       EditorMarketplace `json:"marketplace"`
-	OzonPrice         string            `json:"ozonPrice"`
-	WBPrice           string            `json:"wbPrice"`
+	wbInitialPrice    *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
+	ArticleSelections map[string]string             `json:"articleSelections,omitempty"`
+	PriceMode         string                        `json:"priceMode,omitempty"`
+	Flowwow           EditorChannel                 `json:"flowwow"`
+	VariantID         int64                         `json:"variantId"`
+	Saby              EditorSaby                    `json:"saby"`
+	Marketplace       EditorMarketplace             `json:"marketplace"`
+	OzonPrice         string                        `json:"ozonPrice"`
+	WBPrice           string                        `json:"wbPrice"`
 }
 
 func (v EditorVariantPlan) selectsNewArticle(channel string, ch EditorChannel) bool {
@@ -627,6 +628,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": channelImages, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
+			if channel == "wb" && v.wbInitialPrice != nil && action == "resolve" {
+				payload["wbInitialPrice"] = v.wbInitialPrice
+			}
 			if channel == "saby" {
 				payload["action"], payload["existingId"] = action, existing
 			}

@@ -12,6 +12,7 @@ import (
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
+	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -100,7 +101,7 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 					t.Fatal("manual card was not created")
 				}
 			}
-			calculated, _, ok, err := ce.PriceFormula(ctx, pool, v, "wb", retail)
+			calculated, compare, ok, err := ce.PriceFormula(ctx, pool, v, "wb", retail)
 			must(err)
 			if !ok || calculated <= 0 {
 				t.Fatal("fixture is missing a real WB formula")
@@ -113,6 +114,9 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 				manual := int64(123456)
 				changes[0].WBPriceMinor = &manual
 				priceMode, displayPrice, expected = "manual", "1234.56", manual
+				var markup float64
+				must(pool.QueryRow(ctx, "SELECT marketplace_strike_markup::float8 FROM procurement_pricing_settings WHERE id=1").Scan(&markup))
+				compare = procurement.CompareAtPrice((manual+99)/100, markup) * 100
 			}
 			preview, err := repo.PreviewEditorPrices(ctx, actor, product.ID, changes)
 			must(err)
@@ -120,7 +124,8 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 				t.Fatalf("missing price approval: %+v", preview)
 			}
 			line := preview.Prices[0]
-			if !manualCard && (line.PreviousMinor != 0 || line.NextMinor != (expected+99)/100*100) || manualCard && line.PreviousMinor != 190000 {
+			base, discount := procurement.WildberriesPriceFields(expected, compare)
+			if line.NextMinor != base*(100-discount) || !manualCard && line.PreviousMinor != 0 || manualCard && line.PreviousMinor != 190000 {
 				t.Fatalf("wrong price preview %+v, formula %d", line, calculated)
 			}
 			m.WB.StaleLinkID, m.WB.ReplaceLink = previous, true
@@ -202,7 +207,15 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 			if priceMode == "auto" {
 				plan.Variants[0].WBPrice = strconv.FormatInt(calculated/100, 10)
 			}
+			ordinary := changes[0]
+			ordinary.WBRecovery, ordinary.ExcludedChannels = nil, nil
+			repeated, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{ordinary})
+			must(err)
+			if len(repeated.Prices) != 0 || len(repeated.Warnings) != 0 || repeated.Fingerprint == "" {
+				t.Fatalf("unchanged WB requested another confirmation: %+v", repeated)
+			}
 			cmd = command()
+			cmd.PriceApproval = repeated.Fingerprint
 			_, err = repo.CommitEditor(ctx, actor, product.ID, cmd)
 			must(err)
 			drive()
