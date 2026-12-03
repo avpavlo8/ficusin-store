@@ -395,7 +395,7 @@ test('@desktop @phone seasonal packaging stays separate and survives reload',asy
 });
 
 test('@desktop @phone Saby create/link controls preserve an existing code without sending it',async({page})=>{
- const f=await fixture(page);await open(page);const e=await edit(page);await e.getByRole('button',{name:'Уже создан в СБИС',exact:true}).click();await e.getByLabel('Код товара в СБИС',{exact:true}).fill('X-TEST-42');await e.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();await e.getByRole('tab',{name:'Товар',exact:true}).click();await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-TEST-42');await e.getByRole('button',{name:'Создать в СБИС',exact:true}).click();await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveCount(0);expect(f.mutations).toHaveLength(0);
+ const f=await fixture(page);await open(page);const e=await edit(page);await e.getByRole('button',{name:'Уже создан в СБИС',exact:true}).click();await e.getByLabel('Код товара в СБИС',{exact:true}).fill('X-TEST-42');await e.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();await e.getByRole('tab',{name:'Товар',exact:true}).click();await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-TEST-42');await e.getByRole('button',{name:'Создать в СБИС',exact:true}).click();await expect(e.getByRole('button',{name:'Создать в СБИС',exact:true})).toHaveAttribute('aria-pressed','true');await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('');await e.getByRole('button',{name:'Уже создан в СБИС',exact:true}).click();await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-TEST-42');expect(f.mutations).toHaveLength(0);
 });
 
 test('@desktop Saby edits stay local until unified Save',async({page})=>{
@@ -440,11 +440,11 @@ test('@desktop @phone editor keeps photos, Saby and all prices on Product, with 
    expect(nameBox.x+nameBox.width).toBeLessThanOrEqual(sabyBox.x+1);
  }
  const prices=editor.getByRole('heading',{name:'Цены',exact:true}).locator('..');
- const retail=await box(prices.getByLabel('Цена на сайте, ₽ *',{exact:true}));
  const channels=['Ozon','Wildberries','Flowwow'];
  await prices.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1000.01');
  await expect(prices.getByLabel('Цена Flowwow, ₽',{exact:true})).toHaveValue('1201');
  await expect(prices.getByLabel('Цена Flowwow, ₽',{exact:true})).not.toBeEditable();
+ const retail=await box(prices.getByLabel('Цена на сайте, ₽ *',{exact:true}));
  const channelPrices=[];
  for(const name of channels)channelPrices.push(await box(prices.getByLabel('Цена '+name+', ₽',{exact:true})));
  expect(retail.y+retail.height).toBeLessThanOrEqual(channelPrices[0].y+1);
@@ -519,6 +519,11 @@ test('@desktop @phone Flowwow channel saves site-authoritative publication setti
  await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
  await channel.getByLabel('Подкатегория Flowwow').selectOption('101');
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
+ await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+ const retail=await editor.getByLabel('Цена на сайте, ₽ *',{exact:true}).inputValue();
+ await expect(editor.getByLabel('Цена Flowwow, ₽',{exact:true})).toHaveValue(retail);
+ await expect(editor.getByText('При создании карточки',{exact:true})).toBeVisible();
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  await saveEditor(editor);
  const saved=state.mutations.filter(x=>x.path.endsWith('/editor-commit')&&x.method==='POST').at(-1)?.body;
  expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe('101');expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
