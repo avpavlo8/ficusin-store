@@ -150,8 +150,7 @@ try {
     await page.getByRole('button',{name:'Под заказ',exact:false}).click();await expect(page.getByRole('heading',{name:'Под заказ и идеи магазина',exact:true})).toBeVisible();await expect(page.getByText('распределено 0 · осталось 2',{exact:true})).toBeVisible();await page.screenshot({path:`${out}/owner-stage05-requests-${width}.png`,fullPage:true});
     await page.locator('.procurement-tabs .ws-more-menu > summary').click();await page.getByRole('navigation',{name:'Разделы закупок'}).getByRole('button',{name:/^Наличие у поставщиков/}).click();await expect(page.getByRole('heading',{name:'Проверить наличие',exact:true})).toBeVisible();await expect(page.getByText('Фикус ожидание Stage 05',{exact:true})).toBeVisible();await expect(page.getByText('Фикус будущая проверка',{exact:true})).toHaveCount(0);await page.screenshot({path:`${out}/owner-stage05-availability-${width}.png`,fullPage:true});
     await page.locator('#workspace-content').getByRole('button',{name:'Закупки',exact:true}).click();
-    await expect(page.getByRole('combobox',{name:'Статус закупки',exact:true})).toHaveValue('all');
-    await page.getByRole('combobox',{name:'Статус закупки',exact:true}).selectOption('active');
+    await expect(page.getByRole('combobox',{name:'Статус закупки',exact:true})).toHaveValue('active');
     const purchaseSnapshot=await api.get('/api/v1/admin/procurement');expect(purchaseSnapshot.status()).toBe(200);
     const activePurchases=(await purchaseSnapshot.json()).orders.filter(order=>!['received','cancelled'].includes(order.status));
     expect(activePurchases.map(order=>order.orderNumber)).toEqual(expect.arrayContaining(['CRM-STAGE-06','CRM-STAGE-07']));
