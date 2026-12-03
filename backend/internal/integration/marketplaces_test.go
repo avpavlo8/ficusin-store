@@ -299,7 +299,7 @@ func TestWBSubmissionIsCheckedBeforeCompletion(t *testing.T) {
 			if request.URL.Query().Get("filterNmID") != "123" {
 				t.Fatalf("WB readback nmID=%q", request.URL.Query().Get("filterNmID"))
 			}
-			_, _ = response.Write([]byte(`{"data":{"listGoods":[{"nmID":123,"sizes":[{"discountedPrice":1990}]}]}}`))
+			_, _ = response.Write([]byte(`{"data":{"listGoods":[{"nmID":123,"discount":0,"sizes":[{"price":1990,"discountedPrice":1990}]}]}}`))
 			return
 		}
 		_, _ = response.Write([]byte(`{"data":{"uploadID":42,"status":3},"error":false,"errorText":""}`))
@@ -337,7 +337,7 @@ func TestWBPriceMismatchIsNeverMarkedCompleteOrUploadedAgain(t *testing.T) {
 		case "/api/v2/history/tasks":
 			_, _ = response.Write([]byte(`{"data":{"status":3},"error":false}`))
 		case "/api/v2/list/goods/filter":
-			_, _ = response.Write([]byte(`{"data":{"listGoods":[{"nmID":123,"sizes":[{"discountedPrice":1500}]}]}}`))
+			_, _ = response.Write([]byte(`{"data":{"listGoods":[{"nmID":123,"discount":25,"sizes":[{"price":2000,"discountedPrice":1500}]}]}}`))
 		default:
 			http.NotFound(response, request)
 		}

@@ -177,6 +177,87 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 		t.Fatal("second plan replaced the first plan's supplier mapping")
 	}
 
+	// Purchase 23: the same quantities and prices identify neither bonsai.
+	// Selecting the site SKU identifies its plan despite a different load unit
+	// and absent PDF dimensions. An explicitly excluded plan stays excluded.
+	bonsaiPlan, err := store.CreatePlan(ctx, buyer, PlanCreate{SupplierID: supplier, SourceKind: "manual", Items: []PlanItem{
+		{RawName: "Бирючина", SiteVariantID: variant, Quantity: 10, ExpectedUnitPrice: 8.75, PotDiameterCM: &pot, HeightCM: &height},
+		{RawName: "Вяз", SiteVariantID: sibling, Quantity: 10, ExpectedUnitPrice: 8.75, PotDiameterCM: &pot, HeightCM: &height},
+	}})
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", bonsaiPlan.ID)
+	bonsaiDoc := ParsedDocument{ParserKind: "domestic_payment_invoice", DocumentNumber: code + "-bonsai", Currency: "RUB",
+		ArithmeticOK: true, ProductSubtotal: 175, CalculatedTotal: 175, DocumentTotal: 175}
+	for index, name := range []string{"Ligustrum", "Zelkova"} {
+		bonsaiDoc.Lines = append(bonsaiDoc.Lines, ParsedLine{SourcePage: 1, SourceLine: index + 1, RawName: name, Quantity: 10, UnitPrice: 8.75, LineTotal: 87.5, LoadUnit: "1"})
+	}
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: bonsaiPlan.ID, FileName: "bonsai.pdf", ContentType: "application/pdf", Content: []byte("%PDF-bonsai-" + code)}, bonsaiDoc)
+	must(err)
+	var firstInvoice, secondInvoice, firstPlan, secondPlan int64
+	for name, id := range map[string]*int64{"Бирючина": &firstPlan, "Вяз": &secondPlan, "Ligustrum": &firstInvoice, "Zelkova": &secondInvoice} {
+		must(pool.QueryRow(ctx, `SELECT id FROM procurement_order_lines WHERE procurement_order_id=$1 AND raw_name=$2`, bonsaiPlan.ID, name).Scan(id))
+	}
+	_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET comparison_accepted=TRUE WHERE id=$1`, firstInvoice)
+	must(err)
+	detail, err = store.UpdateOrderLine(ctx, buyer, firstInvoice, OrderLineUpdate{SiteVariantID: &variant})
+	must(err)
+	if len(detail.Lines) != 3 {
+		t.Fatalf("card selection did not consolidate exactly one pair: %+v", detail.Lines)
+	}
+	var paired bool
+	must(pool.QueryRow(ctx, `SELECT l.reconciliation_status='matched' AND l.invoiced_qty=10 AND l.unit_price=8.75
+ AND l.invoice_raw_name='Ligustrum' AND l.load_unit='1' AND l.canonical_variant_id=$2 AND sz.pot_diameter_cm IS NULL
+ FROM procurement_order_lines l JOIN procurement_invoice_dimensions sz ON sz.line_id=l.id WHERE l.id=$1`, firstPlan, variant).Scan(&paired))
+	if !paired {
+		t.Fatal("paired site variant lost the original invoice or attached to the wrong plant")
+	}
+	_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET invoice_excluded=TRUE WHERE id=$1`, secondPlan)
+	must(err)
+	detail, err = store.UpdateOrderLine(ctx, buyer, secondInvoice, OrderLineUpdate{SiteVariantID: &sibling})
+	must(err)
+	if len(detail.Lines) != 3 {
+		t.Fatal("selecting a site card revived the excluded plan")
+	}
+
+	// The user restores the missing plan and chooses an accepted PDF row
+	// manually. A quantity difference remains visible for review.
+	_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET invoice_excluded=false,ordered_qty=11 WHERE id=$1`, secondPlan)
+	must(err)
+	// Both representations of an explicit pair must protect a confirmed
+	// invoice SKU from a conflicting plan, and retain prior price edits.
+	for _, patch := range []OrderLineUpdate{
+		{InvoiceLineID: &secondInvoice}, {InvoiceLineIDs: []int64{secondInvoice}},
+	} {
+		_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET canonical_variant_id=$2 WHERE id=$1`, secondPlan, variant)
+		must(err)
+		if _, err = store.UpdateOrderLine(ctx, buyer, secondPlan, patch); err == nil {
+			t.Fatal("paired an already accepted invoice to a conflicting SKU")
+		}
+		_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET canonical_variant_id=$2 WHERE id=$1`, secondPlan, sibling)
+		must(err)
+		_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET retail_override_rub=777 WHERE id=$1`, secondInvoice)
+		must(err)
+		if _, err = store.UpdateOrderLine(ctx, buyer, secondPlan, patch); err == nil {
+			t.Fatal("lost the saved price on an accepted invoice row")
+		}
+		_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET retail_override_rub=NULL WHERE id=$1`, secondInvoice)
+		must(err)
+	}
+	detail, err = store.UpdateOrderLine(ctx, buyer, secondPlan, OrderLineUpdate{InvoiceLineIDs: []int64{secondInvoice}})
+	must(err)
+	if len(detail.Lines) != 2 {
+		t.Fatalf("manual pairing left duplicate lines: %+v", detail.Lines)
+	}
+	must(pool.QueryRow(ctx, `SELECT reconciliation_status='changed' AND NOT comparison_accepted AND canonical_variant_id=$2
+ AND ordered_qty=11 AND invoiced_qty=10 AND invoice_raw_name='Zelkova' AND load_unit='1'
+ FROM procurement_order_lines WHERE id=$1`, secondPlan, sibling).Scan(&paired))
+	if !paired {
+		t.Fatal("manual pairing lost the chosen SKU or invoice discrepancy")
+	}
+	if _, err = store.UpdateOrderLine(ctx, buyer, secondPlan, OrderLineUpdate{InvoiceLineIDs: []int64{secondInvoice}}); err == nil {
+		t.Fatal("manual pairing applied the same invoice twice")
+	}
+
 	// An invoice article alone cannot attach an unrelated accounting card
 	// to the site-only variant selected when ordering.
 	accountingID := code + "-accounting"
@@ -220,6 +301,46 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 	must(tx.QueryRow(ctx, `SELECT count(*) FROM procurement_request_allocations a JOIN procurement_requests r ON r.id=a.request_id WHERE a.procurement_order_line_id=$1 AND r.canonical_variant_id=$2`, parent, variant).Scan(&allocated))
 	if allocated != 1 {
 		t.Fatal("purchase did not cover the requested site SKU")
+	}
+
+	must(tx.Rollback(ctx))
+	// A matched plan may be attached to a bundle by mistake. Replacing it
+	// must keep the original invoice components and reprice the selected SKU.
+	_, err = pool.Exec(ctx, `UPDATE product_variants SET base_price_minor=69000 WHERE id=$1`, sibling)
+	must(err)
+	_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET retail_override_rub=2050,channel_prices='{"wb":2990}',baseline_site_price_minor=205000 WHERE id=$1`, parent)
+	must(err)
+	// Another line in the same order already had its own price published.
+	var unrelatedLine, sentBatch int64
+	must(pool.QueryRow(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,raw_name,reconciliation_status) VALUES($1,'Unrelated plant','superseded') RETURNING id`, plan.ID).Scan(&unrelatedLine))
+	must(pool.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,status) VALUES($1,'prices','completed') RETURNING id`, plan.ID).Scan(&sentBatch))
+	_, err = pool.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,status,new_value) VALUES($1,$2,'site','completed',900)`, sentBatch, unrelatedLine)
+	must(err)
+	detail, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{SiteVariantID: &sibling})
+	must(err)
+	proposal := detail.Lines[0]
+	if detail.Order.Status != "review" || proposal.ID != parent || proposal.CanonicalVariantID == nil || *proposal.CanonicalVariantID != sibling || proposal.CurrentRetailRUB != 690 || proposal.ProposedRetailRUB != nil || proposal.RetailOverrideRUB != nil || len(proposal.ChannelPrices) != 0 || proposal.Quantity != 12 || proposal.UnitPrice != 4.25 || proposal.ReconciliationStatus != "matched" {
+		t.Fatalf("replacing a linked site card lost invoice facts or retained old prices: %+v", proposal)
+	}
+	var componentAliases int
+	must(pool.QueryRow(ctx, `SELECT count(*) FROM procurement_order_lines l CROSS JOIN jsonb_array_elements(l.invoice_components) part
+ JOIN procurement_supplier_aliases a ON a.id=(part->>'aliasId')::bigint WHERE l.id=$1 AND a.canonical_variant_id=$2`, parent, sibling).Scan(&componentAliases))
+	if componentAliases != 2 {
+		t.Fatalf("expected both invoice aliases to follow the selected card, got %d", componentAliases)
+	}
+	detail, err = store.CalculateOrder(ctx, buyer, plan.ID, CalculationInput{ExchangeRate: 1})
+	must(err)
+	if detail.Order.Status != "ready_to_receive" || detail.Lines[0].CurrentRetailRUB != 690 || detail.Lines[0].ProposedRetailRUB == nil {
+		t.Fatalf("new card was not repriced: %+v", detail.Lines[0])
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,status,new_value) VALUES($1,$2,'site','completed',690)`, sentBatch, parent)
+	must(err)
+	if _, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{SiteVariantID: &variant}); err == nil {
+		t.Fatal("sent prices allowed a change of destination card")
+	}
+	must(pool.QueryRow(ctx, `SELECT canonical_variant_id=$2 FROM procurement_order_lines WHERE id=$1`, parent, sibling).Scan(&paired))
+	if !paired {
+		t.Fatal("failed replacement changed the active card")
 	}
 
 }

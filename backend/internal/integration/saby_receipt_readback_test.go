@@ -18,9 +18,14 @@ func TestSabyExistingReceiptReadOnlyVerification(t *testing.T) {
 		name                                     string
 		posted, postingError, deleted, wrongGUID bool
 		quantity                                 int
+		documentID, expectedQuantity             int
+		scope                                    string
 		wantDone, wantError                      bool
 	}{
 		{name: "posted header and separately read rows", posted: true, quantity: 2, wantDone: true},
+		{name: "ordinary part of shared SKU", posted: true, documentID: 77, scope: "regular", quantity: 4, expectedQuantity: 4, wantDone: true},
+		{name: "mix part of shared SKU", posted: true, documentID: 78, scope: "mixes", quantity: 2, expectedQuantity: 2, wantDone: true},
+		{name: "mix document contains combined quantity", posted: true, documentID: 78, scope: "mixes", quantity: 6, expectedQuantity: 2, wantError: true},
 		{name: "operator has not posted yet", quantity: 2},
 		{name: "posting errors must not close", posted: true, postingError: true, quantity: 2},
 		{name: "quantity differs", posted: true, quantity: 1, wantError: true},
@@ -29,6 +34,12 @@ func TestSabyExistingReceiptReadOnlyVerification(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reads, writes := 0, 0
+			if test.documentID == 0 {
+				test.documentID = 77
+			}
+			if test.expectedQuantity == 0 {
+				test.expectedQuantity = 2
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/oauth/service/" {
@@ -49,17 +60,17 @@ func TestSabyExistingReceiptReadOnlyVerification(t *testing.T) {
 					reads++
 					flags := make([]any, 19)
 					flags[10], flags[14] = test.posted, test.postingError
-					result = map[string]any{"_type": "record", "d": []any{int64(77), guid, test.deleted, flags}, "s": []any{
+					result = map[string]any{"_type": "record", "d": []any{test.documentID, guid, test.deleted, flags}, "s": []any{
 						map[string]any{"n": "@Документ"}, map[string]any{"n": "ИдентификаторДокумента"}, map[string]any{"n": "Удален"},
 						map[string]any{"n": "ДокументРасширение.Состояние", "t": map[string]any{"n": "Флаги", "s": map[string]any{"10": "Проведен", "14": "ОшибкиПроведения", "18": "ВОчередиНаПроведение"}}},
 					}}
 				case "РеалВх.DocNomList":
 					reads++
 					filter, _ := rpc.Params["Фильтр"].(map[string]any)
-					if id, err := sabyInt64Field(filter, "СкладскойДокумент"); err != nil || id != 77 {
+					if id, err := sabyInt64Field(filter, "СкладскойДокумент"); err != nil || id != int64(test.documentID) {
 						t.Errorf("unbound receipt rows filter: %v", filter)
 					}
-					result = map[string]any{"_type": "recordset", "d": []any{[]any{700, test.quantity, 42, 77}}, "s": []any{
+					result = map[string]any{"_type": "recordset", "d": []any{[]any{700, test.quantity, 42, test.documentID}}, "s": []any{
 						map[string]any{"n": "@НоменклатураДокумента"}, map[string]any{"n": "Количество"}, map[string]any{"n": "Номенклатура"}, map[string]any{"n": "СкладскойДокумент"},
 					}}
 				default:
@@ -75,7 +86,7 @@ func TestSabyExistingReceiptReadOnlyVerification(t *testing.T) {
 			if test.wrongGUID {
 				link = "https://ret.saby.ru/doc/22222222-2222-4222-8222-222222222222"
 			}
-			item := procurement.ActionItem{Channel: "saby_receipt", ExternalOperationID: "77", ExternalURL: link, Payload: json.RawMessage(`{"orderId":19,"verifyOnly":true,"lines":[{"sabyId":"42","quantity":2}]}`)}
+			item := procurement.ActionItem{Channel: "saby_receipt", ExternalOperationID: fmt.Sprint(test.documentID), ExternalURL: link, Payload: json.RawMessage(fmt.Sprintf(`{"orderId":19,"verifyOnly":true,"receiptScope":%q,"lines":[{"sabyId":"42","quantity":%d}]}`, test.scope, test.expectedQuantity))}
 			result, err := client.CreateDraft(context.Background(), item)
 			if (err != nil) != test.wantError || result.Completed != test.wantDone || writes != 0 {
 				t.Fatalf("result=%+v err=%v reads=%d writes=%d", result, err, reads, writes)
@@ -93,6 +104,23 @@ func TestSabyReadOnlyReceiptWithoutDocumentCannotCreate(t *testing.T) {
 		_, err := client.CreateDraft(context.Background(), procurement.ActionItem{Channel: "saby_receipt", ExternalOperationID: id, ExternalURL: "https://ret.saby.ru/doc/test", Payload: json.RawMessage(`{"orderId":19,"verifyOnly":true,"lines":[{"sabyId":"42","quantity":2}]}`)})
 		if err == nil {
 			t.Fatal("missing document accepted")
+		}
+	}
+}
+
+func TestScopedReceiptUnknownCreateResultDoesNotWriteAgain(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Saby call after losing document ID: %s", r.URL.Path)
+		http.Error(w, "unexpected call", http.StatusBadRequest)
+	}))
+	defer server.Close()
+	client := NewSabyClient("client", "secret", "key", 278, 6)
+	client.authURL, client.serviceURL, client.client = server.URL+"/oauth/service/", server.URL+"/service/", server.Client()
+	for _, scope := range []string{"regular", "mixes"} {
+		payload := json.RawMessage(fmt.Sprintf(`{"orderId":19,"receiptScope":%q,"lines":[{"sabyId":"42","quantity":2}]}`, scope))
+		_, err := client.CreateDraft(context.Background(), procurement.ActionItem{Channel: "saby_receipt", Payload: payload, Attempts: 2})
+		if err == nil {
+			t.Fatalf("%s: allowed a fresh write", scope)
 		}
 	}
 }

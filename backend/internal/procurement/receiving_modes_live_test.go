@@ -80,14 +80,17 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	if detail.Validation.Unmatched != 0 || !detail.Validation.CanCalculate || detail.Validation.PendingAssortments != 1 {
 		t.Fatalf("deferred lines blocked invoice calculation %+v", detail.Validation)
 	}
+	chosenRetail := int64(2000)
+	_, err = store.UpdateOrderLine(ctx, actor, mixID, OrderLineUpdate{RetailOverrideRUB: &chosenRetail, ChannelPrices: map[string]int64{"wb": 2700}})
+	must(err)
 	costs := CalculationInput{ExchangeRate: 120, DeliveryToMoscowRUB: 120000, DeliveryToRyazanRUB: 17000}
 	detail, err = store.CalculateOrder(ctx, actor, orderID, costs)
 	must(err)
-	if detail.Validation.CanPrepareReceipt {
-		t.Fatal("unallocated mix can be sent")
+	if !detail.Validation.CanPrepareReceipt || detail.Validation.CanPrepareMixReceipt {
+		t.Fatalf("wrong receipt readiness for unallocated mix: %+v", detail.Validation)
 	}
-	if _, err = store.PrepareBatch(ctx, actor, orderID, "receipt", nil); err == nil {
-		t.Fatal("receipt accepted unallocated assortment")
+	if _, err = store.PrepareBatch(ctx, actor, orderID, "mix_receipt", nil); err == nil {
+		t.Fatal("mix receipt accepted unallocated assortment")
 	}
 	var moscow, ryazan float64
 	for _, line := range detail.Lines {
@@ -99,6 +102,51 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	}
 	if math.Abs(moscow-120000) > .01 || math.Abs(ryazan-17000) > .01 {
 		t.Fatalf("deferred logistics were dropped %.2f %.2f", moscow, ryazan)
+	}
+	regular, err := store.PrepareBatch(ctx, actor, orderID, "receipt", nil)
+	must(err)
+	if len(regular.Items) != 1 || regular.Items[0].Quantity == nil || *regular.Items[0].Quantity != 10 {
+		t.Fatalf("regular receipt must contain only the ten regular plants: %+v", regular)
+	}
+	approve := func(batch ActionBatch) {
+		t.Helper()
+		_, err := store.ApproveBatch(ctx, actor, batch.ID, map[string]bool{"saby_receipt": true})
+		must(err)
+	}
+	finish := func(batch ActionBatch) {
+		t.Helper()
+		item := batch.Items[0]
+		tag, err := pool.Exec(ctx, `UPDATE procurement_action_items SET status='processing', lock_owner='receipt-test', lock_token=1
+			WHERE id=$1 AND status='queued'`, item.ID)
+		must(err)
+		if tag.RowsAffected() != 1 {
+			t.Fatal("expected queued stock receipt")
+		}
+		applied, err := store.FinishAction(ctx, item.ID, "receipt-test", 1, ActionExecution{Completed: true, ExternalOperationID: fmt.Sprint(batch.ID)}, nil)
+		must(err)
+		if !applied {
+			t.Fatal("stock receipt not applied")
+		}
+	}
+	approve(regular)
+	finish(regular)
+	again, err := store.PrepareBatch(ctx, actor, orderID, "receipt", nil)
+	must(err)
+	if again.ID != regular.ID {
+		t.Fatal("duplicate regular receipt after readback")
+	}
+	// The same supplier name can be confirmed in a different purchase.
+	// This must not reset a partially received purchase to invoice review.
+	_, err = store.ResolveAlias(ctx, actor, regularAlias, AliasResolution{MatchStatus: "confirmed", SabyID: cards[2]})
+	must(err)
+	var frozen bool
+	must(pool.QueryRow(ctx, `SELECT o.status='ready_to_receive' AND l.saby_id=$2 AND l.unit_cost_rub>0
+		FROM procurement_orders o JOIN procurement_order_lines l ON o.id=l.procurement_order_id WHERE l.id=$1`, regularID, cards[0]).Scan(&frozen))
+	if !frozen {
+		t.Fatal("shared supplier alias changed a posted regular plant")
+	}
+	if _, err = store.UpdateOrderStatus(ctx, actor, orderID, OrderStatusUpdate{Status: "received"}); err == nil {
+		t.Fatal("verified regular receipt closed purchase before mix distribution")
 	}
 	bad := []ReceivingAllocation{{SabyID: cards[0], Quantity: 2}, {SabyID: cards[1], Quantity: 3}}
 	if _, err = store.UpdateOrderLine(ctx, actor, mixID, OrderLineUpdate{ReceivingAllocations: &bad}); err == nil {
@@ -113,13 +161,8 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	if len(detail.Lines[0].ReceivingAllocations) != 2 {
 		t.Fatalf("distribution lost %+v", detail.Lines[0])
 	}
-	chosenRetail := int64(2000)
-	_, err = store.UpdateOrderLine(ctx, actor, mixID, OrderLineUpdate{RetailOverrideRUB: &chosenRetail, ChannelPrices: map[string]int64{"wb": 2700}})
-	must(err)
-	detail, err = store.CalculateOrder(ctx, actor, orderID, costs)
-	must(err)
-	if !detail.Validation.CanPrepareReceipt || detail.Validation.PendingAssortments != 0 {
-		t.Fatalf("complete distribution blocked %+v", detail.Validation)
+	if !detail.Validation.CanPrepareMixReceipt || detail.Validation.PendingAssortments != 0 || detail.Order.Status != "ready_to_receive" {
+		t.Fatalf("late distribution lost the receipt calculation %+v", detail.Validation)
 	}
 	pdfRows, err := receivingPDFRows(detail)
 	must(err)
@@ -145,9 +188,9 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	if childCosts != 2 {
 		t.Fatal("child costs or alias isolation failed")
 	}
-	batch, err := store.PrepareBatch(ctx, actor, orderID, "receipt", nil)
+	batch, err := store.PrepareBatch(ctx, actor, orderID, "mix_receipt", nil)
 	must(err)
-	if len(batch.Items) != 1 || batch.Items[0].Quantity == nil || *batch.Items[0].Quantity != 16 {
+	if len(batch.Items) != 1 || batch.Items[0].Quantity == nil || *batch.Items[0].Quantity != 6 {
 		t.Fatalf("receipt lost split units or included customer order %+v", batch)
 	}
 	var payload struct {
@@ -162,12 +205,12 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	for _, line := range payload.Lines {
 		quantities[line.SabyID] += line.Quantity
 	}
-	if quantities[cards[0]] != 12 || quantities[cards[1]] != 4 || len(quantities) != 2 {
+	if quantities[cards[0]] != 2 || quantities[cards[1]] != 4 || len(quantities) != 2 {
 		t.Fatalf("wrong receipt identities %v", quantities)
 	}
 	var expectedCost, receiptCost float64
 	for _, line := range detail.Lines {
-		if line.ID != handoffID {
+		if line.ID == mixID {
 			expectedCost += *line.UnitCostRUB * float64(line.Quantity)
 		}
 	}
@@ -180,11 +223,70 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	if _, err = store.UpdateOrderStatus(ctx, actor, orderID, OrderStatusUpdate{Status: "received"}); err == nil {
 		t.Fatal("unverified stock receipt allowed completion")
 	}
-	// Once a receipt has been queued, allocation changes are forbidden.
-	_, err = pool.Exec(ctx, `UPDATE procurement_action_items SET status='queued' WHERE batch_id=$1`, batch.ID)
-	must(err)
+	approve(batch)
 	if _, err = store.UpdateOrderLine(ctx, actor, mixID, OrderLineUpdate{ReceivingAllocations: &parts}); err == nil {
-		t.Fatal("sent receipt distribution was editable")
+		t.Fatal("sent mix distribution was editable")
+	}
+	finish(batch)
+	detail, err = store.OrderDetail(ctx, orderID)
+	must(err)
+	if detail.Order.Status != "received" {
+		t.Fatalf("both verified receipts failed to complete purchase: %s", detail.Order.Status)
+	}
+	var posted int
+	must(pool.QueryRow(ctx, `SELECT COUNT(*) FROM procurement_action_items i JOIN procurement_action_batches b ON i.batch_id=b.id
+		WHERE b.procurement_order_id=$1 AND i.channel='saby_receipt' AND i.receipt_verified_at IS NOT NULL`, orderID).Scan(&posted))
+	if posted != 2 {
+		t.Fatalf("expected two verified receipts, got %d", posted)
+	}
+	// Reverse order: the mix receipt may be verified while a regular plant
+	// still awaits its website card. Linking that card keeps the original costs.
+	{
+		doc := parsed
+		doc.DocumentNumber += "-REVERSE"
+		doc.Lines = append([]ParsedLine(nil), parsed.Lines[:2]...)
+		doc.Lines[0].RawName, doc.Lines[1].RawName = "Reverse mix", "Reverse waiting plant"
+		doc.ProductSubtotal, doc.DocumentTotal, doc.CalculatedTotal = 140, 140, 140
+		imported, err := store.ImportDocument(ctx, actor, DocumentUpload{SupplierID: supplierID, FileName: "reverse.pdf", ContentType: "application/pdf", Content: []byte(fmt.Sprintf("%%PDF-reverse-%d", unique))}, doc)
+		must(err)
+		reverse, err := store.OrderDetail(ctx, imported.Order.ID)
+		must(err)
+		mix, waiting := reverse.Lines[0].ID, reverse.Lines[1].ID
+		awaiting := "awaiting_catalog"
+		for _, line := range reverse.Lines {
+			_, err = store.UpdateOrderLine(ctx, actor, line.ID, OrderLineUpdate{AcceptComparison: &yes, ComparisonNote: &note})
+			must(err)
+		}
+		_, err = store.UpdateOrderLine(ctx, actor, mix, OrderLineUpdate{ReceivingMode: &mixMode, ReceivingAllocations: &parts})
+		must(err)
+		_, err = store.UpdateOrderLine(ctx, actor, waiting, OrderLineUpdate{ReceivingMode: &awaiting})
+		must(err)
+		reverse, err = store.CalculateOrder(ctx, actor, imported.Order.ID, costs)
+		must(err)
+		variantSKU := fmt.Sprint(unique)
+		var variant, product int64
+		must(pool.QueryRow(ctx, `INSERT INTO products(name,slug,status,catalog_section) VALUES('Regular plant',$1,'draft','plants') RETURNING id`, variantSKU).Scan(&product))
+		must(pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,sku,label,base_price_minor,is_active,saby_id) VALUES($1,$2,'D15',100000,1,$3) RETURNING id`, product, variantSKU, cards[2]).Scan(&variant))
+		mixBatch, err := store.PrepareBatch(ctx, actor, reverse.Order.ID, "mix_receipt", nil)
+		must(err)
+		approve(mixBatch)
+		finish(mixBatch)
+		baselineCost := *reverse.Lines[1].UnitCostRUB
+		reverse, err = store.UpdateOrderLine(ctx, actor, waiting, OrderLineUpdate{SiteVariantID: &variant})
+		must(err)
+		linked := reverse.Lines[1]
+		if linked.CanonicalVariantID == nil || *linked.CanonicalVariantID != variant || linked.UnitCostRUB == nil || *linked.UnitCostRUB != baselineCost || !reverse.Validation.CanPrepareReceipt {
+			t.Fatalf("attached regular plant lost cost or readiness: %+v %+v", linked, reverse.Validation)
+		}
+		regularBatch, err := store.PrepareBatch(ctx, actor, reverse.Order.ID, "receipt", nil)
+		must(err)
+		approve(regularBatch)
+		finish(regularBatch)
+		reverse, err = store.OrderDetail(ctx, reverse.Order.ID)
+		must(err)
+		if reverse.Order.Status != "received" {
+			t.Fatal("mix-first purchase did not finish")
+		}
 	}
 	// A purchase consisting only of a customer handoff needs no fictitious
 	// Saby stock document or additional handoff confirmation.

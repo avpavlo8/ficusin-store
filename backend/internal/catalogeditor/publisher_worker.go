@@ -409,7 +409,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			}
 			result.Progress.CreateAttempted = true
 			stateRaw, _ = json.Marshal(result.Progress)
-		} else if mode == "live" && (channel != "saby" || result.Status == "created" || result.Status == "synced" || result.Status == "linked") {
+		} else if mode == "live" && (channel != "saby" || result.VerifiedSabyIdentity || result.Status == "created" || result.Status == "synced" || result.Status == "linked") {
 			// Mock IDs never reach canonical mappings or procurement.
 			if e = saveLiveRemoteLink(ctx, tx, product, variant, channel, ids); e != nil {
 				return e

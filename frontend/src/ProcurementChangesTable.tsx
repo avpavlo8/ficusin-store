@@ -1,6 +1,12 @@
 import { useId, useState } from "react";
+import ProcurementMarketplacePriceResult from "./ProcurementMarketplacePriceResult";
+import { marketplaceQuoteIssue } from "./lib/procurement-state";
 import { money } from "./adminShared";
-import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
+import type {
+  ProcurementOrderDetail,
+  ProcurementOrderLine,
+  ProcurementUnifiedPreview,
+} from "./adminTypes";
 
 const channels = [
   { id: "site", name: "Сайт", action: "Сохранить на сайте" },
@@ -10,13 +16,19 @@ const channels = [
 ] as const;
 
 type Channel = (typeof channels)[number]["id"];
-export type PublicationNotice = { text: string; error?: boolean; batchId?: number };
+export type PublicationNotice = {
+  text: string;
+  error?: boolean;
+  batchId?: number;
+  previousBatchId?: number;
+};
 
 type ChangesRow = {
   key: string;
   name: string;
   line?: ProcurementOrderLine;
   fromUnified?: boolean;
+  unified?: ProcurementUnifiedPreview["lines"][number];
   retail?: number;
   wb?: number;
   ozon?: number;
@@ -55,14 +67,15 @@ function changeRows(detail: ProcurementOrderDetail) {
       line.receiptPotDiameterCm ?? (line.dimensionsReviewed ? line.potDiameterCm : undefined);
     const height = line.receiptHeightCm ?? (line.dimensionsReviewed ? line.heightCm : undefined);
     const retail = line.proposedRetailRub;
-    const wb = unified?.quotes.wb?.priceRub ?? line.channelQuotes?.wb?.priceRub;
-    const ozon = unified?.quotes.ozon?.priceRub ?? line.channelQuotes?.ozon?.priceRub;
+    const wb = (unified ? unified.quotes.wb : line.channelQuotes?.wb)?.priceRub;
+    const ozon = (unified ? unified.quotes.ozon : line.channelQuotes?.ozon)?.priceRub;
     const current = result.get(key);
     if (!current) {
       result.set(key, {
         key,
         name: line.catalogueName || line.sabyName || line.rawName,
         line,
+        unified,
         retail,
         wb,
         ozon,
@@ -95,6 +108,7 @@ function changeRows(detail: ProcurementOrderDetail) {
         name: unified.name,
         line: source,
         fromUnified: true,
+        unified,
         wb: unified.quotes.wb?.priceRub,
         ozon: unified.quotes.ozon?.priceRub,
         retail: legacy?.retail,
@@ -142,22 +156,31 @@ function ChannelChanges({
   threshold: number;
 }) {
   const { line } = row;
-  const remote = line?.publicationValues?.[channel];
   const isSite = channel === "site";
   const isSaby = channel === "saby_price";
   const isMarketplace = channel === "wb" || channel === "ozon";
+  const remote =
+    row.fromUnified && isMarketplace && line?.canonicalVariantId !== row.unified?.variantId
+      ? undefined
+      : line?.publicationValues?.[channel];
   const oldPrice = isSite ? line?.currentRetailRub || undefined : remote?.priceRub;
   let price = isMarketplace ? row[channel] : row.retail;
   if (
-    (!isSite &&
-      remote?.linked !== true &&
-      !(isMarketplace && row.fromUnified && price != null && !remote) &&
-      !(isSaby && !line?.canonicalVariantId && line?.sabyId)) ||
+    (isMarketplace &&
+      !(
+        row.unified?.marketplaceLinks?.[channel] ??
+        remote?.linked ??
+        (row.fromUnified && price != null)
+      )) ||
+    (isSaby && !remote?.linked && !(!line?.canonicalVariantId && line?.sabyId)) ||
     (isSite && !line?.canonicalVariantId && !row.fromUnified)
   ) {
-    return <span className="procurement-change-muted">Нет связи</span>;
+    return <span className="procurement-change-muted">{remote?.issue || "Нет связи"}</span>;
   }
-  const quote = line?.channelQuotes?.[isSaby ? "site" : channel];
+  const quote =
+    isMarketplace && row.unified
+      ? row.unified.quotes[channel]
+      : line?.channelQuotes?.[isSaby ? "site" : channel];
   if ((isSite && !line?.priceChangeNeeded) || (isSaby && remote?.priceEligible === false))
     price = oldPrice;
   if (
@@ -177,7 +200,15 @@ function ChannelChanges({
     <dl className="procurement-change-values">
       <dt>Цена</dt>
       <dd>
-        <ChangeValue before={oldPrice} after={price} format={money.format} />
+        {isMarketplace &&
+        quote &&
+        (!(quote.priceRub && quote.priceRub > 0) ||
+          !!quote.missing?.length ||
+          (quote.contributionRub != null && quote.contributionRub <= 0)) ? (
+          <span className="procurement-warning">{marketplaceQuoteIssue(quote)}</span>
+        ) : (
+          <ChangeValue before={oldPrice} after={price} format={money.format} />
+        )}
       </dd>
       <dt>Горшок</dt>
       <dd>
@@ -221,7 +252,8 @@ export default function ProcurementChangesTable({
   const [limit, setLimit] = useState(20);
   const term = query.trim().toLocaleLowerCase("ru");
   const ready = detail.order.status === "ready_to_receive";
-  const rows = changeRows(detail).filter(({ name, line }) =>
+  const plants = changeRows(detail);
+  const rows = plants.filter(({ name, line }) =>
     [name, line?.rawName, line?.invoiceRawName, line?.supplierArticle, line?.sabyCode]
       .join(" ")
       .toLocaleLowerCase("ru")
@@ -236,8 +268,20 @@ export default function ProcurementChangesTable({
       : channel === "saby_price" ||
         ((channel === "ozon" || channel === "wb") &&
           Boolean(
-            detail.unifiedPreview?.units &&
-              detail.unifiedPreview.units === detail.unifiedPreview.pricedUnits,
+            detail.unifiedPreview?.lines.some((line) => {
+              const quote = line.quotes[channel];
+              const linked =
+                line.marketplaceLinks?.[channel] ??
+                plants.find((row) => row.line?.canonicalVariantId === line.variantId)?.line
+                  ?.publicationValues?.[channel]?.linked;
+              return (
+                line.variantId > 0 &&
+                linked !== false &&
+                (quote?.priceRub ?? 0) > 0 &&
+                (quote?.contributionRub ?? 0) > 0 &&
+                !quote?.missing?.length
+              );
+            }),
           ));
   return (
     <section className="procurement-price-review" aria-labelledby={heading}>
@@ -285,8 +329,37 @@ export default function ProcurementChangesTable({
         )}
       </div>
       <div className="procurement-publication-feedback" aria-live="polite">
-        {Object.entries(notices).map(([channel, notice]) => {
-          const batch = detail.batches.find((candidate) => candidate.id === notice.batchId);
+        {["site", "saby_price", "ozon", "wb", "avito"].map((channel) => {
+          const notice = notices[channel];
+          const namedBatch =
+            notice?.batchId == null
+              ? undefined
+              : detail.batches.find((candidate) => candidate.id === notice.batchId);
+          if (channel === "wb" || channel === "ozon") {
+            const latest = detail.batches.find(
+              (candidate) =>
+                candidate.kind === "prices" &&
+                !["draft", "cancelled"].includes(candidate.status) &&
+                (candidate.items.some((item) => item.channel === channel) ||
+                  candidate.priceOmissions?.some((item) => item.channel === channel)),
+            );
+            if (
+              latest &&
+              (!notice || latest.id >= (notice.batchId ?? (notice.previousBatchId ?? 0) + 1))
+            ) {
+              return (
+                <ProcurementMarketplacePriceResult key={channel} channel={channel} batch={latest} />
+              );
+            }
+            if (!notice || namedBatch?.status === "cancelled") return null;
+            return (
+              <p key={channel} className={notice.error ? "procurement-warning" : undefined}>
+                {notice.text}
+              </p>
+            );
+          }
+          if (!notice) return null;
+          const batch = namedBatch;
           const failed = batch?.items.find((item) =>
             ["failed", "not_configured", "skipped"].includes(item.status),
           );
@@ -359,9 +432,14 @@ export default function ProcurementChangesTable({
         </p>
       )}
       {rows.length > limit && (
-        <button type="button" onClick={() => setLimit(limit + 20)}>
-          Показать ещё
-        </button>
+        <div className="procurement-inline-actions">
+          <button type="button" onClick={() => setLimit(limit + 20)}>
+            Показать ещё
+          </button>
+          <button type="button" onClick={() => setLimit(rows.length)}>
+            Раскрыть всё
+          </button>
+        </div>
       )}
       <small className="procurement-change-note">
         Для СБИС цены выгружаются в XLSX. Тире означает, что значение неизвестно.

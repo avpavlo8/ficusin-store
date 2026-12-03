@@ -100,6 +100,51 @@ func TestUnifiedReceivedPublicationPreservesReceiptAndGuardsQueuedPrices(t *test
 			t.Fatalf("wrong composition: %+v", p)
 		}
 	}
+	// The same catalogue variants can be used by a purchase awaiting receipt.
+	t.Run("ready order filters destinations independently", func(t *testing.T) {
+		var readyOrder int64
+		if err := pool.QueryRow(ctx, `INSERT INTO procurement_orders(supplier_id,order_number,source_kind,currency,status,calculated_at,calculation_version)
+			VALUES($1,'CHANNELS','manual','EUR','ready_to_receive',now(),$2) RETURNING id`, supplier, settings.Version).Scan(&readyOrder); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, `DELETE FROM procurement_orders WHERE id=$1`, readyOrder)
+		wbArticle := fmt.Sprint(time.Now().UnixNano()%1000000000 + 1000000000)
+		if _, err := pool.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,status,is_primary)
+			VALUES($1,$2,'wildberries','nm_id',$3,'active',TRUE)`, products[0], variants[0], wbArticle); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, `DELETE FROM product_external_ids WHERE variant_id=$1 AND provider='wildberries'`, variants[0])
+		// SKU 0 has a calculable WB price but no Ozon rate. The other SKU has
+		// a valid Ozon price and no linked WB card.
+		for i, oz := range []string{`{"missing":["нет норматива Ozon"]}`, `{"priceRub":1300,"contributionRub":90}`} {
+			if _, err := pool.Exec(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,raw_name,canonical_variant_id,ordered_qty,invoiced_qty,
+				unit_cost_rub,proposed_retail_rub,baseline_site_price_minor,match_status,reconciliation_status,channel_quotes)
+				VALUES($1,$2,$3,1,1,500,999,99900,'confirmed','matched', jsonb_build_object('wb','{"priceRub":1200,"contributionRub":80}'::jsonb,'ozon',$4::jsonb))`,
+				readyOrder, keys[i], variants[i], oz); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, test := range []struct {
+			ch, reason string
+			skip       int64
+		}{{"wb", "Нет связи", variants[1]}, {"ozon", "нет норматива", variants[0]}} {
+			b, err := store.PrepareBatch(ctx, actor, readyOrder, "prices", []string{test.ch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b.Items) != 1 || len(b.PriceOmissions) != 1 || b.PriceOmissions[0].VariantID != test.skip || !strings.Contains(b.PriceOmissions[0].Reason, test.reason) {
+				t.Fatalf("wrong %s eligibility: %+v", test.ch, b)
+			}
+			b, err = store.ApproveBatch(ctx, actor, b.ID, map[string]bool{test.ch: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b.Items) != 1 || b.Items[0].Status != "queued" || len(b.PriceOmissions) != 1 {
+				t.Fatalf("wrong %s upload: %+v", test.ch, b)
+			}
+		}
+	})
+
 	batch, err := store.PrepareBatch(ctx, actor, order, "prices", []string{"ozon"})
 	must(err)
 	repeated, err := store.PrepareBatch(ctx, actor, order, "prices", []string{"ozon"})
@@ -179,35 +224,33 @@ func TestUnifiedReceivedPublicationPreservesReceiptAndGuardsQueuedPrices(t *test
 	must(pool.QueryRow(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,raw_name,ordered_qty,invoiced_qty,unit_cost_rub,canonical_variant_id,match_status,reconciliation_status) VALUES($1,'Active SKU',1,1,743.12,$2,'confirmed','matched') RETURNING id`, order, variants[1]).Scan(&extraLine))
 	inactive, err := store.PrepareBatch(ctx, actor, order, "prices", []string{"ozon"})
 	must(err)
-	if len(inactive.Items) != 2 {
-		t.Fatalf("disabled SKU aborted the remaining proposals: %+v", inactive)
-	}
-	blocked, ready := 0, 0
-	for _, item := range inactive.Items {
-		if item.ErrorMessage != "" {
-			blocked++
-		} else {
-			ready++
-		}
-	}
-	if blocked != 1 || ready != 1 {
-		t.Fatalf("wrong disabled/active split: %+v", inactive)
+	if len(inactive.Items) != 1 || len(inactive.PriceOmissions) != 1 || inactive.PriceOmissions[0].VariantID != variants[0] ||
+		!strings.Contains(inactive.PriceOmissions[0].Reason, "отключён") {
+		t.Fatalf("disabled variant should be reported separately: %+v", inactive)
 	}
 	approvedInactive, err := store.ApproveBatch(ctx, actor, inactive.ID, map[string]bool{"ozon": true})
 	must(err)
-	skippedCount, queuedCount := 0, 0
-	for _, item := range approvedInactive.Items {
-		if item.Status == "skipped" {
-			skippedCount++
-		}
-		if item.Status == "queued" {
-			queuedCount++
-		}
-	}
-	if skippedCount != 1 || queuedCount != 1 {
+	if len(approvedInactive.Items) != 1 || approvedInactive.Items[0].Status != "queued" || len(approvedInactive.PriceOmissions) != 1 {
 		t.Fatalf("inactive SKU queued or active SKU lost: %+v", approvedInactive)
 	}
 
+	// Jobs approved before the rollout carried unlinked/archived rows as
+	// skipped items in the immutable snapshot. The eligible action still runs.
+	_, err = pool.Exec(ctx, `WITH legacy_item AS (
+		SELECT (unified_price_snapshot->'items'->0)||jsonb_build_object('variantId',$2::bigint,'lineId',$3::bigint,
+			'article',$4::text,'blockReason','Архив') AS x FROM procurement_action_batches WHERE id=$1
+	) UPDATE procurement_action_batches b SET unified_price_snapshot=jsonb_set(unified_price_snapshot,'{items}',
+		jsonb_build_array(legacy_item.x)||(unified_price_snapshot->'items')),price_omissions='[]' FROM legacy_item WHERE b.id=$1`,
+		inactive.ID, variants[0], line, keys[0])
+	must(err)
+	_, err = pool.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,new_value,status,error_message,pricing_variant_id)
+		VALUES($1,$2,'ozon',$3,$4,'skipped','Архив',$5)`, inactive.ID, line, keys[0], approvedInactive.Items[0].NewValue, variants[0])
+	must(err)
+	current, err = store.GuardClaimedPriceActions(ctx, approvedInactive.Items)
+	must(err)
+	if !current {
+		t.Fatal("legacy skipped row prevented a previously approved valid price")
+	}
 	_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET canonical_variant_id=NULL WHERE id=$1`, line)
 	must(err)
 	_, err = pool.Exec(ctx, `UPDATE product_variants SET is_active=1 WHERE id=$1`, variants[0])
@@ -217,13 +260,28 @@ func TestUnifiedReceivedPublicationPreservesReceiptAndGuardsQueuedPrices(t *test
 	var historicalBatch, historicalItem int64
 	must(pool.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,channel,status,created_by) VALUES($1,'prices','wb','partially_completed',$2) RETURNING id`, order, actorID).Scan(&historicalBatch))
 	must(pool.QueryRow(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,new_value,status,error_message) VALUES($1,$2,'wb','123456',999,'failed','Historical marketplace rejection') RETURNING id`, historicalBatch, line).Scan(&historicalItem))
-	// No WB link means an explicit skipped item, never a made-up nmID.
+	// No WB link means no external action and no empty draft to approve.
+	if _, err = store.PrepareBatch(ctx, actor, order, "prices", []string{"wb"}); err == nil || !strings.Contains(err.Error(), "Нет связи") {
+		t.Fatalf("unlinked list did not explain its omission: %v", err)
+	}
+	var drafts int
+	must(pool.QueryRow(ctx, `SELECT COUNT(*) FROM procurement_action_batches WHERE procurement_order_id=$1 AND channel='wb' AND status='draft'`, order).Scan(&drafts))
+	if drafts != 0 {
+		t.Fatal("empty draft was saved")
+	}
+	// Add a real WB link for just one SKU. Its oversized box has no Ozon
+	// tariff, while the independent WB per-litre calculation is valid.
+	article := fmt.Sprint(time.Now().UnixNano()%1000000000 + 1000000000)
+	_, err = pool.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,status,is_primary)
+		VALUES($1,$2,'wildberries','nm_id',$3,'active',TRUE)`, products[1], variants[1], article)
+	must(err)
+	_, err = pool.Exec(ctx, `UPDATE variant_attribute_values SET value='190'::jsonb WHERE variant_id=$1 AND attribute_id IN
+		(SELECT id FROM attribute_definitions WHERE code IN ('package_width_cm','package_height_cm'))`, variants[1])
+	must(err)
 	wb, err := store.PrepareBatch(ctx, actor, order, "prices", []string{"wb"})
 	must(err)
-	for _, item := range wb.Items {
-		if item.ExternalArticle != "" || item.CompareAtValue != nil {
-			t.Fatal("invented WB identity or rounded discount")
-		}
+	if len(wb.Items) != 1 || wb.Items[0].ExternalArticle != article || wb.Items[0].NewValue <= 0 || len(wb.PriceOmissions) != 2 {
+		t.Fatalf("valid WB price was lost or an unlinked row included: %+v", wb)
 	}
 	var preserved bool
 	must(pool.QueryRow(ctx, `SELECT b.status='cancelled' AND i.status='failed' AND i.error_message='Historical marketplace rejection' FROM procurement_action_batches b JOIN procurement_action_items i ON i.batch_id=b.id WHERE i.id=$1`, historicalItem).Scan(&preserved))
@@ -233,11 +291,19 @@ func TestUnifiedReceivedPublicationPreservesReceiptAndGuardsQueuedPrices(t *test
 	if _, err = store.RetryBatch(ctx, actor, historicalBatch, map[string]bool{"wb": true}); err == nil {
 		t.Fatal("superseded historical upload can still be retried")
 	}
-	skipped, err := store.ApproveBatch(ctx, actor, wb.ID, map[string]bool{"wb": true})
+	approvedWB, err := store.ApproveBatch(ctx, actor, wb.ID, map[string]bool{"wb": true})
 	must(err)
-	for _, item := range skipped.Items {
-		if item.Status != "skipped" {
-			t.Fatal("missing WB card was queued")
-		}
+	if len(approvedWB.Items) != 1 || approvedWB.Items[0].Status != "queued" {
+		t.Fatalf("valid WB SKU not queued: %+v", approvedWB)
+	}
+	current, err = store.GuardClaimedPriceActions(ctx, approvedInactive.Items)
+	must(err)
+	if current {
+		t.Fatal("obsolete Ozon payload could still be sent")
+	}
+	ozon, err := store.PrepareBatch(ctx, actor, order, "prices", []string{"ozon"})
+	must(err)
+	if len(ozon.Items) != 2 || len(ozon.PriceOmissions) != 1 || ozon.PriceOmissions[0].VariantID != variants[1] || !strings.Contains(ozon.PriceOmissions[0].Reason, "норматива Ozon") {
+		t.Fatalf("linked oversized Ozon SKU blocked valid rows or disappeared without a reason: %+v", ozon)
 	}
 }

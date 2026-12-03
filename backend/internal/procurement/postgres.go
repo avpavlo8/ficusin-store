@@ -797,13 +797,41 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 	}
 	result.CanCalculate = status != "received" && status != "cancelled" && len(result.Blockers) == 0
 	result.CanPrepareActions = status == "ready_to_receive" && result.CanCalculate && detail.Order.Status == "ready_to_receive"
-	receiptLines := false
-	for _, line := range detail.Lines {
-		if !line.InvoiceExcluded && (line.MatchStatus == "confirmed" || len(line.ReceivingAllocations) > 0) {
-			receiptLines = true
+	if result.CanPrepareActions {
+		regular, mixes, err := receiptCardGaps(ctx, store.pool, orderID)
+		if err != nil {
+			return OrderValidation{}, err
+		}
+		result.MissingReceiptSabyCards, result.MissingMixReceiptSabyCards = regular, mixes
+		var hasRegular, hasMixes bool
+		for _, line := range detail.Lines {
+			if line.InvoiceExcluded || line.Quantity <= 0 {
+				continue
+			}
+			hasRegular = hasRegular || (line.ReceivingMode == "catalog" && line.MatchStatus == "confirmed")
+			hasMixes = hasMixes || line.ReceivingMode == "assortment"
+		}
+		result.CanPrepareReceipt = hasRegular && result.PendingCatalog == 0 && regular == 0
+		result.CanPrepareMixReceipt = hasMixes && result.PendingAssortments == 0 && mixes == 0
+		for _, batch := range detail.Batches {
+			for _, item := range batch.Items {
+				if item.Channel != "saby_receipt" || item.Status == "draft" ||
+					(batch.Status == "cancelled" && item.Attempts == 0 && item.ExternalOperationID == "" && item.Status != "completed") {
+					continue
+				}
+				if item.ReceiptScope != "mixes" {
+					result.CanPrepareReceipt = false
+				}
+				if item.ReceiptScope != "regular" {
+					result.CanPrepareMixReceipt = false
+				}
+			}
+		}
+		result.CanCompleteReceipt, err = canCompleteReceipt(ctx, store.pool, orderID)
+		if err != nil {
+			return OrderValidation{}, err
 		}
 	}
-	result.CanPrepareReceipt = result.CanPrepareActions && result.PendingAssortments == 0 && result.PendingCatalog == 0 && receiptLines
 	return result, nil
 }
 
@@ -834,7 +862,7 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM procurement_action_batches
 			WHERE procurement_order_id = $1 AND status NOT IN ('draft', 'cancelled', 'completed'))
-	`, orderID).Scan(&activeApproved); err != nil {
+		OR `+dispatchedSplitReceiptSQL, orderID).Scan(&activeApproved); err != nil {
 		return OrderDetail{}, fmt.Errorf("check active procurement actions: %w", err)
 	}
 	if activeApproved {
@@ -1047,7 +1075,7 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 			return OrderDetail{}, fmt.Errorf("save procurement calculation line: %w", err)
 		}
 	}
-	if err := syncReceivingChildCosts(ctx, tx, orderID); err != nil {
+	if err := syncReceivingChildCosts(ctx, tx, orderID, 0); err != nil {
 		return OrderDetail{}, err
 	}
 	if err := saveUnifiedOrderQuotes(ctx, tx, settings, orderID); err != nil {

@@ -11,6 +11,7 @@ import (
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
+	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -113,6 +114,35 @@ func TestSabyEditorPublicationLocalDatabase(t *testing.T) {
 		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_publications WHERE variant_id=$1 AND execution_mode='disabled' AND status='prepared'`, otherPlan.Variants[0].VariantID).Scan(&stillDisabled))
 		if stillDisabled != 3 {
 			t.Fatal("another disabled card was promoted")
+		}
+	})
+	t.Run("verified identity on a description mismatch reaches a calculated purchase", func(t *testing.T) {
+		repo, product, plan := newCard("live")
+		variant := plan.Variants[0].VariantID
+		var supplier, order int64
+		must(pool.QueryRow(ctx, `INSERT INTO procurement_suppliers(name,kind,default_currency) VALUES($1,'domestic','RUB') RETURNING id`, tag).Scan(&supplier))
+		defer pool.Exec(ctx, "DELETE FROM procurement_suppliers WHERE id=$1", supplier)
+		must(pool.QueryRow(ctx, `INSERT INTO procurement_orders(supplier_id,source_kind,currency,status,created_by)
+ VALUES($1,'invoice','RUB','ready_to_receive',$2) RETURNING id`, supplier, actorID).Scan(&order))
+		defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", order)
+		exec(`INSERT INTO procurement_order_lines(procurement_order_id,raw_name,canonical_variant_id,ordered_qty,invoiced_qty,unit_price,
+ proposed_retail_rub,match_status,reconciliation_status) VALUES($1,'New site draft',$2,0,12,100,1361,'confirmed','added')`, order, variant)
+		_, e := repo.SaveEditorPlan(ctx, actor, product.ID, plan, true)
+		must(e)
+		publisher := &sabyReceiptFixture{t: t, pool: pool, id: fmt.Sprint(time.Now().UnixNano()), code: "TEST-SABY-" + tag + "-description",
+			uuid: fmt.Sprintf("00000000-0000-4000-8000-%012d", variant), descriptionMismatch: true}
+		for range 4 {
+			step(publisher)
+		}
+		detail, e := procurement.NewPostgresStore(pool).OrderDetail(ctx, order)
+		must(e)
+		if len(detail.Lines) != 1 {
+			t.Fatalf("unexpected purchase lines: %d", len(detail.Lines))
+		}
+		line := detail.Lines[0]
+		card := line.PublicationValues["saby_price"]
+		if !card.Linked || card.Issue == "" || line.SabyID != publisher.id || line.ProposedRetailRUB == nil || *line.ProposedRetailRUB != 1361 || detail.Order.Status != "ready_to_receive" {
+			t.Fatalf("late Saby link missing from calculated order: %+v", line)
 		}
 	})
 	t.Run("native create receipt then existing update with the same create mode", func(t *testing.T) {
@@ -399,11 +429,12 @@ func (f editorPublisherFunc) Advance(ctx context.Context, ch string, r ce.Reques
 }
 
 type sabyReceiptFixture struct {
-	t                *testing.T
-	pool             *pgxpool.Pool
-	id, code, uuid   string
-	unknown          bool
-	creates, updates int
+	t                   *testing.T
+	pool                *pgxpool.Pool
+	id, code, uuid      string
+	descriptionMismatch bool
+	unknown             bool
+	creates, updates    int
 }
 
 func (f *sabyReceiptFixture) Advance(ctx context.Context, ch string, r ce.Request, p ce.Progress) (ce.Result, error) {
@@ -456,6 +487,9 @@ func (f *sabyReceiptFixture) Advance(ctx context.Context, ch string, r ce.Reques
 		p.Stage = "update"
 		return ce.Result{Progress: p, Status: "queued"}, nil
 	case "verify":
+		if f.descriptionMismatch {
+			return ce.Result{Progress: p, Status: "needs_attention", Message: "СБИС не подтвердил сохранённое описание", VerifiedSabyIdentity: true}, nil
+		}
 		return ce.Result{Progress: p, Status: "synced"}, nil
 	case "reconcile":
 		return ce.Result{Progress: p, Status: "needs_attention", Message: "unknown native draft requires manual review"}, nil

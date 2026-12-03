@@ -1148,6 +1148,14 @@ export function Procurement({
                     >
                       Показать ещё закупки
                     </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOrderWindow({ scope: orderScope, count: visibleOrders.length })
+                      }
+                    >
+                      Раскрыть всё
+                    </button>
                   </div>
                 )}
               </section>

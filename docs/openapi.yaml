@@ -3322,7 +3322,7 @@ paths:
       operationId: post_admin_procurement_orders_id_batches
       responses:
         2XX:
-          description: Successful response. Payload and business rules are implemented by the source handler.
+          description: Prepared action batch. Marketplace price batches include priceOmissions with the channel, plant name, reason and source line for each omitted item.
         default:
           $ref: "#/components/responses/ValidationError"
       x-source: backend/internal/httpapi/procurement.go#prepareBatch
@@ -3353,6 +3353,9 @@ paths:
                   type: array
                 kind:
                   type: string
+                  enum: [receipt, mix_receipt, prices]
+                  description: Create a regular stock receipt, a receipt for allocated assortments, or a price batch.
+              required: [kind]
               type: object
   /admin/procurement/orders/{id}/measurements:
     post:

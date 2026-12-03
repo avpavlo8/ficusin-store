@@ -16,7 +16,9 @@ export default function ProcurementSiteMatchDialog({
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
-  const [query, setQuery] = useState(line.catalogueName || line.rawName || line.invoiceRawName);
+  const [query, setQuery] = useState(
+    line.canonicalVariantId ? "" : line.catalogueName || line.rawName || line.invoiceRawName,
+  );
   const [items, setItems] = useState<NomenclatureCandidate[]>([]);
   const [searching, setSearching] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -84,7 +86,9 @@ export default function ProcurementSiteMatchDialog({
         ref={ref}
       >
         <header>
-          <h2 id="procurement-site-match-title">Выбрать карточку сайта</h2>
+          <h2 id="procurement-site-match-title">
+            {line.canonicalVariantId ? "Сменить карточку сайта" : "Выбрать карточку сайта"}
+          </h2>
           <button type="button" aria-label="Закрыть" disabled={saving} onClick={close}>
             ×
           </button>
@@ -93,6 +97,12 @@ export default function ProcurementSiteMatchDialog({
           {line.orderedQuantity > 0 ? "Строка инвойса связана с планом" : "В инвойсе"} ·{" "}
           {line.invoiceRawName || line.rawName}
         </p>
+        {line.canonicalVariantId && (
+          <p>
+            Сейчас выбрана «{line.catalogueName || line.sabyName || line.rawName}». После замены
+            пересчитайте закупку. Выбранная карточка сохранится для этого названия поставщика.
+          </p>
+        )}
         <label>
           Название или артикул на сайте
           <input
@@ -118,10 +128,14 @@ export default function ProcurementSiteMatchDialog({
               <div key={item.variantId}>
                 <span>
                   <strong>{item.name}</strong>
-                  <small>{item.code}</small>
+                  <small>Артикул {item.code}</small>
                 </span>
-                <button type="button" disabled={saving} onClick={() => void select(item.variantId)}>
-                  Выбрать
+                <button
+                  type="button"
+                  disabled={saving || item.variantId === line.canonicalVariantId}
+                  onClick={() => void select(item.variantId)}
+                >
+                  {item.variantId === line.canonicalVariantId ? "Уже выбрана" : "Выбрать"}
                 </button>
               </div>
             ))
@@ -135,7 +149,7 @@ export default function ProcurementSiteMatchDialog({
         </div>
         <div className="dialog-actions">
           <button type="button" disabled={saving} onClick={close}>
-            Выбрать позже
+            {line.canonicalVariantId ? "Отмена" : "Выбрать позже"}
           </button>
           {!line.canonicalVariantId && (
             <button type="button" disabled={saving} onClick={onCreate}>

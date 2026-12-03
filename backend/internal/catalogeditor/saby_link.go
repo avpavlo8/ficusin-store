@@ -22,7 +22,7 @@ func saveLiveSabyLink(ctx context.Context, tx pgx.Tx, product, variant int64, id
 	if current != "" && current != ids.ProductID {
 		return errors.New("Существующая связь СБИС изменилась; прежняя карточка сохранена")
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,article,name) SELECT $1,$2,$3,p.name FROM products p WHERE p.id=$4 ON CONFLICT(saby_id) DO UPDATE SET code=EXCLUDED.code,article=EXCLUDED.article`, ids.ProductID, ids.OfferID, ids.SKU, product); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,article,name) SELECT $1,$2,$3,p.name FROM products p WHERE p.id=$4 ON CONFLICT(saby_id) DO UPDATE SET code=EXCLUDED.code,article=EXCLUDED.article,missing_since=NULL`, ids.ProductID, ids.OfferID, ids.SKU, product); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE product_variants SET saby_id=$2,updated_at=NOW() WHERE id=$1`, variant, ids.ProductID); err != nil {

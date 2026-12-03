@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
 import { api } from "./adminShared";
 
@@ -15,11 +15,17 @@ export default function ProcurementReceiptSizes({
   saved,
   download,
   onSplit,
+  saving,
+  prepareMixReceipt,
+  mixReceipt,
 }: {
   detail: ProcurementOrderDetail;
   saved: (detail: ProcurementOrderDetail) => void;
   download: () => void;
   onSplit: (line: ProcurementOrderLine) => void;
+  saving: boolean;
+  prepareMixReceipt: () => void;
+  mixReceipt?: ReactNode;
 }) {
   const [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
@@ -32,12 +38,10 @@ export default function ProcurementReceiptSizes({
       l.matchStatus !== "ignored" &&
       !["missing", "superseded"].includes(l.reconciliationStatus),
   );
-  const mixes = lines.filter(
-    (l) =>
-      l.receivingMode === "assortment" &&
-      (l.receivingAllocations || []).reduce((sum, item) => sum + item.quantity, 0) !==
-        l.invoicedQuantity,
-  );
+  const mixes = lines.filter((line) => line.receivingMode === "assortment");
+  const allocatedQuantity = (line: ProcurementOrderLine) =>
+    (line.receivingAllocations || []).reduce((sum, item) => sum + item.quantity, 0);
+  const pendingMixes = mixes.filter((line) => allocatedQuantity(line) !== line.invoicedQuantity);
   const differs = (l: ProcurementOrderLine) => {
     const s = invoiceSize(l);
     return s.pot !== l.cataloguePotDiameterCm || s.height !== l.catalogueHeightCm;
@@ -113,22 +117,53 @@ export default function ProcurementReceiptSizes({
           Внести изменения в размерах
         </button>
       </div>
-      {mixes.length > 0 &&
-        detail.order.status !== "received" &&
-        detail.order.status !== "cancelled" && (
-          <section aria-label="Миксы к разбору">
-            <h4>Миксы к разбору</h4>
-            {mixes.map((line) => (
-              <div key={line.id} className="procurement-inline-actions">
-                <span>
-                  {line.catalogueName || line.invoiceRawName || line.rawName} ·{" "}
-                  {line.invoicedQuantity} шт.
-                </span>
-                <button onClick={() => onSplit(line)}>Разобрать микс</button>
-              </div>
-            ))}
-          </section>
-        )}
+      {mixes.length > 0 && (
+        <section aria-label="Разбор миксов">
+          <h4>Разбор миксов</h4>
+          {mixes.map((line) => (
+            <div key={line.id} className="procurement-inline-actions">
+              <span>
+                {line.catalogueName || line.invoiceRawName || line.rawName} · распределено{" "}
+                {allocatedQuantity(line)} из {line.invoicedQuantity} шт.
+              </span>
+              {!mixReceipt &&
+                detail.order.status !== "received" &&
+                detail.order.status !== "cancelled" && (
+                  <button disabled={saving} onClick={() => onSplit(line)}>
+                    {allocatedQuantity(line) === line.invoicedQuantity
+                      ? "Изменить распределение"
+                      : "Разобрать микс"}
+                  </button>
+                )}
+            </div>
+          ))}
+          <div id="procurement-mix-receipt" tabIndex={-1}>
+            {mixReceipt ||
+              (!pendingMixes.length &&
+                detail.order.status !== "received" &&
+                detail.order.status !== "cancelled" && (
+                  <>
+                    <button
+                      className="primary"
+                      disabled={saving || !detail.validation.canPrepareMixReceipt}
+                      onClick={prepareMixReceipt}
+                    >
+                      Подготовить поступление миксов в СБИС
+                    </button>
+                    {!!detail.validation.missingMixReceiptSabyCards && (
+                      <p>
+                        Без связи с СБИС: {detail.validation.missingMixReceiptSabyCards}. Проверьте
+                        карточки, выбранные при разборе.
+                      </p>
+                    )}
+                    {detail.order.status !== "ready_to_receive" && (
+                      <p>Для поступления рассчитайте закупку.</p>
+                    )}
+                  </>
+                ))}
+          </div>
+        </section>
+      )}
       {open && (
         <>
           <p>

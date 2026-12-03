@@ -1,5 +1,7 @@
 import type {
   ProcurementActionBatch,
+  ProcurementActionItem,
+  ProcurementChannelQuote,
   ProcurementRecommendation,
   SalesSyncStatus,
 } from "../adminTypes";
@@ -59,4 +61,30 @@ export function currentActionFailures(batches: ProcurementActionBatch[]) {
     }
   }
   return [...latest.values()].filter((item) => item.status === "failed");
+}
+
+export function priceActionMessage(item: ProcurementActionItem) {
+  if (
+    (item.status === "skipped" || item.status === "draft") &&
+    !item.externalArticle &&
+    (item.channel === "wb" || item.channel === "ozon")
+  ) {
+    return `Нет связи с карточкой ${item.channel === "wb" ? "Wildberries" : "Ozon"}. Проверьте связь в карточке товара на сайте.`;
+  }
+  return item.errorMessage;
+}
+
+export function marketplaceQuoteIssue(quote: ProcurementChannelQuote) {
+  const reason = quote.missing?.join(", ");
+  if (reason?.includes("нет норматива Ozon")) {
+    const box = quote.package;
+    const liters = box ? (box.lengthCm * box.widthCm * box.heightCm) / 1000 : 0;
+    const volume = liters
+      ? ` (${liters.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} л)`
+      : "";
+    return `Для коробки${volume} нужен норматив доставки Ozon. Проверьте габариты упаковки в карточке товара.`;
+  }
+  return reason
+    ? `Цена не рассчитана: ${reason}.`
+    : "Проверьте себестоимость и расходы в расчёте цены.";
 }

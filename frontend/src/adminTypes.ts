@@ -371,6 +371,7 @@ export type ProcurementUnifiedPreview = {
   lines: {
     variantId: number;
     sourceLineId?: number;
+    marketplaceLinks?: { wb: boolean; ozon: boolean };
     name: string;
     quantity: number;
     costRub: number;
@@ -691,6 +692,8 @@ export type ProcurementActionPreviewLine = {
   newPrice?: number;
 };
 export type ProcurementActionItem = {
+  attempts?: number;
+  receiptScope?: "regular" | "mixes";
   id: number;
   lineId: number;
   productName: string;
@@ -710,6 +713,13 @@ export type ProcurementActionItem = {
 };
 
 export type ProcurementActionBatch = {
+  priceOmissions?: {
+    lineId: number;
+    variantId?: number;
+    channel: string;
+    name: string;
+    reason: string;
+  }[];
   unified?: boolean;
   measurementsApplied?: number;
   measurementsQueued?: number;
@@ -728,6 +738,7 @@ export type ProcurementReceivingAllocation = {
   quantity: number;
 };
 export type ProcurementPublicationValues = {
+  issue?: string;
   linked: boolean;
   sizeLinked: boolean;
   priceEligible?: boolean;
@@ -814,6 +825,10 @@ export type ProcurementValidation = {
   pendingCatalog?: number;
   pendingAssortments?: number;
   canPrepareReceipt?: boolean;
+  canPrepareMixReceipt?: boolean;
+  canCompleteReceipt?: boolean;
+  missingReceiptSabyCards?: number;
+  missingMixReceiptSabyCards?: number;
   canCalculate: boolean;
   canPrepareActions: boolean;
   blockers: string[] | null;

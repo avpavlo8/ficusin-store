@@ -204,15 +204,19 @@ func TestPreparePricesKeepsOnlySelectedUniqueChannels(t *testing.T) {
 
 func TestPrepareReceiptDoesNotSynchronouslyRefreshSaby(t *testing.T) {
 	t.Parallel()
-	store := &storeStub{syncRequests: []string{}}
-	executor := &sabyRefreshExecutorStub{}
-	service := NewServiceWithExecutor(store, executor)
-	batch, err := service.PrepareBatch(context.Background(), Actor{}, 18, "receipt", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if batch.Kind != "receipt" || executor.refreshCalls != 0 || len(store.syncRequests) != 1 || store.syncRequests[0] != "saby/catalog" {
-		t.Fatalf("batch=%+v refreshCalls=%d; HTTP preparation must not call Saby catalogue directly", batch, executor.refreshCalls)
+	for _, kind := range []string{"receipt", "mix_receipt"} {
+		t.Run(kind, func(t *testing.T) {
+			store := &storeStub{syncRequests: []string{}}
+			executor := &sabyRefreshExecutorStub{}
+			service := NewServiceWithExecutor(store, executor)
+			batch, err := service.PrepareBatch(context.Background(), Actor{}, 18, kind, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if batch.Kind != kind || executor.refreshCalls != 0 || len(store.syncRequests) != 1 || store.syncRequests[0] != "saby/catalog" {
+				t.Fatalf("batch=%+v refreshCalls=%d; HTTP preparation must not call Saby catalogue directly", batch, executor.refreshCalls)
+			}
+		})
 	}
 }
 

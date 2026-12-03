@@ -26,6 +26,8 @@ type sabyEditorNativeFixture struct {
 	card                                   map[string]any
 	basePrices                             map[string]any
 	ignoreBasePrice, ignoreConfiguredPrice bool
+	emptyDescriptionReadback               bool
+	wroteDescription                       bool
 	creates, updates, uploads, reads       int
 	lostCreate, lostUpdate                 bool
 }
@@ -127,6 +129,9 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			for _, raw := range schema {
 				field, _ := raw.(map[string]any)
 				name, _ := field["n"].(string)
+				if name == "Description" {
+					f.wroteDescription = true
+				}
 				if name == "IsDraft" {
 					t.Error("invented finalization mutation")
 				}
@@ -157,6 +162,9 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				if !setSabyRecordField(f.card, name, sabyRecordField(data, name)) {
 					t.Errorf("unknown update field %s", name)
 				}
+			}
+			if f.emptyDescriptionReadback {
+				setSabyRecordField(f.card, "Description", nil)
 			}
 			setSabyRecordField(f.card, "IsDraft", false)
 			if f.lostUpdate {
@@ -210,10 +218,80 @@ func TestSabyEditorCreateWithoutPhotos(t *testing.T) {
 	f := newSabyEditorNativeFixture(t)
 	r := sabyEditorRequestFixture()
 	r.Images = nil
-	r.Description = ""
+	r.Description = "  \n "
 	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
-	if result.Status != "created" || f.creates != 1 || f.updates != 1 || f.uploads != 0 || result.Progress.IDs.ProductID == "" {
+	if result.Status != "created" || f.creates != 1 || f.updates != 1 || f.uploads != 0 || f.wroteDescription || result.Progress.IDs.ProductID == "" {
 		t.Fatalf("unexpected photo-free publication: %+v", result)
+	}
+}
+
+func TestSabyLegacyBlankDescriptionReceipt(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	publisher := f.publisher()
+	r := sabyEditorRequestFixture()
+	r.Images = nil
+	progress := prepareSabyEditorFixture(t, publisher, r)
+	// Previous versions froze Description as an empty JsonML paragraph.
+	// Keep the receipt and request hashes as they would have been persisted.
+	var native sabyEditorPublishState
+	if err := json.Unmarshal(progress.Native, &native); err != nil {
+		t.Fatal(err)
+	}
+	data, err := parseSabyEditorNativeRecord(native.PreparedData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Description = ""
+	fields := make(map[string]json.RawMessage)
+	for name := range data.fields {
+		fields[name] = data.value(name)
+	}
+	fields["Description"], err = sabyEditorDescription("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native.PreparedData, err = data.selectFields(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestRaw, _ := json.Marshal(r)
+	native.PreparedRequestHash = sabyEditorPayloadHash(requestRaw)
+	native.PreparedHash = sabyEditorPayloadHash(native.PreparedData)
+	progress.Native, _ = json.Marshal(native)
+	f.emptyDescriptionReadback = true
+	sent, err := publisher.Advance(context.Background(), "saby", r, progress)
+	if err != nil || sent.Progress.Stage != "verify" || !f.wroteDescription || !bytes.Equal(sent.Progress.Native, progress.Native) {
+		t.Fatalf("legacy save did not preserve the frozen payload: %+v/%v", sent, err)
+	}
+	result := driveSabyEditorFixture(t, publisher, r, sent.Progress)
+	if result.Status != "created" || f.creates != 1 || f.updates != 1 {
+		t.Fatalf("legacy blank description did not pass readback: %+v", result)
+	}
+}
+
+func TestSabyExistingCardCanClearDescription(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	f.emptyDescriptionReadback = true
+	r := sabyEditorRequestFixture()
+	r.Action, r.SabyID, r.Description = "update", "1101", ""
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "synced" || !f.wroteDescription || f.creates != 0 || f.updates != 1 {
+		t.Fatalf("description was not explicitly cleared: %+v", result)
+	}
+}
+
+func TestSabyDescriptionDriftPreservesVerifiedIdentity(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	f.emptyDescriptionReadback = true
+	r := sabyEditorRequestFixture()
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "needs_attention" || !result.VerifiedSabyIdentity || result.Progress.IDs.Barcode != r.Barcode {
+		t.Fatalf("unexpected description readback: %+v", result)
+	}
+	setSabyRecordField(f.card, "IsDraft", true)
+	result = driveSabyEditorFixture(t, f.publisher(), r, result.Progress)
+	if result.VerifiedSabyIdentity || result.Status != "needs_attention" || f.creates != 1 || f.updates != 1 {
+		t.Fatalf("draft linked or card resent: %+v", result)
 	}
 }
 

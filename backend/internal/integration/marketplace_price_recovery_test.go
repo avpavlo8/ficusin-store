@@ -33,7 +33,7 @@ func TestWBMissingOrPendingHistoryUsesBoundedSellerPriceReadback(t *testing.T) {
 						reads++
 						body := `{"data":{"listGoods":[]}}`
 						if matched {
-							body = `{"data":{"listGoods":[{"nmID":123,"sizes":[{"discountedPrice":1990}]}]}}`
+							body = `{"data":{"listGoods":[{"nmID":123,"discount":0,"sizes":[{"price":1990,"discountedPrice":1990}]}]}}`
 						}
 						_, _ = w.Write([]byte(body))
 					default:
