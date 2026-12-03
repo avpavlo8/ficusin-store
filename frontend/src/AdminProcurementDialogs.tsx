@@ -1350,7 +1350,7 @@ export function ProcurementOrderDetailDialog({
   const [receivingLine, setReceivingLine] = useState<ProcurementOrderLine | null>(null);
   const [lineEditor, setLineEditor] = useState<{
     line: ProcurementOrderLine;
-    kind: "dimensions" | "estimate" | "comparison" | "exclusion";
+    kind: "loadUnit" | "dimensions" | "estimate" | "comparison" | "exclusion";
   } | null>(null);
   const [costs, setCosts] = useState({
     exchangeRate: 0,
@@ -2514,8 +2514,8 @@ export function ProcurementOrderDetailDialog({
                               case "estimate":
                                 setLineEditor({ line, kind: "estimate" });
                                 break;
-                              case "dimensions":
-                                editLine(line);
+                              case "loadUnit":
+                                setLineEditor({ line, kind: "loadUnit" });
                                 break;
                               case "comparison":
                                 void acceptMismatch(line);
@@ -2766,17 +2766,14 @@ export function ProcurementOrderDetailDialog({
                             </td>
                             <td>
                               <div className="procurement-inline-actions">
-                                {lineFilter === "calculation_data" &&
-                                  (needsLoadUnit(line) ||
-                                    !line.invoiceHeightCm ||
-                                    !line.invoicePotDiameterCm) && (
-                                    <button
-                                      disabled={closed || saving}
-                                      onClick={() => editLine(line)}
-                                    >
-                                      Размеры и телега
-                                    </button>
-                                  )}
+                                {lineFilter === "calculation_data" && needsLoadUnit(line) && (
+                                  <button
+                                    disabled={closed || saving}
+                                    onClick={() => setLineEditor({ line, kind: "loadUnit" })}
+                                  >
+                                    Указать телегу
+                                  </button>
+                                )}
                                 {line.invoiceDocumentId &&
                                   !line.invoiceExcluded &&
                                   (line.invoicedQuantity || 0) > 0 &&

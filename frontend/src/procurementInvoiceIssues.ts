@@ -39,7 +39,7 @@ export function invoiceIssue(line: ProcurementOrderLine, validation?: Procuremen
     return {
       text: "В инвойсе отсутствует номер телеги",
       action: "Указать телегу",
-      target: "dimensions",
+      target: "loadUnit",
     };
   if (
     line.reconciliationStatus !== "changed" &&

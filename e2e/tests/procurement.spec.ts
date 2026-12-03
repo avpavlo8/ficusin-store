@@ -46,6 +46,17 @@ async function openCalculatorSettings(page: Page) {
 }
 
 
+test("@desktop trolley can be saved without overwriting missing invoice dimensions",async({page})=>{
+ await mockProcurement(page,{invoicePicker:true,missingTrolley:true,currency:"EUR"});
+ await page.goto("/admin?section=procurement&order=4");
+ const order=page.getByRole("dialog",{name:"Закупка № 4",exact:true});
+ await order.getByRole("button",{name:"Указать телегу",exact:true}).click();
+ const form=page.getByRole("dialog",{name:"Указать телегу",exact:true});
+ await form.getByLabel("Номер телеги").fill("2");
+ await form.getByRole("button",{name:"Указать телегу",exact:true}).click();
+ await expect(order.getByRole("button",{name:"Перейти к расчёту",exact:true})).toBeVisible();
+});
+
 test("@desktop @phone assortment waits for arrival and distributes into existing cards",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,catalogMatch:true,currency:"EUR"});
  await page.goto('/admin?section=procurement&order=4');
@@ -196,7 +207,7 @@ test("@desktop @phone several invoice rows fulfil one planned quantity",async({p
  await expect(page.getByRole('row').filter({hasText:'Нижняя строка без инвойса'})).toContainText('60 шт.');
 });
 
-async function mockProcurement(page: import("@playwright/test").Page, options: { sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
+async function mockProcurement(page: import("@playwright/test").Page, options: { missingTrolley?: boolean; sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
   const procurement = {
     summary: { openOrders: 1, unresolvedAliases: 12, availabilityChecks: 3, openRequests: 2 },
     integrations: { wb: true, ozon: false, saby: false },
@@ -239,6 +250,10 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       { ...baseLine, id: 1001, rawName: "Нижняя строка без инвойса", sabyName: "Нижняя строка без инвойса", sabyId: "SABY-MISSING", orderedQuantity:60, invoicedQuantity: null, reconciliationStatus: "missing" },
       ...Array.from({ length: 30 }, (_, index) => ({ ...baseLine, id: index + 2000, matchAlias: {id:index+2000}, rawName: `Добавлено ${index + 1}`, invoiceRawName: `Added invoice ${index + 1}`, sabyId: "", orderedQuantity: 0, invoicedQuantity: index<3?[10,20,30][index]:1, reconciliationStatus: "added" })),
     ];
+  }
+  if (options.missingTrolley) {
+    orderDetail.lines = [{...orderDetail.lines[0], id:1001, invoiceDocumentId:7, invoicePotDiameterCm:12, catalogueHeightCm:30, loadUnit:""}];
+    Object.assign(orderDetail.validation,{missingLoadUnits:1,unmatched:0,blockers:["Не указана телега: 1"]});
   }
   if (options.receivingTabs) {
     Object.assign(orderDetail.lines[0], {receivingMode:"assortment",receivingAllocations:[]});
@@ -442,6 +457,11 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       if (path === "/api/v1/admin/procurement/order-lines/1001" && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body));
         const planned = orderDetail.lines.find(line => line.id === 1001)!;
+        if(planned.loadUnit === "" && Object.keys(body).length===1 && body.loadUnit==="2"){
+          planned.loadUnit=body.loadUnit;
+          Object.assign(orderDetail.validation,{missingLoadUnits:0,canCalculate:true,blockers:[]});
+          return json(orderDetail);
+        }
         if(body.receivingMode){
           Object.assign(planned,{receivingMode:body.receivingMode,matchStatus:body.receivingMode==="catalog"?"unmatched":"deferred",receivingAllocations:(body.receivingAllocations || []).map((part:{sabyId:string;quantity:number})=>({...part,name:"Bonsai Zantaxilum D15",code:"X616872557"}))});
           orderDetail.validation.unmatched=0;orderDetail.validation.blockers=[];

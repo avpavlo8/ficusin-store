@@ -12,7 +12,7 @@ export function ProcurementLineEditor({
   onError,
 }: {
   line: ProcurementOrderLine;
-  kind: "dimensions" | "estimate" | "comparison" | "exclusion";
+  kind: "loadUnit" | "dimensions" | "estimate" | "comparison" | "exclusion";
   currency: string;
   onClose: () => void;
   onSaved: () => void;
@@ -53,16 +53,20 @@ export function ProcurementLineEditor({
   ]
     .filter(Boolean)
     .join(" · ");
-  const title = estimate
-    ? "Размер для расчёта доставки"
-    : kind === "dimensions"
-      ? "Данные инвойса и размещение"
-      : kind === "comparison"
-        ? "Принять расхождение"
-        : "Исключить позицию";
+  const trolley = kind === "loadUnit";
+  const title = trolley
+    ? "Указать телегу"
+    : estimate
+      ? "Размер для расчёта доставки"
+      : kind === "dimensions"
+        ? "Данные инвойса и размещение"
+        : kind === "comparison"
+          ? "Принять расхождение"
+          : "Исключить позицию";
   const number = (value: string) => Number(value.replace(",", "."));
-  const valid =
-    kind === "dimensions" || estimate
+  const valid = trolley
+    ? /^\d+$/.test(loadUnit.trim())
+    : kind === "dimensions" || estimate
       ? Number.isFinite(number(height)) &&
         Number.isFinite(number(pot)) &&
         number(height) > 0 &&
@@ -71,23 +75,25 @@ export function ProcurementLineEditor({
   const save = async () => {
     if (!valid || saving) return;
     setSaving(true);
-    const body = estimate
-      ? {
-          deliveryEstimate: {
-            documentId: line.invoiceDocumentId,
-            potDiameterCm: fixedPot ? undefined : number(pot),
-            heightCm: fixedHeight ? undefined : number(height),
-          },
-        }
-      : kind === "dimensions"
+    const body = trolley
+      ? { loadUnit: loadUnit.trim() }
+      : estimate
         ? {
-            potDiameterCm: pot === "" ? null : number(pot),
-            heightCm: number(height),
-            loadUnit: loadUnit.trim(),
+            deliveryEstimate: {
+              documentId: line.invoiceDocumentId,
+              potDiameterCm: fixedPot ? undefined : number(pot),
+              heightCm: fixedHeight ? undefined : number(height),
+            },
           }
-        : kind === "comparison"
-          ? { acceptComparison: true, comparisonNote: note.trim() }
-          : { invoiceExcluded: true, exclusionReason: note.trim() };
+        : kind === "dimensions"
+          ? {
+              potDiameterCm: pot === "" ? null : number(pot),
+              heightCm: number(height),
+              loadUnit: loadUnit.trim(),
+            }
+          : kind === "comparison"
+            ? { acceptComparison: true, comparisonNote: note.trim() }
+            : { invoiceExcluded: true, exclusionReason: note.trim() };
     try {
       await api(`/api/v1/admin/procurement/order-lines/${line.id}`, {
         method: "PATCH",
@@ -132,7 +138,18 @@ export function ProcurementLineEditor({
           }}
         >
           <div className="procurement-receiving-body">
-            {kind === "dimensions" || estimate ? (
+            {trolley ? (
+              <label>
+                Номер телеги
+                <input
+                  inputMode="numeric"
+                  disabled={saving}
+                  value={loadUnit}
+                  onChange={(event) => setLoadUnit(event.target.value)}
+                  required
+                />
+              </label>
+            ) : kind === "dimensions" || estimate ? (
               <>
                 {estimate && (
                   <p>
