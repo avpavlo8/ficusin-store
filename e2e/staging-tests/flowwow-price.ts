@@ -57,6 +57,7 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   await page.goto(`/admin?section=products&product=${productId}&editor=product`);
   await expect(editor.getByRole("tab", {name:"Товар",exact:true})).toHaveAttribute("aria-selected", "true");
   await editor.getByLabel("Цена на сайте, ₽ *",{exact:true}).fill("1000.01");
+  await expect(editor.getByLabel("Цена Flowwow, ₽",{exact:true})).toHaveValue("1201");
   const save=editor.getByRole("button",{name:"Сохранить",exact:true});
   const [preview] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === root + "/editor-price-preview" && response.request().method() === "POST"),

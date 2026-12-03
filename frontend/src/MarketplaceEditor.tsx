@@ -1,7 +1,8 @@
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { attributeRole } from "./marketplaceAttributes";
-import { useEffect, useState } from "react";
+import { CatalogChannel } from "./CatalogChannel";
+import { useEffect, useState, type ReactNode } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { NumericInput } from "./NumericInput";
 import { ChannelReferencePicker } from "./ChannelReferencePicker";
@@ -144,6 +145,7 @@ function DictionaryField({
   );
 }
 export function MarketplaceEditor({
+  flowwow,
   verifiedArticles = {},
   linked = {},
   candidates = {},
@@ -155,8 +157,8 @@ export function MarketplaceEditor({
   onCardResolved,
   name,
   description,
-  prices,
 }: {
+  flowwow: ReactNode;
   linked?: Partial<Record<"wb" | "ozon", string>>;
   verifiedArticles?: Partial<Record<"wb" | "ozon", string>>;
   candidates?: Partial<Record<"wb" | "ozon", string[]>>;
@@ -168,7 +170,6 @@ export function MarketplaceEditor({
   onCardResolved: (channel: "wb" | "ozon", card: RemoteMarketplaceCard) => void;
   name: string;
   description: string;
-  prices: { ozon: string; wb: string };
 }) {
   const patch = (p: Partial<MarketplaceCommon>) => onChange({ ...value, ...p });
   const editContent = (change: Partial<MarketplaceCommon>) => {
@@ -197,285 +198,210 @@ export function MarketplaceEditor({
         value[channel].article?.trim() ||
         (value[channel].mode === "link" && value[channel].existingId),
     );
-  const hasCreate = showFields("wb") || showFields("ozon");
+
   return (
     <>
-      <table className="editor-marketplace-table" aria-label="Поля Wildberries и Ozon">
-        <thead>
-          <tr>
-            <th scope="col">Wildberries</th>
-            <th scope="col">Ozon</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            {(["wb", "ozon"] as const).map((channel) => {
-              const ch = value[channel],
-                title = channel === "wb" ? "Wildberries" : "Ozon";
-              const change = (v: MarketplaceChannel) => patch({ [channel]: v });
-              const editArticle = (article: string) => {
-                onArticleInput(channel, article);
-                const same = Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
-                change({
-                  ...ch,
-                  article,
-                  confirmedNewArticle: undefined,
-                  publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
-                  mode: "create",
-                  enabled: Boolean(article.trim()) && !same,
-                  existingId: "",
-                  replaceLink: Boolean(linked[channel]) && !same && Boolean(article.trim()),
-                  articleCheck: article.trim() ? "pending" : undefined,
-                  updateLinkedContent: undefined,
-                });
-              };
-              return (
-                <td key={channel}>
-                  {linked[channel] === "!ambiguous" && (
-                    <div className="editor-secondary">
-                      <p>
-                        У размера несколько артикулов {title}. Выберите один или введите другой для
-                        проверки.
-                      </p>
-                      {(candidates[channel] || []).map((article) => (
-                        <button
-                          type="button"
-                          className="admin-action"
-                          key={article}
-                          onClick={() => editArticle(article)}
-                        >
-                          {article}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <MarketplaceSellerArticle
-                    key={`${channel}:${variantId}`}
-                    channel={channel}
-                    article={
-                      ch.article ?? ch.linkedArticle ?? (ch.mode === "link" ? ch.existingId : "")
-                    }
-                    existingOnly={linked[channel] === "!ambiguous" && !ch.confirmedNewArticle}
-                    check={ch.articleCheck}
-                    verifiedArticle={verifiedArticles[channel]}
-                    productId={productId}
-                    variantId={variantId}
-                    onInput={editArticle}
-                    onFailure={() => change({ ...ch, articleCheck: "failed" })}
-                    onResult={(remote) => {
-                      if (remote) onCardResolved(channel, remote);
-                      else
-                        change({
-                          ...ch,
-                          mode: "create",
-                          enabled: true,
-                          existingId: "",
-                          articleCheck: "absent",
-                          category: { id: "", name: "" },
-                          attributes: {},
-                        });
-                    }}
-                  />
-                  {linked[channel] === "!ambiguous" &&
-                    ch.articleCheck === "absent" &&
-                    ch.article?.trim() &&
-                    !ch.confirmedNewArticle &&
-                    !(candidates[channel] || []).includes(ch.article.trim()) && (
-                      <button
-                        type="button"
-                        className="admin-action"
-                        onClick={() =>
-                          change({
-                            ...ch,
-                            enabled: true,
-                            replaceLink: true,
-                            confirmedNewArticle: ch.article?.trim(),
-                          })
-                        }
-                      >
-                        Создать по этому артикулу
-                      </button>
-                    )}
-                </td>
-              );
-            })}
-          </tr>
-          {hasCreate && (
-            <>
-              <tr>
-                {(["wb", "ozon"] as const).map((channel) => (
-                  <td key={channel}>
-                    {showFields(channel) && (
-                      <label className="wide">
-                        Название
-                        <AutoTextarea
-                          aria-label={`Название ${channel === "wb" ? "Wildberries" : "Ozon"}`}
-                          rows={1}
-                          value={
-                            value[channel].name ??
-                            (value.contentFromMarketplace ? value.name : value.name || name)
-                          }
-                          onChange={(event) =>
-                            editContent({
-                              [channel]: { ...value[channel], name: event.target.value },
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                  </td>
-                ))}
-              </tr>
-              <tr>
-                {(["wb", "ozon"] as const).map((channel) => (
-                  <td
-                    key={channel}
-                    className={!showFields(channel) ? "editor-marketplace-empty" : undefined}
-                  >
-                    {showFields(channel) && (
-                      <ChannelReferencePicker
-                        channel={channel}
-                        label="Категория *"
-                        ariaLabel={`Категория ${channel === "wb" ? "Wildberries" : "Ozon"} *`}
-                        value={value[channel].category}
-                        onChange={(category) =>
-                          editContent({
-                            [channel]: { ...value[channel], category, attributes: {} },
-                          })
-                        }
-                      />
-                    )}
-                  </td>
-                ))}
-              </tr>
-              <tr>
-                {(["wb", "ozon"] as const).map((channel) => (
-                  <td
-                    key={channel}
-                    className={!showFields(channel) ? "editor-marketplace-empty" : undefined}
-                  >
-                    {showFields(channel) && (
-                      <div className="editor-fields editor-marketplace-specific">
-                        <label>
-                          Цена {channel === "wb" ? "Wildberries" : "Ozon"}, ₽
-                          <NumericInput
-                            readOnly
-                            value={prices[channel]}
-                            placeholder="Рассчитывается в «Товаре»"
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </td>
-                ))}
-              </tr>
-              <tr>
-                {(["wb", "ozon"] as const).map((channel) => (
-                  <td key={channel}>
-                    {showFields(channel) && (
-                      <label className="wide">
-                        Описание / аннотация
-                        <AutoTextarea
-                          aria-label={`Описание ${channel === "wb" ? "Wildberries" : "Ozon"}`}
-                          rows={5}
-                          value={
-                            value[channel].description ??
-                            (value.contentFromMarketplace
-                              ? value.description
-                              : value.description || description)
-                          }
-                          onChange={(event) =>
-                            editContent({
-                              [channel]: { ...value[channel], description: event.target.value },
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                  </td>
-                ))}
-              </tr>
-              <tr>
-                {!showFields("wb") && (
-                  <td className="editor-marketplace-empty" aria-hidden="true" />
-                )}
-                <td colSpan={showFields("wb") && showFields("ozon") ? 2 : 1}>
-                  <div className="editor-fields">
-                    <DictionaryField
-                      key={`brand:${value.ozon.category.id}:${value.ozon.category.typeId}:${value.ozon.mode}`}
-                      label="Бренд"
-                      kind="brand"
-                      value={value.brand}
-                      id={value.brandId}
-                      marketplace={value}
-                      onChange={(brand, brandId) => editContent({ brand, brandId })}
-                    />
-                    <DictionaryField
-                      key={`tnved:${value.ozon.category.id}:${value.ozon.category.typeId}:${value.ozon.mode}`}
-                      label="ТН ВЭД"
-                      kind="tnved"
-                      value={value.tnved}
-                      id={value.tnvedId}
-                      marketplace={value}
-                      onChange={(tnved, tnvedId) => editContent({ tnved, tnvedId })}
-                    />
-                    <label>
-                      НДС
-                      <input readOnly value="Без НДС" />
-                    </label>
-                  </div>
-                </td>
-                {!showFields("ozon") && (
-                  <td className="editor-marketplace-empty" aria-hidden="true" />
-                )}
-              </tr>
-              <tr>
-                {(["wb", "ozon"] as const).map((channel) => {
-                  const ch = value[channel];
-                  const change = (v: MarketplaceChannel) => editContent({ [channel]: v });
-                  return (
-                    <td
-                      key={channel}
-                      className={!showFields(channel) ? "editor-marketplace-empty" : undefined}
+      <div className="editor-marketplace-grid" aria-label="Настройки площадок">
+        {(["ozon", "wb"] as const).map((channel) => {
+          const ch = value[channel],
+            title = channel === "wb" ? "Wildberries" : "Ozon";
+          const change = (v: MarketplaceChannel) => patch({ [channel]: v });
+          const editArticle = (article: string) => {
+            onArticleInput(channel, article);
+            const same = Boolean(linked[channel]) && article.trim() === ch.linkedArticle;
+            change({
+              ...ch,
+              article,
+              confirmedNewArticle: undefined,
+              publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
+              mode: "create",
+              enabled: Boolean(article.trim()) && !same,
+              existingId: "",
+              replaceLink: Boolean(linked[channel]) && !same && Boolean(article.trim()),
+              articleCheck: article.trim() ? "pending" : undefined,
+              updateLinkedContent: undefined,
+            });
+          };
+          return (
+            <section className="editor-marketplace-panel" key={channel} aria-label={title}>
+              <h2>
+                <CatalogChannel channel={channel} withName />
+              </h2>
+              {linked[channel] === "!ambiguous" && (
+                <div className="editor-secondary">
+                  <p>
+                    У размера несколько артикулов {title}. Выберите один или введите другой для
+                    проверки.
+                  </p>
+                  {(candidates[channel] || []).map((article) => (
+                    <button
+                      type="button"
+                      className="admin-action"
+                      key={article}
+                      onClick={() => editArticle(article)}
                     >
-                      {showFields(channel) && (
-                        <div className="editor-fields editor-marketplace-specific">
-                          {channel === "ozon" && (
-                            <>
-                              <label>
-                                Название модели *
-                                <input
-                                  value={value.model}
-                                  onChange={(e) => editContent({ model: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                Единиц в одном товаре *
-                                <NumericInput
-                                  min="1"
-                                  step="1"
-                                  value={value.units || ""}
-                                  onChange={(e) => editContent({ units: Number(e.target.value) })}
-                                />
-                              </label>
-                            </>
-                          )}
-                          <AdditionalAttributes
-                            key={`${channel}:${ch.category.id}:${ch.category.typeId}`}
-                            channel={channel}
-                            value={ch}
-                            onChange={change}
-                          />
-                        </div>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            </>
-          )}
-        </tbody>
-      </table>
+                      {article}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <MarketplaceSellerArticle
+                key={`${channel}:${variantId}`}
+                channel={channel}
+                article={
+                  ch.article ?? ch.linkedArticle ?? (ch.mode === "link" ? ch.existingId : "")
+                }
+                existingOnly={linked[channel] === "!ambiguous" && !ch.confirmedNewArticle}
+                check={ch.articleCheck}
+                verifiedArticle={verifiedArticles[channel]}
+                productId={productId}
+                variantId={variantId}
+                onInput={editArticle}
+                onFailure={() => change({ ...ch, articleCheck: "failed" })}
+                onResult={(remote) => {
+                  if (remote) onCardResolved(channel, remote);
+                  else
+                    change({
+                      ...ch,
+                      mode: "create",
+                      enabled: true,
+                      existingId: "",
+                      articleCheck: "absent",
+                      category: { id: "", name: "" },
+                      attributes: {},
+                    });
+                }}
+              />
+              {linked[channel] === "!ambiguous" &&
+                ch.articleCheck === "absent" &&
+                ch.article?.trim() &&
+                !ch.confirmedNewArticle &&
+                !(candidates[channel] || []).includes(ch.article.trim()) && (
+                  <button
+                    type="button"
+                    className="admin-action"
+                    onClick={() =>
+                      change({
+                        ...ch,
+                        enabled: true,
+                        replaceLink: true,
+                        confirmedNewArticle: ch.article?.trim(),
+                      })
+                    }
+                  >
+                    Создать по этому артикулу
+                  </button>
+                )}
+
+              {showFields(channel) && (
+                <div className="editor-marketplace-fields">
+                  <ChannelReferencePicker
+                    channel={channel}
+                    label="Категория *"
+                    ariaLabel={`Категория ${channel === "wb" ? "Wildberries" : "Ozon"} *`}
+                    value={value[channel].category}
+                    onChange={(category) =>
+                      editContent({
+                        [channel]: { ...value[channel], category, attributes: {} },
+                      })
+                    }
+                  />
+                  <label className="wide">
+                    Название
+                    <AutoTextarea
+                      aria-label={`Название ${channel === "wb" ? "Wildberries" : "Ozon"}`}
+                      rows={1}
+                      value={
+                        value[channel].name ??
+                        (value.contentFromMarketplace ? value.name : value.name || name)
+                      }
+                      onChange={(event) =>
+                        editContent({
+                          [channel]: { ...value[channel], name: event.target.value },
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="wide">
+                    Описание / аннотация
+                    <AutoTextarea
+                      aria-label={`Описание ${channel === "wb" ? "Wildberries" : "Ozon"}`}
+                      rows={3}
+                      value={
+                        value[channel].description ??
+                        (value.contentFromMarketplace
+                          ? value.description
+                          : value.description || description)
+                      }
+                      onChange={(event) =>
+                        editContent({
+                          [channel]: { ...value[channel], description: event.target.value },
+                        })
+                      }
+                    />
+                  </label>
+                  {channel === "ozon" && (
+                    <>
+                      <label>
+                        Название модели *
+                        <input
+                          value={value.model}
+                          onChange={(e) => editContent({ model: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        Единиц в одном товаре *
+                        <NumericInput
+                          min="1"
+                          step="1"
+                          value={value.units || ""}
+                          onChange={(e) => editContent({ units: Number(e.target.value) })}
+                        />
+                      </label>
+                    </>
+                  )}
+                  <AdditionalAttributes
+                    key={`${channel}:${ch.category.id}:${ch.category.typeId}`}
+                    channel={channel}
+                    value={ch}
+                    onChange={(next) => editContent({ [channel]: next })}
+                  />
+                </div>
+              )}
+            </section>
+          );
+        })}
+        {flowwow}
+      </div>
+      {(showFields("ozon") || showFields("wb")) && (
+        <fieldset className="editor-marketplace-common">
+          <legend>Общие поля Ozon и Wildberries</legend>
+          <div className="editor-fields">
+            <DictionaryField
+              key={`brand:${value.ozon.category.id}:${value.ozon.category.typeId}:${value.ozon.mode}`}
+              label="Бренд"
+              kind="brand"
+              value={value.brand}
+              id={value.brandId}
+              marketplace={value}
+              onChange={(brand, brandId) => editContent({ brand, brandId })}
+            />
+            <DictionaryField
+              key={`tnved:${value.ozon.category.id}:${value.ozon.category.typeId}:${value.ozon.mode}`}
+              label="ТН ВЭД"
+              kind="tnved"
+              value={value.tnved}
+              id={value.tnvedId}
+              marketplace={value}
+              onChange={(tnved, tnvedId) => editContent({ tnved, tnvedId })}
+            />
+            <label>
+              НДС
+              <input readOnly value="Без НДС" />
+            </label>
+          </div>
+        </fieldset>
+      )}
     </>
   );
 }

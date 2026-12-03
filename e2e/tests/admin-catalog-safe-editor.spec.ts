@@ -1,4 +1,4 @@
-import {expect,test,type Page} from '@playwright/test';
+import {expect,test,type Locator,type Page} from '@playwright/test';
 import {owner} from './helpers';
 const categories=[{id:1,parentId:null,name:'Растения',slug:'plants',sortOrder:1,productsCount:0},{id:2,parentId:1,name:'Аглаонемы',slug:'aglaonema',sortOrder:2,productsCount:2}];
 const passport={origin:'',lighting:'Рассеянный свет',watering:'Умеренный',humidity:'',temperature:'',soil:'',fertilizer:'',repotting:'',careDifficulty:'',growthRate:'',matureSize:'',toxicity:'',problems:'',pests:'',faq:[]};
@@ -407,6 +407,78 @@ test('@desktop @phone late catalog snapshot cannot discard a route editor draft'
  await page.goto('/admin?section=products');await page.getByRole('button',{name:'Добавить товар',exact:true}).click();const e=page.locator('.editor-page');await e.getByLabel('Название товара *',{exact:true}).fill('Новый фикус после задержки');release();await expect(e.getByLabel('Название товара *',{exact:true})).toHaveValue('Новый фикус после задержки');await expect(page).toHaveURL(/create=1/);expect(f.mutations.filter(r=>r.path==='/api/v1/admin/products')).toHaveLength(0);
 });
 
+test('@desktop @phone editor keeps photos, Saby and all prices on Product, with one panel per marketplace',async({page},info)=>{
+ const f=await fixture(page);
+ f.plans.set(1,{variants:[{variantId:10,flowwow:{mode:'link',enabled:true,article:'FW10',existingId:'702',category:{id:'14',name:'Комнатные растения'}}}]});
+ await page.route('**/api/v1/admin/flowwow/price-quote?*',route=>{
+   const url=new URL(route.request().url());
+   expect(route.request().method()).toBe('GET');
+   expect(url.searchParams.get('category')).toBe('14');
+   const retailMinor=Number(url.searchParams.get('retailMinor'));
+   return route.fulfill({json:{priceMinor:Math.ceil(retailMinor*1.2/100)*100}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ const mobile=info.project.name!=='desktop';
+ const box=async(locator:Locator)=>{
+   await expect(locator).toBeVisible();
+   return locator.evaluate(el=>{
+     const r=el.getBoundingClientRect();
+     return {x:r.x+window.scrollX,y:r.y+window.scrollY,width:r.width,height:r.height};
+   });
+ };
+ const gallery=editor.locator('.editor-gallery');
+ const galleryBox=await box(gallery);
+ const nameBox=await box(editor.getByLabel('Название товара *',{exact:true}));
+ const saby=editor.getByRole('region',{name:'СБИС',exact:true});
+ const sabyBox=await box(saby);
+ if(mobile){
+   expect(galleryBox.y+galleryBox.height).toBeLessThanOrEqual(nameBox.y+1);
+   expect(nameBox.y+nameBox.height).toBeLessThanOrEqual(sabyBox.y+1);
+ }else{
+   expect(galleryBox.x+galleryBox.width).toBeLessThanOrEqual(nameBox.x+1);
+   expect(nameBox.x+nameBox.width).toBeLessThanOrEqual(sabyBox.x+1);
+ }
+ const prices=editor.getByRole('heading',{name:'Цены',exact:true}).locator('..');
+ const retail=await box(prices.getByLabel('Цена на сайте, ₽ *',{exact:true}));
+ const channels=['Ozon','Wildberries','Flowwow'];
+ await prices.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1000.01');
+ await expect(prices.getByLabel('Цена Flowwow, ₽',{exact:true})).toHaveValue('1201');
+ await expect(prices.getByLabel('Цена Flowwow, ₽',{exact:true})).not.toBeEditable();
+ const channelPrices=[];
+ for(const name of channels)channelPrices.push(await box(prices.getByLabel('Цена '+name+', ₽',{exact:true})));
+ expect(retail.y+retail.height).toBeLessThanOrEqual(channelPrices[0].y+1);
+ expect(channelPrices[0].x+channelPrices[0].width).toBeLessThanOrEqual(channelPrices[1].x+1);
+ if(!mobile)expect(channelPrices[1].x+channelPrices[1].width).toBeLessThanOrEqual(channelPrices[2].x+1);
+ const minimum=editor.getByLabel('Оптовый минимум, шт.',{exact:true});
+ await expect(minimum).toBeHidden();
+ await editor.getByText('Настройки варианта',{exact:true}).click();
+ await expect(minimum).toBeVisible();
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ await expect(gallery).toHaveCount(0);
+ await expect(saby).toHaveCount(0);
+ const panels=[];
+ for(const name of channels){
+   const panel=editor.getByRole('region',{name,exact:true});
+   const article=panel.getByLabel('Артикул '+name,{exact:true});
+   await expect(article).toBeEditable();
+   await expect(panel.getByRole('heading',{name,exact:true})).toBeVisible();
+   await expect(panel.getByLabel(/^Цена /)).toHaveCount(0);
+   panels.push(await box(panel));
+ }
+ for(let i=1;i<panels.length;i++){
+   const prev=panels[i-1],next=panels[i];
+   if(mobile)expect(prev.y+prev.height).toBeLessThanOrEqual(next.y+1);
+   else {
+     expect(Math.abs(next.y-prev.y)).toBeLessThanOrEqual(2);
+     expect(prev.x+prev.width).toBeLessThanOrEqual(next.x+1);
+   }
+ }
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual((page.viewportSize()?.width||0)+1);
+ await editor.getByRole('tab',{name:'Вопросы и ответы',exact:true}).click();
+ await expect(gallery).toHaveCount(0);
+});
+
 test('@desktop tablet editor fields fit inside the information pane instead of being clipped',async({page})=>{
  await page.setViewportSize({width:768,height:1000});await fixture(page);
  await page.route('**/api/v1/admin/categories/2/attributes',route=>route.fulfill({json:{attributes:[...schema,...effective,
@@ -455,6 +527,7 @@ test('@desktop @phone Flowwow channel saves site-authoritative publication setti
 for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${role} has the full product editor`,async({page})=>{
  const f=await fixture(page,{role});await open(page);const e=await edit(page);
  await expect(e.getByLabel('Цена на сайте, ₽ *',{exact:true})).toBeEnabled();
+ await e.getByText('Настройки варианта',{exact:true}).click();
  await expect(e.getByLabel('Оптовый минимум, шт.',{exact:true})).toBeEnabled();
  await expect(e.getByRole('button',{name:'Уже создан в СБИС',exact:true})).toBeEnabled();
  await e.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1990.50');
