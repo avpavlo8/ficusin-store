@@ -1,7 +1,11 @@
 import { invoiceIssue } from "./procurementInvoiceIssues";
 import { AdminProductSearch } from "./AdminProductSearch";
 import { NumericInput } from "./NumericInput";
-import { currentActionFailures, recommendedPackageCount } from "./lib/procurement-state";
+import {
+  currentActionFailures,
+  priceActionMessage,
+  recommendedPackageCount,
+} from "./lib/procurement-state";
 import { receivingModeLabel, formatOrderUnitPrice } from "./procurementUX";
 import type { PublicationNotice } from "./ProcurementChangesTable";
 
@@ -1369,9 +1373,10 @@ export function ProcurementOrderDetailDialog({
     });
   };
   const load = useCallback(
-    (preserveCosts = false) =>
-      api<ProcurementOrderDetail>(`/api/v1/admin/procurement/orders/${orderId}`)
+    (preserveCosts = false, signal?: AbortSignal) =>
+      api<ProcurementOrderDetail>(`/api/v1/admin/procurement/orders/${orderId}`, { signal })
         .then((item) => {
+          if (signal?.aborted) return;
           setDetail(normalizeProcurementOrderDetail(item));
           if (!preserveCosts)
             setCosts({
@@ -1383,7 +1388,9 @@ export function ProcurementOrderDetailDialog({
               additionalCostsRub: item.costs.additionalCostsRub || 0,
             });
         })
-        .catch((error) => onError((error as Error).message)),
+        .catch((error) => {
+          if (!signal?.aborted) onError((error as Error).message);
+        }),
     [orderId, onError],
   );
   useEffect(() => {
@@ -1394,6 +1401,21 @@ export function ProcurementOrderDetailDialog({
     const timer = window.setTimeout(() => void load(), 4000);
     return () => window.clearTimeout(timer);
   }, [detail, load]);
+  useEffect(() => {
+    if (saving || (orderSection !== "costs" && detail?.order.status !== "ready_to_receive")) return;
+    let request: AbortController | undefined;
+    const refreshOrder = () => {
+      if (document.visibilityState !== "visible") return;
+      request?.abort();
+      request = new AbortController();
+      void load(true, request.signal);
+    };
+    window.addEventListener("focus", refreshOrder);
+    return () => {
+      request?.abort();
+      window.removeEventListener("focus", refreshOrder);
+    };
+  }, [orderSection, detail?.order.status, saving, load]);
   const calculate = async () => {
     setSaving(true);
     try {
@@ -1477,16 +1499,18 @@ export function ProcurementOrderDetailDialog({
     link.remove();
     URL.revokeObjectURL(url);
   };
-  const prepareReceipt = async () => {
+  const prepareReceipt = async (kind: "receipt" | "mix_receipt") => {
     setSaving(true);
     try {
       await api(`/api/v1/admin/procurement/orders/${orderId}/batches`, {
         method: "POST",
-        body: JSON.stringify({ kind: "receipt", channels: [] }),
+        body: JSON.stringify({ kind, channels: [] }),
       });
       await load(true);
       window.requestAnimationFrame(() => {
-        const history = document.getElementById("procurement-action-history");
+        const history = document.getElementById(
+          kind === "mix_receipt" ? "procurement-mix-receipt" : "procurement-action-history",
+        );
         history?.focus();
         history?.scrollIntoView({ block: "start" });
       });
@@ -1498,10 +1522,11 @@ export function ProcurementOrderDetailDialog({
   };
   const publishChanges = async (channel: string) => {
     const name = channel === "saby_price" ? "СБИС" : channelLabel(channel);
+    const previousBatchId = detail?.batches[0]?.id ?? 0;
     const note = (text: string, error = false, batchId?: number) =>
       setPublicationNotices((current) => ({
         ...current,
-        [channel]: { text: `${name} · ${text}`, error, batchId },
+        [channel]: { text: `${name} · ${text}`, error, batchId, previousBatchId },
       }));
     setSaving(true);
     note("Выгружаем…");
@@ -1841,6 +1866,13 @@ export function ProcurementOrderDetailDialog({
       (line) =>
         line.reconciliationStatus === "added" && !line.comparisonAccepted && !line.invoiceExcluded,
     ) || [];
+  const freeInvoiceLines = (detail?.lines || []).filter(
+    (line) =>
+      line.reconciliationStatus === "added" &&
+      !line.invoiceExcluded &&
+      (!line.receivingMode || line.receivingMode === "catalog") &&
+      line.invoicedQuantity != null,
+  );
   const pendingInvoiceIDs = new Set(pendingInvoiceLines.map((line) => line.id));
   const purchaseLines = detail?.lines.filter((line) => !pendingInvoiceIDs.has(line.id)) || [];
   const matchesFilter = (line: ProcurementOrderLine, filter: string) =>
@@ -1907,7 +1939,7 @@ export function ProcurementOrderDetailDialog({
       value: "missing",
       label: "Только в закупке",
       hint:
-        pendingInvoiceLines.length > 0
+        freeInvoiceLines.length > 0
           ? "Выберите строку инвойса или удалите позицию крестиком, если поставщик её не отправил."
           : "Удалите крестиком позиции, которых нет в инвойсе.",
     },
@@ -2016,9 +2048,28 @@ export function ProcurementOrderDetailDialog({
         !line.invoiceExcluded &&
         line.reconciliationStatus !== "superseded" &&
         line.invoicedQuantity != null &&
-        ((line.reconciliationStatus === "added" && !line.comparisonAccepted) ||
+        ((line.reconciliationStatus === "added" &&
+          (!line.comparisonAccepted || pairingLine?.reconciliationStatus === "missing")) ||
           (line.orderedQuantity > 0 && ["matched", "changed"].includes(line.reconciliationStatus))),
     ) || [];
+  const receiptDocument = (kind: "receipt" | "mix_receipt") =>
+    detail?.batches.find((batch) => batch.kind === kind && batch.status !== "cancelled") ??
+    detail?.batches.find(
+      (batch) =>
+        batch.kind === kind &&
+        batch.items.some(
+          (item) =>
+            item.channel === "saby_receipt" &&
+            (item.externalOperationId || (item.attempts ?? 0) > 0),
+        ),
+    );
+  const mainReceipt = receiptDocument("receipt");
+  const mixReceipt = receiptDocument("mix_receipt");
+  const mixDocument =
+    mixReceipt ??
+    (mainReceipt?.items.some((item) => item.channel === "saby_receipt" && !item.receiptScope)
+      ? mainReceipt
+      : undefined);
   const renderBatch = (batch: ProcurementActionBatch) => (
     <section className="procurement-batch" key={batch.id}>
       <div className="admin-block-heading">
@@ -2027,11 +2078,13 @@ export function ProcurementOrderDetailDialog({
           <h3>
             {batch.kind === "prices"
               ? `Изменение цены · ${channelLabel(batch.items[0]?.channel || "site")}`
-              : "Поступление СБИС"}
+              : batch.kind === "mix_receipt"
+                ? "Поступление миксов в СБИС"
+                : "Поступление СБИС"}
           </h3>
         </div>
         <span className="admin-pill">
-          {batch.kind === "receipt" && batch.status === "draft"
+          {batch.kind !== "prices" && batch.status === "draft"
             ? "Подготовлено"
             : batchStatusLabel(batch.status)}
         </span>
@@ -2088,6 +2141,17 @@ export function ProcurementOrderDetailDialog({
           >
             Показать ещё
           </button>
+          <button
+            type="button"
+            onClick={() =>
+              setBatchWindows((current) => ({
+                ...current,
+                [batch.id]: batchDisplayRows(batch).length,
+              }))
+            }
+          >
+            Раскрыть всё
+          </button>
         </div>
       )}
       {batch.status === "draft" && (
@@ -2097,13 +2161,13 @@ export function ProcurementOrderDetailDialog({
             disabled={(closed && !batch.unified) || saving || !batch.items.length}
             onClick={() => void approve(batch)}
           >
-            {batch.kind === "receipt"
+            {batch.kind !== "prices"
               ? "Создать поступление в СБИС"
               : `Подтвердить ${batchDisplayRows(batch).length} строк`}
           </button>
         </div>
       )}
-      {batch.kind === "receipt" &&
+      {batch.kind !== "prices" &&
         !closed &&
         batch.items.some(
           (item) =>
@@ -2114,12 +2178,7 @@ export function ProcurementOrderDetailDialog({
         ) && (
           <div className="dialog-actions">
             <button
-              disabled={
-                saving ||
-                detail?.batches.some(
-                  (candidate) => candidate.kind === "receipt" && candidate.status === "processing",
-                )
-              }
+              disabled={saving || batch.status === "processing"}
               onClick={() => void recheckReceipt(batch)}
             >
               Проверить проведение в СБИС
@@ -2224,10 +2283,12 @@ export function ProcurementOrderDetailDialog({
                   </p>
                   <button
                     onClick={() => {
-                      const history = document.getElementById("procurement-action-history");
-                      if (history instanceof HTMLDetailsElement) history.open = true;
-                      history?.scrollIntoView({ block: "start", behavior: "smooth" });
-                      history?.focus();
+                      setOrderSection("lines");
+                      window.requestAnimationFrame(() => {
+                        const history = document.getElementById("procurement-action-history");
+                        history?.scrollIntoView({ block: "start", behavior: "smooth" });
+                        history?.focus();
+                      });
                     }}
                   >
                     Перейти к действиям по каналам
@@ -2271,6 +2332,9 @@ export function ProcurementOrderDetailDialog({
               <Suspense fallback={<p role="status">Загружаем лист приёмки…</p>}>
                 <ProcurementReceiptSizes
                   onSplit={setReceivingLine}
+                  saving={saving}
+                  prepareMixReceipt={() => void prepareReceipt("mix_receipt")}
+                  mixReceipt={mixDocument && renderBatch(mixDocument)}
                   detail={detail}
                   saved={(item) => {
                     setDetail(normalizeProcurementOrderDetail(item));
@@ -2487,7 +2551,7 @@ export function ProcurementOrderDetailDialog({
                       currency={detail.order.currency}
                       decisionFor={decisionFor}
                       labels={new Map(reviewGroups.map((group) => [group.value, group.label]))}
-                      canPair={pendingInvoiceLines.length > 0}
+                      canPair={freeInvoiceLines.length > 0}
                       saving={saving}
                       act={(action, line) => {
                         switch (action) {
@@ -2828,7 +2892,7 @@ export function ProcurementOrderDetailDialog({
                                 {line.reconciliationStatus === "missing" &&
                                   !line.invoiceExcluded && (
                                     <div className="procurement-missing-actions">
-                                      {pendingInvoiceLines.length > 0 && (
+                                      {freeInvoiceLines.length > 0 && (
                                         <button
                                           disabled={closed || saving}
                                           onClick={() => setPairingLineID(line.id)}
@@ -2853,6 +2917,17 @@ export function ProcurementOrderDetailDialog({
                                     Ещё<span className="sr-only">: {line.rawName}</span>
                                   </summary>
                                   <div>
+                                    {line.canonicalVariantId &&
+                                      !line.invoiceExcluded &&
+                                      (line.invoicedQuantity || 0) > 0 &&
+                                      (!line.receivingMode || line.receivingMode === "catalog") && (
+                                        <button
+                                          disabled={closed || saving}
+                                          onClick={() => setMatchingLine(line)}
+                                        >
+                                          Сменить карточку сайта
+                                        </button>
+                                      )}
                                     {detail.order.status !== "ordered" && (
                                       <button
                                         disabled={closed || saving}
@@ -2982,45 +3057,73 @@ export function ProcurementOrderDetailDialog({
                     {lineQuery && ` · всего в группе ${linesForFilter(lineFilter).length}`}
                   </small>
                   {shownLines > displayedLines && (
-                    <button
-                      aria-label="Показать ещё строки закупки"
-                      onClick={() => setLineWindow({ scope: lineScope, count: lineLimit + 5 })}
-                    >
-                      Показать ещё
-                    </button>
+                    <>
+                      <button
+                        aria-label="Показать ещё строки закупки"
+                        onClick={() => setLineWindow({ scope: lineScope, count: lineLimit + 5 })}
+                      >
+                        Показать ещё
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLineWindow({ scope: lineScope, count: shownLines })}
+                      >
+                        Раскрыть всё
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
             </section>
 
             {orderSection === "lines" && detail.order.status === "ready_to_receive" && (
-              <>
-                <div className="procurement-receipt-actions">
-                  <button
-                    className="primary"
-                    onClick={() => void prepareReceipt()}
-                    disabled={
-                      saving ||
-                      !(detail.validation.canPrepareReceipt ?? detail.validation.canPrepareActions)
-                    }
-                  >
-                    Подготовить поступление СБИС
-                  </button>
-                  <button
-                    disabled={saving || !detail.validation.canPrepareActions}
-                    onClick={() =>
-                      void downloadReceivingPDF().catch((error) =>
-                        onError((error as Error).message),
-                      )
-                    }
-                  >
-                    Скачать PDF приёмки
-                  </button>
-                  {!(
-                    detail.validation.canPrepareReceipt ?? detail.validation.canPrepareActions
-                  ) && <span>Сначала распределите миксы и выберите карточки.</span>}
-                </div>
-              </>
+              <div className="procurement-receipt-actions">
+                {!mainReceipt &&
+                  detail.lines.some(
+                    (line) =>
+                      isInvoicePlant(line) &&
+                      line.receivingMode !== "assortment" &&
+                      line.receivingMode !== "customer_handoff",
+                  ) && (
+                    <button
+                      className="primary"
+                      onClick={() => void prepareReceipt("receipt")}
+                      disabled={
+                        saving ||
+                        !(
+                          detail.validation.canPrepareReceipt ?? detail.validation.canPrepareActions
+                        )
+                      }
+                    >
+                      Подготовить поступление СБИС
+                    </button>
+                  )}
+                <button
+                  disabled={saving || !detail.validation.canPrepareActions}
+                  onClick={() =>
+                    void downloadReceivingPDF().catch((error) => onError((error as Error).message))
+                  }
+                >
+                  Скачать PDF приёмки
+                </button>
+                {!mainReceipt && !!detail.validation.pendingCatalog && (
+                  <span>Нужно выбрать карточки сайта: {detail.validation.pendingCatalog}.</span>
+                )}
+                {!mainReceipt && !!detail.validation.missingReceiptSabyCards && (
+                  <span>
+                    Без связи с СБИС: {detail.validation.missingReceiptSabyCards}. Проверьте связи в
+                    разделе «Расчёт и цены».
+                  </span>
+                )}
+                {detail.lines.some(
+                  (line) => isInvoicePlant(line) && line.receivingMode === "assortment",
+                ) &&
+                  !mixDocument && (
+                    <button type="button" onClick={() => openOrderSection("receipt")}>
+                      К поступлению миксов
+                    </button>
+                  )}
+              </div>
             )}
             <div
               id="procurement-action-history"
@@ -3053,25 +3156,7 @@ export function ProcurementOrderDetailDialog({
             {orderSection !== "costs" && !closed && (
               <div className="procurement-order-final">
                 {detail.order.status === "ready_to_receive" &&
-                  (detail.batches.some(
-                    (batch) =>
-                      batch.kind === "receipt" &&
-                      batch.items.some(
-                        (item) => item.channel === "saby_receipt" && item.status === "completed",
-                      ),
-                  ) ||
-                    (detail.lines.every(
-                      (line) =>
-                        line.invoiceExcluded ||
-                        line.matchStatus === "ignored" ||
-                        line.receivingMode === "customer_handoff",
-                    ) &&
-                      detail.lines.some(
-                        (line) =>
-                          !line.invoiceExcluded &&
-                          line.matchStatus !== "ignored" &&
-                          line.receivingMode === "customer_handoff",
-                      ))) && (
+                  detail.validation.canCompleteReceipt && (
                     <button
                       className="primary"
                       disabled={saving}
@@ -3334,7 +3419,7 @@ export const actionStatus = (item: ProcurementActionItem) => {
           </small>
         </a>
       )}
-      {item.errorMessage && <small>{item.errorMessage}</small>}
+      {priceActionMessage(item) && <small>{priceActionMessage(item)}</small>}
     </>
   );
 };

@@ -821,7 +821,7 @@ func (service *Service) SetExclusion(ctx context.Context, actor Actor, input Exc
 
 func (service *Service) PrepareBatch(ctx context.Context, actor Actor, orderID int64, kind string, channels []string) (ActionBatch, error) {
 	kind = strings.TrimSpace(kind)
-	if orderID <= 0 || !oneOf(kind, "receipt", "prices") {
+	if orderID <= 0 || !oneOf(kind, "receipt", "mix_receipt", "prices") {
 		return ActionBatch{}, ErrInvalidInput
 	}
 	selected, seen := make([]string, 0, len(channels)), map[string]bool{}
@@ -851,7 +851,7 @@ func (service *Service) PrepareBatch(ctx context.Context, actor Actor, orderID i
 			}
 		}
 	}
-	if kind == "receipt" && service.executor != nil && service.executor.Configured("saby") {
+	if oneOf(kind, "receipt", "mix_receipt") && service.executor != nil && service.executor.Configured("saby") {
 		// Preparing a receipt is an HTTP request and must not synchronously export
 		// the full Saby catalogue: production gateways time out before that
 		// operation finishes. Queue the shared catalogue worker instead and take

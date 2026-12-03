@@ -347,9 +347,10 @@ type Progress struct {
 	Checks          int                `json:"checks,omitempty"`
 }
 type Result struct {
-	Progress Progress
-	Status   string
-	Message  string
+	VerifiedSabyIdentity bool // Final native card and its EAN were verified independently of content.
+	Progress             Progress
+	Status               string
+	Message              string
 }
 type Publisher interface {
 	Advance(ctx context.Context, channel string, request Request, progress Progress) (Result, error)

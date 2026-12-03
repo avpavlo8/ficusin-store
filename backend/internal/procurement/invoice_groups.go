@@ -7,28 +7,78 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Names are supplier aliases, not replacements for the site's product names.
-// A manual confirmation applies to that exact alias in unfinished purchases.
-func propagateProcurementAlias(ctx context.Context, tx pgx.Tx, aliasID int64, sabyID string, canonical int64) error {
+// Aliases are shared across purchases. Lock the affected orders before selecting
+// which invoice rows may still be recalculated. A partially received purchase
+// keeps its original costing snapshot until the other document is posted.
+func editableAliasOrders(ctx context.Context, tx pgx.Tx, aliasID int64) ([]int64, error) {
+	rows, err := tx.Query(ctx, `SELECT o.id FROM procurement_orders o
+		WHERE o.status NOT IN ('received','cancelled') AND EXISTS (
+			SELECT 1 FROM procurement_order_lines l WHERE l.procurement_order_id=o.id AND l.supplier_alias_id=$1)
+		ORDER BY o.id FOR UPDATE`, aliasID)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || len(ids) == 0 {
+		return []int64{}, err
+	}
+	rows, err = tx.Query(ctx, `SELECT o.id FROM procurement_orders o WHERE o.id=ANY($1)
+		AND NOT EXISTS (SELECT 1 FROM procurement_action_batches b JOIN procurement_action_items i ON i.batch_id=b.id
+			WHERE b.procurement_order_id=o.id AND i.channel='saby_receipt'
+			AND `+dispatchedReceiptItemSQL+`)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// A receipt covers the purchase. Price sends affect their source line or SKU;
+// the Saby price document carries all affected accounting IDs in its payload.
+func guardAliasDestinationChange(ctx context.Context, tx pgx.Tx, aliasID int64, sabyID string, variantID int64, orderIDs []int64) error {
 	var busy bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines l
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+ SELECT 1 FROM procurement_order_lines l
  JOIN procurement_orders o ON o.id=l.procurement_order_id
  JOIN procurement_action_batches b ON b.procurement_order_id=o.id
- WHERE l.supplier_alias_id=$1 AND l.receiving_mode IN ('catalog','awaiting_catalog') AND o.status NOT IN ('received','cancelled')
- AND (l.saby_id IS DISTINCT FROM NULLIF($2,'') OR l.canonical_variant_id IS DISTINCT FROM NULLIF($3::bigint,0)) AND (b.status='processing' OR EXISTS
- (SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.status='completed')))`, aliasID, sabyID, canonical).Scan(&busy); err != nil {
+ JOIN procurement_action_items i ON i.batch_id=b.id
+ WHERE o.id=ANY($4) AND l.supplier_alias_id=$1 AND l.receiving_mode IN ('catalog','awaiting_catalog')
+ AND l.reconciliation_status<>'superseded' AND o.status NOT IN ('received','cancelled')
+ AND (l.saby_id IS DISTINCT FROM NULLIF($2,'') OR l.canonical_variant_id IS DISTINCT FROM NULLIF($3::bigint,0))
+ AND i.status IN ('approved','queued','processing','completed','submitted','needs_attention')
+ AND (i.channel='saby_receipt' OR i.procurement_order_line_id=l.id OR i.pricing_variant_id=l.canonical_variant_id
+   OR (i.pricing_variant_id IS NULL AND EXISTS (SELECT 1 FROM procurement_order_lines src
+       WHERE src.id=i.procurement_order_line_id AND src.canonical_variant_id=l.canonical_variant_id))
+   OR (i.channel='saby_price' AND i.payload->'lines' @> jsonb_build_array(jsonb_build_object('sabyId',l.saby_id))))
+ )`, aliasID, sabyID, variantID, orderIDs).Scan(&busy)
+	if err != nil {
 		return err
 	}
 	if busy {
-		return &UserFacingError{Message: "По этому названию уже выполняется или выполнена отправка. Сначала сверьте документы связанной закупки."}
+		return &UserFacingError{Message: "По этой позиции уже выполнялась отправка. Проверьте отправленные цены или поступление перед сменой карточки."}
+	}
+	return nil
+}
+
+// Names are supplier aliases, not replacements for the site's product names.
+// A manual confirmation applies to that exact alias in unfinished purchases.
+func propagateProcurementAlias(ctx context.Context, tx pgx.Tx, aliasID int64, sabyID string, canonical int64) error {
+	editable, err := editableAliasOrders(ctx, tx, aliasID)
+	if err != nil {
+		return err
+	}
+	if err := guardAliasDestinationChange(ctx, tx, aliasID, sabyID, canonical, editable); err != nil {
+		return err
 	}
 	rows, err := tx.Query(ctx, `UPDATE procurement_order_lines l SET dimensions_reviewed=dimensions_reviewed AND canonical_variant_id IS NOT DISTINCT FROM NULLIF($3,0),saby_id=NULLIF($2,''),canonical_variant_id=NULLIF($3,0),match_status='confirmed',receiving_mode='catalog',
+ baseline_site_price_minor=CASE WHEN canonical_variant_id IS NOT DISTINCT FROM NULLIF($3,0) THEN baseline_site_price_minor END,
+ retail_override_rub=CASE WHEN canonical_variant_id IS NULL OR canonical_variant_id IS NOT DISTINCT FROM NULLIF($3,0) THEN retail_override_rub END,
+ channel_prices=CASE WHEN canonical_variant_id IS NULL OR canonical_variant_id IS NOT DISTINCT FROM NULLIF($3,0) THEN channel_prices ELSE '{}'::jsonb END,
  purchase_unit_rub=NULL,additional_purchase_unit_rub=NULL,trolley_delivery_unit_rub=NULL,ryazan_delivery_unit_rub=NULL,unit_cost_rub=NULL,
  proposed_retail_rub=NULL,proposed_marketplace_rub=NULL,proposed_marketplace_strike_rub=NULL,channel_quotes='{}'::JSONB,updated_at=CURRENT_TIMESTAMP
  FROM procurement_orders o WHERE l.procurement_order_id=o.id AND l.supplier_alias_id=$1
- AND o.status NOT IN ('received','cancelled') AND l.receiving_mode IN ('catalog','awaiting_catalog') AND l.reconciliation_status<>'superseded'
+ AND o.id=ANY($4) AND l.receiving_mode IN ('catalog','awaiting_catalog') AND l.reconciliation_status<>'superseded'
  AND (l.saby_id IS DISTINCT FROM NULLIF($2,'') OR l.canonical_variant_id IS DISTINCT FROM NULLIF($3,0) OR l.match_status<>'confirmed')
- RETURNING o.id`, aliasID, sabyID, canonical)
+ RETURNING o.id`, aliasID, sabyID, canonical, editable)
 	if err != nil {
 		return err
 	}
@@ -86,17 +136,42 @@ func appendInvoiceLinesToPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, 
 		}
 	}
 	var count int
-	var valid bool
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*)::INTEGER,COALESCE(BOOL_AND(l.ordered_qty=0 AND l.reconciliation_status='added'
- AND NOT l.comparison_accepted AND NOT l.invoice_excluded AND l.supplier_alias_id IS NOT NULL
- AND l.source_line IS NOT NULL AND l.invoiced_qty>0 AND l.unit_price>0
- AND d.superseded_at IS NULL AND ($4=0 OR l.procurement_document_id=$4)),FALSE)
- FROM procurement_order_lines l LEFT JOIN procurement_documents d ON d.id=l.procurement_document_id
- WHERE l.procurement_order_id=$1 AND l.id=ANY($2) AND l.id<>$3`, orderID, invoiceIDs, plannedID, documentID).Scan(&count, &valid); err != nil {
+	var valid, accepted, movable bool
+	var invoiceVariant int64
+	var invoiceSaby string
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*)::INTEGER, COALESCE(BOOL_AND(i.ordered_qty=0 AND i.reconciliation_status='added'
+ AND i.receiving_mode='catalog' AND i.receiving_parent_line_id IS NULL
+ AND NOT i.invoice_excluded AND i.supplier_alias_id IS NOT NULL AND i.source_line IS NOT NULL
+ AND i.invoiced_qty>0 AND i.unit_price>0 AND d.superseded_at IS NULL
+ AND ($4=0 OR i.procurement_document_id=$4)),FALSE),
+ COALESCE(bool_or(i.comparison_accepted),FALSE),
+ COALESCE(bool_and(NOT i.comparison_accepted OR (p.reconciliation_status='missing' AND `+movableInvoiceDataSQL+`)),FALSE),
+ COALESCE(min(i.canonical_variant_id),0), COALESCE(min(i.saby_id),'')
+ FROM procurement_order_lines i JOIN procurement_order_lines p ON p.id=$3
+ JOIN procurement_documents d ON d.id=i.procurement_document_id
+ WHERE i.procurement_order_id=$1 AND i.id=ANY($2) AND i.id<>p.id`, orderID, invoiceIDs, plannedID, documentID).
+		Scan(&count, &valid, &accepted, &movable, &invoiceVariant, &invoiceSaby); err != nil {
 		return err
 	}
 	if count != len(invoiceIDs) || !valid {
 		return &UserFacingError{Message: "Часть выбранных строк уже сопоставлена или относится к другой версии инвойса. Обновите закупку."}
+	}
+	// A site card chosen earlier is still an invoice-only row. Moving an
+	// accepted row is a single explicit decision and must preserve its SKU.
+	if accepted {
+		if len(invoiceIDs) != 1 || !movable {
+			return &UserFacingError{Message: "Принятую строку можно связать отдельно со свободной позицией плана до сохранения правок размеров, цен или отправки."}
+		}
+		if canonical != 0 && invoiceVariant != 0 && canonical != invoiceVariant ||
+			sabyID != "" && invoiceSaby != "" && sabyID != invoiceSaby {
+			return &UserFacingError{Message: "У строк выбраны разные карточки товара. Проверьте карточку в закупке и в инвойсе."}
+		}
+		if canonical == 0 {
+			canonical = invoiceVariant
+		}
+		if sabyID == "" {
+			sabyID = invoiceSaby
+		}
 	}
 	var documents, loads, sizes int
 	if err := tx.QueryRow(ctx, `SELECT COUNT(DISTINCT procurement_document_id)::INTEGER,COUNT(DISTINCT load_unit)::INTEGER,

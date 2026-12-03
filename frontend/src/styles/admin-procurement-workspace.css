@@ -1217,3 +1217,18 @@
 .admin-page .procurement-quick-card-fields select {
   max-width: 100%;
 }
+
+.admin-page .procurement-marketplace-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin-top: 6px;
+}
+.admin-page .procurement-marketplace-result summary {
+  cursor: pointer;
+}
+.admin-page .procurement-marketplace-result ul {
+  margin: 6px 0;
+  padding-inline-start: 1.4em;
+}

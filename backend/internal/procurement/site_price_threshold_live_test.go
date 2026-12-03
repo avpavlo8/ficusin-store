@@ -205,6 +205,11 @@ func TestProcurementPriceActionsUseSitePriceThresholdOnLiveDatabase(t *testing.T
 			if _, err := pool.Exec(ctx, `UPDATE product_variants SET base_price_minor=$2,marketplace_scope='marketplaces' WHERE id=$1`, variantID, sitePrice*100); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := pool.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,status,is_primary)
+			VALUES ($1,$2,'wildberries','nm_id',$3,'active',TRUE), ($1,$2,'ozon','offer_id',$4,'active',TRUE)`,
+				productID, variantID, fmt.Sprint(unique), sabyID); err != nil {
+				t.Fatal(err)
+			}
 			allowedBatch, err := store.PrepareBatch(ctx, actor, orderID, "prices", []string{"wb", "ozon"})
 			if err != nil || len(allowedBatch.Items) != 2 {
 				t.Fatalf("allowed marketplace preview: items=%+v err=%v", allowedBatch.Items, err)
@@ -213,7 +218,8 @@ func TestProcurementPriceActionsUseSitePriceThresholdOnLiveDatabase(t *testing.T
 				t.Fatal(err)
 			}
 			blockedBatch, err := store.PrepareBatch(ctx, actor, orderID, "prices", []string{"wb", "ozon"})
-			if err != nil || len(blockedBatch.Items) != 0 {
+			var blocked *UserFacingError
+			if !errors.As(err, &blocked) || len(blockedBatch.Items) != 0 {
 				t.Fatalf("site-only SKU must have no marketplace proposals: items=%+v err=%v", blockedBatch.Items, err)
 			}
 		})

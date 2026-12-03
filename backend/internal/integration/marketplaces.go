@@ -502,17 +502,24 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 			// An idempotent no-op still needs a price readback. A transport or
 			// server error may mean the upload succeeded without an ID: do not
 			// submit the same write again automatically.
-			if strings.Contains(strings.ToLower(err.Error()), "already set") || strings.Contains(strings.ToLower(err.Error()), "уже установ") {
+			if wbNoPriceChange(err.Error()) {
 				return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: wbPriceCheckOperation, RetryAfter: priceCheckDelay}, nil)
 			}
 			var remote *remoteError
 			if !errors.As(err, &remote) || remote.Status >= 500 {
 				return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: wbPriceCheckOperation, RetryAfter: priceCheckDelay}, nil)
 			}
-			return sameOutcome(items, marketplaceRetryExecution(err), err)
+			retry := marketplaceRetryExecution(err)
+			if remote.Status != http.StatusTooManyRequests {
+				retry.ExternalOperationID = wbPriceCheckOperation
+			}
+			return sameOutcome(items, retry, err)
 		}
-		if response.Error {
-			return sameOutcome(items, procurement.ActionExecution{}, fmt.Errorf("Wildberries отклонил загрузку: %s", safeRemoteMessage(response.ErrorText)))
+		if response.Error && response.Data.ID <= 0 {
+			if wbNoPriceChange(response.ErrorText) {
+				return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: wbPriceCheckOperation, RetryAfter: priceCheckDelay}, nil)
+			}
+			return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: wbPriceCheckOperation}, fmt.Errorf("Wildberries отклонил загрузку: %s", safeRemoteMessage(response.ErrorText)))
 		}
 		if response.Data.ID <= 0 {
 			return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: wbPriceCheckOperation, RetryAfter: priceCheckDelay}, nil)
@@ -521,7 +528,7 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 	}
 
 	if items[0].ExternalOperationID == wbPriceCheckOperation {
-		return executor.verifyWBPrices(ctx, items)
+		return executor.verifyWBPrices(ctx, items, 0, 0)
 	}
 	uploadID, err := strconv.ParseInt(items[0].ExternalOperationID, 10, 64)
 	if err != nil || uploadID <= 0 {
@@ -533,23 +540,15 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 		if errors.As(err, &remote) && remote.Status == http.StatusNotFound {
 			// A missing history entry does not mean that an upload is still
 			// running. Read the actual seller price; never upload it again.
-			return executor.verifyWBPrices(ctx, items)
+			return executor.verifyWBPrices(ctx, items, 0, 0)
 		}
 		result := marketplaceRetryExecution(err)
 		result.ExternalOperationID = items[0].ExternalOperationID
 		return sameOutcome(items, result, err)
 	}
-	switch status {
-	case 3:
-		return executor.verifyWBPrices(ctx, items)
-	case 4, 5, 6:
-		return sameOutcome(items, procurement.ActionExecution{ExternalOperationID: items[0].ExternalOperationID}, fmt.Errorf("Wildberries завершил загрузку со статусом %d", status))
-	default:
-		// History can remain pending after the seller price is already live.
-		// Bounded readback also makes missing/deleted cards a visible error
-		// instead of blocking the procurement indefinitely.
-		return executor.verifyWBPrices(ctx, items)
-	}
+	// The upload status is shared by the batch. Even a rejected or cancelled
+	// upload can contain an item whose requested price is already live.
+	return executor.verifyWBPrices(ctx, items, uploadID, status)
 }
 
 // A task status is a read. A missing history entry can still be resolved
@@ -575,34 +574,47 @@ func (executor *MarketplaceExecutor) wbPriceTaskStatus(ctx context.Context, uplo
 
 // A processed WB upload is not enough: a task may contain product errors, and
 // integer discounts can yield a seller price different from the proposal.
-func (executor *MarketplaceExecutor) verifyWBPrices(ctx context.Context, items []procurement.ActionItem) []procurement.ActionOutcome {
+func (executor *MarketplaceExecutor) verifyWBPrices(ctx context.Context, items []procurement.ActionItem, uploadID int64, status int) []procurement.ActionOutcome {
+	var rejected map[string]string
+	var detailsErr error
 	outcomes := make([]procurement.ActionOutcome, 0, len(items))
 	for index, item := range items {
-		prices, err := executor.readWBProductPrices(ctx, item.ExternalArticle)
+		card, err := executor.readWBPriceCard(ctx, item.ExternalArticle)
 		if err != nil {
-			// A seller-wide API error must not trigger the same failed read for
-			// every nmID in the group (especially after a 429).
-			message := "Не удалось прочитать цену Wildberries: " + safeRemoteMessage(err.Error())
+			retry := marketplaceRetryExecution(err)
 			for _, remaining := range items[index:] {
-				outcomes = append(outcomes, pendingPriceReadback(remaining, message))
+				if retry.RetryAfter > 0 {
+					retry.ExternalOperationID = remaining.ExternalOperationID
+					outcomes = append(outcomes, procurement.ActionOutcome{ItemID: remaining.ID, Result: retry, Err: err})
+					continue
+				}
+				outcomes = append(outcomes, pendingPriceReadback(remaining, "Не удалось прочитать цену Wildberries: "+safeRemoteMessage(err.Error())))
 			}
 			return outcomes
 		}
-		if len(prices) > 0 {
-			matches := true
-			for _, price := range prices {
-				matches = matches && math.Abs(price-item.NewValue) < 0.01
-			}
-			if matches {
-				outcomes = append(outcomes, procurement.ActionOutcome{ItemID: item.ID, Result: procurement.ActionExecution{Completed: true, ExternalOperationID: item.ExternalOperationID}})
-				continue
-			}
+		base, discount := wbEditorPrice(item)
+		difference := card.priceDifference(base, discount, int64(math.Round(item.NewValue*100)))
+		if difference == "" {
+			outcomes = append(outcomes, procurement.ActionOutcome{ItemID: item.ID, Result: procurement.ActionExecution{Completed: true, ExternalOperationID: item.ExternalOperationID}})
+			continue
 		}
-		message := "Wildberries ещё не показывает подтверждённую цену продавца"
-		if len(prices) > 0 {
-			message = fmt.Sprintf("Цена Wildberries отличается от предложенных %.2f ₽: %v", item.NewValue, prices)
-		} else {
-			message = fmt.Sprintf("Wildberries не вернул товар с nmID %s. Проверьте действующую связь карточки", item.ExternalArticle)
+		message := fmt.Sprintf("Артикул WB %s. Ожидается цена %.2f ₽ (базовая %d ₽, скидка %d%%). %s",
+			item.ExternalArticle, item.NewValue, base, discount, difference)
+		// In a partial upload the task-level status says nothing about this nmID.
+		// Live terms may already agree even for an item reported as a duplicate.
+		if (status == 5 || status == 6) && rejected == nil {
+			rejected, detailsErr = executor.wbUploadErrors(ctx, uploadID)
+		}
+		if reason := rejected[item.ExternalArticle]; reason != "" {
+			outcomes = append(outcomes, procurement.ActionOutcome{ItemID: item.ID, Result: procurement.ActionExecution{ExternalOperationID: item.ExternalOperationID},
+				Err: fmt.Errorf("%s. Причина Wildberries: %s", message, reason)})
+			continue
+		}
+		if status == 4 {
+			message = "Wildberries отменил загрузку. " + message
+		}
+		if detailsErr != nil {
+			message += ". Не удалось прочитать детализацию загрузки: " + safeRemoteMessage(detailsErr.Error())
 		}
 		outcomes = append(outcomes, pendingPriceReadback(item, message))
 	}
@@ -610,41 +622,18 @@ func (executor *MarketplaceExecutor) verifyWBPrices(ctx context.Context, items [
 }
 
 func (executor *MarketplaceExecutor) readWBProductPrices(ctx context.Context, article string) ([]float64, error) {
-	nmID, err := strconv.ParseInt(strings.TrimSpace(article), 10, 64)
-	if err != nil || nmID <= 0 {
-		return nil, errors.New("для проверки цены Wildberries нужен числовой nmID")
-	}
-	endpoint := executor.wbBase + "/api/v2/list/goods/filter?" + url.Values{
-		"limit": {"10"}, "offset": {"0"}, "filterNmID": {strconv.FormatInt(nmID, 10)},
-	}.Encode()
-	var response struct {
-		Data struct {
-			ListGoods []struct {
-				NmID  int64 `json:"nmID"`
-				Sizes []struct {
-					DiscountedPrice marketplaceNumber `json:"discountedPrice"`
-				} `json:"sizes"`
-			} `json:"listGoods"`
-		} `json:"data"`
-	}
-	if err := executor.requestRead(ctx, http.MethodGet, endpoint, nil,
-		map[string]string{"Authorization": executor.wbToken}, &response); err != nil {
+	card, err := executor.readWBPriceCard(ctx, article)
+	if err != nil || card == nil {
 		return nil, err
 	}
-	for _, product := range response.Data.ListGoods {
-		if product.NmID != nmID {
-			continue
+	prices := make([]float64, 0, len(card.Sizes))
+	for _, size := range card.Sizes {
+		if size.Discounted == nil || *size.Discounted <= 0 {
+			return nil, nil
 		}
-		prices := make([]float64, 0, len(product.Sizes))
-		for _, size := range product.Sizes {
-			if size.DiscountedPrice <= 0 {
-				return nil, nil
-			}
-			prices = append(prices, float64(size.DiscountedPrice))
-		}
-		return prices, nil
+		prices = append(prices, float64(*size.Discounted))
 	}
-	return nil, nil
+	return prices, nil
 }
 
 func pendingPriceReadback(item procurement.ActionItem, message string) procurement.ActionOutcome {

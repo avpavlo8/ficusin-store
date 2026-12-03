@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,12 +193,8 @@ func TestInitialMarketplacePriceWorksBeforeSiteImportOnLiveDatabase(t *testing.T
 		t.Fatalf("initial marketplace price missing: %+v", item)
 	}
 
-	batch, err := store.PrepareBatch(ctx, Actor{CustomerID: actorID}, orderID, "prices", []string{"wb", "ozon"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch.Items) != 0 {
-		t.Fatalf("unlinked Saby product cannot set channel prices without a site price: %+v", batch.Items)
+	if _, err = store.PrepareBatch(ctx, Actor{CustomerID: actorID}, orderID, "prices", []string{"wb", "ozon"}); err == nil || !strings.Contains(err.Error(), "Нет связи с вариантом каталога") {
+		t.Fatalf("unlinked Saby product produced a price without a site identity or explanation: %v", err)
 	}
 
 	// The calculated marketplace price is product-level information. It must
@@ -216,21 +213,11 @@ func TestInitialMarketplacePriceWorksBeforeSiteImportOnLiveDatabase(t *testing.T
 
 	// A missing WB nmID must not silently remove the product from the draft.
 	// The manager needs to see the calculated price and the exact missing link.
-	if _, err = pool.Exec(ctx, `UPDATE procurement_action_batches SET status='cancelled' WHERE id=$1`, batch.ID); err != nil {
-		t.Fatal(err)
-	}
 	if _, err = pool.Exec(ctx, `UPDATE procurement_product_channels SET wb_nm_id=NULL WHERE saby_id=$1`, sabyID); err != nil {
 		t.Fatal(err)
 	}
-	missingBatch, err := store.PrepareBatch(ctx, Actor{CustomerID: actorID}, orderID, "prices", []string{"wb"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(missingBatch.Items) != 0 {
-		t.Fatalf("unlinked Saby product cannot create a WB price action: %+v", missingBatch.Items)
-	}
-	if _, err = pool.Exec(ctx, `UPDATE procurement_action_batches SET status='cancelled' WHERE id=$1`, missingBatch.ID); err != nil {
-		t.Fatal(err)
+	if _, err = store.PrepareBatch(ctx, Actor{CustomerID: actorID}, orderID, "prices", []string{"wb"}); err == nil || !strings.Contains(err.Error(), "Нет связи") {
+		t.Fatalf("unlinked Saby product produced a WB action or hid the reason: %v", err)
 	}
 
 	// When the fresh WB mirror later contains the card, the saved seller

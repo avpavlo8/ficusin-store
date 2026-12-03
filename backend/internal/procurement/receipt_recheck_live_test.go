@@ -12,6 +12,13 @@ import (
 )
 
 func TestReceiptReadOnlyRecheckClosesOrderAndKeepsSourceHistory(t *testing.T) {
+	for _, scope := range []string{"legacy", "mixes"} {
+		t.Run(scope, func(t *testing.T) { testReceiptRecheck(t, scope) })
+	}
+}
+
+func testReceiptRecheck(t *testing.T, scope string) {
+	t.Helper()
 	dsn := os.Getenv("CRM_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("CRM_TEST_DATABASE_URL is not set")
@@ -41,10 +48,36 @@ func TestReceiptReadOnlyRecheckClosesOrderAndKeepsSourceHistory(t *testing.T) {
 	must(pool.QueryRow(ctx, `INSERT INTO procurement_orders(supplier_id,order_number,source_kind,currency,status,created_by) VALUES($1,$2,'invoice','RUB','ready_to_receive',$3) RETURNING id`, supplier, fmt.Sprintf("RECHECK-%d", u), actor).Scan(&order))
 	defer pool.Exec(ctx, `DELETE FROM procurement_orders WHERE id=$1`, order)
 	must(pool.QueryRow(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,raw_name,ordered_qty,invoiced_qty,unit_price,unit_cost_rub,match_status,reconciliation_status,saby_id) VALUES($1,'Recheck plant',2,2,100,150,'confirmed','matched',$2) RETURNING id`, order, nomID).Scan(&line))
-	must(pool.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,status,created_by) VALUES($1,'receipt','cancelled',$2) RETURNING id`, order, actor).Scan(&sourceBatch))
-	payload := fmt.Sprintf(`{"orderId":%d,"lines":[{"sabyId":"%s","quantity":2,"unitCost":150}]}`, order, nomID)
+	kind := "receipt"
+	payloadScope := ""
+	if scope == "mixes" {
+		kind = "mix_receipt"
+		payloadScope = `"receiptScope":"mixes",`
+		// The same SKU occurs in both documents. Recovery must compare only
+		// the mix's two units, even with a regular action in progress.
+		var parent, regularLine, regularBatch int64
+		must(pool.QueryRow(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,raw_name,ordered_qty,invoiced_qty,
+			unit_price,match_status,reconciliation_status,receiving_mode) VALUES($1,'Mix',2,2,100,'deferred','matched','assortment') RETURNING id`, order).Scan(&parent))
+		_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET receiving_parent_line_id=$1 WHERE id=$2`, parent, line)
+		must(err)
+		must(pool.QueryRow(ctx, `INSERT INTO procurement_order_lines(procurement_order_id,raw_name,ordered_qty,invoiced_qty,unit_price,
+			match_status,reconciliation_status,saby_id) VALUES($1,'Regular',4,4,50,'confirmed','matched',$2) RETURNING id`, order, nomID).Scan(&regularLine))
+		must(pool.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,status,created_by)
+			VALUES($1,'receipt','processing',$2) RETURNING id`, order, actor).Scan(&regularBatch))
+		_, err = pool.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,new_value,
+			quantity,status,payload,external_operation_id) VALUES($1,$2,'saby_receipt',0,4,'queued',$3,'88')`,
+			regularBatch, regularLine, fmt.Sprintf(`{"orderId":%d,"receiptScope":"regular","lines":[{"sabyId":"%s","quantity":4}]}`, order, nomID))
+		must(err)
+	}
+	must(pool.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,status,created_by) VALUES($1,$3,'cancelled',$2) RETURNING id`, order, actor, kind).Scan(&sourceBatch))
+	payload := fmt.Sprintf(`{"orderId":%d,%s"lines":[{"sabyId":"%s","quantity":2,"unitCost":150}]}`, order, payloadScope, nomID)
 	must(pool.QueryRow(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,new_value,quantity,status,payload,external_operation_id,external_url,attempts,error_message) VALUES($1,$2,'saby_receipt',$3,0,2,'failed',$4,'77','https://ret.saby.ru/doc/11111111-1111-4111-8111-111111111111',5,'Historical readback failure') RETURNING id`, sourceBatch, line, fmt.Sprint(order), payload).Scan(&sourceItem))
 	store := NewPostgresStore(pool).WithFileStorage(newPrivateTestFileStorage())
+	// A cancelled document may still be posted in Saby. In particular an
+	// unscoped historical attempt must also prevent a new separate mix write.
+	if _, err := store.PrepareBatch(ctx, Actor{CustomerID: actor}, order, "mix_receipt", nil); err == nil {
+		t.Fatal("sent document was replaced by a fresh mix receipt")
+	}
 	// A changed quantity must not be reconciled against an older receipt.
 	_, err = pool.Exec(ctx, `UPDATE procurement_order_lines SET invoiced_qty=3 WHERE id=$1`, line)
 	must(err)
@@ -96,7 +129,11 @@ func TestReceiptReadOnlyRecheckClosesOrderAndKeepsSourceHistory(t *testing.T) {
 	var quantity int
 	var cost float64
 	must(pool.QueryRow(ctx, `SELECT o.status,l.invoiced_qty,l.unit_cost_rub FROM procurement_orders o JOIN procurement_order_lines l ON l.procurement_order_id=o.id WHERE l.id=$1`, line).Scan(&status, &quantity, &cost))
-	if status != "received" || quantity != 2 || cost != 150 {
+	wantStatus := "received"
+	if scope == "mixes" {
+		wantStatus = "ready_to_receive"
+	}
+	if status != wantStatus || quantity != 2 || cost != 150 {
 		t.Fatalf("status=%s quantity=%d cost=%f", status, quantity, cost)
 	}
 	must(pool.QueryRow(ctx, `SELECT receipt_verified_at IS NOT NULL FROM procurement_action_items WHERE id=$1`, item.ID).Scan(&verified))

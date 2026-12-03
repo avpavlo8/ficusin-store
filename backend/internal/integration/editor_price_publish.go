@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -199,41 +198,8 @@ func wbEditorPrice(item procurement.ActionItem) (int64, int64) {
 	return procurement.WildberriesPriceFields(int64(math.Round(item.NewValue*100)), compare)
 }
 func (executor *MarketplaceExecutor) verifyWBPriceTuple(ctx context.Context, target string, base, discount int64) (bool, error) {
-	id, e := strconv.ParseInt(target, 10, 64)
-	if e != nil || id <= 0 {
-		return false, errors.New("Нужен точный nmID Wildberries")
-	}
-	var out struct {
-		Data struct {
-			ListGoods []struct {
-				ID       int64 `json:"nmID"`
-				Discount int64 `json:"discount"`
-				Sizes    []struct {
-					Price      marketplaceNumber `json:"price"`
-					Discounted marketplaceNumber `json:"discountedPrice"`
-				} `json:"sizes"`
-			} `json:"listGoods"`
-		} `json:"data"`
-	}
-	endpoint := executor.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {target}}.Encode()
-	if e = executor.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &out); e != nil {
-		return false, e
-	}
-	for _, g := range out.Data.ListGoods {
-		if g.ID != id {
-			continue
-		}
-		if g.Discount != discount || len(g.Sizes) == 0 {
-			return false, nil
-		}
-		for _, size := range g.Sizes {
-			if math.Abs(float64(size.Price)-float64(base)) > .01 || int64(math.Round(float64(size.Discounted)*100)) != base*(100-discount) {
-				return false, nil
-			}
-		}
-		return true, nil
-	}
-	return false, nil
+	card, err := executor.readWBPriceCard(ctx, target)
+	return card.priceDifference(base, discount, base*(100-discount)) == "", err
 }
 
 func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
@@ -324,43 +290,23 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		return price, err
 	}
 	if ch == "wb" {
-		id, err := strconv.ParseInt(target, 10, 64)
-		if err != nil || id <= 0 {
-			return price, errors.New("Нужен nmID Wildberries")
+		card, err := p.Marketplaces.readWBPriceCard(ctx, target)
+		if err != nil {
+			return price, err
 		}
-		var out struct {
-			Data struct {
-				ListGoods []struct {
-					ID       int64 `json:"nmID"`
-					Discount int64 `json:"discount"`
-					Sizes    []struct {
-						Price      *marketplaceNumber `json:"price"`
-						Discounted *marketplaceNumber `json:"discountedPrice"`
-					} `json:"sizes"`
-				} `json:"listGoods"`
-			} `json:"data"`
-		}
-		endpoint := p.Marketplaces.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {target}}.Encode()
-		if e := p.Marketplaces.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": p.Marketplaces.wbToken}, &out); e != nil {
-			return price, e
-		}
-		for _, g := range out.Data.ListGoods {
-			if g.ID == id {
-				for index, size := range g.Sizes {
-					if size.Discounted == nil || *size.Discounted < 0 {
-						return price, errors.New("Wildberries не вернул текущую цену размера")
-					}
-					n := int64(math.Round(float64(*size.Discounted) * 100))
-					if n == 0 && (size.Price == nil || *size.Price != 0) || index > 0 && price.Minor != n {
-						return price, errors.New("Цены размеров Wildberries различаются или не подтверждены")
-					}
-					price.Minor = n
+		if card != nil && len(card.Sizes) > 0 {
+			for i, size := range card.Sizes {
+				if size.Discounted == nil || *size.Discounted < 0 {
+					return price, errors.New("Wildberries не вернул текущую цену размера")
 				}
-				if len(g.Sizes) > 0 {
-					price.Unset = price.Minor == 0
-					return price, nil
+				n := int64(math.Round(float64(*size.Discounted) * 100))
+				if n == 0 && (size.Base == nil || *size.Base != 0) || i > 0 && price.Minor != n {
+					return price, errors.New("Цены размеров Wildberries различаются или не подтверждены")
 				}
+				price.Minor = n
 			}
+			price.Unset = price.Minor == 0
+			return price, nil
 		}
 	}
 	return price, errors.New("Площадка не вернула подтверждённую цену товара")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,11 +192,7 @@ func TestStage13CalculationUsesConfirmedAliasIdentityForSabyOnlyProductOnLiveDat
 		t.Fatalf("product directory lost identity or invented marketplace price: items=%+v err=%v", items, err)
 	}
 
-	batch, err := store.PrepareBatch(ctx, Actor{CustomerID: actorID}, orderID, "prices", []string{"wb"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch.Items) != 0 {
-		t.Fatalf("Saby alias without a linked site variant cannot create a WB price action: %+v", batch.Items)
+	if _, err = store.PrepareBatch(ctx, Actor{CustomerID: actorID}, orderID, "prices", []string{"wb"}); err == nil || !strings.Contains(err.Error(), "Нет связи с вариантом каталога") {
+		t.Fatalf("unlinked Saby alias prepared an external price or hid the reason: %v", err)
 	}
 }

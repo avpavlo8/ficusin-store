@@ -44,7 +44,7 @@ func (store *PostgresStore) sabyPriceExportLines(ctx context.Context, actor Acto
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if err = validatePriceQuotes(ctx, tx, orderID, []string{"site"}); err != nil {
+	if err = validatePriceQuotes(ctx, tx, orderID, []string{"site"}, 0); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `

@@ -50,15 +50,18 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 		folder, _ := strconv.ParseInt(r.Saby.Folder.ID, 10, 64)
 		set("Folder", folder)
 	}
-	description, err := sabyEditorDescription(r.Description)
+	if sabyEditorWritesDescription(r, state) {
+		description, err := sabyEditorDescription(r.Description)
+		if err != nil {
+			return nil, nil, err
+		}
+		fields["Description"] = description
+	}
+	codes, err := sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
 	if err != nil {
 		return nil, nil, err
 	}
-	fields["Description"] = description
-	fields["CodeList"], err = sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
-	if err != nil {
-		return nil, nil, err
-	}
+	fields["CodeList"] = codes
 	// Existing-card content saves do not approve a price change. Omit the
 	// unmanaged price list so only the explicit price publication can alter it.
 	if state.Created {
@@ -198,6 +201,15 @@ func sabyEditorImageDataWithDelta(raw json.RawMessage, uploads []sabyEditorUploa
 	encoded, e := set.marshal()
 	return encoded, ids, e
 }
+
+// A fresh create with no description leaves that field to Saby. Explicit
+// updates can clear existing text, including corrections to an earlier draft.
+func sabyEditorWritesDescription(r ce.Request, state sabyEditorPublishState) bool {
+	return !state.Created || r.Action == "update" || strings.TrimSpace(r.Description) != ""
+}
+
+var errSabyDescriptionMismatch = errors.New("СБИС не подтвердил сохранённое описание")
+
 func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
 	for field, want := range map[string]string{"Name": strings.TrimSpace(r.Name), "Category": r.Saby.Category.ID, "Folder": r.Saby.Folder.ID} {
 		got, e := card.scalarString(field)
@@ -205,16 +217,8 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 			return fmt.Errorf("СБИС ещё не подтвердил поле %s. Повторное создание не выполнялось", field)
 		}
 	}
-	var draft bool
-	if json.Unmarshal(card.value("IsDraft"), &draft) != nil || draft {
+	if string(card.value("IsDraft")) != "false" {
 		return errors.New("СБИС ещё не подтвердил окончательное сохранение карточки")
-	}
-	expected, err := sabyEditorDescription(r.Description)
-	if err != nil {
-		return err
-	}
-	if !sabyEditorJSONEqual(card.value("Description"), expected) {
-		return errors.New("СБИС не подтвердил сохранённое описание")
 	}
 	codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))
 	if err != nil {
@@ -231,6 +235,19 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	}
 	if !barcodeFound {
 		return errors.New("СБИС не подтвердил штрихкод EAN-13")
+	}
+	if sabyEditorWritesDescription(r, state) {
+		expected, err := sabyEditorDescription(r.Description)
+		if err != nil {
+			return err
+		}
+		raw := card.value("Description")
+		// An intentional clear may read back as an empty native document.
+		empty := strings.TrimSpace(r.Description) == "" &&
+			(sabyEditorJSONEqual(raw, []byte("null")) || sabyEditorJSONEqual(raw, []byte("[]")) || sabyEditorJSONEqual(raw, []byte(`""`)))
+		if !empty && !sabyEditorJSONEqual(raw, expected) {
+			return errSabyDescriptionMismatch
+		}
 	}
 	if state.Created && state.BasePriceIncluded {
 		matched, err := sabyEditorBasePriceMatches(card, r.PriceMinor)

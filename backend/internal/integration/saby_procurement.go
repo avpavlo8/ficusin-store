@@ -393,10 +393,11 @@ func (client *SabyClient) WithIntegrationRequestLimiter(limiter IntegrationReque
 // original JSON retains procurement notes/costs for history; it is never
 // rebuilt from this read model or used to replay an unknown provider write.
 type sabyDraftPayload struct {
-	VerifyOnly bool  `json:"verifyOnly"`
-	OrderID    int64 `json:"orderId"`
-	ReturnID   int64 `json:"returnId"`
-	Lines      []struct {
+	ReceiptScope string `json:"receiptScope"`
+	VerifyOnly   bool   `json:"verifyOnly"`
+	OrderID      int64  `json:"orderId"`
+	ReturnID     int64  `json:"returnId"`
+	Lines        []struct {
 		SabyID   string `json:"sabyId"`
 		Name     string `json:"name"`
 		Quantity int    `json:"quantity"`
@@ -453,6 +454,12 @@ func (client *SabyClient) CreateDraft(ctx context.Context, item procurement.Acti
 	// this flow with СБИС.ЗаписатьДокумент: in production that public call
 	// created a second empty receipt instead of updating the Retail document.
 	internalID, _ := strconv.ParseInt(strings.TrimSpace(item.ExternalOperationID), 10, 64)
+	// Retail assigns document IDs on creation. A worker can lose its response
+	// or lease after a successful create. Without a persisted ID, the next
+	// attempt cannot safely decide whether another document is needed.
+	if payload.ReceiptScope != "" && item.Attempts > 1 && internalID <= 0 {
+		return procurement.ActionExecution{}, errors.New("исход создания поступления неизвестен. Сверьте документ в СБИС перед повторной отправкой")
+	}
 	createdNow := internalID <= 0
 	link := safeSabyURL(item.ExternalURL)
 	if internalID <= 0 {
@@ -490,6 +497,9 @@ func (client *SabyClient) CreateDraft(ctx context.Context, item procurement.Acti
 	}
 	execution := procurement.ActionExecution{ExternalOperationID: strconv.FormatInt(internalID, 10), ExternalURL: link}
 	note := fmt.Sprintf("Ficusin Store, закупка №%d", payload.OrderID)
+	if payload.ReceiptScope == "mixes" {
+		note += ", разбор миксов"
+	}
 	if payload.ReturnID > 0 {
 		note = fmt.Sprintf("Ficusin Store, возврат растения №%d", payload.ReturnID)
 	}

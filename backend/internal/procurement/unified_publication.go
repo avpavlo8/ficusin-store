@@ -9,17 +9,17 @@ import (
 )
 
 type unifiedPriceItem struct {
-	VariantID   int64        `json:"variantId"`
-	LineID      int64        `json:"lineId"`
-	Article     string       `json:"article"`
-	Scope       string       `json:"scope"`
-	Quote       ChannelQuote `json:"quote"`
-	BlockReason string       `json:"blockReason,omitempty"`
+	VariantID int64        `json:"variantId"`
+	LineID    int64        `json:"lineId"`
+	Article   string       `json:"article"`
+	Scope     string       `json:"scope"`
+	Quote     ChannelQuote `json:"quote"`
 }
 type unifiedPriceSnapshot struct {
-	Version int                `json:"version"`
-	Channel string             `json:"channel"`
-	Items   []unifiedPriceItem `json:"items"`
+	Omissions []PriceOmission    `json:"-"`
+	Version   int                `json:"version"`
+	Channel   string             `json:"channel"`
+	Items     []unifiedPriceItem `json:"items"`
 }
 
 func unifiedPriceSnapshotFor(ctx context.Context, db pricingReader, s PricingSettings, orderID int64, channel string) (unifiedPriceSnapshot, error) {
@@ -31,37 +31,21 @@ func unifiedPriceSnapshotFor(ctx context.Context, db pricingReader, s PricingSet
 	if err != nil {
 		return result, err
 	}
-	if preview == nil || preview.Units == 0 || preview.PricedUnits != preview.Units {
-		return result, &UserFacingError{Message: "Сначала завершите расчёт всех товаров: проверьте связи, себестоимость и упаковку."}
+	if preview == nil || preview.Units == 0 {
+		return result, noMarketplacePricesMessage(nil)
+	}
+	result.Omissions = marketplacePriceOmissions(preview.Lines, channel)
+	excluded := map[int64]bool{}
+	for _, omission := range result.Omissions {
+		excluded[omission.VariantID] = true
 	}
 	for _, line := range preview.Lines {
-		item := unifiedPriceItem{VariantID: line.VariantID, LineID: line.SourceLineID, Quote: line.Quotes[channel]}
-		var active bool
-		err = db.QueryRow(ctx, `SELECT CASE WHEN $2='wb' THEN COALESCE(d.wb_nm_ids[1],'') ELSE COALESCE(d.ozon_articles[1],'') END,v.marketplace_scope,d.active
-   FROM canonical_product_directory d JOIN product_variants v ON v.id=d.variant_id WHERE d.variant_id=$1`, line.VariantID, channel).Scan(&item.Article, &item.Scope, &active)
-		if err != nil {
-			return result, err
-		}
-		if !active {
-			item.BlockReason = "Размер отключён или находится в архиве"
-		} else if item.Scope == "site_only" {
-			item.BlockReason = "Маркетплейсы отключены для этого размера"
-		} else if item.Article == "" {
-			item.BlockReason = "Нет связи с карточкой маркетплейса"
-		}
-		result.Items = append(result.Items, item)
-	}
-	// One marketplace card cannot receive competing prices from different SKUs.
-	counts := map[string]int{}
-	for _, item := range result.Items {
-		if item.Article != "" {
-			counts[item.Article]++
+		if !excluded[line.VariantID] {
+			result.Items = append(result.Items, unifiedPriceItem{VariantID: line.VariantID, LineID: line.SourceLineID, Quote: line.Quotes[channel], Scope: line.card.Scope, Article: line.card.article(channel)})
 		}
 	}
-	for i := range result.Items {
-		if counts[result.Items[i].Article] > 1 {
-			result.Items[i].BlockReason = "Одна карточка маркетплейса связана с несколькими размерами: уточните связь"
-		}
+	if len(result.Items) == 0 {
+		return result, noMarketplacePricesMessage(result.Omissions)
 	}
 	sort.Slice(result.Items, func(i, j int) bool { return result.Items[i].VariantID < result.Items[j].VariantID })
 	return result, nil
@@ -98,8 +82,12 @@ func prepareUnifiedPriceBatch(ctx context.Context, tx pgx.Tx, actor Actor, order
 	if busy {
 		return 0, &UserFacingError{Message: "По этой площадке уже выполняется отправка цен. Дождитесь её результата."}
 	}
+	omissions, err := json.Marshal(snapshot.Omissions)
+	if err != nil {
+		return 0, err
+	}
 	var existing int64
-	err = tx.QueryRow(ctx, `SELECT id FROM procurement_action_batches WHERE procurement_order_id=$1 AND kind='prices' AND channel=$2 AND status IN ('draft','completed') AND unified_price_snapshot=$3::jsonb ORDER BY id DESC LIMIT 1`, orderID, channel, encoded).Scan(&existing)
+	err = tx.QueryRow(ctx, `SELECT id FROM procurement_action_batches WHERE procurement_order_id=$1 AND kind='prices' AND channel=$2 AND status IN ('draft','completed') AND unified_price_snapshot=$3::jsonb AND price_omissions=COALESCE(NULLIF($4::jsonb,'null'::jsonb),'[]'::jsonb) ORDER BY id DESC LIMIT 1`, orderID, channel, encoded, omissions).Scan(&existing)
 	if err == nil {
 		return existing, nil
 	}
@@ -110,13 +98,13 @@ func prepareUnifiedPriceBatch(ctx context.Context, tx pgx.Tx, actor Actor, order
 		return 0, err
 	}
 	var batchID int64
-	err = tx.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,channel,created_by,calculation_version,calculated_at,unified_price_snapshot) VALUES($1,'prices',$2,$3,$4,now(),$5) RETURNING id`, orderID, channel, actor.CustomerID, s.Version, encoded).Scan(&batchID)
+	err = tx.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,channel,created_by,calculation_version,calculated_at,unified_price_snapshot,price_omissions) VALUES($1,'prices',$2,$3,$4,now(),$5,COALESCE(NULLIF($6::jsonb,'null'::jsonb),'[]'::jsonb)) RETURNING id`, orderID, channel, actor.CustomerID, s.Version, encoded, omissions).Scan(&batchID)
 	if err != nil {
 		return 0, err
 	}
 	for _, item := range snapshot.Items {
-		_, err = tx.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,old_value,new_value,error_message,pricing_variant_id)
-   VALUES($1,$2,$3,$4,(SELECT current_price FROM procurement_channel_products WHERE channel=$3 AND external_id=$4),$5,$6,$7)`, batchID, item.LineID, channel, item.Article, *item.Quote.PriceRUB, item.BlockReason, item.VariantID)
+		_, err = tx.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,old_value,new_value,pricing_variant_id)
+   VALUES($1,$2,$3,$4,(SELECT current_price FROM procurement_channel_products WHERE channel=$3 AND external_id=$4),$5,$6)`, batchID, item.LineID, channel, item.Article, *item.Quote.PriceRUB, item.VariantID)
 		if err != nil {
 			return 0, err
 		}
@@ -168,23 +156,26 @@ func (store *PostgresStore) unifiedBatchCurrent(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return false, err
 	}
-	var same bool
-	if err = tx.QueryRow(ctx, `SELECT unified_price_snapshot=$2::jsonb FROM procurement_action_batches WHERE id=$1`, batchID, encoded).Scan(&same); err != nil || !same {
-		return false, err
-	}
-	// Validate the actual worker payload as well as the batch's input snapshot.
-	var mismatches int
-	err = tx.QueryRow(ctx, `WITH expected AS (SELECT jsonb_array_elements($2::jsonb->'items') x)
- SELECT COUNT(*) FROM procurement_action_items i LEFT JOIN expected e ON (e.x->>'variantId')::bigint=i.pricing_variant_id
- WHERE i.batch_id=$1 AND (e.x IS NULL OR i.external_article IS DISTINCT FROM e.x->>'article'
- OR i.channel IS DISTINCT FROM $3 OR i.new_value IS DISTINCT FROM (e.x->'quote'->>'priceRub')::numeric OR i.compare_at_value IS NOT NULL)
- `, batchID, encoded, channel).Scan(&mismatches)
-	if err != nil {
-		return false, err
-	}
-	var count, unique int
-	err = tx.QueryRow(ctx, `SELECT COUNT(*),COUNT(DISTINCT pricing_variant_id) FROM procurement_action_items WHERE batch_id=$1`, batchID).Scan(&count, &unique)
-	return mismatches == 0 && count == len(snapshot.Items) && unique == count, err
+	// Older snapshots retained non-publishable variants as action items with
+	// a blockReason. Keep their existing skip decision while checking every
+	// previously publishable variant against today's destination and quote.
+	var current bool
+	err = tx.QueryRow(ctx, `WITH snapshot AS (
+		SELECT unified_price_snapshot AS data FROM procurement_action_batches WHERE id=$1
+	), expected AS (
+		SELECT item,ordinal FROM snapshot, jsonb_array_elements(data->'items') WITH ORDINALITY AS x(item,ordinal)
+	), actual AS (
+		SELECT * FROM procurement_action_items WHERE batch_id=$1
+	)
+	SELECT (data-'items')=($2::jsonb-'items')
+		AND (SELECT COALESCE(jsonb_agg(item ORDER BY ordinal) FILTER(WHERE COALESCE(item->>'blockReason','')=''),'[]') FROM expected)=$2::jsonb->'items'
+		AND NOT EXISTS (SELECT 1 FROM expected e FULL JOIN actual a ON a.pricing_variant_id=(e.item->>'variantId')::bigint
+			WHERE a.id IS NULL OR e.item IS NULL OR a.external_article IS DISTINCT FROM e.item->>'article' OR a.channel<>$3
+				OR a.new_value IS DISTINCT FROM (e.item->'quote'->>'priceRub')::numeric OR a.compare_at_value IS NOT NULL
+				OR (COALESCE(e.item->>'blockReason','')<>'' AND (a.error_message IS DISTINCT FROM e.item->>'blockReason'
+					OR a.status NOT IN ('draft','skipped'))))
+	FROM snapshot`, batchID, encoded, channel).Scan(&current)
+	return current, err
 }
 
 func (store *PostgresStore) approveUnifiedPriceBatch(ctx context.Context, tx pgx.Tx, actor Actor, batchID int64, configured map[string]bool) error {
@@ -198,6 +189,9 @@ func (store *PostgresStore) approveUnifiedPriceBatch(ctx context.Context, tx pgx
 	var status, channel string
 	if err = tx.QueryRow(ctx, `SELECT status,channel FROM procurement_action_batches WHERE id=$1 FOR UPDATE`, batchID).Scan(&status, &channel); err != nil {
 		return err
+	}
+	if status == "completed" {
+		return nil
 	}
 	if status != "draft" {
 		return ErrInvalidInput

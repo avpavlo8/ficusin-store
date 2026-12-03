@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -793,13 +794,13 @@ func (store *PostgresStore) ResolveAlias(
 }
 
 func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, input AliasResolution) (AliasReview, error) {
-	var siteOrderID int64
+	var siteOrderID, previousVariant int64
 	if input.VariantID > 0 {
-		err := tx.QueryRow(ctx, `SELECT o.id FROM procurement_orders o JOIN procurement_order_lines l ON o.id=l.procurement_order_id
+		err := tx.QueryRow(ctx, `SELECT o.id,COALESCE(l.canonical_variant_id,0) FROM procurement_orders o JOIN procurement_order_lines l ON o.id=l.procurement_order_id
    WHERE l.id=$1 AND l.supplier_alias_id=$2 AND l.receiving_parent_line_id IS NULL AND NOT l.invoice_excluded
     AND l.reconciliation_status NOT IN ('missing','superseded') AND l.invoiced_qty>0
     AND l.receiving_mode IN ('catalog','awaiting_catalog') AND o.status IN ('review','invoice_received','ready_to_receive')
-   FOR UPDATE OF o`, input.OrderLineID, aliasID).Scan(&siteOrderID)
+   FOR UPDATE OF o`, input.OrderLineID, aliasID).Scan(&siteOrderID, &previousVariant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return AliasReview{}, ErrNotFound
 		}
@@ -814,6 +815,11 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 	} else if err != nil {
 		return AliasReview{}, fmt.Errorf("lock procurement alias: %w", err)
 	}
+	editable, err := editableAliasOrders(ctx, tx, aliasID)
+	if err != nil {
+		return AliasReview{}, err
+	}
+	frozen := siteOrderID != 0 && !slices.Contains(editable, siteOrderID)
 	if input.VariantID > 0 {
 		err := tx.QueryRow(ctx, `SELECT d.variant_id, COALESCE(n.saby_id,'') FROM canonical_product_directory d
    LEFT JOIN saby_nomenclature n ON n.saby_id=d.saby_id AND n.missing_since IS NULL
@@ -824,18 +830,8 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 		if err != nil {
 			return AliasReview{}, fmt.Errorf("resolve exact site variant: %w", err)
 		}
-		var busy bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines l
-   JOIN procurement_orders o ON o.id=l.procurement_order_id
-   JOIN procurement_action_batches b ON b.procurement_order_id=o.id
-   JOIN procurement_action_items i ON i.batch_id=b.id
-   WHERE l.supplier_alias_id=$1 AND o.status NOT IN ('received','cancelled') AND b.status<>'cancelled' AND
-    (b.status='processing' OR (i.channel='saby_receipt' AND i.status IN ('completed','submitted','needs_attention'))))`, aliasID).Scan(&busy)
-		if err != nil {
+		if err := guardAliasDestinationChange(ctx, tx, aliasID, input.SabyID, canonicalVariantID, editable); err != nil {
 			return AliasReview{}, err
-		}
-		if busy {
-			return AliasReview{}, &UserFacingError{Message: "Поступление уже отправлено. Сначала сверьте документ учёта."}
 		}
 	} else if input.MatchStatus == "confirmed" {
 		var candidateExists bool
@@ -848,6 +844,27 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 		if err := tx.QueryRow(ctx, `SELECT variant_id FROM canonical_product_directory
 			WHERE active AND saby_id=$1 ORDER BY variant_id LIMIT 1`, input.SabyID).Scan(&canonicalVariantID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return AliasReview{}, fmt.Errorf("resolve canonical Saby candidate: %w", err)
+		}
+	}
+
+	if frozen {
+		// The mix receipt can be posted first. An awaiting regular plant already
+		// has a calculated cost and price; attach its destination without
+		// changing quantities or recalculating the posted mix.
+		tag, err := tx.Exec(ctx, `UPDATE procurement_order_lines l SET canonical_variant_id=$2,
+			saby_id=NULLIF($3,''),match_status='confirmed',receiving_mode='catalog',
+			baseline_site_price_minor=(SELECT base_price_minor FROM product_variants WHERE id=$2),updated_at=now()
+			WHERE l.id=$1 AND l.receiving_mode='awaiting_catalog' AND l.canonical_variant_id IS NULL
+			AND NOT EXISTS (SELECT 1 FROM procurement_action_batches b JOIN procurement_action_items i ON i.batch_id=b.id
+				WHERE b.procurement_order_id=l.procurement_order_id AND i.channel='saby_receipt'
+				AND COALESCE(i.payload->>'receiptScope','')<>'mixes'
+				AND `+dispatchedReceiptItemSQL+`)`,
+			input.OrderLineID, canonicalVariantID, input.SabyID)
+		if err != nil {
+			return AliasReview{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return AliasReview{}, &UserFacingError{Message: "По этой закупке уже отправлялось поступление. Можно выбрать карточку только для ещё не принятой позиции без карточки."}
 		}
 	}
 
@@ -869,32 +886,38 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 			saby_id = NULLIF($2, ''), match_status = $3,
  receiving_mode=CASE WHEN receiving_mode='awaiting_catalog' AND $3='confirmed' THEN 'catalog' ELSE receiving_mode END,
 			canonical_variant_id = CASE WHEN $3='confirmed' THEN NULLIF($4,0) ELSE NULL END,
+            baseline_site_price_minor = CASE WHEN canonical_variant_id IS NOT DISTINCT FROM NULLIF($4,0) THEN baseline_site_price_minor END,
+            retail_override_rub = CASE WHEN canonical_variant_id IS NULL OR canonical_variant_id IS NOT DISTINCT FROM NULLIF($4,0) THEN retail_override_rub END,
+            channel_prices = CASE WHEN canonical_variant_id IS NULL OR canonical_variant_id IS NOT DISTINCT FROM NULLIF($4,0) THEN channel_prices ELSE '{}'::jsonb END,
             dimensions_reviewed = dimensions_reviewed AND canonical_variant_id IS NOT DISTINCT FROM NULLIF($4,0),
 			purchase_unit_rub = NULL,additional_purchase_unit_rub=NULL, trolley_delivery_unit_rub = NULL,
 			ryazan_delivery_unit_rub = NULL, unit_cost_rub = NULL,
 			proposed_retail_rub = NULL, proposed_marketplace_rub = NULL,
 			proposed_marketplace_strike_rub = NULL,channel_quotes='{}'::JSONB, updated_at = CURRENT_TIMESTAMP
-		WHERE supplier_alias_id = $1 AND (receiving_mode='catalog' OR (receiving_mode='awaiting_catalog' AND $3='confirmed')) AND procurement_order_id IN (
-			SELECT id FROM procurement_orders WHERE status NOT IN ('received', 'cancelled')
-		)
-	`, aliasID, input.SabyID, input.MatchStatus, canonicalVariantID); err != nil {
+		WHERE supplier_alias_id = $1 AND (receiving_mode='catalog' OR (receiving_mode='awaiting_catalog' AND $3='confirmed')) AND procurement_order_id=ANY($5)
+	`, aliasID, input.SabyID, input.MatchStatus, canonicalVariantID, editable); err != nil {
 		return AliasReview{}, fmt.Errorf("resolve procurement order lines: %w", err)
 	}
 	if input.MatchStatus == "confirmed" {
 		var orderIDs []int64
-		if err := confirmOriginalPlanAliases(ctx, tx, actor.CustomerID, aliasID, input.SabyID, canonicalVariantID); err != nil {
+		if err := confirmOriginalPlanAliases(ctx, tx, actor.CustomerID, aliasID, input.SabyID, canonicalVariantID, input.OrderLineID, previousVariant, editable); err != nil {
 			return AliasReview{}, err
+		}
+		if siteOrderID > 0 && !frozen {
+			if err := pairSelectedSiteVariant(ctx, tx, actor.CustomerID, siteOrderID, input.OrderLineID); err != nil {
+				return AliasReview{}, err
+			}
 		}
 		if input.SabyID != "" {
 			var err error
 			if input.VariantID == 0 {
-				orderIDs, err = reconcileLateAliasMatches(ctx, tx, aliasID, input.SabyID)
+				orderIDs, err = reconcileLateAliasMatches(ctx, tx, aliasID, input.SabyID, editable)
 			}
 			if err != nil {
 				return AliasReview{}, fmt.Errorf("reconcile procurement lines after late alias match: %w", err)
 			}
 		}
-		affected, err := tx.Query(ctx, `SELECT DISTINCT l.procurement_order_id FROM procurement_order_lines l JOIN procurement_orders o ON o.id=l.procurement_order_id WHERE l.supplier_alias_id=$1 AND l.receiving_mode IN ('catalog','awaiting_catalog') AND o.status NOT IN ('received','cancelled')`, aliasID)
+		affected, err := tx.Query(ctx, `SELECT DISTINCT l.procurement_order_id FROM procurement_order_lines l JOIN procurement_orders o ON o.id=l.procurement_order_id WHERE l.supplier_alias_id=$1 AND l.receiving_mode IN ('catalog','awaiting_catalog') AND o.id=ANY($2)`, aliasID, editable)
 		if err != nil {
 			return AliasReview{}, err
 		}
@@ -940,21 +963,21 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 		UPDATE procurement_action_batches batch SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
 		WHERE batch.procurement_order_id IN (
 			SELECT DISTINCT procurement_order_id FROM procurement_order_lines WHERE supplier_alias_id = $1 AND receiving_mode IN ('catalog','awaiting_catalog')
-		) AND batch.status IN ('draft', 'partially_completed')
+		) AND batch.procurement_order_id=ANY($2) AND batch.status IN ('draft', 'partially_completed')
 		AND NOT EXISTS (
 			SELECT 1 FROM procurement_action_items item
 			WHERE item.batch_id = batch.id AND item.status = 'completed'
 		)
-	`, aliasID); err != nil {
+	`, aliasID, editable); err != nil {
 		return AliasReview{}, fmt.Errorf("cancel stale procurement batches after rematch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE procurement_orders SET status = 'review', calculated_at = NULL,
 			calculation_settings = NULL, calculation_version = NULL, updated_at = CURRENT_TIMESTAMP
-		WHERE status NOT IN ('received', 'cancelled') AND id IN (
+		WHERE id=ANY($2) AND id IN (
 			SELECT DISTINCT procurement_order_id FROM procurement_order_lines WHERE supplier_alias_id = $1 AND receiving_mode IN ('catalog','awaiting_catalog')
 		)
-	`, aliasID); err != nil {
+	`, aliasID, editable); err != nil {
 		return AliasReview{}, fmt.Errorf("invalidate procurement calculation after rematch: %w", err)
 	}
 	if input.MatchStatus == "confirmed" && input.SabyID != "" {
@@ -993,11 +1016,11 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 				WHERE d.procurement_order_id = o.id AND d.arithmetic_status <> 'ok'
 			) THEN 'review' ELSE 'invoice_received' END,
 			updated_at = CURRENT_TIMESTAMP
-		WHERE o.status NOT IN ('received', 'cancelled') AND EXISTS (
+		WHERE o.id=ANY($2) AND EXISTS (
 			SELECT 1 FROM procurement_order_lines affected
 			WHERE affected.procurement_order_id = o.id AND affected.supplier_alias_id = $1 AND affected.receiving_mode IN ('catalog','awaiting_catalog')
 		)
-	`, aliasID); err != nil {
+	`, aliasID, editable); err != nil {
 		return AliasReview{}, fmt.Errorf("refresh procurement order review status: %w", err)
 	}
 
@@ -1011,7 +1034,7 @@ func resolveAliasTx(ctx context.Context, tx pgx.Tx, actor Actor, aliasID int64, 
 	return item, nil
 }
 
-func reconcileLateAliasMatches(ctx context.Context, tx pgx.Tx, aliasID int64, sabyID string) ([]int64, error) {
+func reconcileLateAliasMatches(ctx context.Context, tx pgx.Tx, aliasID int64, sabyID string, editable []int64) ([]int64, error) {
 	type lateAliasPair struct {
 		orderID    int64
 		addedID    int64
@@ -1045,8 +1068,8 @@ func reconcileLateAliasMatches(ctx context.Context, tx pgx.Tx, aliasID int64, sa
 		JOIN unique_missing missing USING(procurement_order_id,saby_id)
 		JOIN procurement_orders orders ON orders.id=added.procurement_order_id
 		JOIN procurement_order_lines invoice ON invoice.id=added.added_id
-		WHERE orders.status NOT IN ('received','cancelled')
-	`, aliasID, sabyID)
+		WHERE orders.id=ANY($3)
+	`, aliasID, sabyID, editable)
 	if err != nil {
 		return nil, err
 	}
@@ -1105,10 +1128,11 @@ func pairInvoiceLineWithPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, p
 	var plannedCanonical int64
 	var aliasID, documentID int64
 	var sourceLine int
+	var accepted bool
 	err := tx.QueryRow(ctx, `
 		SELECT COALESCE(planned.saby_id,''),COALESCE(planned.canonical_variant_id,
 			(SELECT variant_id FROM canonical_product_directory WHERE active AND saby_id=planned.saby_id ORDER BY variant_id LIMIT 1),0),
-			invoice.supplier_alias_id,invoice.procurement_document_id,invoice.source_line
+			invoice.supplier_alias_id,invoice.procurement_document_id,invoice.source_line,invoice.comparison_accepted
 		FROM procurement_order_lines planned
 		JOIN procurement_order_lines invoice ON invoice.procurement_order_id=planned.procurement_order_id
 		WHERE planned.id=$1 AND planned.procurement_order_id=$2
@@ -1116,14 +1140,17 @@ func pairInvoiceLineWithPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, p
 			AND planned.reconciliation_status='missing' AND NOT planned.invoice_excluded
 			AND invoice.id=$3 AND invoice.ordered_qty=0 AND invoice.procurement_document_id IS NOT NULL
 			AND invoice.source_line IS NOT NULL AND invoice.supplier_alias_id IS NOT NULL
-			AND invoice.reconciliation_status='added' AND NOT invoice.invoice_excluded
+			AND invoice.reconciliation_status='added' AND NOT invoice.invoice_excluded AND invoice.receiving_mode='catalog' AND invoice.receiving_parent_line_id IS NULL
 		FOR UPDATE OF planned,invoice
-	`, plannedID, orderID, invoiceID).Scan(&plannedSaby, &plannedCanonical, &aliasID, &documentID, &sourceLine)
+	`, plannedID, orderID, invoiceID).Scan(&plannedSaby, &plannedCanonical, &aliasID, &documentID, &sourceLine, &accepted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return swapInvoiceAssignmentsBetweenPlans(ctx, tx, actorID, orderID, plannedID, invoiceID)
 	}
 	if err != nil {
 		return fmt.Errorf("lock manual procurement reconciliation pair: %w", err)
+	}
+	if accepted {
+		return appendInvoiceLinesToPlan(ctx, tx, actorID, orderID, plannedID, []int64{invoiceID})
 	}
 	if plannedSaby != "" || plannedCanonical > 0 {
 		var planAliasID int64
@@ -1369,6 +1396,9 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 		}
 		return store.OrderDetail(ctx, orderID)
 	}
+	if err := guardSplitReceiptChanges(ctx, tx, orderID); err != nil {
+		return OrderDetail{}, err
+	}
 	if input.InvoiceLineIDs != nil || input.InvoiceLineID != nil || input.InvoiceExcluded != nil {
 		var classified bool
 		if err := tx.QueryRow(ctx, `SELECT receiving_mode<>'catalog' FROM procurement_order_lines WHERE id=$1`, lineID).Scan(&classified); err != nil {
@@ -1425,7 +1455,7 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 		var eligible bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines p JOIN procurement_order_lines i ON i.procurement_order_id=p.procurement_order_id
         WHERE p.id=$1 AND i.id=$2 AND p.reconciliation_status='missing' AND i.reconciliation_status='added'
-        AND i.receiving_mode='catalog' AND p.ordered_qty=i.invoiced_qty AND p.expected_unit_price=i.unit_price
+        AND NOT i.comparison_accepted AND i.receiving_mode='catalog' AND p.ordered_qty=i.invoiced_qty AND p.expected_unit_price=i.unit_price
         AND (p.canonical_variant_id IS NULL OR i.canonical_variant_id IS NULL OR p.canonical_variant_id=i.canonical_variant_id)
         AND (p.saby_id IS NULL OR i.saby_id IS NULL OR p.saby_id=i.saby_id))`, lineID, input.InvoiceLineIDs[0]).Scan(&eligible); err != nil {
 			return OrderDetail{}, err
@@ -1578,25 +1608,22 @@ func (store *PostgresStore) UpdateOrderStatus(ctx context.Context, actor Actor, 
 	if !allowed {
 		return OrderDetail{}, ErrInvalidInput
 	}
+	if input.Status == "review" || input.Status == "cancelled" {
+		if err := guardSplitReceiptChanges(ctx, tx, orderID); err != nil {
+			return OrderDetail{}, err
+		}
+	}
 	if input.Status == "received" {
-		if err := checkReceivingComplete(ctx, tx, orderID); err != nil {
+		if err := checkReceivingComplete(ctx, tx, orderID, ""); err != nil {
 			return OrderDetail{}, err
 		}
 	}
 	if input.Status == "received" && !input.Force {
-		var prepared bool
-		if err := tx.QueryRow(ctx, `
-			SELECT (EXISTS(SELECT 1 FROM procurement_order_lines l WHERE l.procurement_order_id=$1
-                AND l.receiving_mode='customer_handoff' AND l.match_status<>'ignored' AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded')
-              AND NOT EXISTS(SELECT 1 FROM procurement_order_lines l WHERE l.procurement_order_id=$1
-                AND l.receiving_parent_line_id IS NULL AND l.receiving_mode<>'customer_handoff' AND l.match_status<>'ignored'
-                AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded'))
-              OR EXISTS (SELECT 1 FROM procurement_action_batches batch
-				JOIN procurement_action_items item ON item.batch_id=batch.id
-				WHERE batch.procurement_order_id = $1 AND batch.kind = 'receipt'
-					AND item.channel='saby_receipt' AND item.status='completed'
-					AND item.receipt_verified_at IS NOT NULL)
-		`, orderID).Scan(&prepared); err != nil || !prepared {
+		prepared, err := canCompleteReceipt(ctx, tx, orderID)
+		if err != nil {
+			return OrderDetail{}, err
+		}
+		if !prepared {
 			return OrderDetail{}, &UserFacingError{Message: "Сначала проведите поступление в СБИС и дождитесь проверки строк и количества в CRM либо используйте ручное завершение"}
 		}
 	}

@@ -77,8 +77,12 @@ func refreshRequestStatuses(ctx context.Context, tx pgx.Tx) error {
 }
 
 func releaseOrderAllocations(ctx context.Context, tx pgx.Tx, orderID int64, reason string) error {
+	return releaseInvoiceAllocations(ctx, tx, orderID, 0, reason)
+}
+
+func releaseInvoiceAllocations(ctx context.Context, tx pgx.Tx, orderID, parentID int64, reason string) error {
 	_, err := tx.Exec(ctx, `UPDATE procurement_request_allocations a SET active_quantity=0,status='released',release_reason=$2,updated_at=CURRENT_TIMESTAMP
-		FROM procurement_order_lines l WHERE a.procurement_order_line_id=l.id AND l.procurement_order_id=$1 AND a.status='active'`, orderID, reason)
+		FROM procurement_order_lines l WHERE a.procurement_order_line_id=l.id AND l.procurement_order_id=$1 AND ($3::bigint=0 OR l.id=$3 OR l.receiving_parent_line_id=$3) AND a.status='active'`, orderID, reason, parentID)
 	if err != nil {
 		return fmt.Errorf("release procurement request allocations: %w", err)
 	}
@@ -97,7 +101,11 @@ func fulfilOrderAllocations(ctx context.Context, tx pgx.Tx, orderID int64) error
 // Releasing allocations above the invoiced quantity restores the missing part
 // to recommendations. A line absent from an invoice has capacity zero.
 func rebalanceInvoiceAllocations(ctx context.Context, tx pgx.Tx, orderID int64) error {
-	rows, err := tx.Query(ctx, `SELECT id,COALESCE(saby_id,''),CASE WHEN invoice_excluded OR match_status<>'confirmed' THEN 0 ELSE COALESCE(invoiced_qty,0) END FROM procurement_order_lines WHERE procurement_order_id=$1 AND reconciliation_status<>'superseded' ORDER BY id FOR UPDATE`, orderID)
+	return rebalanceReceivingAllocations(ctx, tx, orderID, 0)
+}
+
+func rebalanceReceivingAllocations(ctx context.Context, tx pgx.Tx, orderID, parentID int64) error {
+	rows, err := tx.Query(ctx, `SELECT id,COALESCE(saby_id,''),CASE WHEN invoice_excluded OR match_status<>'confirmed' THEN 0 ELSE COALESCE(invoiced_qty,0) END FROM procurement_order_lines WHERE procurement_order_id=$1 AND ($2::bigint=0 OR id=$2 OR receiving_parent_line_id=$2) AND reconciliation_status<>'superseded' ORDER BY id FOR UPDATE`, orderID, parentID)
 	if err != nil {
 		return err
 	}

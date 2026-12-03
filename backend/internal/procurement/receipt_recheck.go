@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"reflect"
 	"strconv"
 	"strings"
 
@@ -31,7 +29,8 @@ func (store *PostgresStore) RecheckReceipt(ctx context.Context, actor Actor, sou
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var orderID int64
-	if err = tx.QueryRow(ctx, `SELECT procurement_order_id FROM procurement_action_batches WHERE id=$1 AND kind='receipt'`, sourceBatchID).Scan(&orderID); errors.Is(err, pgx.ErrNoRows) {
+	var kind string
+	if err = tx.QueryRow(ctx, `SELECT procurement_order_id,kind FROM procurement_action_batches WHERE id=$1 AND kind IN ('receipt','mix_receipt')`, sourceBatchID).Scan(&orderID, &kind); errors.Is(err, pgx.ErrNoRows) {
 		return ActionBatch{}, ErrNotFound
 	} else if err != nil {
 		return ActionBatch{}, err
@@ -42,9 +41,6 @@ func (store *PostgresStore) RecheckReceipt(ctx context.Context, actor Actor, sou
 	}
 	if status != "ready_to_receive" {
 		return ActionBatch{}, ErrInvalidInput
-	}
-	if err = checkReceivingComplete(ctx, tx, orderID); err != nil {
-		return ActionBatch{}, err
 	}
 	var sourceID, lineID int64
 	var externalID, externalURL string
@@ -61,62 +57,44 @@ func (store *PostgresStore) RecheckReceipt(ctx context.Context, actor Actor, sou
 		return ActionBatch{}, ErrInvalidInput
 	}
 	var source struct {
-		OrderID int64 `json:"orderId"`
-		Lines   []struct {
-			SabyID   string `json:"sabyId"`
-			Quantity int    `json:"quantity"`
-		} `json:"lines"`
+		OrderID int64  `json:"orderId"`
+		Scope   string `json:"receiptScope"`
 	}
-	if json.Unmarshal(payload, &source) != nil || source.OrderID != orderID || len(source.Lines) == 0 {
+	if json.Unmarshal(payload, &source) != nil || source.OrderID != orderID || !oneOf(source.Scope, "", "mixes", "regular") {
 		return ActionBatch{}, ErrInvalidInput
 	}
-	expected := map[string]int{}
-	for _, line := range source.Lines {
-		if line.SabyID == "" || line.Quantity <= 0 {
-			return ActionBatch{}, ErrInvalidInput
-		}
-		expected[line.SabyID] += line.Quantity
+	if err = checkReceivingComplete(ctx, tx, orderID, source.Scope); err != nil {
+		return ActionBatch{}, err
 	}
-	rows, err := tx.Query(ctx, `SELECT saby_id,SUM(COALESCE(invoiced_qty,ordered_qty))::INTEGER
-		FROM procurement_order_lines WHERE procurement_order_id=$1 AND match_status='confirmed'
-		AND saby_id IS NOT NULL AND NOT invoice_excluded AND reconciliation_status<>'superseded'
-		GROUP BY saby_id`, orderID)
+	current, err := receiptRecheckStillCurrent(ctx, tx, sourceBatchID)
 	if err != nil {
 		return ActionBatch{}, err
 	}
-	current := map[string]int{}
-	for rows.Next() {
-		var id string
-		var quantity int
-		if err = rows.Scan(&id, &quantity); err != nil {
-			rows.Close()
-			return ActionBatch{}, err
-		}
-		current[id] = quantity
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return ActionBatch{}, err
-	}
-	if !reflect.DeepEqual(expected, current) {
+	if !current {
 		return ActionBatch{}, &UserFacingError{Message: "Состав закупки изменился после создания документа СБИС. Сверьте товары и количества; новый документ не создавался."}
 	}
 	var activeID int64
 	var verifyOnly bool
-	err = tx.QueryRow(ctx, `SELECT b.id,COALESCE((i.payload->>'verifyOnly')::BOOLEAN,FALSE)
+	var sameDocument bool
+	err = tx.QueryRow(ctx, `SELECT b.id,COALESCE((i.payload->>'verifyOnly')::BOOLEAN,FALSE),i.external_operation_id=$3
 		FROM procurement_action_batches b JOIN procurement_action_items i ON i.batch_id=b.id
-		WHERE b.procurement_order_id=$1 AND b.kind='receipt' AND b.status NOT IN ('cancelled','completed')
-		AND i.status IN ('queued','processing') ORDER BY b.id DESC LIMIT 1`, orderID).Scan(&activeID, &verifyOnly)
+		WHERE b.procurement_order_id=$1 AND b.kind IN ('receipt','mix_receipt') AND b.status<>'cancelled'
+			AND i.channel='saby_receipt' AND ($2='' OR NOT (i.payload ? 'receiptScope') OR i.payload->>'receiptScope'=$2)
+			AND (i.status IN ('queued','processing') OR i.receipt_verified_at IS NOT NULL)
+		ORDER BY b.id DESC LIMIT 1`, orderID, source.Scope, externalID).Scan(&activeID, &verifyOnly, &sameDocument)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ActionBatch{}, err
 	}
+	if activeID > 0 && !sameDocument {
+		return ActionBatch{}, &UserFacingError{Message: "Для этих растений уже создано другое поступление. Сверьте документы в журнале закупки."}
+	}
 	if activeID > 0 && !verifyOnly {
-		return ActionBatch{}, &UserFacingError{Message: "Проверка поступления уже выполняется"}
+		return ActionBatch{}, &UserFacingError{Message: "Поступление уже отправлено. Откройте его в журнале закупки."}
 	}
 	batchID := activeID
 	if batchID == 0 {
 		if _, err = tx.Exec(ctx, `UPDATE procurement_action_batches SET status='cancelled',updated_at=CURRENT_TIMESTAMP
-			WHERE procurement_order_id=$1 AND kind='receipt' AND status NOT IN ('completed','cancelled','processing','approved')`, orderID); err != nil {
+			WHERE procurement_order_id=$1 AND kind=$2 AND status NOT IN ('completed','cancelled','processing','approved')`, orderID, kind); err != nil {
 			return ActionBatch{}, err
 		}
 		var data map[string]any
@@ -129,11 +107,11 @@ func (store *PostgresStore) RecheckReceipt(ctx context.Context, actor Actor, sou
 			return ActionBatch{}, err
 		}
 		if err = tx.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,status,created_by,approved_by,approved_at)
-			VALUES($1,'receipt','processing',$2,$2,CURRENT_TIMESTAMP) RETURNING id`, orderID, actor.CustomerID).Scan(&batchID); err != nil {
+			VALUES($1,$3,'processing',$2,$2,CURRENT_TIMESTAMP) RETURNING id`, orderID, actor.CustomerID, kind).Scan(&batchID); err != nil {
 			return ActionBatch{}, err
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,new_value,quantity,status,payload,external_operation_id,external_url)
-			SELECT $1,$2,'saby_receipt',$3,0,quantity,'queued',$4,$5,$6 FROM procurement_action_items WHERE id=$7`, batchID, lineID, fmt.Sprint(orderID), encoded, externalID, externalURL, sourceID); err != nil {
+			SELECT $1,$2,'saby_receipt',external_article,0,quantity,'queued',$3,$4,$5 FROM procurement_action_items WHERE id=$6`, batchID, lineID, encoded, externalID, externalURL, sourceID); err != nil {
 			return ActionBatch{}, err
 		}
 		if err = audit(ctx, tx, actor, "procurement.receipt.recheck", "procurement_action_batch", batchID, map[string]any{"sourceActionId": sourceID, "externalDocumentId": externalID, "readOnly": true}); err != nil {
@@ -168,14 +146,20 @@ func receiptRecheckStillCurrent(ctx context.Context, tx pgx.Tx, batchID int64) (
 		return false, nil
 	}
 	var matches bool
-	err := tx.QueryRow(ctx, `WITH expected AS (
-		SELECT part->>'sabyId' id,SUM((part->>'quantity')::INTEGER) qty
-		FROM procurement_action_items i CROSS JOIN LATERAL jsonb_array_elements(i.payload->'lines') part
-		WHERE i.batch_id=$1 AND i.channel='saby_receipt' GROUP BY part->>'sabyId'
+	err := tx.QueryRow(ctx, `WITH receipt AS (
+		SELECT payload FROM procurement_action_items WHERE batch_id=$1 AND channel='saby_receipt'
+	), expected AS (
+		SELECT part->>'sabyId' id,SUM((part->>'quantity')::INTEGER) qty FROM receipt
+		CROSS JOIN LATERAL jsonb_array_elements(payload->'lines') part GROUP BY part->>'sabyId'
 	), current AS (
-		SELECT saby_id id,SUM(COALESCE(invoiced_qty,ordered_qty)) qty FROM procurement_order_lines
-		WHERE procurement_order_id=$2 AND match_status='confirmed' AND saby_id IS NOT NULL
-		AND NOT invoice_excluded AND reconciliation_status<>'superseded' GROUP BY saby_id
-	) SELECT NOT EXISTS(SELECT 1 FROM expected e FULL JOIN current c USING(id) WHERE e.qty IS DISTINCT FROM c.qty)`, batchID, orderID).Scan(&matches)
+		SELECT COALESCE(NULLIF(d.saby_id,''),l.saby_id) id,SUM(COALESCE(l.invoiced_qty,l.ordered_qty)) qty
+		FROM procurement_order_lines l LEFT JOIN canonical_product_directory d ON d.variant_id=l.canonical_variant_id
+		WHERE l.procurement_order_id=$2 AND l.match_status='confirmed'
+			AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded' AND COALESCE(l.invoiced_qty,l.ordered_qty)>0
+			AND EXISTS (SELECT 1 FROM receipt WHERE NOT (payload ? 'receiptScope') OR
+				(l.receiving_parent_line_id IS NOT NULL)=(payload->>'receiptScope'='mixes'))
+		GROUP BY COALESCE(NULLIF(d.saby_id,''),l.saby_id)
+	) SELECT EXISTS(SELECT 1 FROM expected) AND
+		NOT EXISTS(SELECT 1 FROM expected e FULL JOIN current c USING(id) WHERE e.qty IS DISTINCT FROM c.qty)`, batchID, orderID).Scan(&matches)
 	return matches, err
 }

@@ -18,11 +18,15 @@ func refreshPricesAfterTerminalActions(ctx context.Context, tx pgx.Tx, actor Act
 	var eligible bool
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(BOOL_AND(
 		b.status IN ('failed','partially_completed')
-		AND ((b.kind='receipt' AND EXISTS(SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.channel='saby_receipt' AND i.status='failed'))
+		AND ((b.kind IN ('receipt','mix_receipt') AND EXISTS(SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.channel='saby_receipt' AND i.status='failed'))
 		OR (b.kind='prices' AND EXISTS(SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id)
 		AND NOT EXISTS(SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.status NOT IN ('completed','failed','skipped','not_configured'))))
 		AND NOT EXISTS(SELECT 1 FROM procurement_action_items i WHERE i.batch_id=b.id AND i.status IN ('queued','processing'))
-	),FALSE) FROM procurement_action_batches b
+	),
+		EXISTS(SELECT 1 FROM procurement_action_batches finished JOIN procurement_action_items receipt ON receipt.batch_id=finished.id
+		 WHERE finished.procurement_order_id=$1 AND receipt.channel='saby_receipt' AND receipt.status='completed'
+		 AND receipt.receipt_verified_at IS NOT NULL AND receipt.payload->>'receiptScope' IN ('regular','mixes')))
+	FROM procurement_action_batches b
 	WHERE b.procurement_order_id=$1 AND b.status NOT IN ('draft','cancelled','completed')`, orderID).Scan(&eligible); err != nil {
 		return fmt.Errorf("check failed receipt price refresh: %w", err)
 	}

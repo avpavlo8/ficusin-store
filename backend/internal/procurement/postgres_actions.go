@@ -445,29 +445,46 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 			return store.batchByID(ctx, orderID, batchID)
 		}
 	}
-	if status != "ready_to_receive" {
-		return ActionBatch{}, ErrInvalidInput
+	receiptScope := ""
+	switch kind {
+	case "receipt":
+		receiptScope = "regular"
+	case "mix_receipt":
+		receiptScope = "mixes"
 	}
-	if kind == "receipt" {
-		if err := checkReceivingComplete(ctx, tx, orderID); err != nil {
-			return ActionBatch{}, err
-		}
-		var missingAccountingCard bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines l
-         LEFT JOIN canonical_product_directory d ON d.variant_id=l.canonical_variant_id
-         LEFT JOIN saby_nomenclature n ON n.saby_id=COALESCE(NULLIF(d.saby_id,''),l.saby_id) AND n.missing_since IS NULL
-         WHERE l.procurement_order_id=$1 AND l.match_status='confirmed' AND NOT l.invoice_excluded
-           AND l.reconciliation_status<>'superseded' AND COALESCE(l.invoiced_qty,l.ordered_qty)>0 AND n.saby_id IS NULL)`, orderID).Scan(&missingAccountingCard)
+	if receiptScope != "" {
+		existing, err := preparedReceipt(ctx, tx, orderID, receiptScope)
 		if err != nil {
 			return ActionBatch{}, err
 		}
-		if missingAccountingCard {
+		if existing != 0 {
+			if err = tx.Commit(ctx); err != nil {
+				return ActionBatch{}, err
+			}
+			return store.batchByID(ctx, orderID, existing)
+		}
+	}
+	if status != "ready_to_receive" {
+		return ActionBatch{}, ErrInvalidInput
+	}
+	if receiptScope != "" {
+		if err := checkReceivingComplete(ctx, tx, orderID, receiptScope); err != nil {
+			return ActionBatch{}, err
+		}
+		regularGaps, mixGaps, err := receiptCardGaps(ctx, tx, orderID)
+		if err != nil {
+			return ActionBatch{}, err
+		}
+		if (receiptScope == "regular" && regularGaps > 0) || (receiptScope == "mixes" && mixGaps > 0) {
 			return ActionBatch{}, &UserFacingError{Message: "У части карточек сайта нет связи с СБИС. Свяжите карточки перед подготовкой поступления в СБИС."}
 		}
-
 	}
+	var priceOmissions []PriceOmission
 	if kind == "prices" {
-		if err := validatePriceQuotes(ctx, tx, orderID, channels); err != nil {
+		if priceOmissions, err = savedMarketplacePriceOmissions(ctx, tx, orderID, channels); err != nil {
+			return ActionBatch{}, err
+		}
+		if err := validatePriceQuotes(ctx, tx, orderID, channels, 0); err != nil {
 			return ActionBatch{}, err
 		}
 	}
@@ -485,7 +502,7 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 		ORDER BY id DESC LIMIT 1 FOR UPDATE
 	`, orderID, kind, batchChannel).Scan(&existingID, &existingStatus)
 	if err == nil && oneOf(existingStatus, "approved", "processing") {
-		return ActionBatch{}, &UserFacingError{Message: "Для этой закупки уже выполняется пакет " + map[string]string{"receipt": "поступления", "prices": "изменения цен"}[kind] + ". Дождитесь его завершения или повторите ошибки в открытом пакете."}
+		return ActionBatch{}, &UserFacingError{Message: "Для этой закупки уже выполняется пакет " + map[string]string{"receipt": "поступления", "mix_receipt": "поступления миксов", "prices": "изменения цен"}[kind] + ". Дождитесь его завершения или повторите ошибки в открытом пакете."}
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ActionBatch{}, fmt.Errorf("lock procurement action batch: %w", err)
@@ -504,8 +521,18 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 	if err != nil {
 		return ActionBatch{}, fmt.Errorf("create procurement action batch: %w", err)
 	}
-	if kind == "receipt" {
-		_, err = tx.Exec(ctx, `
+	if len(priceOmissions) > 0 {
+		encoded, err := json.Marshal(priceOmissions)
+		if err != nil {
+			return ActionBatch{}, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE procurement_action_batches SET price_omissions=$2 WHERE id=$1`, batchID, encoded); err != nil {
+			return ActionBatch{}, err
+		}
+	}
+	if receiptScope != "" {
+		var inserted pgconn.CommandTag
+		inserted, err = tx.Exec(ctx, `
 			WITH receipt_lines AS (
 				SELECT MIN(l.id) AS id, o.id AS order_id, o.order_number,
 					supplier.name AS supplier_name, supplier.tax_id AS supplier_tax_id, supplier.kpp AS supplier_kpp,
@@ -520,6 +547,8 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 				LEFT JOIN canonical_product_directory d ON d.variant_id=l.canonical_variant_id
 				JOIN saby_nomenclature n ON n.saby_id=COALESCE(NULLIF(d.saby_id,''),l.saby_id) AND n.missing_since IS NULL
 				WHERE l.procurement_order_id = $2 AND l.match_status = 'confirmed'
+					AND (l.receiving_parent_line_id IS NOT NULL)=($3::text='mixes')
+					AND COALESCE(l.invoiced_qty,l.ordered_qty)>0 AND l.receiving_mode='catalog'
 					AND NOT l.invoice_excluded
 					AND l.reconciliation_status<>'superseded'
 				GROUP BY o.id, o.order_number, supplier.name, supplier.tax_id, supplier.kpp,
@@ -528,10 +557,11 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 			INSERT INTO procurement_action_items (
 				batch_id, procurement_order_line_id, channel, external_article, new_value, quantity, payload
 			)
-			SELECT $1, MIN(id), 'saby_receipt', order_id::TEXT, 0, SUM(quantity)::INTEGER,
+			SELECT $1, MIN(id), 'saby_receipt', CASE WHEN $3='mixes' THEN order_id::TEXT||'-mix' ELSE order_id::TEXT END, 0, SUM(quantity)::INTEGER,
 				jsonb_build_object(
 					'orderId', order_id,
 					'orderNumber', order_number,
+					'receiptScope', $3,
 					'supplier', jsonb_build_object('name', supplier_name, 'taxId', supplier_tax_id, 'kpp', supplier_kpp),
 					'lines', jsonb_agg(jsonb_build_object(
 						'sabyId', saby_id, 'code', code, 'name', name, 'quantity', quantity, 'unitCost', unit_cost,
@@ -540,7 +570,10 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 				)
 			FROM receipt_lines
 			GROUP BY order_id, order_number, supplier_name, supplier_tax_id, supplier_kpp
-		`, batchID, orderID)
+		`, batchID, orderID, receiptScope)
+		if err == nil && inserted.RowsAffected() == 0 {
+			return ActionBatch{}, &UserFacingError{Message: "Нет позиций для этого поступления."}
+		}
 	} else {
 		// Один товар СБИС может встретиться в накладной несколько раз с
 		// разной закупочной ценой. Для продажи безопасно брать максимальную
@@ -589,7 +622,10 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 				AND ozon_product.external_id = directory.ozon_articles[1]
 			CROSS JOIN (VALUES ('site'), ('wb'), ('ozon')) AS channel(name)
 				WHERE channel.name = ANY($3::TEXT[])
-				AND (channel.name='site' OR pv.marketplace_scope<>'site_only')
+				AND (channel.name='site' OR (directory.active AND pv.marketplace_scope<>'site_only'
+					AND CASE channel.name WHEN 'wb' THEN COALESCE(directory.wb_nm_ids[1],'') ELSE COALESCE(directory.ozon_articles[1],'') END<>''
+					AND NOT EXISTS (SELECT 1 FROM procurement_action_batches b CROSS JOIN LATERAL jsonb_array_elements(b.price_omissions) skipped
+						WHERE b.id=$1 AND skipped->>'channel'=channel.name AND (skipped->>'variantId')::bigint=p.canonical_variant_id)))
 				AND p.canonical_variant_id IS NOT NULL
                 AND (CASE channel.name WHEN 'wb' THEN p.wb WHEN 'ozon' THEN p.ozon ELSE p.retail END)>0
                 AND (CASE channel.name
@@ -813,8 +849,17 @@ func (store *PostgresStore) ApproveBatch(ctx context.Context, actor Actor, batch
 	if err := tx.QueryRow(ctx, `SELECT kind,channel,ARRAY(SELECT DISTINCT channel FROM procurement_action_items WHERE batch_id=$1 AND channel IN('site','wb','ozon','saby_price')) FROM procurement_action_batches WHERE id=$1`, batchID).Scan(&batchKind, &batchChannel, &requested); err != nil {
 		return ActionBatch{}, err
 	}
+	if oneOf(batchKind, "receipt", "mix_receipt") {
+		current, err := receiptRecheckStillCurrent(ctx, tx, batchID)
+		if err != nil {
+			return ActionBatch{}, err
+		}
+		if !current || orderStatus != "ready_to_receive" {
+			return ActionBatch{}, &UserFacingError{Message: "Состав закупки изменился. Подготовьте поступление заново."}
+		}
+	}
 	if batchKind == "prices" {
-		if err := validatePriceQuotes(ctx, tx, orderID, requested); err != nil {
+		if err := validatePriceQuotes(ctx, tx, orderID, requested, batchID); err != nil {
 			return ActionBatch{}, err
 		}
 	}
@@ -983,7 +1028,7 @@ func (store *PostgresStore) ApproveBatch(ctx context.Context, actor Actor, batch
 
 func (store *PostgresStore) listBatches(ctx context.Context, orderID int64) ([]ActionBatch, error) {
 	rows, err := store.pool.Query(ctx, `
-		SELECT b.id, b.kind, b.status, b.created_at, b.unified_price_snapshot IS NOT NULL,
+		SELECT b.id, b.kind, b.status, b.created_at, b.unified_price_snapshot IS NOT NULL,b.price_omissions,
 			CASE WHEN b.channel='site' THEN COALESCE(a.measurements,0) ELSE 0 END,
 			CASE WHEN b.channel IN ('wb','ozon','saby_price') THEN COALESCE(a.measurements,0) ELSE 0 END,
 			CASE WHEN b.channel='avito' THEN COALESCE(a.measurements,0) ELSE 0 END
@@ -1003,7 +1048,7 @@ func (store *PostgresStore) listBatches(ctx context.Context, orderID int64) ([]A
 	batches := make([]ActionBatch, 0)
 	for rows.Next() {
 		var batch ActionBatch
-		if err := rows.Scan(&batch.ID, &batch.Kind, &batch.Status, &batch.CreatedAt, &batch.Unified, &batch.MeasurementsApplied, &batch.MeasurementsQueued, &batch.MeasurementsInFeed); err != nil {
+		if err := rows.Scan(&batch.ID, &batch.Kind, &batch.Status, &batch.CreatedAt, &batch.Unified, &batch.PriceOmissions, &batch.MeasurementsApplied, &batch.MeasurementsQueued, &batch.MeasurementsInFeed); err != nil {
 			return nil, fmt.Errorf("scan procurement batch: %w", err)
 		}
 		itemRows, err := store.pool.Query(ctx, `
@@ -1051,10 +1096,12 @@ func populateActionPreview(item *ActionItem) {
 		return
 	}
 	var payload struct {
-		Lines []ActionPreviewLine `json:"lines"`
+		ReceiptScope string              `json:"receiptScope"`
+		Lines        []ActionPreviewLine `json:"lines"`
 	}
 	if json.Unmarshal(item.Payload, &payload) == nil {
 		item.PreviewLines = payload.Lines
+		item.ReceiptScope = payload.ReceiptScope
 	}
 }
 
@@ -1316,13 +1363,13 @@ func (store *PostgresStore) FinishAction(ctx context.Context, actionID int64, ow
 	var returnID *int64
 	var attempts int
 	var channel string
-	var verifyOnly bool
-	if err := tx.QueryRow(ctx, `SELECT batch_id,marketplace_return_id,attempts,channel,COALESCE((payload->>'verifyOnly')::BOOLEAN,FALSE) FROM procurement_action_items WHERE id=$1 AND lock_owner=$2 AND lock_token=$3 FOR UPDATE`, actionID, owner, token).Scan(&batchID, &returnID, &attempts, &channel, &verifyOnly); errors.Is(err, pgx.ErrNoRows) {
+	var checkReceiptLines bool
+	if err := tx.QueryRow(ctx, `SELECT batch_id,marketplace_return_id,attempts,channel,(COALESCE((payload->>'verifyOnly')::BOOLEAN,FALSE) OR payload ? 'receiptScope') FROM procurement_action_items WHERE id=$1 AND lock_owner=$2 AND lock_token=$3 FOR UPDATE`, actionID, owner, token).Scan(&batchID, &returnID, &attempts, &channel, &checkReceiptLines); errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf("lock finished procurement action: %w", err)
 	}
-	if channel == "saby_receipt" && verifyOnly && result.Completed && batchID != nil {
+	if channel == "saby_receipt" && checkReceiptLines && result.Completed && batchID != nil {
 		current, err := receiptRecheckStillCurrent(ctx, tx, *batchID)
 		if err != nil {
 			return false, err
@@ -1395,20 +1442,23 @@ func (store *PostgresStore) FinishAction(ctx context.Context, actionID int64, ow
 			}
 			if _, err := tx.Exec(ctx, `
 				WITH source AS (
-					SELECT batch.procurement_order_id,line.canonical_variant_id,line.saby_id,
+					SELECT batch.procurement_order_id,line.canonical_variant_id,COALESCE(NULLIF(d.saby_id,''),line.saby_id) AS saby_id,
+						(batch.kind='mix_receipt') AS mix_receipt,
 						MIN(line.id) AS line_id,SUM(line.unit_cost_rub*line.invoiced_qty)/NULLIF(SUM(line.invoiced_qty),0) AS unit_cost
 					FROM procurement_action_items item
 					JOIN procurement_action_batches batch ON batch.id=item.batch_id
 					JOIN procurement_order_lines line ON line.procurement_order_id=batch.procurement_order_id
+					LEFT JOIN canonical_product_directory d ON d.variant_id=line.canonical_variant_id
 					WHERE item.id=$1 AND line.match_status='confirmed' AND NOT line.invoice_excluded
 						AND line.reconciliation_status<>'superseded' AND line.canonical_variant_id IS NOT NULL
-						AND line.saby_id IS NOT NULL AND line.unit_cost_rub IS NOT NULL AND line.invoiced_qty>0
-					GROUP BY batch.procurement_order_id,line.canonical_variant_id,line.saby_id
+						AND (NOT (item.payload ? 'receiptScope') OR (line.receiving_parent_line_id IS NOT NULL)=(batch.kind='mix_receipt'))
+						AND COALESCE(NULLIF(d.saby_id,''),line.saby_id) IS NOT NULL AND line.unit_cost_rub IS NOT NULL AND line.invoiced_qty>0
+					GROUP BY batch.procurement_order_id,batch.kind,line.canonical_variant_id,COALESCE(NULLIF(d.saby_id,''),line.saby_id)
 				), inserted AS (
 					INSERT INTO procurement_cost_history(canonical_variant_id,saby_id,procurement_order_id,
-						procurement_order_line_id,unit_cost_rub,cost_kind,source,effective_at)
+						procurement_order_line_id,unit_cost_rub,cost_kind,source,effective_at,mix_receipt)
 					SELECT canonical_variant_id,saby_id,procurement_order_id,line_id,unit_cost,
-						'actual','saby_posted_receipt',CURRENT_TIMESTAMP FROM source
+						'actual','saby_posted_receipt',CURRENT_TIMESTAMP,mix_receipt FROM source
 					ON CONFLICT DO NOTHING RETURNING canonical_variant_id,unit_cost_rub,effective_at
 				)
 				UPDATE product_variants variant SET current_unit_cost_rub=inserted.unit_cost_rub,
@@ -1441,17 +1491,8 @@ func (store *PostgresStore) FinishAction(ctx context.Context, actionID int64, ow
 		err := tx.QueryRow(ctx, `
 			UPDATE procurement_orders orders SET status='received',
 				received_at=COALESCE(received_at,CURRENT_TIMESTAMP),updated_at=CURRENT_TIMESTAMP
-			WHERE orders.id=(SELECT procurement_order_id FROM procurement_action_batches WHERE id=$1 AND kind='receipt')
-				AND orders.status='ready_to_receive'
-                AND NOT EXISTS(SELECT 1 FROM procurement_order_lines p WHERE p.procurement_order_id=orders.id
-                  AND p.receiving_parent_line_id IS NULL AND NOT p.invoice_excluded AND p.reconciliation_status<>'superseded'
-                  AND (p.receiving_mode='awaiting_catalog'
-                    OR (p.receiving_mode='assortment' AND COALESCE((SELECT SUM(c.invoiced_qty) FROM procurement_order_lines c WHERE c.receiving_parent_line_id=p.id AND c.reconciliation_status<>'superseded'),0)<>COALESCE(p.invoiced_qty,p.ordered_qty))))
-				AND EXISTS (SELECT 1 FROM procurement_action_items item
-					WHERE item.batch_id=$1 AND item.channel='saby_receipt')
-				AND NOT EXISTS (SELECT 1 FROM procurement_action_items item
-					WHERE item.batch_id=$1 AND item.channel='saby_receipt'
-						AND (item.status<>'completed' OR item.receipt_verified_at IS NULL))
+			WHERE orders.id=(SELECT procurement_order_id FROM procurement_action_batches WHERE id=$1 AND kind IN ('receipt','mix_receipt'))
+				AND orders.status='ready_to_receive' AND `+completedReceiptStagesSQL+`
 			RETURNING orders.id
 		`, *batchID).Scan(&receivedOrderID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

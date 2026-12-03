@@ -34,7 +34,7 @@ export function ProcurementInvoicePairDialog({
   const visible = candidates.filter(
     (line) =>
       (line.reconciliationStatus === "added" || plannedLine.invoicedQuantity != null) &&
-      `${line.invoiceRawName} ${line.rawName} ${line.sabyName} ${line.invoiceSupplierArticle}`
+      `${line.invoiceRawName} ${line.rawName} ${line.catalogueName || ""} ${line.sabyName} ${line.invoiceSupplierArticle}`
         .toLocaleLowerCase("ru")
         .includes(query.toLocaleLowerCase("ru")),
   );
@@ -77,7 +77,9 @@ export function ProcurementInvoicePairDialog({
           </button>
         </header>
         <div className="procurement-invoice-pair-body">
-          <strong>Для «{plannedLine.sabyName || plannedLine.rawName}»</strong>
+          <strong>
+            Для «{plannedLine.catalogueName || plannedLine.sabyName || plannedLine.rawName}»
+          </strong>
           <p id="invoice-pair-description">
             Выберите строки, которые поставщик выставил по этой позиции.
             {plannedLine.canonicalVariantId
@@ -106,7 +108,7 @@ export function ProcurementInvoicePairDialog({
                 <tr>
                   <th>Выбор</th>
                   <th>Строка инвойса</th>
-                  <th>Сейчас привязана к</th>
+                  <th>Карточка сайта</th>
                   <th>Размер · упаковка</th>
                   <th>Количество</th>
                   <th>Цена</th>
@@ -114,62 +116,86 @@ export function ProcurementInvoicePairDialog({
                 </tr>
               </thead>
               <tbody>
-                {visible.map((line) => (
-                  <tr key={line.id}>
-                    <td data-label="Выбрать">
-                      {line.reconciliationStatus === "added" && (
-                        <input
-                          type="checkbox"
-                          disabled={saving}
-                          aria-label={`Добавить строку ${line.id}: ${line.invoiceRawName || line.rawName}`}
-                          checked={selected.includes(line.id)}
-                          onChange={(event) =>
-                            setSelected((current) =>
-                              event.target.checked
-                                ? [...current, line.id]
-                                : current.filter((id) => id !== line.id),
-                            )
-                          }
-                        />
-                      )}
-                    </td>
-                    <td data-label="Строка инвойса">
-                      <strong>{line.invoiceRawName || line.rawName}</strong>
-                      {line.invoiceSupplierArticle && <small>{line.invoiceSupplierArticle}</small>}
-                    </td>
-                    <td data-label="Сейчас привязана к">
-                      {line.reconciliationStatus === "added"
-                        ? "Не сопоставлена"
-                        : line.sabyName || line.rawName}
-                    </td>
-                    <td data-label="Размер · упаковка">
-                      {[
-                        line.potDiameterCm && `D${line.potDiameterCm}`,
-                        line.heightCm && `${line.heightCm} см`,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ") || "—"}
-                      <small>
-                        {line.unitsPerPackage && line.packageCount
-                          ? `${line.unitsPerPackage} × ${line.packageCount} (шт. × мест)`
-                          : "Упаковка не указана"}
-                      </small>
-                    </td>
-                    <td data-label="Количество">{line.invoicedQuantity ?? "—"}</td>
-                    <td data-label="Цена">
-                      {line.unitPrice.toLocaleString("ru-RU", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 4,
-                      })}{" "}
-                      {currency}
-                    </td>
-                    <td>
-                      <button disabled={saving} onClick={() => void choose(line)}>
-                        {line.reconciliationStatus === "added" ? "Сопоставить" : "Поменять местами"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {visible.map((line) => {
+                  const differentCard =
+                    line.reconciliationStatus === "added" &&
+                    line.comparisonAccepted &&
+                    ((plannedLine.canonicalVariantId &&
+                      line.canonicalVariantId &&
+                      plannedLine.canonicalVariantId !== line.canonicalVariantId) ||
+                      (plannedLine.sabyId && line.sabyId && plannedLine.sabyId !== line.sabyId));
+                  return (
+                    <tr key={line.id}>
+                      <td data-label="Выбрать">
+                        {line.reconciliationStatus === "added" && !line.comparisonAccepted && (
+                          <input
+                            type="checkbox"
+                            disabled={saving}
+                            aria-label={`Добавить строку ${line.id}: ${line.invoiceRawName || line.rawName}`}
+                            checked={selected.includes(line.id)}
+                            onChange={(event) =>
+                              setSelected((current) =>
+                                event.target.checked
+                                  ? [...current, line.id]
+                                  : current.filter((id) => id !== line.id),
+                              )
+                            }
+                          />
+                        )}
+                      </td>
+                      <td data-label="Строка инвойса">
+                        <strong>{line.invoiceRawName || line.rawName}</strong>
+                        {line.invoiceSupplierArticle && (
+                          <small>{line.invoiceSupplierArticle}</small>
+                        )}
+                      </td>
+                      <td data-label="Карточка сайта">
+                        {line.catalogueName ||
+                          (line.canonicalVariantId ? line.sabyName || line.rawName : "—")}
+                      </td>
+                      <td data-label="Размер · упаковка">
+                        {[
+                          line.potDiameterCm && `D${line.potDiameterCm}`,
+                          line.heightCm && `${line.heightCm} см`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                        <small>
+                          {line.unitsPerPackage && line.packageCount
+                            ? `${line.unitsPerPackage} × ${line.packageCount} (шт. × мест)`
+                            : "Упаковка не указана"}
+                        </small>
+                      </td>
+                      <td data-label="Количество">{line.invoicedQuantity ?? "—"}</td>
+                      <td data-label="Цена">
+                        {line.unitPrice.toLocaleString("ru-RU", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 4,
+                        })}{" "}
+                        {currency}
+                      </td>
+                      <td>
+                        {differentCard ? (
+                          <small>Выбрана другая карточка товара</small>
+                        ) : (
+                          <button
+                            disabled={
+                              saving ||
+                              (line.comparisonAccepted &&
+                                line.reconciliationStatus === "added" &&
+                                selected.length > 0)
+                            }
+                            onClick={() => void choose(line)}
+                          >
+                            {line.reconciliationStatus === "added"
+                              ? "Сопоставить"
+                              : "Поменять местами"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

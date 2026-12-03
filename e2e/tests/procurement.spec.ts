@@ -79,7 +79,7 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
  await expect(row).toContainText('Разобрать после приезда');
  await expect(row).toContainText('Распределено 0 / 60 шт.');
  await order.getByRole('button',{name:'Приёмка',exact:true}).click();
- const mixes=order.getByRole('region',{name:'Миксы к разбору'});
+ const mixes=order.getByRole('region',{name:'Разбор миксов'});
  await expect(mixes).toContainText('60 шт.');
  await mixes.getByRole('button',{name:'Разобрать микс',exact:true}).click();
  await dialog.getByRole('textbox',{name:'Поиск карточки для разбора'}).fill('Bonsai');
@@ -92,7 +92,8 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
  await qty.fill('60');
  await dialog.getByRole('button',{name:'Сохранить распределение',exact:true}).click();
  await expect(dialog).toBeHidden();
- await expect(mixes).toHaveCount(0);
+ await expect(mixes).toContainText('распределено 60 из 60 шт.');
+ await expect(mixes.getByRole('button',{name:'Подготовить поступление миксов в СБИС'})).toBeDisabled();
  await openPurchaseReview(order);
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
@@ -102,6 +103,41 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(page.getByRole('dialog',{name:'Закупка № 4',exact:true}).getByRole('row').filter({hasText:'Бонсай Зантоксилум D15'})).toContainText('Bonsai Zantaxilum D15: 60 шт.');
+});
+
+test("@desktop @phone main receipt and completed mixes use separate Saby documents", async ({page}) => {
+  await mockProcurement(page, {invoicePicker:true, catalogMatch:true, splitReceipts:true});
+  await page.goto("/admin?section=procurement&order=4");
+  const order = page.getByRole("dialog",{name:"Закупка № 4",exact:true});
+  const mainButton = order.getByRole("button",{name:"Подготовить поступление СБИС",exact:true});
+  await expect(mainButton).toBeEnabled();
+  await mainButton.click();
+  const confirmMain = order.getByRole("button",{name:"Создать поступление в СБИС",exact:true});
+  page.once("dialog", dialog => dialog.accept());
+  await confirmMain.click();
+  await expect(confirmMain).toHaveCount(0);
+  await expect(mainButton).toHaveCount(0);
+  await expect(order.getByRole("button",{name:"Завершить приёмку",exact:true})).toHaveCount(0);
+  await order.getByRole("button",{name:"Приёмка",exact:true}).click();
+  const mixes = order.getByRole("region",{name:"Разбор миксов"});
+  const prepareMix = mixes.getByRole("button",{name:"Подготовить поступление миксов в СБИС",exact:true});
+  await expect(mixes).toContainText("Микс фикусов · распределено 1 из 1 шт.");
+  await expect(prepareMix).toHaveCount(0);
+  await mixes.getByRole("button",{name:"Разобрать микс",exact:true}).click();
+  const editor = page.getByRole("dialog",{name:"Способ приёмки",exact:true});
+  await editor.getByRole("textbox",{name:"Поиск карточки для разбора"}).fill("Bonsai");
+  await editor.getByRole("button",{name:"Добавить",exact:true}).click();
+  await editor.getByRole("textbox",{name:"Количество: Bonsai Zantaxilum D15",exact:true}).fill("60");
+  await editor.getByRole("button",{name:"Сохранить распределение",exact:true}).click();
+  await expect(prepareMix).toBeEnabled();
+  await prepareMix.click();
+  await expect(mixes.getByRole("heading",{name:"Поступление миксов в СБИС"})).toBeVisible();
+  await expect(mixes).toContainText("Bonsai Zantaxilum D15");
+  await expect(prepareMix).toHaveCount(0);
+  page.once("dialog", dialog => dialog.accept());
+  await mixes.getByRole("button",{name:"Создать поступление в СБИС",exact:true}).click();
+  await expect(mixes).toContainText("Проведение подтверждено");
+  await expect(order.getByRole("button",{name:"Завершить приёмку",exact:true})).toBeEnabled();
 });
 
 test("@desktop @phone accidental card can be detached while waiting for a new Saby card",async({page})=>{
@@ -159,6 +195,16 @@ test("@desktop @phone invoice match exposes missing site card and resolves it in
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(page.getByRole('dialog',{name:'Закупка № 4',exact:true}).getByRole('row').filter({hasText:'Bonsai Zantaxilum'})).toContainText('Bonsai Zantaxilum D15');
+ await matched.locator(".procurement-row-more > summary").click();
+ await matched.getByRole("button",{name:"Сменить карточку сайта",exact:true}).click();
+ const replacement=page.getByRole("dialog",{name:"Сменить карточку сайта",exact:true});
+ await replacement.getByLabel("Название или артикул на сайте").fill("16");
+ await expect(replacement.getByText("Артикул 16",{exact:true})).toBeVisible();
+ await replacement.getByRole("button",{name:"Выбрать",exact:true}).click();
+ await expect(replacement).toBeHidden();
+ await expect(matched).toContainText("Алоказия микс");
+ await expect(matched).toContainText("Bonsai Zantaxilum");
+ await expect(matched).toContainText("60 шт.");
 });
 
 test("@desktop @phone lines only in the invoice are not counted again in the Saby queue", async ({ page }) => {
@@ -207,7 +253,23 @@ test("@desktop @phone several invoice rows fulfil one planned quantity",async({p
  await expect(page.getByRole('row').filter({hasText:'Нижняя строка без инвойса'})).toContainText('60 шт.');
 });
 
-async function mockProcurement(page: import("@playwright/test").Page, options: { missingTrolley?: boolean; sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
+test("@desktop @phone manually select an invoice with an existing site card", async ({ page }) => {
+  await mockProcurement(page, { invoicePicker: true, acceptedInvoice: true });
+  await page.goto("/admin?section=procurement&order=4");
+  await page.getByRole("button", { name: "Выбрать из инвойса", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Выбрать строки инвойса", exact: true });
+  const conflicting = picker.getByRole("row").filter({hasText: "Added invoice 2"});
+  await expect(conflicting).toContainText("Выбрана другая карточка товара");
+  await expect(conflicting.getByRole("button")).toHaveCount(0);
+  await picker.getByLabel("Поиск строки инвойса").fill("Бирючина");
+  const candidate = picker.getByRole("row").filter({hasText: "Added invoice 1"});
+  await expect(candidate).toContainText("Бирючина китайская");
+  await candidate.getByRole("button", { name: "Сопоставить", exact: true }).click();
+  await expect(picker).toBeHidden();
+  await expect(page.getByRole("button", { name: "Выбрать из инвойса", exact: true })).toHaveCount(0);
+});
+
+async function mockProcurement(page: import("@playwright/test").Page, options: { marketplaceFeedback?: boolean; splitReceipts?: boolean; missingTrolley?: boolean; sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; acceptedInvoice?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
   const procurement = {
     summary: { openOrders: 1, unresolvedAliases: 12, availabilityChecks: 3, openRequests: 2 },
     integrations: { wb: true, ozon: false, saby: false },
@@ -241,6 +303,20 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
   };
   if(options.unified)Object.assign(procurement.settings.economics,{unified:{enabled:true,markupRate:.6,materialsRub:100,smallBoxRub:30,mediumBoxRub:45,largeBoxRub:60,wbFirstLiterRub:78.2,wbAdditionalLiterRub:23.8,wbHandlingRub:10,verifiedAt:"2026-10-19",norms:[{maxLiters:9,ozonRub:256.35,samples:45}]}});
   if(options.unified)Object.assign(orderDetail,{unifiedPreview:{version:7,markupRate:.6,fixedRub:300000,units:3,pricedUnits:3,contributionRub:360,lines:[{variantId:777,name:"Unified plant D12",quantity:3,costRub:200,quotes:{wb:{priceRub:1705,contributionRub:120.375,missing:[],costs:{packagingRub:145,logisticsRub:278.6},package:{lengthCm:15,widthCm:15,heightCm:40,source:"WB"}},ozon:{priceRub:2191,contributionRub:120.275,missing:[],costs:{packagingRub:145,logisticsRub:256.35}}}}]}});
+  if(options.marketplaceFeedback) {
+    Object.assign(orderDetail, {unifiedPreview:{
+      units:6, pricedUnits:0,version:7,markupRate:.6,fixedRub:300000,contributionRub:0,
+      lines:[
+        {variantId:777,name:"Unified plant D12",quantity:3,costRub:80,marketplaceLinks:{ozon:true,wb:false},quotes:{ozon:{priceRub:2191,contributionRub:80,missing:[]},wb:{missing:["нет тарифа"]}}},
+        {variantId:781,name:"Араукария",quantity:2,costRub:80,marketplaceLinks:{ozon:false,wb:false},quotes:{ozon:{missing:["для такого объёма коробки ещё нет норматива Ozon"]}}},
+        {variantId:782,name:"Ликуала",quantity:1,costRub:200,marketplaceLinks:{ozon:true,wb:false},quotes:{ozon:{missing:["для такого объёма коробки ещё нет норматива Ozon"],package:{lengthCm:40,widthCm:50,heightCm:20,source:"PIM"}}}},
+      ],
+    },batches:[{id:80,kind:"prices",status:"processing",createdAt:"2026-12-03T19:00:00Z",items:[
+      {id:801,lineId:1001,channel:"wb",status:"skipped",productName:"Араукария",externalArticle:"",newValue:222,errorMessage:"Не заполнен WB nmID. Нажмите Сопоставить из зеркала."},
+      {id:802,lineId:1002,channel:"wb",status:"queued",productName:"Азалия",externalArticle:"1202",newValue:320,errorMessage:""},
+      {id:803,lineId:1003,channel:"wb",status:"processing",productName:"Фикус",externalArticle:"1203",newValue:480,errorMessage:""},
+    ]}]});
+  }
   if(options.unifiedReceived)procurement.orders[0].status="received";
   if (options.invoicePicker) {
     procurement.orders[0].status = "review";
@@ -250,6 +326,12 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       { ...baseLine, id: 1001, rawName: "Нижняя строка без инвойса", sabyName: "Нижняя строка без инвойса", sabyId: "SABY-MISSING", orderedQuantity:60, invoicedQuantity: null, reconciliationStatus: "missing" },
       ...Array.from({ length: 30 }, (_, index) => ({ ...baseLine, id: index + 2000, matchAlias: {id:index+2000}, rawName: `Добавлено ${index + 1}`, invoiceRawName: `Added invoice ${index + 1}`, sabyId: "", orderedQuantity: 0, invoicedQuantity: index<3?[10,20,30][index]:1, reconciliationStatus: "added" })),
     ];
+  }
+  if (options.acceptedInvoice) {
+    orderDetail.lines = orderDetail.lines.filter(line => line.id === 1001 || line.id === 2000 || line.id === 2001);
+    Object.assign(orderDetail.lines.find(line => line.id === 2001)!, {comparisonAccepted: true, canonicalVariantId: 778, catalogueName: "Сагереция чайная"});
+    Object.assign(orderDetail.lines.find(line => line.id === 2000)!, {comparisonAccepted: true, canonicalVariantId: 777, catalogueName: "Бирючина китайская"});
+    Object.assign(orderDetail.lines.find(line => line.id === 1001)!, {canonicalVariantId: 777});
   }
   if (options.missingTrolley) {
     orderDetail.lines = [{...orderDetail.lines[0], id:1001, invoiceDocumentId:7, invoicePotDiameterCm:12, catalogueHeightCm:30, loadUnit:""}];
@@ -267,6 +349,14 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
     Object.assign(line,{rawName:"Бонсай Зантоксилум D15",sabyName:"",sabyId:"",supplierArticle:"BONSAI",invoiceRawName:"Bonsai Zantaxilum",invoicedQuantity:60,matchStatus:"unmatched",reconciliationStatus:"matched",matchAlias:{...procurement.review[0],id:9,rawName:"Bonsai Zantaxilum",matchStatus:"unmatched"}});
     orderDetail.validation.unmatched=1;
     orderDetail.validation.blockers=["Не выбраны товары СБИС: 1"];
+  }
+  if (options.splitReceipts) {
+    orderDetail.order.status="ready_to_receive";
+    const mix=orderDetail.lines.find(line=>line.id===1001)!;
+    Object.assign(mix,{receivingMode:"assortment",receivingAllocations:[],matchStatus:"deferred"});
+    const sortedMix={...orderDetail.lines[1],invoiceRawName:"Микс фикусов",receivingMode:"assortment",matchStatus:"deferred",receivingAllocations:[{sabyId:"SABY-3",quantity:1,name:"Фикус"}]};
+    orderDetail.lines=[orderDetail.lines[0],sortedMix,mix];
+    Object.assign(orderDetail.validation,{canPrepareReceipt:true,canCalculate:true,canPrepareActions:true,pendingAssortments:1,canPrepareMixReceipt:false,canCompleteReceipt:false,blockers:[],unmatched:0});
   }
   if (options.mixedReview) {
     for (const line of orderDetail.lines.filter(line => line.reconciliationStatus === "added")) {
@@ -314,11 +404,28 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
   if(options.catalogMatch) await page.exposeFunction("procurementFixture",(path:string,rawBody:string)=>{
     if(path==="/api/v1/admin/procurement")return procurement;
     if(path==="/api/v1/admin/procurement/orders/4")return orderDetail;
-    const body=JSON.parse(rawBody);
+    const body=JSON.parse(rawBody || "{}");
+    if(options.splitReceipts && path.endsWith("/batches")){
+      const isMix=body.kind==="mix_receipt";
+      const batches=orderDetail.batches as Array<Record<string,unknown>>;
+      if(!["receipt","mix_receipt"].includes(body.kind) || batches.some(batch=>batch.kind===body.kind) || (isMix && orderDetail.validation.pendingAssortments))throw new Error("Unexpected receipt scope");
+      const id=isMix?82:81;
+      const batch={id,kind:body.kind,status:"draft",createdAt:"2026-12-04T00:00:00Z",items:[{id,lineId:isMix?1001:1,channel:"saby_receipt",receiptScope:isMix?"mixes":"regular",productName:isMix?"Bonsai Zantaxilum D15":"Товар 1",quantity:isMix?60:1,status:"draft",errorMessage:""}]};
+      batches.push(batch);
+      return {batch};
+    }
+    if(options.splitReceipts && path.endsWith("/approve")){
+      const id=Number(path.split("/").at(-2));
+      const batch=(orderDetail.batches as Array<{id:number;status:string;items:Array<{status:string}>}>).find(row=>row.id===id)!;
+      batch.status="completed"; batch.items[0].status="completed";
+      if(id===82)Object.assign(orderDetail.validation,{canCompleteReceipt:true,canPrepareMixReceipt:false});
+      return {batch};
+    }
     const line=orderDetail.lines.find(line=>line.id===1001)!;
     if(path.endsWith("/aliases/9")){
-      if(body.matchStatus!=="confirmed" || body.variantId!==777 || body.orderLineId!==1001)throw new Error("Wrong site candidate");
+      if(body.matchStatus!=="confirmed" || ![16,777].includes(body.variantId) || body.orderLineId!==1001)throw new Error("Wrong site candidate");
       Object.assign(line,{sabyId:"TEST-SABY-BONSAI",sabyCode:"X616872557",sabyName:"Bonsai Zantaxilum D15",catalogueName:"Bonsai Zantaxilum D15",canonicalVariantId:777,matchStatus:"confirmed",receivingMode:"catalog"});
+      if(body.variantId===16)Object.assign(line,{canonicalVariantId:16,catalogueName:"Алоказия микс",sabyName:"Алоказия микс",sabyId:"750"});
       Object.assign(orderDetail.validation,{pendingCatalog:0});
       procurement.review=[];procurement.summary.unresolvedAliases=0;
     }else if("channelCosts" in body || "retailOverrideRub" in body){
@@ -332,6 +439,7 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
     }
     orderDetail.validation.pendingAssortments=line.receivingMode==="assortment" && (line.receivingAllocations || []).reduce((sum,part)=>sum+part.quantity,0)!==line.invoicedQuantity?1:0;
     orderDetail.validation.unmatched=0;orderDetail.validation.blockers=[];
+    if(options.splitReceipts)Object.assign(orderDetail.validation,{canPrepareMixReceipt:orderDetail.validation.pendingAssortments===0});
     return orderDetail;
   });
   if (options.firstSabyPrices) {
@@ -343,7 +451,7 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       unitPrice:350,unitCostRub:350,currentRetailRub:0,proposedRetailRub:636+index}));
     orderDetail.lines.push({...orderDetail.lines[0],id:9,sabyId:"EXISTING",canonicalVariantId:99});
   }
-  await page.addInitScript(({ user, dashboard, procurement, orderDetail, requestError, catalogMatch, dimensionReview, sizeDefaults }) => {
+  await page.addInitScript(({ user, dashboard, procurement, orderDetail, requestError, catalogMatch, dimensionReview, sizeDefaults, splitReceipts, marketplaceFeedback }) => {
     const originalFetch = window.fetch.bind(window);
     let salesResolved = false;
     let salesIgnored = false;
@@ -360,10 +468,11 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       if(dimensionReview && (path === "/api/v1/admin/procurement/orders/4" || path === "/api/v1/admin/procurement/orders/4/measurements")) {
         return (window as unknown as {procurementDimensionFixture:(path:string,body:string)=>Promise<unknown>}).procurementDimensionFixture(path,String(init?.body || "{}")).then(json);
       }
-      if(catalogMatch && ["/api/v1/admin/procurement","/api/v1/admin/procurement/orders/4","/api/v1/admin/procurement/aliases/9","/api/v1/admin/procurement/order-lines/1001"].includes(path)){
+      if((catalogMatch && ["/api/v1/admin/procurement","/api/v1/admin/procurement/orders/4","/api/v1/admin/procurement/aliases/9","/api/v1/admin/procurement/order-lines/1001"].includes(path)) || (splitReceipts && ["/api/v1/admin/procurement/orders/4/batches","/api/v1/admin/procurement/batches/81/approve","/api/v1/admin/procurement/batches/82/approve"].includes(path))){
         return (window as unknown as {procurementFixture:(path:string,body:string)=>Promise<unknown>}).procurementFixture(path,String(init?.body || "")).then(json);
       }
       if (path === "/api/v1/admin/procurement/nomenclature" && new URL(raw, window.location.origin).searchParams.get("source") === "site") {
+        if(new URL(raw, window.location.origin).searchParams.get("q")==="16")return json({items:[{variantId:16,code:"16",name:"Алоказия микс · D6",sabyId:"750",price:690,balance:3}]});
         return json({ items: [{ variantId: 777, code: "SITE-777", name: "Bonsai Zantaxilum D15", sabyId: "", balance: 0, price: 1800 }] });
       }
       if (path === "/api/v1/auth/me") return json({ user });
@@ -441,7 +550,11 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
         const body=JSON.parse(String(init.body));
         if(body.kind!=="prices"||body.channels?.length!==1||body.channels[0]!=="ozon")return Promise.resolve(new Response(JSON.stringify({error:"Wrong channel"}),{status:400}));
         const batch={id:99,kind:"prices",unified:true,status:"draft",createdAt:"2026-10-19T18:00:00Z",items:[{id:991,lineId:1,productName:"Unified plant D12",productCode:"X1",channel:"ozon",externalArticle:"plant-d12",oldValue:3000,newValue:2191,status:"draft",errorMessage:""}]};
-        Object.assign(orderDetail,{batches:[batch]});return json({batch});
+        if(marketplaceFeedback)Object.assign(batch,{priceOmissions:[
+          {channel:"ozon",lineId:781,variantId:781,name:"Араукария",reason:"Нет связи с карточкой площадки"},
+          {channel:"ozon",lineId:782,variantId:782,name:"Ликуала",reason:"для такого объёма коробки ещё нет норматива Ozon"},
+        ]});
+        Object.assign(orderDetail,{batches:[batch,...orderDetail.batches]});return json({batch});
       }
       if (path === "/api/v1/admin/procurement/batches/99/approve" && init?.method === "POST") {
         const batch = (orderDetail.batches as {status:string;items:{status:string}[]}[])[0];
@@ -514,7 +627,7 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       if (path.startsWith("/api/v1/")) return json({});
       return originalFetch(input, init);
     };
-  }, { user: owner.user, dashboard, procurement, orderDetail, requestError: options.requestError || "", catalogMatch: !!options.catalogMatch, dimensionReview: !!options.dimensionReview, sizeDefaults: !!options.sizeDefaults });
+  }, { user: owner.user, dashboard, procurement, orderDetail, requestError: options.requestError || "", catalogMatch: !!options.catalogMatch, dimensionReview: !!options.dimensionReview, sizeDefaults: !!options.sizeDefaults, splitReceipts: !!options.splitReceipts, marketplaceFeedback: !!options.marketplaceFeedback });
 }
 
 test("@desktop @phone request validates integer quantity, traps focus, archives and restores", async ({ page }) => {
@@ -1118,7 +1231,9 @@ test("@desktop @phone invoice picker stays in viewport from a scrolled row and r
   await order.getByRole("tab", { name: /^Все / }).click();
   await expect(order.getByRole("tabpanel")).toBeVisible();
   const more = order.getByRole("button", { name: "Показать ещё строки закупки", exact: true });
-  while (await more.count()) await more.click();
+  await order.getByRole("button", { name: "Раскрыть всё", exact: true }).click();
+  await expect(order.getByRole("tabpanel").locator("tbody > tr")).toHaveCount(91);
+  await expect(more).toHaveCount(0);
   const trigger = order.getByRole("button", { name: "Выбрать из инвойса", exact: true });
   await trigger.scrollIntoViewIfNeeded();
   const table = order.locator(".procurement-order-body");
@@ -1213,6 +1328,10 @@ test("@desktop @phone purchase tabs switch groups, keep totals and return to all
  await order.getByLabel('Поиск строки закупки').fill('Added invoice 1');
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(5);
  await expect(tabs.getByRole('tab',{name:'Только в инвойсе 30',exact:true})).toHaveAttribute('aria-selected','true');
+ const expand=order.getByRole('tabpanel').getByRole('button',{name:'Раскрыть всё',exact:true});
+ await expand.click();
+ await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(11);
+ await expect(expand).toHaveCount(0);
  await tabs.getByRole('tab',{name:'Только в закупке 1',exact:true}).click();
  await expect(order.getByLabel('Поиск строки закупки')).toHaveValue('');
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(1);
@@ -1370,11 +1489,35 @@ test("@desktop @phone arithmetic mismatch blocks costing while receipt sizes sta
  await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries']);
  await expect(list.getByRole('row').filter({hasText:'Unified plant D12'})).toContainText('2 191');
  await dialog.getByRole('button',{name:'Выгрузить на Ozon',exact:true}).click();
- await expect(dialog.getByText('Ozon · Цены выгружены.',{exact:true})).toBeVisible();
+ await expect(dialog.getByRole('region',{name:'Последняя выгрузка в Ozon'})).toContainText('Выгружено · 1');
  await expect(dialog.locator('#procurement-action-history')).toBeHidden();
  await expect(list).toBeVisible();
  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
  });
+
+test("@desktop @phone marketplace prices separate pending work, skipped plants and channel calculations",async({page})=>{
+  await mockProcurement(page,{unified:true,unifiedReceived:true,marketplaceFeedback:true});
+  await page.goto("/admin?section=procurement&order=4#procurement-prices");
+  const order=page.getByRole("dialog",{name:"Закупка № 4",exact:true});
+  const wb=order.getByRole("region",{name:"Последняя выгрузка в Wildberries"});
+  await expect(wb).toContainText("В очереди · 1");
+  await expect(wb).toContainText("Обрабатывается · 1");
+  await wb.getByText("Пропущено · 1",{exact:true}).click();
+  await expect(wb.getByText(/Араукария.*Нет связи с карточкой Wildberries/)).toBeVisible();
+  await expect(order.getByText(/Сопоставить из зеркала/)).toHaveCount(0);
+  const table=order.getByRole("table",{name:"Изменения цен и размеров по каналам"});
+  await expect(table.getByRole("row").filter({hasText:"Араукария"})).not.toContainText("норматив");
+  await expect(table.getByRole("row").filter({hasText:"Ликуала"})).toContainText("40 л");
+  const ozonButton=order.getByRole("button",{name:"Выгрузить на Ozon",exact:true});
+  await expect(ozonButton).toBeEnabled();
+  await ozonButton.click();
+  const ozon=order.getByRole("region",{name:"Последняя выгрузка в Ozon"});
+  await expect(ozon).toContainText("Выгружено · 1");
+  await ozon.getByText("Пропущено · 2",{exact:true}).click();
+  await expect(ozon.getByText(/Араукария.*Нет связи/)).toBeVisible();
+  await expect(ozon.getByText(/Ликуала.*норматива Ozon/)).toBeVisible();
+  await expect(wb).toContainText("В очереди · 1");
+});
 
 test("@desktop @phone the Saby file downloads directly from the shared list",async({page},testInfo)=>{
  await mockProcurement(page,{firstSabyPrices:true});

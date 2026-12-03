@@ -8,6 +8,7 @@ import (
 // PublicationValues is the most recently observed state of a linked sales card.
 // A missing value is unknown. A local dimension is not a remote observation.
 type PublicationValues struct {
+	Issue         string   `json:"issue,omitempty"`
 	Linked        bool     `json:"linked"`
 	SizeLinked    bool     `json:"sizeLinked"`
 	PriceEligible *bool    `json:"priceEligible,omitempty"`
@@ -21,7 +22,7 @@ func (store *PostgresStore) loadPublicationValues(ctx context.Context, detail *O
   SELECT DISTINCT canonical_variant_id AS id FROM procurement_order_lines
   WHERE procurement_order_id=$1 AND NOT invoice_excluded AND canonical_variant_id IS NOT NULL
 )
-SELECT d.variant_id, COALESCE(saby.name,''), NULLIF(saby.price_minor,0)::float8/100,
+SELECT d.variant_id, COALESCE(CASE WHEN publication.status IN ('failed','needs_attention') THEN publication.message END,''), COALESCE(saby.name,''), NULLIF(saby.price_minor,0)::float8/100,
     saby.saby_id IS NOT NULL, COALESCE(eligible.export_price,false),
     pv.marketplace_scope<>'site_only' AND COALESCE(d.wb_nm_ids[1],'')<>'',
     pv.marketplace_scope<>'site_only' AND COALESCE(d.ozon_articles[1],'')<>'',
@@ -44,6 +45,7 @@ LEFT JOIN LATERAL (
  ) candidate JOIN procurement_pricing_settings settings ON settings.id=1
  WHERE candidate.target IS NOT NULL
 ) eligible ON TRUE
+LEFT JOIN catalog_editor_publications publication ON publication.variant_id=d.variant_id AND publication.channel='saby' AND publication.execution_mode='live'
 LEFT JOIN saby_nomenclature saby ON saby.saby_id=d.saby_id AND saby.missing_since IS NULL
 LEFT JOIN procurement_channel_products wb ON wb.channel='wb' AND wb.external_id=d.wb_nm_ids[1]
 LEFT JOIN procurement_channel_products ozon ON ozon.channel='ozon' AND ozon.external_id=d.ozon_articles[1]
@@ -75,7 +77,7 @@ LEFT JOIN LATERAL (
 		var saby, wb, ozon PublicationValues
 		var sabyPriceEligible bool
 		var observed map[string]observedCard
-		if err := rows.Scan(&id, &name, &saby.PriceRUB, &saby.Linked, &sabyPriceEligible, &wb.Linked, &ozon.Linked,
+		if err := rows.Scan(&id, &saby.Issue, &name, &saby.PriceRUB, &saby.Linked, &sabyPriceEligible, &wb.Linked, &ozon.Linked,
 			&wb.PriceRUB, &ozon.PriceRUB, &observed); err != nil {
 			return fmt.Errorf("scan procurement publication values: %w", err)
 		}

@@ -300,7 +300,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if r.ProcurementMeasurements {
 			return result("queued", "Проверяем новые размеры в названии карточки СБИС.")
 		}
-		return result("queued", "СБИС принял сохранение. Проверяем цену, описание, штрихкод и фотографии.")
+		return result("queued", "СБИС принял сохранение. Сверяем отправленные данные с карточкой.")
 	}
 	if s.Stage == "verify" || s.Stage == "verify-main-price" {
 		// Requalify the handoff on every read. Any failed receipt, identity or
@@ -334,6 +334,12 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		content.BasePriceIncluded = false
 		if err = p.verifySabyEditorFields(card, r, content); err != nil {
 			s.Stage = "verify" // Revoke the price-only exception on content drift.
+			if errors.Is(err, errSabyDescriptionMismatch) && native.Created {
+				// The frozen save and native identity, finalization and EAN have
+				// passed readback. Keep the content discrepancy open independently.
+				s.IDs.Barcode = r.Barcode
+				return ce.Result{Progress: s, Status: "needs_attention", Message: err.Error(), VerifiedSabyIdentity: true}, nil
+			}
 			return result("needs_attention", err.Error())
 		}
 		if native.Created {

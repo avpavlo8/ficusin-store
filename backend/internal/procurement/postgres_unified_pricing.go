@@ -64,12 +64,14 @@ func loadPricingPackages(ctx context.Context, db pricingReader, ids []int64) (ma
 }
 
 type UnifiedPriceLine struct {
-	VariantID    int64                   `json:"variantId"`
-	SourceLineID int64                   `json:"sourceLineId"`
-	Name         string                  `json:"name"`
-	Quantity     int                     `json:"quantity"`
-	CostRUB      float64                 `json:"costRub"`
-	Quotes       map[string]ChannelQuote `json:"quotes"`
+	MarketplaceLinks map[string]bool `json:"marketplaceLinks"`
+	card             marketplacePriceCard
+	VariantID        int64                   `json:"variantId"`
+	SourceLineID     int64                   `json:"sourceLineId"`
+	Name             string                  `json:"name"`
+	Quantity         int                     `json:"quantity"`
+	CostRUB          float64                 `json:"costRub"`
+	Quotes           map[string]ChannelQuote `json:"quotes"`
 }
 type UnifiedOrderPreview struct {
 	Version         int                `json:"version"`
@@ -163,9 +165,16 @@ func loadUnifiedOrderPreview(ctx context.Context, db pricingReader, s PricingSet
 	if err != nil {
 		return nil, err
 	}
+	cards, err := loadMarketplacePriceCards(ctx, db, ids)
+	if err != nil {
+		return nil, err
+	}
 	contribution := new(big.Rat)
 	for i := range preview.Lines {
 		l := &preview.Lines[i]
+		l.card = cards[l.VariantID]
+		eligible := l.card.Active && l.card.Scope != "site_only"
+		l.MarketplaceLinks = map[string]bool{"wb": eligible && l.card.WB != "", "ozon": eligible && l.card.Ozon != ""}
 		l.Quotes = UnifiedChannelQuotes(s, l.CostRUB, boxes[l.VariantID])
 		if l.VariantID == 0 {
 			for channel := range l.Quotes {

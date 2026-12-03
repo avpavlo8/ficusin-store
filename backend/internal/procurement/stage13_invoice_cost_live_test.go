@@ -53,6 +53,12 @@ func TestStage13InvoiceCalculationDoesNotRevalueExistingStock(t *testing.T) {
 		VALUES($1,$2,$3,'D12',180000,1,900,'estimated','2035-01-01') RETURNING id`, productID, sabyID, fmt.Sprintf("7%017d", unique%100000000000000000)).Scan(&variantID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,status,is_primary)
+			VALUES ($1,$2,'wildberries','nm_id',$3,'active',TRUE), ($1,$2,'ozon','offer_id',$4,'active',TRUE)`,
+		productID, variantID, fmt.Sprint(unique), sabyID); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err = pool.Exec(ctx, `INSERT INTO procurement_cost_history(canonical_variant_id,saby_id,unit_cost_rub,cost_kind,source,effective_at)
 		VALUES($1,$2,900,'estimated','saby_retail_half_initial','2035-01-01')`, variantID, sabyID); err != nil {
 		t.Fatal(err)

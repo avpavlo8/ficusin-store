@@ -42,6 +42,48 @@ func linkProcurementSiteLine(ctx context.Context, tx pgx.Tx, actor Actor, lineID
 	return err
 }
 
+// i is the source invoice row and p the destination plan row.
+const movableInvoiceDataSQL = `NOT EXISTS (SELECT 1 FROM procurement_action_items a JOIN procurement_action_batches b ON b.id=a.batch_id
+     WHERE a.procurement_order_line_id IN (i.id,p.id) AND b.status NOT IN ('cancelled','draft'))
+   AND i.channel_costs='{}' AND i.channel_prices='{}' AND i.retail_override_rub IS NULL
+   AND NOT EXISTS (SELECT 1 FROM procurement_invoice_size_corrections WHERE order_line_id=i.id)
+   AND NOT EXISTS (SELECT 1 FROM procurement_delivery_estimates WHERE order_line_id=i.id)
+   AND NOT EXISTS (SELECT 1 FROM procurement_receipt_sizes WHERE order_line_id=i.id)`
+
+// A buyer selecting an exact site SKU can identify a missing plan even when
+// the PDF uses trolley numbers and the plan uses shelf types.
+func pairSelectedSiteVariant(ctx context.Context, tx pgx.Tx, actorID, orderID, invoiceID int64) error {
+	var planID int64
+	err := tx.QueryRow(ctx, `SELECT min(p.id) FROM procurement_order_lines i
+ JOIN procurement_order_lines p ON p.procurement_order_id=i.procurement_order_id
+   AND p.canonical_variant_id=i.canonical_variant_id AND p.match_status='confirmed'
+   AND p.reconciliation_status='missing' AND NOT p.invoice_excluded AND p.receiving_mode='catalog'
+   AND p.ordered_qty=i.invoiced_qty AND p.expected_unit_price=i.unit_price
+ WHERE i.procurement_order_id=$1 AND i.id=$2 AND i.reconciliation_status='added'
+   AND i.receiving_mode='catalog' AND NOT i.invoice_excluded
+   AND i.procurement_document_id IS NOT NULL AND i.source_line IS NOT NULL
+   AND `+movableInvoiceDataSQL+`
+   AND NOT EXISTS (SELECT 1 FROM procurement_order_lines other
+     WHERE other.procurement_order_id=i.procurement_order_id AND other.id<>i.id
+       AND other.reconciliation_status='added' AND NOT other.invoice_excluded
+       AND other.receiving_mode='catalog' AND other.canonical_variant_id=i.canonical_variant_id
+       AND other.invoiced_qty=i.invoiced_qty AND other.unit_price=i.unit_price)
+ HAVING count(*)=1`, orderID, invoiceID).Scan(&planID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("find missing plan for selected site variant: %w", err)
+	}
+	// The selected card has the current accounting link; older plan rows can
+	// predate that link. The manual pairing operation learns both supplier names.
+	if _, err := tx.Exec(ctx, `UPDATE procurement_order_lines SET saby_id=(SELECT saby_id
+ FROM procurement_order_lines WHERE id=$2) WHERE id=$1`, planID, invoiceID); err != nil {
+		return err
+	}
+	return pairInvoiceLineWithPlan(ctx, tx, actorID, orderID, planID, invoiceID)
+}
+
 func invoiceSiteAlias(ctx context.Context, tx pgx.Tx, lineID int64) (int64, error) {
 	var aliasID, supplierID int64
 	var line ParsedLine

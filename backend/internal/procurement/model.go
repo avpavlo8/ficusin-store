@@ -183,23 +183,27 @@ type OrderDetail struct {
 }
 
 type OrderValidation struct {
-	PendingAssortments  int      `json:"pendingAssortments"`
-	PendingCatalog      int      `json:"pendingCatalog"`
-	CanPrepareReceipt   bool     `json:"canPrepareReceipt"`
-	CanCalculate        bool     `json:"canCalculate"`
-	CanPrepareActions   bool     `json:"canPrepareActions"`
-	Blockers            []string `json:"blockers"`
-	ArithmeticMismatch  int      `json:"arithmeticMismatch"`
-	ComparisonMismatch  int      `json:"comparisonMismatch"`
-	MissingDimensions   int      `json:"missingDimensions"`
-	MissingLoadUnits    int      `json:"missingLoadUnits"`
-	InvalidLines        int      `json:"invalidLines"`
-	Unmatched           int      `json:"unmatched"`
-	TrolleyCount        int      `json:"trolleyCount"`
-	ExpectedTrolleyRUB  float64  `json:"expectedTrolleyRub"`
-	AllocatedTrolleyRUB float64  `json:"allocatedTrolleyRub"`
-	ExpectedRyazanRUB   float64  `json:"expectedRyazanRub"`
-	AllocatedRyazanRUB  float64  `json:"allocatedRyazanRub"`
+	PendingAssortments         int      `json:"pendingAssortments"`
+	PendingCatalog             int      `json:"pendingCatalog"`
+	CanPrepareReceipt          bool     `json:"canPrepareReceipt"`
+	CanPrepareMixReceipt       bool     `json:"canPrepareMixReceipt"`
+	CanCompleteReceipt         bool     `json:"canCompleteReceipt"`
+	MissingReceiptSabyCards    int      `json:"missingReceiptSabyCards"`
+	MissingMixReceiptSabyCards int      `json:"missingMixReceiptSabyCards"`
+	CanCalculate               bool     `json:"canCalculate"`
+	CanPrepareActions          bool     `json:"canPrepareActions"`
+	Blockers                   []string `json:"blockers"`
+	ArithmeticMismatch         int      `json:"arithmeticMismatch"`
+	ComparisonMismatch         int      `json:"comparisonMismatch"`
+	MissingDimensions          int      `json:"missingDimensions"`
+	MissingLoadUnits           int      `json:"missingLoadUnits"`
+	InvalidLines               int      `json:"invalidLines"`
+	Unmatched                  int      `json:"unmatched"`
+	TrolleyCount               int      `json:"trolleyCount"`
+	ExpectedTrolleyRUB         float64  `json:"expectedTrolleyRub"`
+	AllocatedTrolleyRUB        float64  `json:"allocatedTrolleyRub"`
+	ExpectedRyazanRUB          float64  `json:"expectedRyazanRub"`
+	AllocatedRyazanRUB         float64  `json:"allocatedRyazanRub"`
 }
 
 type ReceivingAllocation struct {
@@ -605,15 +609,16 @@ type ProductDirectoryUpdate struct {
 }
 
 type ActionBatch struct {
-	MeasurementsApplied int          `json:"measurementsApplied,omitempty"`
-	MeasurementsQueued  int          `json:"measurementsQueued,omitempty"`
-	MeasurementsInFeed  int          `json:"measurementsInFeed,omitempty"`
-	Unified             bool         `json:"unified,omitempty"`
-	ID                  int64        `json:"id"`
-	Kind                string       `json:"kind"`
-	Status              string       `json:"status"`
-	CreatedAt           time.Time    `json:"createdAt"`
-	Items               []ActionItem `json:"items"`
+	PriceOmissions      []PriceOmission `json:"priceOmissions,omitempty"`
+	MeasurementsApplied int             `json:"measurementsApplied,omitempty"`
+	MeasurementsQueued  int             `json:"measurementsQueued,omitempty"`
+	MeasurementsInFeed  int             `json:"measurementsInFeed,omitempty"`
+	Unified             bool            `json:"unified,omitempty"`
+	ID                  int64           `json:"id"`
+	Kind                string          `json:"kind"`
+	Status              string          `json:"status"`
+	CreatedAt           time.Time       `json:"createdAt"`
+	Items               []ActionItem    `json:"items"`
 }
 
 type ActionItem struct {
@@ -632,6 +637,7 @@ type ActionItem struct {
 	ErrorMessage        string              `json:"errorMessage"`
 	ExternalOperationID string              `json:"externalOperationId,omitempty"`
 	ExternalURL         string              `json:"externalUrl,omitempty"`
+	ReceiptScope        string              `json:"receiptScope,omitempty"`
 	PreviewLines        []ActionPreviewLine `json:"previewLines,omitempty"`
 	Payload             json.RawMessage     `json:"-"`
 	Attempts            int                 `json:"attempts,omitempty"`
