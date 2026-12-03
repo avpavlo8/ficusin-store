@@ -1309,7 +1309,9 @@ func (store *PostgresStore) ImportDocument(
 					AND reconciliation_status='planned' AND LOWER(supplier_article)=LOWER($2)
                     AND NOT EXISTS(SELECT 1 FROM procurement_supplier_aliases a WHERE a.id=$3 AND a.match_status='confirmed' AND
                         (a.canonical_variant_id<>procurement_order_lines.canonical_variant_id OR
-                        ((a.canonical_variant_id IS NULL OR procurement_order_lines.canonical_variant_id IS NULL) AND a.matched_saby_id<>procurement_order_lines.saby_id)))
+                        ((a.canonical_variant_id IS NULL OR procurement_order_lines.canonical_variant_id IS NULL)
+                         AND a.matched_saby_id IS NOT NULL AND (procurement_order_lines.canonical_variant_id IS NOT NULL OR procurement_order_lines.saby_id IS NOT NULL)
+                         AND a.matched_saby_id IS DISTINCT FROM procurement_order_lines.saby_id)))
                     `, orderID, line.SupplierArticle, aliasID).Scan(&candidateCount, &reconciledID)
 		} else if matchStatus == "confirmed" {
 			err = tx.QueryRow(ctx, `SELECT COUNT(*)::INTEGER,COALESCE(MIN(p.id),0) FROM procurement_order_lines p
@@ -1335,7 +1337,7 @@ func (store *PostgresStore) ImportDocument(
 			}
 			err = tx.QueryRow(ctx, `
 				UPDATE procurement_order_lines SET procurement_document_id = $2,
-					supplier_alias_id = $3, saby_id=COALESCE(NULLIF($4,''),saby_id),
+					supplier_alias_id = $3, saby_id=CASE WHEN canonical_variant_id IS NOT NULL THEN saby_id ELSE COALESCE(NULLIF($4,''),saby_id) END,
 					invoice_raw_name = $5, invoice_supplier_article = $6,
 					canonical_variant_id=COALESCE(canonical_variant_id,(SELECT canonical_variant_id FROM procurement_supplier_aliases WHERE id=$3)),
 					invoiced_qty = $7, unit_price = $8, line_total = $9, load_unit = $10,

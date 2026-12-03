@@ -175,6 +175,31 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 		t.Fatal("second plan replaced the first plan's supplier mapping")
 	}
 
+	// An invoice article alone cannot attach an unrelated accounting card
+	// to the site-only variant selected when ordering.
+	accountingID := code + "-accounting"
+	_, err = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,name,balance) VALUES($1,$1,'Invoice accounting card',0)`, accountingID)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM saby_nomenclature WHERE saby_id=$1", accountingID)
+	input.Items[0].SupplierArticle = "SHARED"
+	conflict, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", conflict.ID)
+	_, err = pool.Exec(ctx, `INSERT INTO procurement_supplier_aliases(supplier_id,raw_name,normalized_name,supplier_article,pot_diameter_cm,height_cm,matched_saby_id,match_status) VALUES($1,'Invoice accounting card','invoice accounting card','SHARED',$2,$3,$4,'confirmed')`, supplier, pot, height, accountingID)
+	must(err)
+	parsed.DocumentNumber += "-conflict"
+	parsed.Lines = parsed.Lines[:1]
+	parsed.Lines[0].RawName = "Invoice accounting card"
+	parsed.Lines[0].SupplierArticle = "SHARED"
+	parsed.Lines[0].Quantity = 12
+	parsed.Lines[0].LineTotal = 51
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: conflict.ID, FileName: "conflict.pdf", ContentType: "application/pdf", Content: []byte("%PDF-conflict-" + code)}, parsed)
+	must(err)
+	must(pool.QueryRow(ctx, `SELECT saby_id IS NULL AND canonical_variant_id=$2 AND procurement_document_id IS NULL FROM procurement_order_lines WHERE procurement_order_id=$1 AND ordered_qty>0`, conflict.ID, sibling).Scan(&accepted))
+	if !accepted {
+		t.Fatal("conflicting accounting card attached to an explicit site variant")
+	}
+
 	// Existing requests with an exact site SKU take precedence over a shared
 	// accounting ID. Older requests without a SKU can still use that ID.
 	tx, err := pool.Begin(ctx)
