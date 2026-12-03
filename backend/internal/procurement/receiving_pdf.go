@@ -52,11 +52,23 @@ func receivingRows(detail OrderDetail, measurements bool) ([]receivingPDFRow, er
 		if name == "" {
 			name = strings.TrimSpace(line.RawName)
 		}
-		needsMeasurement := !line.DimensionsReviewed || line.PotDiameterCM == nil || *line.PotDiameterCM <= 0 || line.HeightCM == nil || *line.HeightCM <= 0
+		pot, height := line.InvoicePotDiameterCM, line.InvoiceHeightCM
+		if pot == nil && line.InvoiceDocumentID == nil {
+			pot = line.PotDiameterCM
+		}
+		if height == nil && line.InvoiceDocumentID == nil {
+			height = line.HeightCM
+		}
+		needsMeasurement := pot == nil || height == nil || line.DimensionWarning != "" || (line.CataloguePotDiameterCM != nil && *pot != *line.CataloguePotDiameterCM) || (line.CatalogueHeightCM != nil && *height != *line.CatalogueHeightCM)
+
 		if measurements {
+			var price int64
+			if line.ProposedRetailRUB != nil {
+				price = *line.ProposedRetailRUB
+			}
 			if line.InvoicedQuantity != nil && *line.InvoicedQuantity > 0 {
-				rows = append(rows, receivingPDFRow{Name: name, InvoiceName: strings.TrimSpace(line.InvoiceRawName), Pot: line.PotDiameterCM, Height: line.HeightCM,
-					Packages: line.PackageCount, Units: line.UnitsPerPackage, Quantity: *line.InvoicedQuantity, NeedsMeasurement: needsMeasurement})
+				rows = append(rows, receivingPDFRow{Name: name, InvoiceName: strings.TrimSpace(line.InvoiceRawName), Pot: pot, Height: height,
+					Packages: line.PackageCount, Units: line.UnitsPerPackage, Quantity: *line.InvoicedQuantity, Price: price, NeedsMeasurement: needsMeasurement})
 			}
 			continue
 		}
@@ -74,7 +86,7 @@ func receivingRows(detail OrderDetail, measurements bool) ([]receivingPDFRow, er
 		}
 		if line.ReceivingMode == "assortment" && len(line.ReceivingAllocations) > 0 {
 			for _, part := range line.ReceivingAllocations {
-				rows = append(rows, receivingPDFRow{Name: part.Name, InvoiceName: line.InvoiceRawName + " · разбор микса", Pot: line.PotDiameterCM, Height: line.HeightCM, Quantity: part.Quantity, Price: *line.ProposedRetailRUB, PreviousPrice: part.CurrentRetailRUB, ReprintLabel: part.PriceChangeNeeded && part.CurrentRetailRUB > 0 && part.CurrentRetailRUB != float64(*line.ProposedRetailRUB)})
+				rows = append(rows, receivingPDFRow{Name: part.Name, InvoiceName: line.InvoiceRawName + " · разбор микса", Pot: pot, Height: height, Quantity: part.Quantity, Price: *line.ProposedRetailRUB, NeedsMeasurement: needsMeasurement, PreviousPrice: part.CurrentRetailRUB, ReprintLabel: part.PriceChangeNeeded && part.CurrentRetailRUB > 0 && part.CurrentRetailRUB != float64(*line.ProposedRetailRUB)})
 			}
 			continue
 		}
@@ -89,8 +101,8 @@ func receivingRows(detail OrderDetail, measurements bool) ([]receivingPDFRow, er
 			previous, changed = *line.LabelRetailRUB, line.LabelReprintNeeded
 		}
 		rows = append(rows, receivingPDFRow{
-			Name: name, InvoiceName: strings.TrimSpace(line.InvoiceRawName), Pot: line.PotDiameterCM, Height: line.HeightCM,
-			Packages: line.PackageCount, Units: line.UnitsPerPackage, Quantity: *line.InvoicedQuantity, Price: *line.ProposedRetailRUB,
+			Name: name, InvoiceName: strings.TrimSpace(line.InvoiceRawName), Pot: pot, Height: height,
+			Packages: line.PackageCount, Units: line.UnitsPerPackage, Quantity: *line.InvoicedQuantity, Price: *line.ProposedRetailRUB, NeedsMeasurement: needsMeasurement,
 			PreviousPrice: previous, ReprintLabel: (line.ReceivingMode == "" || line.ReceivingMode == "catalog") && changed && previous > 0 && previous != float64(*line.ProposedRetailRUB),
 		})
 	}
@@ -142,9 +154,7 @@ func buildReceivingPDF(detail OrderDetail, measurements bool) ([]byte, int, erro
 		}
 		pdf.SetXY(margin+14, 34)
 		title := "Лист приёмки · Фикусин"
-		if measurements {
-			title = "Лист проверки размеров · Фикусин"
-		}
+
 		if err := pdf.Cell(nil, title); err != nil {
 			return err
 		}
@@ -180,7 +190,6 @@ func buildReceivingPDF(detail OrderDetail, measurements bool) ([]byte, int, erro
 		pdf.SetTextColor(45, 55, 49)
 		headers := []string{"№", "Карточка / растение", "Размер", "Упаковка", "Кол-во", "Цена, ₽", "Ценник", "Принято"}
 		if measurements {
-			headers[5] = ""
 			headers[6] = "Фактические D / H"
 		}
 		x := margin
@@ -219,8 +228,8 @@ func buildReceivingPDF(detail OrderDetail, measurements bool) ([]byte, int, erro
 		values := []string{
 			fmt.Sprintf("%d", index+1), shortenPDFText(row.Name, 48), sizePDFText(row), packagePDFText(row), fmt.Sprintf("%d", row.Quantity), formatPDFRUB(row.Price), "—", "□",
 		}
-		if measurements {
-			values[5] = ""
+		if measurements && row.Price <= 0 {
+			values[5] = "—"
 		}
 		for column, value := range values {
 			pdf.SetTextColor(40, 48, 43)
@@ -245,6 +254,15 @@ func buildReceivingPDF(detail OrderDetail, measurements bool) ([]byte, int, erro
 				}
 				pdf.SetXY(x+4, y+21)
 				if err := pdf.CellWithOption(&gopdf.Rect{W: widths[column] - 8, H: 9}, "Инвойс: "+shortenPDFText(row.InvoiceName, 60), gopdf.CellOption{Align: gopdf.Left}); err != nil {
+					return nil, 0, err
+				}
+			}
+			if column == 2 && !measurements && row.NeedsMeasurement {
+				pdf.SetXY(x+4, y+21)
+				if err := pdf.SetFont("DejaVu", "", 7); err != nil {
+					return nil, 0, err
+				}
+				if err := pdf.Cell(nil, "□ Перемерить"); err != nil {
 					return nil, 0, err
 				}
 			}

@@ -39,6 +39,10 @@ import type {
   ProcurementSettings,
 } from "./adminTypes";
 
+const ProcurementPairSuggestions = lazy(() => import("./ProcurementPairSuggestions"));
+const ProcurementReceiptSizes = lazy(() => import("./ProcurementReceiptSizes"));
+import { invoiceSuggestions, type InvoiceSuggestion } from "./procurementSuggestions";
+
 const ProcurementLineEditor = lazy(() =>
   import("./ProcurementLineEditor").then((module) => ({ default: module.ProcurementLineEditor })),
 );
@@ -1319,7 +1323,7 @@ export function ProcurementOrderDetailDialog({
   const [lineWindow, setLineWindow] = useState({ scope: "", count: 5 });
   const [batchWindows, setBatchWindows] = useState<Record<number, number>>({});
   const [selectedLineFilter, setLineFilter] = useState<string>();
-  const [orderSection, setOrderSection] = useState<"lines" | "documents" | "costs">(
+  const [orderSection, setOrderSection] = useState<"lines" | "documents" | "costs" | "receipt">(
     () => initialSection ?? (window.location.hash === "#procurement-prices" ? "costs" : "lines"),
   );
   const [rowPricesVisible, setRowPricesVisible] = useState<boolean>();
@@ -1833,9 +1837,6 @@ export function ProcurementOrderDetailDialog({
     isInvoicePlant(line) &&
     (!line.receivingMode || line.receivingMode === "catalog") &&
     !line.canonicalVariantId;
-  const needsDimensionReview = (line: ProcurementOrderLine) =>
-    isInvoicePlant(line) &&
-    (!line.dimensionsReviewed || (line.potDiameterCm ?? 0) <= 0 || (line.heightCm ?? 0) <= 0);
   const supplierDimensionsChanged = (line: ProcurementOrderLine) => {
     if (!isInvoicePlant(line) || line.orderedQuantity <= 0 || line.dimensionsReviewed) return false;
     const differs = (plan?: number, invoice?: number) =>
@@ -1845,12 +1846,6 @@ export function ProcurementOrderDetailDialog({
       differs(line.heightCm, line.matchAlias?.heightCm)
     );
   };
-  const dimensionReviewLines = detail?.lines.filter(needsDimensionReview) || [];
-  const dimensionBlockers = new Set(
-    dimensionReviewLines
-      .filter((line) => line.dimensionWarning)
-      .map((line) => `${line.rawName}: ${line.dimensionWarning}`),
-  );
   const blockers = detail?.validation.blockers || [];
   const needsInvoice = blockers.includes("Не загружен инвойс или счёт");
   const invoiceTotalMismatch = blockers.includes("Итог документа не совпадает с суммой строк");
@@ -1867,6 +1862,9 @@ export function ProcurementOrderDetailDialog({
     ((Boolean(detail?.validation.invalidLines) &&
       (line.invoicedQuantity == null || line.quantity <= 0 || line.unitPrice <= 0)) ||
       needsLoadUnit(line) ||
+      (Boolean(detail?.validation.missingDimensions) &&
+        (!(line.invoiceHeightCm ?? line.matchAlias?.heightCm) ||
+          !(line.invoicePotDiameterCm ?? line.matchAlias?.potDiameterCm))) ||
       (line.reconciliationStatus !== "changed" &&
         line.comparisonMismatch &&
         !line.comparisonAccepted));
@@ -1885,26 +1883,21 @@ export function ProcurementOrderDetailDialog({
     filter === "all" ||
     (filter === "calculation_data"
       ? needsCalculationData(line)
-      : filter === "dimensions"
-        ? needsDimensionReview(line)
-        : filter === "unmatched"
-          ? needsSiteCard(line)
-          : filter === "changed"
+      : filter === "unmatched"
+        ? needsSiteCard(line)
+        : filter === "changed"
+          ? !line.invoiceExcluded &&
+            line.reconciliationStatus === "changed" &&
+            line.comparisonMismatch &&
+            !line.comparisonAccepted
+          : filter.startsWith("receiving_")
             ? !line.invoiceExcluded &&
-              ((line.reconciliationStatus === "changed" &&
-                line.comparisonMismatch &&
-                !line.comparisonAccepted) ||
-                supplierDimensionsChanged(line))
-            : filter.startsWith("receiving_")
-              ? !line.invoiceExcluded &&
-                line.receivingMode === filter.slice(10) &&
-                (line.receivingMode !== "customer_handoff" || !line.customerHandedOver) &&
-                (line.receivingMode !== "assortment" ||
-                  (line.receivingAllocations || []).reduce(
-                    (sum, part) => sum + part.quantity,
-                    0,
-                  ) !== line.invoicedQuantity)
-              : !line.invoiceExcluded && line.reconciliationStatus === filter);
+              line.receivingMode === filter.slice(10) &&
+              (line.receivingMode !== "customer_handoff" || !line.customerHandedOver) &&
+              (line.receivingMode !== "assortment" ||
+                (line.receivingAllocations || []).reduce((sum, part) => sum + part.quantity, 0) !==
+                  line.invoicedQuantity)
+            : !line.invoiceExcluded && line.reconciliationStatus === filter);
   const decisionFor = (line: ProcurementOrderLine) => {
     if (line.invoiceExcluded) return "";
     if (line.reconciliationStatus === "missing") return "missing";
@@ -1912,12 +1905,38 @@ export function ProcurementOrderDetailDialog({
     if (needsSiteCard(line) || line.receivingMode === "awaiting_catalog") return "unmatched";
     if (matchesFilter(line, "changed")) return "changed";
     if (needsCalculationData(line)) return "calculation_data";
-    if (needsDimensionReview(line)) return "dimensions";
     if (matchesFilter(line, "receiving_assortment")) return "receiving_assortment";
     if (matchesFilter(line, "receiving_customer_handoff")) return "receiving_customer_handoff";
     return "";
   };
-  const decisions = (detail?.lines || []).filter((line) => decisionFor(line));
+  const outstanding = (detail?.lines || []).filter((line) => decisionFor(line));
+  const unpaired = outstanding.filter((l) => ["missing", "invoice_only"].includes(decisionFor(l)));
+  const decisions = unpaired.length ? unpaired : outstanding;
+  const suggestions = invoiceSuggestions(unpaired);
+  const suggestedIDs = new Set(suggestions.flatMap((p) => [p.plan.id, p.invoice.id]));
+  const confirmPairs = async (pairs: InvoiceSuggestion[]) => {
+    setSaving(true);
+    let count = 0;
+    try {
+      for (const { plan, invoice } of pairs) {
+        const updated = await api<ProcurementOrderDetail>(
+          `/api/v1/admin/procurement/order-lines/${plan.id}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ invoiceLineIds: [invoice.id], confirmSuggestedPair: true }),
+          },
+        );
+        setDetail(normalizeProcurementOrderDetail(updated));
+        count++;
+      }
+    } catch (error) {
+      await load(true);
+      onError(`Подтверждено пар: ${count} из ${pairs.length}. ${(error as Error).message}`);
+    } finally {
+      setSaving(false);
+      onSaved();
+    }
+  };
   const linesForFilter = (filter: string): ProcurementOrderLine[] =>
     filter === "decisions"
       ? decisions
@@ -1946,17 +1965,12 @@ export function ProcurementOrderDetailDialog({
     {
       value: "changed",
       label: "Изменения поставщика",
-      hint: "Сверьте изменения количества, цены и размеров по инвойсу.",
+      hint: "Сверьте изменения количества и закупочной цены.",
     },
     {
       value: "unmatched",
       label: "Без карточки сайта",
       hint: "Выберите карточку сайта или укажите другой способ приёмки.",
-    },
-    {
-      value: "dimensions",
-      label: "Проверить размеры",
-      hint: "Измерьте диаметр горшка и высоту растения. После сохранения строка уйдёт из списка.",
     },
     {
       value: "calculation_data",
@@ -1986,17 +2000,11 @@ export function ProcurementOrderDetailDialog({
       ? [{ value: "decisions", label: "Требуют решения", count: decisions.length }]
       : []),
     { value: "all", label: "Все", count: linesForFilter("all").length },
-    ...reviewGroups.filter(
-      (group) =>
-        group.count > 0 ||
-        lineFilter === group.value ||
-        (group.value === "dimensions" && detail?.lines.some(isInvoicePlant)),
-    ),
+    ...reviewGroups.filter((group) => group.count > 0 || lineFilter === group.value),
   ];
   const otherBlockers = blockers.filter(
     (blocker) =>
       blocker !== "Не загружен инвойс или счёт" &&
-      !dimensionBlockers.has(blocker) &&
       !blocker.startsWith("Не сопоставлены позиции:") &&
       !blocker.startsWith("Не выбраны товары СБИС:") &&
       !blocker.startsWith("Проверьте размеры растений:") &&
@@ -2005,7 +2013,10 @@ export function ProcurementOrderDetailDialog({
   const filteredLines = linesForFilter(lineFilter).filter(matchesSearch);
   const visibleInvoiceLines = filteredLines.filter((line) => pendingInvoiceIDs.has(line.id));
   const visibleLines = filteredLines.filter((line) => !pendingInvoiceIDs.has(line.id));
-  const shownLines = visibleLines.length + visibleInvoiceLines.length;
+  const shownLines =
+    lineFilter === "decisions"
+      ? filteredLines.filter((l) => !suggestedIDs.has(l.id)).length
+      : visibleLines.length + visibleInvoiceLines.length;
   const lineScope = JSON.stringify([orderId, lineFilter, lineQuery]);
   const lineLimit = lineWindow.scope === lineScope ? lineWindow.count : 5;
   const inDecisions = lineFilter === "decisions";
@@ -2013,7 +2024,11 @@ export function ProcurementOrderDetailDialog({
   const pagedInvoiceLines = inDecisions
     ? []
     : visibleInvoiceLines.slice(0, Math.max(0, lineLimit - pagedLines.length));
-  const decisionPage = inDecisions ? filteredLines.slice(0, lineLimit) : [];
+  const looseDecisions = inDecisions ? filteredLines.filter((l) => !suggestedIDs.has(l.id)) : [];
+  const visibleSuggestions = suggestions.filter(
+    (p) => matchesSearch(p.plan) || matchesSearch(p.invoice),
+  );
+  const decisionPage = looseDecisions.slice(0, lineLimit);
   const displayedLines = pagedLines.length + pagedInvoiceLines.length + decisionPage.length;
   const selectLineTab = (value: string) => {
     setLineQuery("");
@@ -2267,26 +2282,13 @@ export function ProcurementOrderDetailDialog({
             <nav className="procurement-order-sections" aria-label="Разделы закупки">
               <button
                 type="button"
-                aria-pressed={orderSection === "lines" && lineFilter !== "dimensions"}
+                aria-pressed={orderSection === "lines"}
                 onClick={() => {
                   setOrderSection("lines");
-                  if (lineFilter === "dimensions") setLineFilter(undefined);
                 }}
               >
                 {closed ? "Состав" : "Сверка"}
               </button>
-              {isReviewing && (
-                <button
-                  type="button"
-                  aria-pressed={orderSection === "lines" && lineFilter === "dimensions"}
-                  onClick={() => {
-                    setOrderSection("lines");
-                    selectLineTab("dimensions");
-                  }}
-                >
-                  Приёмка
-                </button>
-              )}
               <button
                 type="button"
                 aria-pressed={orderSection === "documents"}
@@ -2301,7 +2303,31 @@ export function ProcurementOrderDetailDialog({
               >
                 Расчёт и цены
               </button>
+              {detail.order.status !== "cancelled" && detail.lines.some(isInvoicePlant) && (
+                <button
+                  aria-pressed={orderSection === "receipt"}
+                  onClick={() => setOrderSection("receipt")}
+                >
+                  Приёмка
+                </button>
+              )}
             </nav>
+            {orderSection === "receipt" && (
+              <Suspense fallback={<p role="status">Загружаем лист приёмки…</p>}>
+                <ProcurementReceiptSizes
+                  detail={detail}
+                  saved={(item) => {
+                    setDetail(normalizeProcurementOrderDetail(item));
+                    onSaved();
+                  }}
+                  download={() =>
+                    void downloadReceivingPDF(true).catch((error) =>
+                      onError((error as Error).message),
+                    )
+                  }
+                />
+              </Suspense>
+            )}
             {orderSection === "documents" && (
               <Suspense fallback={<p role="status">Загружаем документы…</p>}>
                 <ProcurementOrderDocuments
@@ -2344,15 +2370,14 @@ export function ProcurementOrderDetailDialog({
               {!closed && (
                 <div className="procurement-review-heading">
                   <div>
-                    <h3>
-                      {needsInvoice
-                        ? "Загрузите инвойс"
-                        : lineFilter === "dimensions"
-                          ? "Приёмка и замеры"
-                          : "Сверка инвойса"}
-                    </h3>
+                    <h3>{needsInvoice ? "Загрузите инвойс" : "Сверка инвойса"}</h3>
                     {needsInvoice ? (
                       <p>После загрузки здесь появятся расхождения с планом.</p>
+                    ) : inDecisions && unpaired.length ? (
+                      <p>
+                        Только в закупке · {linesForFilter("missing").length}　 Только в инвойсе ·{" "}
+                        {pendingInvoiceLines.length}
+                      </p>
                     ) : activeReview?.hint ? (
                       <p>{activeReview.hint}</p>
                     ) : nextReview && !inDecisions ? (
@@ -2384,20 +2409,6 @@ export function ProcurementOrderDetailDialog({
                         : "Перейти к расчёту"}
                     </button>
                   ) : null}
-                </div>
-              )}
-              {!closed && lineFilter === "dimensions" && (
-                <div className="procurement-measurement-print">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void downloadReceivingPDF(true).catch((error) =>
-                        onError((error as Error).message),
-                      )
-                    }
-                  >
-                    Скачать лист проверки PDF
-                  </button>
                 </div>
               )}
               {!closed && otherBlockers.length > 0 && (!inDecisions || invoiceTotalMismatch) && (
@@ -2491,7 +2502,18 @@ export function ProcurementOrderDetailDialog({
                     </button>
                   </div>
                 )}
-                {shownLines === 0 && (
+                {inDecisions && visibleSuggestions.length > 0 && (
+                  <Suspense fallback={<p role="status">Загружаем предложения…</p>}>
+                    <ProcurementPairSuggestions
+                      pairs={visibleSuggestions}
+                      currency={detail.order.currency}
+                      saving={saving}
+                      confirm={confirmPairs}
+                      manual={setPairingLineID}
+                    />
+                  </Suspense>
+                )}
+                {shownLines === 0 && (!inDecisions || !visibleSuggestions.length) && (
                   <p className="procurement-line-empty">
                     {lineQuery
                       ? "По запросу ничего не найдено."
@@ -2531,9 +2553,6 @@ export function ProcurementOrderDetailDialog({
                             break;
                           case "invoiceData":
                             selectLineTab("calculation_data");
-                            break;
-                          case "dimensions":
-                            editLine(line);
                             break;
                         }
                       }}
@@ -2779,24 +2798,14 @@ export function ProcurementOrderDetailDialog({
                             <td>
                               <div className="procurement-inline-actions">
                                 {lineFilter === "calculation_data" &&
-                                  !needsDimensionReview(line) &&
                                   (needsLoadUnit(line) ||
-                                    (line.heightCm ?? 0) <= 0 ||
-                                    (line.potDiameterCm ?? 0) <= 0) && (
+                                    !line.invoiceHeightCm ||
+                                    !line.invoicePotDiameterCm) && (
                                     <button
                                       disabled={closed || saving}
                                       onClick={() => editLine(line)}
                                     >
                                       Размеры и телега
-                                    </button>
-                                  )}
-                                {needsDimensionReview(line) &&
-                                  ["dimensions", "changed"].includes(lineFilter) && (
-                                    <button
-                                      disabled={closed || saving}
-                                      onClick={() => editLine(line)}
-                                    >
-                                      Проверить размеры
                                     </button>
                                   )}
                                 {!line.invoiceExcluded && (line.invoicedQuantity || 0) > 0 && (
@@ -2819,9 +2828,7 @@ export function ProcurementOrderDetailDialog({
                                     </button>
                                   )}
                                 {(needsSiteCard(line) ||
-                                  line.receivingMode === "awaiting_catalog" ||
-                                  (needsDimensionReview(line) &&
-                                    (!line.receivingMode || line.receivingMode === "catalog"))) && (
+                                  line.receivingMode === "awaiting_catalog") && (
                                   <button
                                     disabled={closed || saving}
                                     onClick={() => setMatchingLine(line)}
@@ -2988,7 +2995,10 @@ export function ProcurementOrderDetailDialog({
                     </table>
                   </div>
                 )}
-                <div className="dialog-actions procurement-line-pagination">
+                <div
+                  className="dialog-actions procurement-line-pagination"
+                  hidden={inDecisions && !shownLines}
+                >
                   <small role="status">
                     Показано {displayedLines} из {shownLines} строк
                     {lineQuery && ` · всего в группе ${linesForFilter(lineFilter).length}`}
@@ -3013,7 +3023,6 @@ export function ProcurementOrderDetailDialog({
                     onClick={() => void prepareReceipt()}
                     disabled={
                       saving ||
-                      dimensionReviewLines.length > 0 ||
                       !(detail.validation.canPrepareReceipt ?? detail.validation.canPrepareActions)
                     }
                   >
@@ -3029,17 +3038,17 @@ export function ProcurementOrderDetailDialog({
                   >
                     Скачать PDF приёмки
                   </button>
-                  {dimensionReviewLines.length > 0 ? (
-                    <span>Подтвердите замеры перед поступлением.</span>
-                  ) : (
-                    !(
-                      detail.validation.canPrepareReceipt ?? detail.validation.canPrepareActions
-                    ) && <span>Сначала распределите миксы и выберите карточки.</span>
-                  )}
+                  {!(
+                    detail.validation.canPrepareReceipt ?? detail.validation.canPrepareActions
+                  ) && <span>Сначала распределите миксы и выберите карточки.</span>}
                 </div>
               </>
             )}
-            <div id="procurement-action-history" tabIndex={-1} hidden={orderSection === "costs"}>
+            <div
+              id="procurement-action-history"
+              tabIndex={-1}
+              hidden={orderSection === "costs" || orderSection === "receipt"}
+            >
               {detail.batches
                 .filter((batch) => !["completed", "cancelled"].includes(batch.status))
                 .map(renderBatch)}
@@ -3166,12 +3175,8 @@ export function ProcurementOrderDetailDialog({
             currency={detail?.order.currency || "EUR"}
             onClose={() => setLineEditor(null)}
             onSaved={() => {
-              const reviewing = lineEditor.kind === "dimensions" && lineFilter === "dimensions";
-              if (reviewing) setLineFilter("dimensions");
               setLineEditor(null);
-              void load(true).then(() => {
-                if (reviewing) focusLineTab();
-              });
+              void load(true);
               onSaved();
             }}
             onError={externalError}

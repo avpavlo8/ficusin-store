@@ -449,9 +449,6 @@ func (store *PostgresStore) PrepareBatch(ctx context.Context, actor Actor, order
 		return ActionBatch{}, ErrInvalidInput
 	}
 	if kind == "receipt" {
-		if err := checkProcurementReceiptMeasurements(ctx, tx, orderID); err != nil {
-			return ActionBatch{}, err
-		}
 		if err := checkReceivingComplete(ctx, tx, orderID, false); err != nil {
 			return ActionBatch{}, err
 		}
@@ -824,9 +821,6 @@ func (store *PostgresStore) ApproveBatch(ctx context.Context, actor Actor, batch
 	if combined {
 		if batchKind != "prices" || !oneOf(batchChannel, "site", "saby_price", "wb", "ozon", "avito") || !oneOf(orderStatus, "ready_to_receive", "received") {
 			return ActionBatch{}, ErrInvalidInput
-		}
-		if err := checkProcurementReceiptMeasurements(ctx, tx, orderID); err != nil {
-			return ActionBatch{}, err
 		}
 		// Catalogue changes lock the parent product before any variants.
 		if err := lockProcurementCatalogueProducts(ctx, tx, orderID); err != nil {

@@ -222,7 +222,12 @@ export function Procurement({
   const [drafts, setDrafts] = useState<PlanDraftSummary[]>([]);
   const [editingDraftId, setEditingDraftId] = useState<number | null>(null);
   const [matchDialog, setMatchDialog] = useState<ProcurementAlias | null>(null);
-  const [orderFilter, setOrderFilter] = useProcurementParam("status", "all");
+  const [requestedFilter, setOrderFilter] = useProcurementParam("status", "");
+  const orderFilter =
+    requestedFilter ||
+    (data?.orders.some((item) => !["received", "cancelled", "draft"].includes(item.status))
+      ? "active"
+      : "all");
   const [orderQuery, setOrderQuery] = useProcurementParam("q", "");
   const [orderWindow, setOrderWindow] = useState({ scope: "", count: 5 });
   const [recommendationQuery, setRecommendationQuery] = useProcurementParam("recommendedQuery", "");
@@ -518,7 +523,7 @@ export function Procurement({
     (item) =>
       (orderFilter === "all" ||
         (orderFilter === "active"
-          ? !["received", "cancelled"].includes(item.status)
+          ? !["received", "cancelled", "draft"].includes(item.status)
           : item.status === orderFilter)) &&
       (item.title + " " + item.orderNumber + " " + item.supplierName + " " + item.documentNumber)
         .toLocaleLowerCase("ru")
@@ -1051,7 +1056,7 @@ export function Procurement({
                                 {procurementStatusLabels[item.status] || item.status}
                               </span>
                               {item.expectedArrivalDate &&
-                                !["received", "cancelled"].includes(item.status) && (
+                                !["received", "cancelled", "draft"].includes(item.status) && (
                                   <small>
                                     Ожидается{" "}
                                     {new Date(

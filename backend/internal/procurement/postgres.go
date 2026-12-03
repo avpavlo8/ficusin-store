@@ -592,6 +592,7 @@ func (store *PostgresStore) OrderDetail(ctx context.Context, orderID int64) (Ord
             l.receiving_mode,l.customer_handed_over,l.channel_costs,l.channel_quotes,l.channel_prices,l.dimensions_reviewed,l.retail_override_rub,l.additional_purchase_unit_rub::DOUBLE PRECISION,l.baseline_site_price_minor::DOUBLE PRECISION/100,COALESCE(pv.label,''),
             COALESCE(p.name,''),variant_numeric_attribute(pv.id,'pot_diameter_cm')::DOUBLE PRECISION,
             variant_numeric_attribute(pv.id,'height_cm')::DOUBLE PRECISION,
+            l.procurement_document_id, invoice_size.pot_diameter_cm::float8, invoice_size.height_cm::float8, rs.pot_diameter_cm::float8,rs.height_cm::float8,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('sabyId',child.saby_id,'name',n.name,'code',n.code,'quantity',child.invoiced_qty,'currentRetailRub',COALESCE(child.baseline_site_price_minor,child_variant.base_price_minor,0)::NUMERIC/100) ORDER BY child.id)
              FROM procurement_order_lines child JOIN saby_nomenclature n ON n.saby_id=child.saby_id
              LEFT JOIN product_variants child_variant ON child_variant.id=child.canonical_variant_id
@@ -601,6 +602,8 @@ func (store *PostgresStore) OrderDetail(ctx context.Context, orderID int64) (Ord
 		LEFT JOIN saby_nomenclature n ON n.saby_id = l.saby_id
 		LEFT JOIN product_variants pv ON pv.id=l.canonical_variant_id
         LEFT JOIN products p ON p.id=pv.product_id
+        LEFT JOIN procurement_invoice_dimensions invoice_size ON invoice_size.line_id=l.id
+        LEFT JOIN procurement_receipt_sizes rs ON rs.order_line_id=l.id AND rs.document_id=l.procurement_document_id AND rs.variant_id=l.canonical_variant_id
 		WHERE l.procurement_order_id = $1 AND l.receiving_parent_line_id IS NULL AND l.reconciliation_status <> 'superseded'
 		ORDER BY l.load_unit, l.id
 	`, orderID)
@@ -622,7 +625,7 @@ func (store *PostgresStore) OrderDetail(ctx context.Context, orderID int64) (Ord
 			&line.UnitCostRUB, &line.CurrentUnitCostRUB, &line.CurrentUnitCostKind, &line.CurrentUnitCostEffectiveAt,
 			&line.CurrentRetailRUB, &line.ProposedRetailRUB,
 			&line.ProposedMarketplaceRUB, &line.ProposedMarketplaceStrikeRUB,
-			&line.CustomerRequest, &line.ComparisonAccepted, &line.ComparisonNote, &line.InvoiceComponents, &line.MatchAlias, &line.ReceivingMode, &line.CustomerHandedOver, &line.ChannelCosts, &line.ChannelQuotes, &line.ChannelPrices, &line.DimensionsReviewed, &line.RetailOverrideRUB, &line.AdditionalPurchaseUnitRUB, &line.LabelRetailRUB, &line.CatalogueLabel, &line.CatalogueName, &line.CataloguePotDiameterCM, &line.CatalogueHeightCM, &line.ReceivingAllocations); err != nil {
+			&line.CustomerRequest, &line.ComparisonAccepted, &line.ComparisonNote, &line.InvoiceComponents, &line.MatchAlias, &line.ReceivingMode, &line.CustomerHandedOver, &line.ChannelCosts, &line.ChannelQuotes, &line.ChannelPrices, &line.DimensionsReviewed, &line.RetailOverrideRUB, &line.AdditionalPurchaseUnitRUB, &line.LabelRetailRUB, &line.CatalogueLabel, &line.CatalogueName, &line.CataloguePotDiameterCM, &line.CatalogueHeightCM, &line.InvoiceDocumentID, &line.InvoicePotDiameterCM, &line.InvoiceHeightCM, &line.ReceiptPotDiameterCM, &line.ReceiptHeightCM, &line.ReceivingAllocations); err != nil {
 			return OrderDetail{}, fmt.Errorf("scan procurement order line: %w", err)
 		}
 		if line.ReceivingMode != "catalog" {
@@ -716,16 +719,13 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 		return OrderValidation{}, fmt.Errorf("validate procurement documents: %w", err)
 	}
 	allocatedTrolley, allocatedRyazan := new(big.Rat), new(big.Rat)
-	uncheckedSizes := 0
+
 	for _, line := range detail.Lines {
 		if line.InvoiceExcluded {
 			continue
 		}
 		if line.MatchStatus != "confirmed" && line.MatchStatus != "ignored" && line.MatchStatus != "deferred" {
 			result.Unmatched++
-		}
-		if documents > 0 && line.InvoicedQuantity != nil && *line.InvoicedQuantity > 0 && line.MatchStatus != "ignored" && (!line.DimensionsReviewed || line.PotDiameterCM == nil || *line.PotDiameterCM <= 0 || line.HeightCM == nil || *line.HeightCM <= 0) {
-			uncheckedSizes++
 		}
 		if line.ReceivingMode == "awaiting_catalog" {
 			result.PendingCatalog++
@@ -751,10 +751,7 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 		if line.ComparisonMismatch && !line.ComparisonAccepted {
 			result.ComparisonMismatch++
 		}
-		if kind == KindInternational && line.DimensionWarning != "" {
-			result.Blockers = append(result.Blockers, line.RawName+": "+line.DimensionWarning)
-		}
-		if kind == KindInternational && (line.PotDiameterCM == nil || *line.PotDiameterCM <= 0 || line.HeightCM == nil || *line.HeightCM <= 0) {
+		if kind == KindInternational && (line.InvoicePotDiameterCM == nil || *line.InvoicePotDiameterCM <= 0 || line.InvoiceHeightCM == nil || *line.InvoiceHeightCM <= 0) {
 			result.MissingDimensions++
 		}
 		if kind == KindInternational && documents > 0 && !validInvoiceLoadUnit(line.LoadUnit) {
@@ -791,11 +788,8 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 	if result.ComparisonMismatch > 0 {
 		result.Blockers = append(result.Blockers, fmt.Sprintf("Не подтверждено расхождений заказа и инвойса: %d", result.ComparisonMismatch))
 	}
-	if uncheckedSizes > 0 {
-		result.Blockers = append(result.Blockers, fmt.Sprintf("Проверьте размеры растений: %d", uncheckedSizes))
-	}
 	if result.MissingDimensions > 0 {
-		result.Blockers = append(result.Blockers, fmt.Sprintf("Не заполнены размеры: %d", result.MissingDimensions))
+		result.Blockers = append(result.Blockers, fmt.Sprintf("В инвойсе не указаны размеры для расчёта: %d", result.MissingDimensions))
 	}
 	if result.MissingLoadUnits > 0 {
 		result.Blockers = append(result.Blockers, fmt.Sprintf("Не указана телега: %d", result.MissingLoadUnits))
@@ -855,10 +849,6 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 		return store.OrderDetail(ctx, orderID)
 	}
 
-	if err := checkProcurementReceiptMeasurements(ctx, tx, orderID); err != nil {
-		return OrderDetail{}, err
-	}
-
 	// A Saby card may have been selected before its site SKU was imported.
 	// Resolve only a single active SKU; never replace an explicit variant choice.
 	if err := resolveNewlyImportedProcurementVariants(ctx, tx, orderID); err != nil {
@@ -904,34 +894,27 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 		}
 	}
 	type sourceLine struct {
-		id                        int64
-		quantity                  int
-		unitPrice, pot, height    float64
-		invoicedQty               *int
-		matchStatus, loadUnit     string
-		reconciliationStatus      string
-		channelCosts              map[string]ChannelCosts
-		channelPrices             map[string]int64
-		dimensionsReviewed        bool
-		invoicePot, invoiceHeight *float64
-		retailOverride            *int64
-		comparisonAccepted        bool
-		currentRetail             float64
-		catalogueLabel            string
+		id                     int64
+		quantity               int
+		unitPrice, pot, height float64
+		invoicedQty            *int
+		matchStatus, loadUnit  string
+		reconciliationStatus   string
+		channelCosts           map[string]ChannelCosts
+		channelPrices          map[string]int64
+		retailOverride         *int64
+		comparisonAccepted     bool
+		currentRetail          float64
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT id, COALESCE(invoiced_qty, ordered_qty), COALESCE(unit_price, expected_unit_price, 0)::DOUBLE PRECISION,
-			COALESCE(pot_diameter_cm, 0)::DOUBLE PRECISION,
-			COALESCE(height_cm, 0)::DOUBLE PRECISION, match_status, load_unit,
+			COALESCE(sz.pot_diameter_cm,0)::float8, COALESCE(sz.height_cm,0)::float8, match_status, load_unit,
 			invoiced_qty, comparison_accepted,
-			reconciliation_status,channel_costs,channel_prices,dimensions_reviewed,
-            (SELECT pot_diameter_cm::DOUBLE PRECISION FROM procurement_supplier_aliases WHERE id=supplier_alias_id),
-            (SELECT height_cm::DOUBLE PRECISION FROM procurement_supplier_aliases WHERE id=supplier_alias_id),retail_override_rub,
-            COALESCE((SELECT base_price_minor::DOUBLE PRECISION/100 FROM product_variants WHERE id=canonical_variant_id),0),
-            COALESCE((SELECT label FROM product_variants WHERE id=canonical_variant_id),'')
-		FROM procurement_order_lines WHERE procurement_order_id = $1 AND receiving_parent_line_id IS NULL
+			reconciliation_status,channel_costs,channel_prices,retail_override_rub,
+            COALESCE((SELECT base_price_minor::DOUBLE PRECISION/100 FROM product_variants WHERE id=canonical_variant_id),0)
+		FROM procurement_order_lines LEFT JOIN procurement_invoice_dimensions sz ON sz.line_id=procurement_order_lines.id WHERE procurement_order_id = $1 AND receiving_parent_line_id IS NULL
 			AND reconciliation_status<>'superseded' AND NOT invoice_excluded
-			AND (reconciliation_status<>'added' OR comparison_accepted) FOR UPDATE
+			AND (reconciliation_status<>'added' OR comparison_accepted) FOR UPDATE OF procurement_order_lines
 	`, orderID)
 	if err != nil {
 		return OrderDetail{}, fmt.Errorf("lock procurement lines: %w", err)
@@ -943,7 +926,7 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 		var line sourceLine
 		if err := rows.Scan(&line.id, &line.quantity, &line.unitPrice, &line.pot, &line.height, &line.matchStatus,
 			&line.loadUnit, &line.invoicedQty, &line.comparisonAccepted,
-			&line.reconciliationStatus, &line.channelCosts, &line.channelPrices, &line.dimensionsReviewed, &line.invoicePot, &line.invoiceHeight, &line.retailOverride, &line.currentRetail, &line.catalogueLabel); err != nil {
+			&line.reconciliationStatus, &line.channelCosts, &line.channelPrices, &line.retailOverride, &line.currentRetail); err != nil {
 			rows.Close()
 			return OrderDetail{}, fmt.Errorf("scan procurement calculation line: %w", err)
 		}
@@ -952,9 +935,6 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 			return OrderDetail{}, ErrInvalidInput
 		}
 		if line.matchStatus == "confirmed" || line.matchStatus == "deferred" {
-			if line.matchStatus == "deferred" {
-				line.catalogueLabel = ""
-			}
 			if line.quantity <= 0 || line.unitPrice <= 0 || line.invoicedQty == nil {
 				rows.Close()
 				return OrderDetail{}, ErrInvalidInput
@@ -962,10 +942,6 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 			if kind == KindInternational && (line.pot <= 0 || line.height <= 0 || !validInvoiceLoadUnit(line.loadUnit)) {
 				rows.Close()
 				return OrderDetail{}, ErrInvalidInput
-			}
-			if kind == KindInternational && dimensionWarning(&line.pot, &line.height, &AliasReview{PotDiameterCM: line.invoicePot, HeightCM: line.invoiceHeight}, line.dimensionsReviewed, line.catalogueLabel) != "" {
-				rows.Close()
-				return OrderDetail{}, &UserFacingError{Message: "Размеры отличаются от инвойса. Проверьте и сохраните размеры строки перед расчётом."}
 			}
 			totalHeightUnits += line.height * float64(line.quantity)
 			if kind == KindInternational {

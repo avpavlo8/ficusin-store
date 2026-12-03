@@ -1418,6 +1418,22 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 			return OrderDetail{}, err
 		}
 	}
+	if input.ConfirmSuggestedPair {
+		if len(input.InvoiceLineIDs) != 1 {
+			return OrderDetail{}, ErrInvalidInput
+		}
+		var eligible bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines p JOIN procurement_order_lines i ON i.procurement_order_id=p.procurement_order_id
+        WHERE p.id=$1 AND i.id=$2 AND p.reconciliation_status='missing' AND i.reconciliation_status='added'
+        AND i.receiving_mode='catalog' AND p.ordered_qty=i.invoiced_qty AND p.expected_unit_price=i.unit_price
+        AND (p.canonical_variant_id IS NULL OR i.canonical_variant_id IS NULL OR p.canonical_variant_id=i.canonical_variant_id)
+        AND (p.saby_id IS NULL OR i.saby_id IS NULL OR p.saby_id=i.saby_id))`, lineID, input.InvoiceLineIDs[0]).Scan(&eligible); err != nil {
+			return OrderDetail{}, err
+		}
+		if !eligible {
+			return OrderDetail{}, &UserFacingError{Message: "Предложение изменилось. Обновите список и проверьте пару."}
+		}
+	}
 	if input.InvoiceLineIDs != nil {
 		if err := appendInvoiceLinesToPlan(ctx, tx, actor.CustomerID, orderID, lineID, input.InvoiceLineIDs); err != nil {
 			return OrderDetail{}, err

@@ -966,8 +966,51 @@
   font-size: 20px;
   color: #854639;
 }
-.admin-page .procurement-measurement-print {
-  margin-bottom: 12px;
+.procurement-receipt-sizes input[type="number"] {
+  width: 6rem;
+  max-width: 100%;
+}
+.procurement-suggestions > .procurement-inline-actions,
+.procurement-receipt-sizes > .admin-table-wrap {
+  margin-block: 0.75rem;
+}
+.procurement-suggestions label {
+  display: inline-flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+@media (max-width: 680px) {
+  .procurement-suggestions .admin-table tr,
+  .procurement-receipt-sizes .admin-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem;
+    padding: 0.6rem;
+    border-bottom: 1px solid #dfe3e1;
+  }
+  .procurement-suggestions .admin-table thead,
+  .procurement-receipt-sizes .admin-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .procurement-receipt-sizes .admin-table td:first-child {
+    grid-column: 1 / -1;
+  }
+  .procurement-suggestions td::before,
+  .procurement-receipt-sizes td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.8rem;
+    color: #555;
+  }
+  .procurement-suggestions table,
+  .procurement-receipt-sizes table {
+    min-width: 0;
+    width: 100%;
+  }
 }
 .admin-page .procurement-site-match-results {
   display: grid;

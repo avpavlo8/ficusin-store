@@ -7,8 +7,7 @@ export type DecisionAction =
   | "receiving"
   | "handOver"
   | "accept"
-  | "invoiceData"
-  | "dimensions";
+  | "invoiceData";
 export default function ProcurementDecisionList({
   lines,
   decisionFor,
@@ -130,11 +129,7 @@ export default function ProcurementDecisionList({
                       <button onClick={() => act("invoiceData", line)}>
                         Проверить данные инвойса
                       </button>
-                    ) : (
-                      <button disabled={saving} onClick={() => act("dimensions", line)}>
-                        Проверить размеры
-                      </button>
-                    )}
+                    ) : null}
                   </div>
                 </td>
               </tr>

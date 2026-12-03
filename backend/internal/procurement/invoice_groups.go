@@ -144,7 +144,7 @@ func appendInvoiceLinesToPlan(ctx context.Context, tx pgx.Tx, actorID, orderID, 
 	if _, err := tx.Exec(ctx, `UPDATE procurement_order_lines l SET invoice_components=CASE WHEN jsonb_array_length(invoice_components)>0
  THEN invoice_components ELSE jsonb_build_array(jsonb_build_object('rawName',invoice_raw_name,'article',invoice_supplier_article,
  'quantity',invoiced_qty,'unitPrice',unit_price,'lineTotal',COALESCE(line_total,invoiced_qty*unit_price),
- 'aliasId',supplier_alias_id,'documentId',procurement_document_id,'sourcePage',source_page,'sourceLine',source_line,'loadUnit',load_unit,'potDiameterCm',pot_diameter_cm,'heightCm',height_cm,'packageCount',package_count,'unitsPerPackage',units_per_package)) END
+ 'aliasId',supplier_alias_id,'documentId',procurement_document_id,'sourcePage',source_page,'sourceLine',source_line,'loadUnit',load_unit,'potDiameterCm',(SELECT sz.pot_diameter_cm FROM procurement_invoice_dimensions sz WHERE sz.line_id=l.id),'heightCm',(SELECT sz.height_cm FROM procurement_invoice_dimensions sz WHERE sz.line_id=l.id),'packageCount',package_count,'unitsPerPackage',units_per_package)) END
  WHERE id=$1 AND procurement_document_id IS NOT NULL`, plannedID); err != nil {
 		return err
 	}

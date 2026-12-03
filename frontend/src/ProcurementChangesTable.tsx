@@ -51,8 +51,9 @@ function changeRows(detail: ProcurementOrderDetail) {
       received && line.canonicalVariantId
         ? unifiedByVariant.get(line.canonicalVariantId)
         : undefined;
-    const pot = line.dimensionsReviewed ? line.potDiameterCm : undefined;
-    const height = line.dimensionsReviewed ? line.heightCm : undefined;
+    const pot =
+      line.receiptPotDiameterCm ?? (line.dimensionsReviewed ? line.potDiameterCm : undefined);
+    const height = line.receiptHeightCm ?? (line.dimensionsReviewed ? line.heightCm : undefined);
     const retail = line.proposedRetailRub;
     const wb = unified?.quotes.wb?.priceRub ?? line.channelQuotes?.wb?.priceRub;
     const ozon = unified?.quotes.ozon?.priceRub ?? line.channelQuotes?.ozon?.priceRub;
@@ -193,7 +194,7 @@ function ChannelChanges({
           before={isSite ? line?.catalogueHeightCm : remote?.heightCm}
           after={sizeAvailable ? height : undefined}
           format={formatSize}
-          unavailable={isSaby || !sizeAvailable}
+          unavailable={!sizeAvailable}
         />
       </dd>
     </dl>

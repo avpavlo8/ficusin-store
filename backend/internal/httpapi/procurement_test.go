@@ -87,6 +87,9 @@ func (stub *procurementStub) ReceivingPDF(context.Context, int64) ([]byte, strin
 func (*procurementStub) MeasurementPDF(context.Context, int64) ([]byte, string, error) {
 	return []byte("%PDF-test"), "measurements.pdf", nil
 }
+func (stub *procurementStub) SaveReceiptSizes(_ context.Context, _ procurement.Actor, _ int64, _ procurement.ReceiptSizeUpdate) (procurement.OrderDetail, error) {
+	return procurement.OrderDetail{}, nil
+}
 func (stub *procurementStub) CalculateOrder(_ context.Context, _ procurement.Actor, _ int64, _ procurement.CalculationInput) (procurement.OrderDetail, error) {
 	return procurement.OrderDetail{}, nil
 }

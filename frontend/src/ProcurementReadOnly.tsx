@@ -23,7 +23,12 @@ export default function ProcurementReadOnly({ onError }: { onError: (message: st
   const [data, setData] = useState<ProcurementData | null>(null);
   const { selectedOrder, setSelectedOrder } = useProcurementRoute();
   const [query, setQuery] = useProcurementParam("q", "");
-  const [status, setStatus] = useProcurementParam("status", "active");
+  const [requestedStatus, setStatus] = useProcurementParam("status", "");
+  const status =
+    requestedStatus ||
+    (data?.orders.some((order) => !["received", "cancelled", "draft"].includes(order.status))
+      ? "active"
+      : "all");
   const load = useCallback(
     () =>
       api<ProcurementData>("/api/v1/admin/procurement")

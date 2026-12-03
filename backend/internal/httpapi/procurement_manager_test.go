@@ -14,6 +14,7 @@ func TestProcurementManagerCanViewButCannotChangePurchases(t *testing.T) {
 	}{
 		{"GET", "/api/v1/admin/procurement", "", 200},
 		{"GET", "/api/v1/admin/procurement/orders/4", "", 200},
+		{"POST", "/api/v1/admin/procurement/orders/4/measurements", `{"items":[]}`, 403},
 		{"PATCH", "/api/v1/admin/procurement/order-lines/4", `{"invoiceLineIds":[5,6]}`, 403},
 		{"POST", "/api/v1/admin/procurement/orders", "{}", 403},
 		{"PATCH", "/api/v1/admin/procurement/orders/4/status", "{}", 403},
