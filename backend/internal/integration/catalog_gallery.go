@@ -87,10 +87,12 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 const catalogPhotoSampleSize = 24
 
 type catalogPhotoSample struct {
+	square        *catalogPhotoSample
 	width, height int
 	pixels        *image.RGBA
 }
 type catalogPhotoMatcher struct {
+	flowwow     bool
 	client      *http.Client
 	cache       map[string]catalogPhotoSample
 	wildberries bool
@@ -155,6 +157,13 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 	}
 	sample := catalogPhotoSample{width: b.Dx(), height: b.Dy(), pixels: image.NewRGBA(image.Rect(0, 0, catalogPhotoSampleSize, catalogPhotoSampleSize))}
 	draw.BiLinear.Scale(sample.pixels, sample.pixels.Bounds(), img, b, draw.Src, nil)
+	if m.flowwow && b.Dx() != b.Dy() {
+		side := min(b.Dx(), b.Dy())
+		x, y := b.Min.X+(b.Dx()-side)/2, b.Min.Y+(b.Dy()-side)/2
+		square := catalogPhotoSample{width: side, height: side, pixels: image.NewRGBA(sample.pixels.Bounds())}
+		draw.BiLinear.Scale(square.pixels, square.pixels.Bounds(), img, image.Rect(x, y, x+side, y+side), draw.Src, nil)
+		sample.square = &square
+	}
 	m.cache[source] = sample
 	return sample, nil
 }
@@ -182,6 +191,36 @@ func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) b
 		return total <= 5*n && outliers*100 <= 9*n
 	}
 	return total <= 3*n && outliers*100 <= n
+}
+
+// Flowwow may return its own recompressed URLs or square crops. Verify each
+// position; the same set of photos in another order is still pending.
+func flowwowGalleryConfirmed(ctx context.Context, client *http.Client, expected, actual []string) (bool, error) {
+	if len(expected) == 0 || len(expected) != len(actual) {
+		return false, nil
+	}
+	matcher := newCatalogPhotoMatcher(client)
+	matcher.flowwow = true
+	for i, source := range expected {
+		if actual[i] == source {
+			continue
+		}
+		if slices.Contains(expected, actual[i]) {
+			return false, nil
+		}
+		wanted, err := matcher.sample(ctx, source)
+		if err != nil {
+			return false, err
+		}
+		returned, err := matcher.sample(ctx, actual[i])
+		if err != nil {
+			return false, err
+		}
+		if !wanted.equivalent(returned, false) && (wanted.square == nil || !wanted.square.equivalent(returned, false)) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func catalogPhotoWriteConfirmed(ctx context.Context, client *http.Client, actual []string, progress ce.Progress) (bool, error) {

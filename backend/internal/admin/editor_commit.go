@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -194,6 +197,13 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		for i := range in.Config.Variants {
 			item := &in.Config.Variants[i]
 			item.VariantID = resolve(item.VariantID)
+			for _, price := range confirmedPrices {
+				if price.VariantID == item.VariantID && price.WBRecovery != nil && price.Target == "" {
+					item.WBPrice = strconv.FormatFloat(float64(price.Amount)/100, 'f', 2, 64)
+					base, discount := procurement.WildberriesPriceFields(price.Amount, price.Compare)
+					item.wbInitialPrice = &catalogeditor.WBInitialPrice{BaseRubles: base, Discount: discount}
+				}
+			}
 			var sku string
 			if err = tx.QueryRow(ctx, `SELECT sku FROM product_variants WHERE id=$1 AND product_id=$2 AND archived_at IS NULL`, item.VariantID, id).Scan(&sku); err != nil {
 				return result, ErrInvalidInput

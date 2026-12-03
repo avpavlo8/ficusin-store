@@ -6,6 +6,19 @@ import (
 	"math/big"
 )
 
+// WildberriesPriceFields converts seller and strike prices in kopecks into
+// the whole rubles and integer discount accepted by WB's price API.
+func WildberriesPriceFields(amount, compare int64) (base, discount int64) {
+	base = amount / 100
+	if compare > amount {
+		base = compare / 100
+		if base > 0 {
+			discount = int64((1 - money.Rubles(amount)/float64(base)) * 100)
+		}
+	}
+	return base, discount
+}
+
 func decimalFloor(v *big.Rat) int64 {
 	q, r := new(big.Int), new(big.Int)
 	q.QuoRem(v.Num(), v.Denom(), r)

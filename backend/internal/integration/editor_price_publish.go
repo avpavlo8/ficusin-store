@@ -192,52 +192,54 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	return result("queued", "Ожидаем применения цены и скидки площадки")
 }
 func wbEditorPrice(item procurement.ActionItem) (int64, int64) {
-	base := int64(item.NewValue)
-	discount := int64(0)
-	if item.CompareAtValue != nil && *item.CompareAtValue > item.NewValue {
-		base = int64(*item.CompareAtValue)
-		discount = int64((1 - item.NewValue/float64(base)) * 100)
+	var compare int64
+	if item.CompareAtValue != nil {
+		compare = int64(math.Round(*item.CompareAtValue * 100))
 	}
-	return base, discount
+	return procurement.WildberriesPriceFields(int64(math.Round(item.NewValue*100)), compare)
 }
-func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
-	if ch == "wb" {
-		id, e := strconv.ParseInt(item.ExternalArticle, 10, 64)
-		if e != nil || id <= 0 {
-			return false, errors.New("Нужен точный nmID Wildberries")
+func (executor *MarketplaceExecutor) verifyWBPriceTuple(ctx context.Context, target string, base, discount int64) (bool, error) {
+	id, e := strconv.ParseInt(target, 10, 64)
+	if e != nil || id <= 0 {
+		return false, errors.New("Нужен точный nmID Wildberries")
+	}
+	var out struct {
+		Data struct {
+			ListGoods []struct {
+				ID       int64 `json:"nmID"`
+				Discount int64 `json:"discount"`
+				Sizes    []struct {
+					Price      marketplaceNumber `json:"price"`
+					Discounted marketplaceNumber `json:"discountedPrice"`
+				} `json:"sizes"`
+			} `json:"listGoods"`
+		} `json:"data"`
+	}
+	endpoint := executor.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {target}}.Encode()
+	if e = executor.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": executor.wbToken}, &out); e != nil {
+		return false, e
+	}
+	for _, g := range out.Data.ListGoods {
+		if g.ID != id {
+			continue
 		}
-		var out struct {
-			Data struct {
-				ListGoods []struct {
-					ID       int64 `json:"nmID"`
-					Discount int64 `json:"discount"`
-					Sizes    []struct {
-						Price      marketplaceNumber `json:"price"`
-						Discounted marketplaceNumber `json:"discountedPrice"`
-					} `json:"sizes"`
-				} `json:"listGoods"`
-			} `json:"data"`
+		if g.Discount != discount || len(g.Sizes) == 0 {
+			return false, nil
 		}
-		endpoint := p.Marketplaces.wbBase + "/api/v2/list/goods/filter?" + url.Values{"limit": {"10"}, "offset": {"0"}, "filterNmID": {item.ExternalArticle}}.Encode()
-		if e = p.Marketplaces.requestRead(ctx, http.MethodGet, endpoint, nil, map[string]string{"Authorization": p.Marketplaces.wbToken}, &out); e != nil {
-			return false, e
-		}
-		base, discount := wbEditorPrice(item)
-		for _, g := range out.Data.ListGoods {
-			if g.ID != id {
-				continue
-			}
-			if g.Discount != discount || len(g.Sizes) == 0 {
+		for _, size := range g.Sizes {
+			if math.Abs(float64(size.Price)-float64(base)) > .01 || int64(math.Round(float64(size.Discounted)*100)) != base*(100-discount) {
 				return false, nil
 			}
-			for _, size := range g.Sizes {
-				if math.Abs(float64(size.Price)-float64(base)) > .01 || math.Abs(float64(size.Discounted)-float64(base)*(100-float64(discount))/100) > 1.01 {
-					return false, nil
-				}
-			}
-			return true, nil
 		}
-		return false, nil
+		return true, nil
+	}
+	return false, nil
+}
+
+func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
+	if ch == "wb" {
+		base, discount := wbEditorPrice(item)
+		return p.Marketplaces.verifyWBPriceTuple(ctx, item.ExternalArticle, base, discount)
 	}
 	price, old, e := p.Marketplaces.readEditorOzonPrice(ctx, item.ExternalArticle)
 	if e != nil {
@@ -281,6 +283,21 @@ func priceUnavailable(s ce.Progress, message string) (ce.Result, error) {
 	return ce.Result{Progress: s, Status: "failed", Message: message}, nil
 }
 
+func (p *EditorPricePublisher) VerifyWBRecovery(ctx context.Context, previous, article, target string) error {
+	if p.Marketplaces == nil || !p.Marketplaces.Configured("wb") {
+		return errors.New("Нет доступа к Wildberries")
+	}
+	reader := CatalogPublisher{Executor: p.Marketplaces}
+	found, err := reader.findLinkedWBCard(ctx, previous, article)
+	if err != nil {
+		return err
+	}
+	if found == nil && target == "" || found != nil && target != "" && found.ids.ProductID == target && found.ids.OfferID == article {
+		return nil
+	}
+	return errors.New("Карточка по этому артикулу изменилась. Откройте редактор заново")
+}
+
 func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
 	var price ce.SellerPrice
 	if ch == "flowwow" && p.Flowwow != nil {
@@ -317,8 +334,8 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 					ID       int64 `json:"nmID"`
 					Discount int64 `json:"discount"`
 					Sizes    []struct {
-						Price      marketplaceNumber `json:"price"`
-						Discounted marketplaceNumber `json:"discountedPrice"`
+						Price      *marketplaceNumber `json:"price"`
+						Discounted *marketplaceNumber `json:"discountedPrice"`
 					} `json:"sizes"`
 				} `json:"listGoods"`
 			} `json:"data"`
@@ -329,14 +346,18 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		}
 		for _, g := range out.Data.ListGoods {
 			if g.ID == id {
-				for _, size := range g.Sizes {
-					n := int64(math.Round(float64(size.Discounted) * 100))
-					if n <= 0 || price.Minor != 0 && price.Minor != n {
-						return price, errors.New("Цены размеров Wildberries различаются")
+				for index, size := range g.Sizes {
+					if size.Discounted == nil || *size.Discounted < 0 {
+						return price, errors.New("Wildberries не вернул текущую цену размера")
+					}
+					n := int64(math.Round(float64(*size.Discounted) * 100))
+					if n == 0 && (size.Price == nil || *size.Price != 0) || index > 0 && price.Minor != n {
+						return price, errors.New("Цены размеров Wildberries различаются или не подтверждены")
 					}
 					price.Minor = n
 				}
-				if price.Minor > 0 {
+				if len(g.Sizes) > 0 {
+					price.Unset = price.Minor == 0
 					return price, nil
 				}
 			}

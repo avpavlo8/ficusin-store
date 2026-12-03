@@ -3,12 +3,54 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestWBEditorReadersKeepCardOnPricingOutage(t *testing.T) {
+	for _, kind := range []string{"general", "linked", "article"} {
+		for _, outage := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/outage=%v", kind, outage), func(t *testing.T) {
+				e := NewMockCatalog().Executor
+				transport := e.client.Transport.(*catalogMockTransport)
+				transport.cards["wb:plant"] = mockCard{ID: 82, Offer: "plant", Price: 4000, Document: map[string]any{"subjectID": 900003, "title": "Самшит"}}
+				e.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/api/v2/list/goods/filter" && outage {
+						return nil, context.DeadlineExceeded
+					}
+					return transport.RoundTrip(r)
+				})
+				read := func() (ce.RemoteCard, error) {
+					switch kind {
+					case "general":
+						return e.ReadEditorCard(t.Context(), "wb", "82")
+					case "linked":
+						return e.ReadLinkedEditorCard(t.Context(), "wb", "82", "plant")
+					default:
+						card, err := e.ReadEditorCardByArticle(t.Context(), "wb", "plant")
+						if card == nil {
+							t.Fatalf("missing card: %v", err)
+						}
+						return *card, err
+					}
+				}
+				card, err := read()
+				want := "4000.00"
+				if outage {
+					want = ""
+				}
+				if err != nil || card.ExternalIDs.ProductID != "82" || card.Card.Name != "Самшит" || card.Card.WBPrice != want {
+					t.Fatalf("card=%+v err=%v", card, err)
+				}
+			})
+		}
+	}
+}
 
 func TestWBEditorCardUsesExactSnapshot(t *testing.T) {
 	const card = `{"cards":[{"nmID":82,"vendorCode":"самшит","title":"Большой самшит","subjectID":900003,"description":"Описание D17","photos":[]}]}`
@@ -23,7 +65,8 @@ func TestWBEditorCardUsesExactSnapshot(t *testing.T) {
 		{"article", true, []string{"самшит"}, []string{card}, ""},
 		{"linked ID", false, []string{"82"}, []string{card}, ""},
 		{"same ID via article", false, []string{"82", "самшит"}, []string{empty, card}, ""},
-		{"different ID via article", false, []string{"82", "самшит"}, []string{empty, strings.Replace(card, `"nmID":82`, `"nmID":81`, 1)}, "другой nmID"},
+		{"different ID via article", false, []string{"82", "самшит"}, []string{empty, strings.Replace(card, `"nmID":82`, `"nmID":81`, 1)}, ""},
+		{"old ID reused with another vendorCode", false, []string{"82", "самшит"}, []string{strings.Replace(card, `"vendorCode":"самшит"`, `"vendorCode":"другой"`, 1), strings.Replace(card, `"nmID":82`, `"nmID":81`, 1)}, ""},
 		{"number belongs to another seller article", false, []string{"82", "самшит"}, []string{strings.NewReplacer(`"nmID":82`, `"nmID":99`, `"vendorCode":"самшит"`, `"vendorCode":"82"`).Replace(card), card}, ""},
 		{"timeout", false, []string{"82"}, []string{"timeout"}, "deadline exceeded"},
 		{"incomplete", false, []string{"82"}, []string{`{"cursor":{}}`}, "неполный ответ"},
@@ -64,6 +107,9 @@ func TestWBEditorCardUsesExactSnapshot(t *testing.T) {
 				card, readErr := executor.ReadLinkedEditorCard(t.Context(), "wb", "82", "самшит")
 				err = readErr
 				name, description, id = card.Card.Name, card.Card.Description, card.ExternalIDs.ProductID
+				if (tc.name == "different ID via article" || tc.name == "old ID reused with another vendorCode") && (card.StaleLink == nil || card.StaleLink.Status != "replaced" || card.StaleLink.PreviousID != "82" || id != "81") {
+					t.Fatalf("missing stale-link replacement: %+v", card)
+				}
 			}
 			if !slices.Equal(queries, tc.queries) {
 				t.Fatalf("поисковые запросы: %v, ожидали %v", queries, tc.queries)
@@ -72,7 +118,7 @@ func TestWBEditorCardUsesExactSnapshot(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || id != "" {
 					t.Fatalf("ошибка %v, идентификатор %q", err, id)
 				}
-			} else if err != nil || name != "Большой самшит" || description != "Описание D17" || id != "82" {
+			} else if err != nil || name != "Большой самшит" || description != "Описание D17" || (tc.name != "different ID via article" && tc.name != "old ID reused with another vendorCode" && id != "82") {
 				t.Fatalf("карточка: %q, %q, %q, ошибка %v", name, description, id, err)
 			}
 		})

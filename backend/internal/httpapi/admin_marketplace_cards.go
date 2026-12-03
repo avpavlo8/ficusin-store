@@ -53,6 +53,7 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 		}
 		cards := map[string]ce.RemoteCard{}
 		failures := map[string]string{}
+		staleLinks := map[string]*ce.StaleLink{}
 		reader, available := source.(editorCardSource)
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
@@ -99,6 +100,12 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 				failures[result.channel] = result.err.Error()
 				continue
 			}
+			if stale := result.card.StaleLink; stale != nil {
+				staleLinks[result.channel] = stale
+				if stale.Status == "missing" {
+					continue
+				}
+			}
 			cards[result.channel] = result.card
 		}
 		for channel, card := range cards {
@@ -117,7 +124,7 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 				cards[channel] = card
 			}
 		}
-		writeJSON(w, 200, map[string]any{"cards": cards, "errors": failures, "publicationMode": view.PublicationMode})
+		writeJSON(w, 200, map[string]any{"cards": cards, "errors": failures, "staleLinks": staleLinks, "publicationMode": view.PublicationMode})
 	}
 }
 func editorCategoryName(raw []byte, channel string, category ce.Category) string {

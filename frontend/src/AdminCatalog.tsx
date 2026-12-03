@@ -1,4 +1,4 @@
-import { CatalogExchangeError, type ExchangeStatus } from "./CatalogExchangeError";
+import { CatalogExchangeError, CatalogNotice, type ExchangeStatus } from "./CatalogExchangeError";
 import { CatalogChannel } from "./CatalogChannel";
 import { EditorMergeCards } from "./EditorMergeCards";
 import { orderCategoryTree } from "./CategoryPicker";
@@ -1342,6 +1342,28 @@ export function Products({
                               ) : (
                                 <strong className="catalog-product-name">{product.name}</strong>
                               )}
+                              {tasks.length > 0 && (
+                                <CatalogNotice label="Рекомендации по заполнению">
+                                  <strong>Что заполнить</strong>
+                                  <ul>
+                                    {tasks.map((task) => (
+                                      <li key={task.section + ":" + task.label}>
+                                        {can("products.edit") ? (
+                                          <button
+                                            type="button"
+                                            className="catalog-notice-link"
+                                            onClick={() => open(product.id, task.section)}
+                                          >
+                                            {task.label}
+                                          </button>
+                                        ) : (
+                                          task.label
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </CatalogNotice>
+                              )}
                               {!!sync?.errors.length && (
                                 <CatalogExchangeError
                                   name={product.name}
@@ -1364,18 +1386,6 @@ export function Products({
                               <span className="admin-pill catalog-product-updating" role="status">
                                 Обновляем
                               </span>
-                            )}
-                            {tasks.length > 0 && (
-                              <button
-                                type="button"
-                                className="catalog-task"
-                                title="Заполнение карточки"
-                                disabled={!can("products.edit")}
-                                onClick={() => open(product.id, tasks[0].section)}
-                              >
-                                {tasks[0].label}
-                                {tasks.length > 1 ? ` и ещё ${tasks.length - 1}` : ""}
-                              </button>
                             )}
                           </td>
                           <td data-label="Статус">

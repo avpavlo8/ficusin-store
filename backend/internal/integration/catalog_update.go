@@ -7,6 +7,7 @@ import (
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"strconv"
+	"time"
 )
 
 // Hydrate updates from the existing remote card. Missing creation-form fields
@@ -266,17 +267,6 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 	if (r.Action == "" || r.PackagingOnly) && len(r.Images) == 0 {
 		r.Images = ids.Gallery.Photos
 	}
-	if ch == "wb" {
-		if _, err := catalogPrice(r.WBPrice); err != nil {
-			prices, err := p.Executor.readWBProductPrices(ctx, ids.ProductID)
-			if err != nil {
-				return r, ids, err
-			}
-			if len(prices) > 0 {
-				r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
-			}
-		}
-	}
 	if ch == "ozon" {
 		if _, err := catalogPrice(r.OzonPrice); err != nil {
 			var prices struct {
@@ -328,7 +318,18 @@ func (p *CatalogPublisher) wbEditorCard(ctx context.Context, card *wbCatalogCard
 		return ce.RemoteCard{}, err
 	}
 	r, ids, err := p.hydrateSnapshot(ctx, "wb", ce.Request{ExistingID: card.ids.ProductID}, card.ids, fields)
-	return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
+	if err != nil {
+		return ce.RemoteCard{}, err
+	}
+	// The editor read includes the current seller price. Content publishing
+	// uses hydrateSnapshot directly and never needs the pricing API.
+	priceCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	prices, priceErr := p.Executor.readWBProductPrices(priceCtx, ids.ProductID)
+	if priceErr == nil && len(prices) > 0 {
+		r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
+	}
+	return ce.RemoteCard{Card: r, ExternalIDs: ids}, nil
 }
 
 // ReadEditorCard hydrates the editor using catalogue reads only. It has no
@@ -356,23 +357,41 @@ func (e *MarketplaceExecutor) readEditorCard(ctx context.Context, channel, ident
 		r, ids, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: identifier})
 		return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
 	}
-	card, err := p.findWBCard(ctx, identifier, match)
-	if err != nil {
-		return ce.RemoteCard{}, err
-	}
-	if card == nil && match == wbExactID && article != "" && article != identifier {
-		card, err = p.findWBCard(ctx, article, wbExactArticle)
+	if match == wbExactID && article != "" {
+		card, err := p.findLinkedWBCard(ctx, identifier, article)
 		if err != nil {
 			return ce.RemoteCard{}, err
 		}
-		if card != nil && card.ids.ProductID != identifier {
-			return ce.RemoteCard{}, errors.New("карточка Wildberries по артикулу имеет другой nmID; проверьте связь")
+		if card == nil {
+			return ce.RemoteCard{StaleLink: &ce.StaleLink{Status: "missing", PreviousID: identifier, Article: article}}, nil
 		}
+		remote, err := p.wbEditorCard(ctx, card)
+		if err == nil && card.ids.ProductID != identifier {
+			remote.StaleLink = &ce.StaleLink{Status: "replaced", PreviousID: identifier, Article: article}
+		}
+		return remote, err
+	}
+	card, err := p.findWBCard(ctx, identifier, match)
+	if err != nil {
+		return ce.RemoteCard{}, err
 	}
 	if card == nil {
 		return ce.RemoteCard{}, errors.New("связанная карточка не найдена на площадке")
 	}
 	return p.wbEditorCard(ctx, card)
+}
+
+func (p *CatalogPublisher) findLinkedWBCard(ctx context.Context, id, article string) (*wbCatalogCard, error) {
+	card, err := p.findWBCard(ctx, id, wbExactID)
+	if err != nil {
+		return nil, err
+	}
+	if card != nil && card.ids.OfferID == article {
+		return card, nil
+	}
+	// The old nmID can now belong to a different seller article. Route by the
+	// saved article and never write to that unrelated card.
+	return p.findWBCard(ctx, article, wbExactArticle)
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.

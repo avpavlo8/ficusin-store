@@ -35,14 +35,15 @@ type EditorChannel = catalogeditor.Channel
 type EditorMarketplace = catalogeditor.Marketplace
 type EditorSaby = catalogeditor.Saby
 type EditorVariantPlan struct {
-	ArticleSelections map[string]string `json:"articleSelections,omitempty"`
-	PriceMode         string            `json:"priceMode,omitempty"`
-	Flowwow           EditorChannel     `json:"flowwow"`
-	VariantID         int64             `json:"variantId"`
-	Saby              EditorSaby        `json:"saby"`
-	Marketplace       EditorMarketplace `json:"marketplace"`
-	OzonPrice         string            `json:"ozonPrice"`
-	WBPrice           string            `json:"wbPrice"`
+	wbInitialPrice    *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
+	ArticleSelections map[string]string             `json:"articleSelections,omitempty"`
+	PriceMode         string                        `json:"priceMode,omitempty"`
+	Flowwow           EditorChannel                 `json:"flowwow"`
+	VariantID         int64                         `json:"variantId"`
+	Saby              EditorSaby                    `json:"saby"`
+	Marketplace       EditorMarketplace             `json:"marketplace"`
+	OzonPrice         string                        `json:"ozonPrice"`
+	WBPrice           string                        `json:"wbPrice"`
 }
 
 func (v EditorVariantPlan) selectsNewArticle(channel string, ch EditorChannel) bool {
@@ -319,6 +320,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		replacing := map[string]bool{}
 		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon} {
+			if ch.StaleLinkID != "" && (channel != "wb" || !ch.ReplaceLink || ch.Article == nil || linked[channel] != ch.StaleLinkID) {
+				return fmt.Errorf("%w: связь площадки изменилась; откройте карточку заново", ErrInvalidInput)
+			}
 			if linked[channel] == "!ambiguous" || !ch.ReplaceLink || ch.Article == nil {
 				continue
 			}
@@ -330,6 +334,15 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				return err
 			}
 			replacing[channel] = article != strings.TrimSpace(*ch.Article)
+			if channel == "wb" && ch.StaleLinkID != "" {
+				if !resumeFailed {
+					return fmt.Errorf("%w: подтвердите цену восстановления через сохранение редактора", ErrInvalidInput)
+				}
+				if _, err := strconv.ParseUint(ch.StaleLinkID, 10, 64); err != nil || ch.StaleLinkID != linked[channel] || article != strings.TrimSpace(*ch.Article) {
+					return fmt.Errorf("%w: связь Wildberries изменилась; откройте карточку заново", ErrInvalidInput)
+				}
+				replacing[channel] = true
+			}
 		}
 		if ch := v.Flowwow; ch.ReplaceLink && ch.Article != nil {
 			replacing["flowwow"] = linked["flowwow"] != "" && linked["flowwow"] != strings.TrimSpace(*ch.Article)
@@ -367,7 +380,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			validation.Marketplace.Ozon.Enabled = true
 		}
 		if linked["wb"] != "" {
-			validation.Marketplace.WB.Enabled = linked["wb"] == "!ambiguous" && v.selectsNewArticle("wb", v.Marketplace.WB)
+			validation.Marketplace.WB.Enabled = v.Marketplace.WB.StaleLinkID != "" || linked["wb"] == "!ambiguous" && v.selectsNewArticle("wb", v.Marketplace.WB)
 		}
 		if linked["ozon"] != "" {
 			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.selectsNewArticle("ozon", v.Marketplace.Ozon)
@@ -531,9 +544,12 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				action = "resolve"
 				existing = ""
 				ch.Enabled = true
-				if ch.Mode == "link" && ch.ExistingID != "" {
+				if ch.Mode == "link" && ch.ExistingID != "" && ch.StaleLinkID == "" {
 					action = "link"
 				} else {
+					if ch.StaleLinkID == "" || ch.Mode != "link" {
+						ch.ExistingID = ""
+					}
 					ch.Mode = "create"
 				}
 			} else if existing != "" {
@@ -549,12 +565,21 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 				continue
 			}
-			if channel != "saby" && action == "create" {
-				if price <= 0 || len(images) == 0 {
+			channelImages := images
+			if channel == "flowwow" {
+				channelImages, err = editorFlowwowGallery(ctx, tx, productID, v.VariantID)
+				if err != nil {
+					return err
+				}
+			}
+			if channel != "saby" && (action == "create" || channel == "wb" && ch.StaleLinkID != "" && ch.ExistingID == "") {
+				if price <= 0 || len(channelImages) == 0 {
 					return fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
 				}
 			}
-			if existing != "" && (channel == "wb" || channel == "ozon") {
+			// An atomic editor save writes WB prices only via its confirmed preview.
+			// The separate plan API retains its unapproved price drafts.
+			if existing != "" && (channel == "wb" && !resumeFailed || channel == "ozon") {
 				text := v.WBPrice
 				if channel == "ozon" {
 					text = v.OzonPrice
@@ -602,7 +627,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return e
 				}
 			}
-			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": images, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
+			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": channelImages, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
+			if channel == "wb" && v.wbInitialPrice != nil && action == "resolve" {
+				payload["wbInitialPrice"] = v.wbInitialPrice
+			}
 			if channel == "saby" {
 				payload["action"], payload["existingId"] = action, existing
 			}
@@ -727,6 +755,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 	// A choice authorizes this save only, never a later save of the restored plan.
 	for i := range plan.Variants {
 		plan.Variants[i].ArticleSelections = nil
+		plan.Variants[i].Marketplace.WB.StaleLinkID = ""
 	}
 	raw, _ := json.Marshal(plan)
 	if _, err = tx.Exec(ctx, `INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,catalog_editor_canonical_plan($2)) ON CONFLICT(product_id) DO UPDATE SET config=EXCLUDED.config,updated_at=NOW()`, productID, raw); err != nil {
@@ -773,7 +802,7 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 			delete(c, "replaceLink")
 			// A repeated choice of the same article can identify a different
 			// remote card. Keep an explicitly selected target in its receipt.
-			if c["mode"] == "link" && c["article"] != nil && (channel == "ozon" || channel == "wb") {
+			if (c["mode"] == "link" || channel == "wb" && c["staleLinkId"] != nil && c["existingId"] != nil) && c["article"] != nil && (channel == "ozon" || channel == "wb") {
 				fingerprintPayload["confirmedLink"] = c["existingId"]
 			}
 			delete(c, "existingId")

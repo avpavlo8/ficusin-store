@@ -63,27 +63,28 @@ func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 		progress.Ambiguous = true
 	}
 	beforeWrite := progress.Stage == "" || progress.Stage == "price-send" || progress.Stage == "price-native-send"
-	if beforeWrite {
-		reason, e := PriceSnapshotCurrent(ctx, tx, req, channel, mode, origin)
-		if e != nil {
-			return e
-		}
-		if reason != "" {
-			_, e = tx.Exec(ctx, "UPDATE catalog_editor_price_publications SET status='superseded',message=$2,lease_until=NULL,claim_token='',updated_at=NOW() WHERE id=$1", id, reason)
-			if e != nil {
-				return e
-			}
-			return tx.Commit(ctx)
-		}
-	}
+
 	if beforeWrite {
 		busy, err := PriceContentBusy(ctx, tx, variant, channel, mode)
 		if err != nil {
 			return err
 		}
-		if busy {
-			_, err = tx.Exec(ctx, "UPDATE catalog_editor_price_publications SET next_attempt_at=NOW()+INTERVAL '10 seconds' WHERE id=$1", id)
+		// During a WB replacement the old link is expected until the content
+		// worker has bound the confirmed nmID. No price may be sent before then.
+		if !busy || req.Price.WBPreviousLinkID == "" {
+			reason, err := PriceSnapshotCurrent(ctx, tx, req, channel, mode, origin)
 			if err != nil {
+				return err
+			}
+			if reason != "" {
+				if _, err = tx.Exec(ctx, "UPDATE catalog_editor_price_publications SET status='superseded',message=$2,lease_until=NULL,claim_token='',updated_at=NOW() WHERE id=$1", id, reason); err != nil {
+					return err
+				}
+				return tx.Commit(ctx)
+			}
+		}
+		if busy {
+			if _, err = tx.Exec(ctx, "UPDATE catalog_editor_price_publications SET next_attempt_at=NOW()+INTERVAL '10 seconds' WHERE id=$1", id); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

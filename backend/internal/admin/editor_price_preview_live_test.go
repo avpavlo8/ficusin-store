@@ -10,6 +10,7 @@ import (
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
+	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -89,6 +90,79 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	}
 	prices := previewPrices{"wb": 100, "ozon": 100, "flowwow": 100}
 	repo.WithEditorPriceReader(prices)
+	t.Run("unchanged retail checks WB in both directions and sends only the approved price", func(t *testing.T) {
+		const site = 10000
+		change := RetailPriceChange{VariantID: v, SitePriceMinor: site, CheckWBPrice: true}
+		for _, old := range []int64{99999999, 100} {
+			prices["wb"] = old
+			preview, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{change})
+			must(err)
+			if len(preview.Prices) != 1 {
+				t.Fatalf("expected WB comparison: %+v", preview)
+			}
+			line := preview.Prices[0]
+			if line.Channel != "wb" || line.PreviousMinor != old || (old == 100) != (line.NextMinor > old) {
+				t.Fatalf("incorrect comparison: %+v", line)
+			}
+			var rev int64
+			var saveID string
+			must(pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&rev, &saveID))
+			cmd := EditorCommit{Base: &rev, SaveID: saveID, PriceApproval: preview.Fingerprint}
+			_, err = repo.CommitEditor(ctx, actor, product.ID, cmd)
+			must(err)
+			_, err = repo.CommitEditor(ctx, actor, product.ID, cmd)
+			must(err)
+			var request ce.Request
+			must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND approved_at IS NOT NULL`, v).Scan(&request))
+			base, discount := procurement.WildberriesPriceFields(request.Price.PriceMinor, *request.Price.CompareAtMinor)
+			if base*(100-discount) != line.NextMinor || *request.Price.PreviousMinor != old {
+				t.Fatalf("queued price differs from approval: %+v", request.Price)
+			}
+			exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
+			prices["wb"] = line.NextMinor
+			same, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{change})
+			must(err)
+			if len(same.Prices) != 0 {
+				t.Fatalf("unchanged WB prompted: %+v", same)
+			}
+		}
+		prices["wb"] = 0
+		warning, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{change})
+		must(err)
+		if len(warning.Prices) != 0 || len(warning.Warnings) != 1 {
+			t.Fatalf("unavailable price: %+v", warning)
+		}
+		var rev int64
+		var saveID string
+		must(pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&rev, &saveID))
+		_, err = repo.CommitEditor(ctx, actor, product.ID, EditorCommit{Base: &rev, SaveID: saveID, PriceApproval: warning.Fingerprint})
+		must(err)
+		prices["wb"] = 100
+		manual := int64(234500)
+		change.WBPriceMinor = &manual
+		preview, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{change})
+		must(err)
+		if len(preview.Prices) != 1 {
+			t.Fatalf("manual price not compared: %+v", preview)
+		}
+		conf := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "manual", WBPrice: "2345", Marketplace: EditorMarketplace{Ozon: EditorChannel{PublicationPaused: true}}, Flowwow: EditorChannel{PublicationPaused: true}}}}
+		must(pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&rev, &saveID))
+		cmd := EditorCommit{Base: &rev, SaveID: saveID, Config: &conf}
+		if _, err = repo.CommitEditor(ctx, actor, product.ID, cmd); err == nil {
+			t.Fatal("unconfirmed manual price accepted")
+		}
+		cmd.PriceApproval = preview.Fingerprint
+		_, err = repo.CommitEditor(ctx, actor, product.ID, cmd)
+		must(err)
+		var explicit ce.Request
+		must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND price_origin='explicit' AND approved_at IS NOT NULL`, v).Scan(&explicit))
+		if explicit.Price.PriceMinor != manual {
+			t.Fatalf("wrong manual price %+v", explicit.Price)
+		}
+		exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
+		exec("DELETE FROM catalog_editor_publications WHERE variant_id=$1", v)
+		exec("DELETE FROM catalog_editor_plans WHERE product_id=$1", product.ID)
+	})
 	next := int64(123400)
 	packageEdits := map[string]any{"package_length_cm": float64(25), "package_winter_length_cm": float64(25)}
 	changes := []RetailPriceChange{{VariantID: v, SitePriceMinor: next, Attributes: packageEdits}}
@@ -146,5 +220,32 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	must(pool.QueryRow(ctx, "SELECT channel FROM catalog_editor_price_publications WHERE variant_id=$1 AND status='queued'", v).Scan(&ch))
 	if ch != "flowwow" {
 		t.Fatal(ch)
+	}
+}
+
+func TestOptionalWBChecksShareBudgetAndWarning(t *testing.T) {
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		reader sellerPriceReader
+	}{
+		{"shared deadline", expired, previewPrices{"wb": 123400}}, {"unconfigured", context.Background(), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := PostgresRepository{editorPriceReader: tc.reader}
+			rows := []frozenSellerPrice{{OptionalWB: true, Retail: 100}, {OptionalWB: true, Retail: 100}, {OptionalWB: true, Retail: 100}}
+			out := EditorPricePreview{}
+			err := repo.compareSellerPrices(context.Background(), tc.ctx, rows, nil, &out)
+			if err != nil || len(out.Prices) != 0 || len(out.Warnings) != 1 {
+				t.Fatalf("unexpected result %+v %v", out, err)
+			}
+			for _, row := range rows {
+				if !row.UnavailableWB {
+					t.Fatal("unverified price could be sent")
+				}
+			}
+		})
 	}
 }

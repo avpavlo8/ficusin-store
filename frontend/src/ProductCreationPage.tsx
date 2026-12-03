@@ -13,7 +13,6 @@ import { useFlowwowRetailQuote } from "./useFlowwowRetailQuote";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
 import { EditorMergeCards } from "./EditorMergeCards";
 import { EditorPriceConfirmation, type EditorPricePreview } from "./EditorPriceConfirmation";
-import { EditorPricePublications } from "./EditorPricePublications";
 import { NumericInput } from "./NumericInput";
 import { AutoTextarea } from "./AutoTextarea";
 import { categoryVariantName } from "./variantNaming";
@@ -558,6 +557,7 @@ export function ProductCreationPage({
               ) {
                 ch.article = "";
                 ch.linkedArticle = "";
+                ch.staleLinkId = undefined;
                 ch.existingId = "";
                 ch.mode = "create";
                 ch.enabled = false;
@@ -736,6 +736,9 @@ export function ProductCreationPage({
       api<{
         cards: Partial<Record<"wb" | "ozon", RemoteMarketplaceCard>>;
         errors: Record<string, string>;
+        staleLinks?: {
+          wb?: { previousId: string; article: string; status: "missing" | "replaced" };
+        };
       }>(`/api/v1/admin/products/${productId}/marketplace-cards?variantId=${variantId}`)
         .then((data) => {
           if (!active) return;
@@ -747,6 +750,19 @@ export function ProductCreationPage({
           const verified: VerifiedArticles = {};
           const cards = { ...data.cards };
           const links: Record<string, string> = JSON.parse(marketplaceLinkKey);
+          const stale = data.staleLinks?.wb;
+          const wb = value.wb;
+          const recovering = !!(
+            stale &&
+            !data.errors.wb &&
+            stale.previousId === links.wb &&
+            stale.article &&
+            stale.article === wb.linkedArticle &&
+            stale.article === wb.article?.trim() &&
+            !wb.publicationPaused &&
+            (!wb.replaceLink || wb.staleLinkId === stale.previousId) &&
+            (stale.status === "missing" ? !cards.wb : stale.status === "replaced" && cards.wb)
+          );
           for (const channel of ["wb", "ozon"] as const) {
             if (ambiguousChannels.includes(channel)) {
               delete cards[channel];
@@ -768,7 +784,8 @@ export function ProductCreationPage({
               (expected && card.externalIds.offerId !== expected) ||
               (channel === "wb" &&
                 /^\d+$/.test(links.wb) &&
-                card.externalIds.productId !== links.wb)
+                card.externalIds.productId !== links.wb &&
+                !(recovering && stale.status === "replaced"))
             ) {
               delete cards[channel];
               data.errors[channel] ||=
@@ -789,6 +806,30 @@ export function ProductCreationPage({
             originalDescription: initialContent?.description ?? original.current?.description,
             sku: row.sku,
           });
+          if (recovering && (stale.status === "missing" || verified.wb === stale.article)) {
+            merged.wb = {
+              ...merged.wb,
+              article: stale.article,
+              linkedArticle: stale.article,
+              enabled: true,
+              replaceLink: true,
+              staleLinkId: stale.previousId,
+              articleCheck: stale.status === "missing" ? "absent" : "found",
+              mode: stale.status === "missing" ? "create" : "link",
+              existingId: cards.wb?.externalIds.productId || "",
+            };
+          } else if (
+            wb.staleLinkId &&
+            verified.wb &&
+            cards.wb?.externalIds.productId === links.wb
+          ) {
+            merged.wb = {
+              ...merged.wb,
+              existingId: links.wb,
+              staleLinkId: undefined,
+              articleCheck: "found",
+            };
+          }
           if (JSON.stringify(merged) !== JSON.stringify(value))
             update({
               variants: rows.map((item) =>
@@ -1187,16 +1228,41 @@ export function ProductCreationPage({
       let priceApproval = approvedPrices?.fingerprint;
       let priceWarnings = approvedPrices?.warnings;
       if (!created && canManage && !priceApproval) {
-        const changed = variants.flatMap((item) => {
+        const priceChecks = variants.flatMap((item) => {
           const old = serverVariants.current.find((row) => row.id === item.serverId);
+          if (!old || item.removePending || item.archived) return [];
           const sitePriceMinor = Math.round(Number(item.price) * 100);
-          if (
-            !old ||
-            item.removePending ||
-            item.archived ||
-            sitePriceMinor === Math.round(old.price * 100)
-          )
-            return [];
+          const retailChanged = sitePriceMinor !== Math.round(old.price * 100);
+          const excludedChannels = (["wb", "ozon", "flowwow"] as const).filter((ch) => {
+            const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
+            return config?.publicationPaused || config?.replaceLink;
+          });
+          const wbLink = channelLinks[String(old.id)]?.wb;
+          const wb = item.marketplace.wb;
+          const wbRecovery =
+            wb.staleLinkId &&
+            wb.staleLinkId === wbLink &&
+            wb.article?.trim() &&
+            !wb.publicationPaused &&
+            wb.replaceLink &&
+            (wb.articleCheck === "absent" || (wb.articleCheck === "found" && wb.existingId))
+              ? {
+                  previousId: wb.staleLinkId,
+                  article: wb.article.trim(),
+                  ...(wb.articleCheck === "found" && { targetId: wb.existingId }),
+                }
+              : undefined;
+          const linkedWB =
+            !!wbLink &&
+            wbLink !== "!ambiguous" &&
+            (!excludedChannels.includes("wb") || !!wbRecovery);
+          if (!retailChanged && !linkedWB) return [];
+          let wbPriceMinor: number | undefined;
+          if (linkedWB && item.marketplacePriceMode === "manual") {
+            wbPriceMinor = Math.round(Number(item.wb.price) * 100);
+            if (!Number.isSafeInteger(wbPriceMinor) || wbPriceMinor <= 0)
+              throw new Error(`Укажите положительную цену Wildberries для варианта ${item.label}.`);
+          }
           const attributes = Object.fromEntries(
             packageDimensionCodes
               .filter((code) => (item.attributes[code] ?? null) !== (old.attributes[code] ?? null))
@@ -1206,24 +1272,22 @@ export function ProductCreationPage({
             {
               variantId: old.id,
               sitePriceMinor,
-              ...(canManage && {
-                excludedChannels: (["wb", "ozon", "flowwow"] as const).filter((ch) => {
-                  const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
-                  return config?.publicationPaused || config?.replaceLink;
-                }),
-              }),
+              excludedChannels,
+              ...((!retailChanged || wbRecovery) && { checkWBPrice: true }),
+              ...(wbRecovery && { wbRecovery }),
+              ...(wbPriceMinor !== undefined && { wbPriceMinor }),
               ...(Object.keys(attributes).length && { attributes }),
             },
           ];
         });
-        if (changed.length) {
+        if (priceChecks.length) {
           let preview: EditorPricePreview;
           try {
             preview = await api<EditorPricePreview>(
               `/api/v1/admin/products/${targetProduct.id}/editor-price-preview`,
               {
                 method: "POST",
-                body: JSON.stringify({ variants: changed }),
+                body: JSON.stringify({ variants: priceChecks }),
                 signal: AbortSignal.timeout(30000),
               },
             );
@@ -2516,17 +2580,6 @@ export function ProductCreationPage({
                   }
                 />
               </fieldset>
-              {typeof productId === "number" && productId > 0 && (
-                <EditorPricePublications
-                  productId={productId}
-                  variantId={variant.serverId}
-                  draftPriceMinor={Math.round(Number(variant.price) * 100)}
-                  saving={saving}
-                  revision={collectionsRevision}
-                  canManage={canManage}
-                />
-              )}
-
               {channelStatuses
                 .filter((status) => status.variantId === variant.serverId)
                 .map((status) => (

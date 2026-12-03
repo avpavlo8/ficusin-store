@@ -2,6 +2,8 @@ package catalogeditor
 
 import "slices"
 
+const FlowwowGalleryLimit = 6
+
 // SitePhotoBaseline belongs to an individual publication, not the editor draft.
 // A queued revision receives its baseline when the preceding revision finishes.
 type SitePhotoBaseline struct {

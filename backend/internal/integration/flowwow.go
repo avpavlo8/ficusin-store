@@ -386,20 +386,10 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{Progress: p}, e
 			}
 		} else {
-			after := r.Images
-			if p.SitePhotos == nil {
-				after = flowwowImages(after)
-			}
-			changes, err := catalogGalleryDelta(ctx, nil, remote.Images, p.SitePhotos, after)
-			if err != nil {
-				return ce.Result{Progress: p}, err
-			}
-			r.Images = changes.apply(remote.Images)
-			if len(r.Images) > 6 {
-				return result("update", "needs_attention", "Flowwow допускает до 6 фото. Изменения не отправлены, чтобы сохранить фотографии площадки"), nil
-			}
+			r.Images = flowwowImages(r.Images)
 			count := len(r.Images)
-			p.PhotoCount, p.PhotoWrite = &count, changes.Added
+			p.PhotoCount = &count
+			p.PhotoWrite = r.Images
 			item, e = c.productPayload(ctx, r, offer, remote)
 			if e != nil {
 				return ce.Result{}, e
@@ -452,13 +442,13 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			return flowwowMeasurementReadback(r, p, remote), nil
 		}
 		photosVerified := false
-		if remote != nil {
-			photosVerified = len(remote.Images) == len(flowwowImages(r.Images))
-			if p.PhotoCount != nil {
-				photosVerified, e = catalogPhotoWriteConfirmed(ctx, nil, remote.Images, p)
-				if e != nil {
-					return ce.Result{Progress: p}, e
+		if remote != nil && fmt.Sprint(remote.ProductID) == p.IDs.ProductID {
+			photosVerified, e = flowwowGalleryConfirmed(ctx, nil, flowwowImages(r.Images), remote.Images)
+			if e != nil {
+				if p.Checks >= 100 {
+					return result("verify", "needs_attention", "Не удалось прочитать фотографии для проверки галереи Flowwow"), nil
 				}
+				return result("verify", "queued", "Повторяем чтение фотографий для проверки галереи Flowwow"), nil
 			}
 		}
 		verifyInitialPrice := (r.Action == "create" || r.Action == "resolve") && p.PhotoCount == nil
@@ -614,8 +604,8 @@ func (c *FlowwowClient) readFlowwowFields(ctx context.Context, category string) 
 
 // Flowwow accepts at most six photos, ordered with the cover first.
 func flowwowImages(images []string) []string {
-	if len(images) > 6 {
-		return images[:6]
+	if len(images) > ce.FlowwowGalleryLimit {
+		return images[:ce.FlowwowGalleryLimit]
 	}
 	return images
 }

@@ -1455,6 +1455,15 @@
   padding: 0.5rem 0.3rem;
   border-bottom: 1px solid #d5ded6;
 }
+.editor-price-before {
+  color: #624700;
+  background: #fff3cc;
+}
+.editor-price-after {
+  color: #164b32;
+  background: #e2f2e7;
+  font-weight: 600;
+}
 .editor-price-confirmation .dialog-actions {
   display: flex;
   justify-content: flex-end;
