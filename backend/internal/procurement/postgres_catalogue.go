@@ -1418,6 +1418,32 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 			return OrderDetail{}, err
 		}
 	}
+	if input.ConfirmSuggestedPair {
+		if len(input.InvoiceLineIDs) != 1 {
+			return OrderDetail{}, ErrInvalidInput
+		}
+		var eligible bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines p JOIN procurement_order_lines i ON i.procurement_order_id=p.procurement_order_id
+        WHERE p.id=$1 AND i.id=$2 AND p.reconciliation_status='missing' AND i.reconciliation_status='added'
+        AND i.receiving_mode='catalog' AND p.ordered_qty=i.invoiced_qty AND p.expected_unit_price=i.unit_price
+        AND (p.canonical_variant_id IS NULL OR i.canonical_variant_id IS NULL OR p.canonical_variant_id=i.canonical_variant_id)
+        AND (p.saby_id IS NULL OR i.saby_id IS NULL OR p.saby_id=i.saby_id))`, lineID, input.InvoiceLineIDs[0]).Scan(&eligible); err != nil {
+			return OrderDetail{}, err
+		}
+		if !eligible {
+			return OrderDetail{}, &UserFacingError{Message: "Предложение изменилось. Обновите список и проверьте пару."}
+		}
+	}
+	if input.PotDiameterCM != nil || input.HeightCM != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO procurement_invoice_size_corrections AS c(order_line_id,document_id,source_line,source_page,pot_diameter_cm,height_cm)
+            SELECT l.id,l.procurement_document_id,l.source_line,l.source_page,COALESCE($2::numeric,sz.pot_diameter_cm),COALESCE($3::numeric,sz.height_cm)
+            FROM procurement_order_lines l JOIN procurement_invoice_dimensions sz ON sz.line_id=l.id
+            WHERE l.id=$1 AND l.procurement_document_id IS NOT NULL
+            ON CONFLICT(order_line_id) DO UPDATE SET document_id=EXCLUDED.document_id,source_line=EXCLUDED.source_line,source_page=EXCLUDED.source_page,
+            pot_diameter_cm=EXCLUDED.pot_diameter_cm,height_cm=EXCLUDED.height_cm`, lineID, input.PotDiameterCM, input.HeightCM); err != nil {
+			return OrderDetail{}, err
+		}
+	}
 	if input.InvoiceLineIDs != nil {
 		if err := appendInvoiceLinesToPlan(ctx, tx, actor.CustomerID, orderID, lineID, input.InvoiceLineIDs); err != nil {
 			return OrderDetail{}, err
@@ -1441,7 +1467,7 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 			expected_unit_price = CASE WHEN $2 THEN $3 ELSE expected_unit_price END,
 			pot_diameter_cm = CASE WHEN $4 THEN $5 ELSE pot_diameter_cm END,
 			height_cm = CASE WHEN $6 THEN $7 ELSE height_cm END,
-            dimensions_reviewed = CASE WHEN $4 OR $6 THEN COALESCE(CASE WHEN $4 THEN $5 ELSE pot_diameter_cm END,0)>0 AND COALESCE(CASE WHEN $6 THEN $7 ELSE height_cm END,0)>0 ELSE dimensions_reviewed END,
+            dimensions_reviewed = CASE WHEN $4 OR $6 THEN FALSE ELSE dimensions_reviewed END,
 			load_unit = CASE WHEN $8 THEN $9 ELSE load_unit END,
 			comparison_accepted = CASE WHEN $10 THEN $11 ELSE comparison_accepted END,
 			comparison_note = CASE WHEN $12 THEN $13 ELSE comparison_note END,

@@ -173,12 +173,13 @@ type OrderCosts struct {
 }
 
 type OrderDetail struct {
-	UnifiedPreview *UnifiedOrderPreview `json:"unifiedPreview,omitempty"`
-	Order          OrderSummary         `json:"order"`
-	Costs          OrderCosts           `json:"costs"`
-	Validation     OrderValidation      `json:"validation"`
-	Lines          []OrderLine          `json:"lines"`
-	Batches        []ActionBatch        `json:"batches"`
+	ReceiptSizeChannels []string             `json:"receiptSizeChannels,omitempty"`
+	UnifiedPreview      *UnifiedOrderPreview `json:"unifiedPreview,omitempty"`
+	Order               OrderSummary         `json:"order"`
+	Costs               OrderCosts           `json:"costs"`
+	Validation          OrderValidation      `json:"validation"`
+	Lines               []OrderLine          `json:"lines"`
+	Batches             []ActionBatch        `json:"batches"`
 }
 
 type OrderValidation struct {
@@ -212,6 +213,11 @@ type ReceivingAllocation struct {
 }
 
 type OrderLine struct {
+	InvoiceDocumentID            *int64                       `json:"invoiceDocumentId,omitempty"`
+	InvoicePotDiameterCM         *float64                     `json:"invoicePotDiameterCm,omitempty"`
+	InvoiceHeightCM              *float64                     `json:"invoiceHeightCm,omitempty"`
+	ReceiptPotDiameterCM         *float64                     `json:"receiptPotDiameterCm,omitempty"`
+	ReceiptHeightCM              *float64                     `json:"receiptHeightCm,omitempty"`
 	PublicationValues            map[string]PublicationValues `json:"publicationValues,omitempty"`
 	CatalogueName                string                       `json:"catalogueName"`
 	CataloguePotDiameterCM       *float64                     `json:"cataloguePotDiameterCm,omitempty"`
@@ -349,6 +355,7 @@ type OrderStatusUpdate struct {
 }
 
 type OrderLineUpdate struct {
+	ConfirmSuggestedPair bool                    `json:"confirmSuggestedPair,omitempty"`
 	SiteVariantID        *int64                  `json:"siteVariantId,omitempty"`
 	ChannelPrices        map[string]int64        `json:"channelPrices"`
 	RetailOverrideRUB    *int64                  `json:"retailOverrideRub"`

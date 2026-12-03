@@ -148,7 +148,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 				return result("needs_attention", "Для изменения размеров нужна существующая карточка СБИС с подтверждённой связью.")
 			}
 			s.Stage = "save"
-			return result("queued", "Подготавливаем обновление диаметра в названии карточки СБИС.")
+			return result("queued", "Подготавливаем обновление размеров в названии карточки СБИС.")
 		}
 		if r.Saby.Mode == "link" && r.Action != "update" && !native.Created {
 			s.Stage = "done"
@@ -298,7 +298,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			return result("queued", "Ответ сохранения СБИС не получен. Проверяем фактические данные без повторного создания.")
 		}
 		if r.ProcurementMeasurements {
-			return result("queued", "Проверяем новый диаметр в названии карточки СБИС.")
+			return result("queued", "Проверяем новые размеры в названии карточки СБИС.")
 		}
 		return result("queued", "СБИС принял сохранение. Проверяем цену, описание, штрихкод и фотографии.")
 	}
@@ -320,11 +320,11 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			for _, field := range []string{"Name", "NameBase"} {
 				name, err := card.scalarString(field)
 				if err != nil || name != strings.TrimSpace(r.Name) {
-					return result("needs_attention", "СБИС ещё не подтвердил новый диаметр в названии карточки. Повторный запрос не отправлялся.")
+					return result("needs_attention", "СБИС ещё не подтвердил новые размеры в названии карточки. Повторный запрос не отправлялся.")
 				}
 			}
 			s.Stage, s.Ambiguous = "done", false
-			return result("synced", "СБИС подтвердил диаметр в названии карточки.")
+			return result("synced", "СБИС подтвердил размеры в названии карточки.")
 		}
 		// First prove every content field and configured-list price from the
 		// frozen Update, including legacy receipts which did not send a main

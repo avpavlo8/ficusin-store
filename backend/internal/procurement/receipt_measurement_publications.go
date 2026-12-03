@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var sabyMeasurementNameSuffix = regexp.MustCompile(`(?i)\s+[dд]\s*\d+(?:[.,]\d+)?(?:\s*см)?$`)
+var sabyMeasurementNameSuffix = regexp.MustCompile(`(?i)\s+[dд]\s*\d+(?:[.,]\d+)?(?:\s*см)?(?:\s*·\s*h\s*\d+(?:[.,]\d+)?(?:\s*см)?)?$`)
+
+var sabyReceiptHeight = regexp.MustCompile(`(?i)\bH\s*([0-9]+(?:[.,][0-9]+)?)\s*см$`)
 
 type measurementPublication struct {
 	channel    string
@@ -57,12 +59,13 @@ ORDER BY p.channel FOR UPDATE OF p`, m.variantID, channel)
 	}
 	queued := make([]string, 0, len(publications))
 	for _, p := range publications {
-		if p.linkedID == "" || p.channel == "saby" && !potChanged {
+		if p.linkedID == "" {
 			continue
 		}
 		if channel == "saby" {
 			remotePot := parseDimension(p.remoteName, potPattern)
-			if remotePot != nil && *remotePot == m.pot && len(p.pending) == 0 &&
+			remoteHeight := parseDimension(p.remoteName, sabyReceiptHeight)
+			if remotePot != nil && *remotePot == m.pot && remoteHeight != nil && *remoteHeight == m.height && len(p.pending) == 0 &&
 				oneOf(p.status, "created", "linked", "synced") {
 				continue
 			}
@@ -160,16 +163,16 @@ func (p measurementPublication) nextMeasurements(m checkedProcurementMeasurement
 	if dimensions == nil {
 		dimensions = map[string]float64{}
 	}
-	if potChanged {
+	if potChanged || p.channel == "saby" {
 		dimensions["pot_diameter_cm"] = m.pot
 	}
-	if heightChanged && p.channel != "saby" {
+	if heightChanged || p.channel == "saby" {
 		dimensions["height_cm"] = m.height
 	}
 	put("attributes", dimensions)
 	if p.channel == "saby" {
 		name := strings.TrimSpace(sabyMeasurementNameSuffix.ReplaceAllString(strings.TrimSpace(m.name), ""))
-		put("name", name+" D"+strconv.FormatFloat(m.pot, 'f', -1, 64))
+		put("name", name+" D"+strconv.FormatFloat(m.pot, 'f', -1, 64)+" · H"+strconv.FormatFloat(m.height, 'f', -1, 64)+" см")
 		put("sabyId", p.linkedID)
 	}
 	raw, err := json.Marshal(fields)

@@ -739,6 +739,11 @@ export type ProcurementPublicationValues = {
 export type ProcurementOrderLine = {
   publicationValues?: Record<string, ProcurementPublicationValues>;
   catalogueName?: string;
+  invoiceDocumentId?: number;
+  invoicePotDiameterCm?: number;
+  invoiceHeightCm?: number;
+  receiptPotDiameterCm?: number;
+  receiptHeightCm?: number;
   cataloguePotDiameterCm?: number;
   catalogueHeightCm?: number;
   canonicalVariantId?: number;
@@ -825,6 +830,7 @@ export type ProcurementValidation = {
 };
 
 export type ProcurementOrderDetail = {
+  receiptSizeChannels?: string[];
   unifiedPreview?: ProcurementUnifiedPreview;
   order: ProcurementOrder;
   costs: {

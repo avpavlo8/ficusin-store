@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -45,12 +45,13 @@ func TestCheckedProcurementMeasurementsUpdateSiteAndQueueLinkedVersion(t *testin
 	_, err = tx.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,fingerprint,status,payload,progress)
 VALUES($1,'wb','mock','prior','synced',jsonb_build_object('variantId',$1::bigint,'productId',$2::bigint,'action','update','existingId',$3::text,'name','Saved vendor copy','attributes',jsonb_build_object('pot_diameter_cm',12,'height_cm',28)),jsonb_build_object('ids',jsonb_build_object('productId',$3::text)))`, variant, product, key)
 	must(err)
-	if err = checkProcurementReceiptMeasurements(ctx, tx, purchase); err == nil || !strings.Contains(err.Error(), "1 строках") {
-		t.Fatalf("expected the unchecked invoice line to block receipt, got %v", err)
-	}
-	_, err = tx.Exec(ctx, `UPDATE procurement_order_lines SET dimensions_reviewed=TRUE WHERE id=$1`, line)
-	must(err)
 	must(finalizeProcurementReceipt(ctx, tx, purchase))
+	input := ReceiptSizeUpdate{Items: []ReceiptSize{{LineID: line, DocumentID: document, VariantID: variant, Pot: 14.5, Height: 31.25}}}
+	channels, err := applyReceiptSizes(ctx, tx, Actor{}, purchase, input)
+	must(err)
+	if len(channels) != 1 || channels[0] != "wb" {
+		t.Fatalf("expected WB update, got %v", channels)
+	}
 	var pot, height float64
 	var price int64
 	var label string
@@ -64,7 +65,11 @@ VALUES($1,'wb','mock','prior','synced',jsonb_build_object('variantId',$1::bigint
 	if status != "prepared" || action != "update" || savedName != "Saved vendor copy" || !measurements || pot != 14.5 || height != 31.25 {
 		t.Fatalf("external measurement status=%q action=%q name=%q only=%v pot=%v height=%v", status, action, savedName, measurements, pot, height)
 	}
-	must(finalizeProcurementReceipt(ctx, tx, purchase))
+	channels, err = applyReceiptSizes(ctx, tx, Actor{}, purchase, input)
+	must(err)
+	if len(channels) != 0 {
+		t.Fatal("duplicate external update")
+	}
 	var audits int
 	must(tx.QueryRow(ctx, `SELECT COUNT(*) FROM admin_audit_log WHERE action='procurement.variant.measurements' AND entity_id=$1`, fmt.Sprint(variant)).Scan(&audits))
 	if audits != 1 {

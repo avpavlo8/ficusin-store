@@ -50,7 +50,7 @@ func TestFlowwowProcurementMeasurementsUseDeclaredCentimeters(t *testing.T) {
 	}
 }
 
-func TestSabyProcurementMeasurementUpdatesOnlyDiameterInName(t *testing.T) {
+func TestSabyProcurementMeasurementUpdatesPotAndHeightInName(t *testing.T) {
 	fixture := newSabyEditorNativeFixture(t)
 	fixture.lostUpdate = true
 	preserved := map[string][]byte{}
@@ -59,7 +59,7 @@ func TestSabyProcurementMeasurementUpdatesOnlyDiameterInName(t *testing.T) {
 	}
 	request := ce.Request{
 		ProcurementMeasurements: true, Action: "update", ExistingID: "1101", SabyID: "1101",
-		SabyUUID: "0f56c2bd-2669-473f-9b94-875d521998a7", Name: "Адениум D14.5",
+		SabyUUID: "0f56c2bd-2669-473f-9b94-875d521998a7", Name: "Адениум D14.5 · H30 см",
 	}
 	result := driveSabyEditorFixture(t, fixture.publisher(), request, ce.Progress{})
 	if result.Status != "synced" || fixture.creates != 0 || fixture.updates != 1 || fixture.uploads != 0 || result.Progress.Ambiguous {

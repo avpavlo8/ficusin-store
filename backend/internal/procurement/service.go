@@ -33,6 +33,7 @@ type Store interface {
 	CreatePlan(context.Context, Actor, PlanCreate) (OrderSummary, error)
 	OrderDetail(context.Context, int64) (OrderDetail, error)
 	ApprovedSabyPriceExportLines(context.Context, int64) ([]OrderLine, error)
+	SaveReceiptSizes(context.Context, Actor, int64, ReceiptSizeUpdate) (OrderDetail, error)
 	CalculateOrder(context.Context, Actor, int64, CalculationInput) (OrderDetail, error)
 	UpdateOrderStatus(context.Context, Actor, int64, OrderStatusUpdate) (OrderDetail, error)
 	DeleteOrder(context.Context, Actor, int64) error
@@ -172,7 +173,7 @@ func (service *Service) MeasurementPDF(ctx context.Context, orderID int64) ([]by
 		return nil, "", ErrInvalidInput
 	}
 	content, _, err := BuildMeasurementPDF(detail)
-	return content, fmt.Sprintf("measurements-%d.pdf", orderID), err
+	return content, fmt.Sprintf("receiving-sheet-%d.pdf", orderID), err
 }
 
 func NewServiceWithExecutor(store Store, executor Executor) *Service {

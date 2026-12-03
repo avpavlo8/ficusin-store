@@ -266,16 +266,15 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       {...first,id:1003,rawName:"Исключённая строка",invoiceExcluded:true,dimensionWarning:"Карточка D10, инвойс D12"},
       {...first,id:1004,rawName:"Проверенная строка",dimensionsReviewed:true,dimensionWarning:""},
     ];
+    Object.assign(orderDetail.lines[0],{canonicalVariantId:901,invoiceDocumentId:7,catalogueName:"Бонсай D10",cataloguePotDiameterCm:10,catalogueHeightCm:20,invoicePotDiameterCm:12,invoiceHeightCm:20,matchStatus:"confirmed",receivingMode:"catalog"});
     orderDetail.validation.unmatched=0;
-    orderDetail.validation.blockers=[...orderDetail.lines.filter(line=>!line.invoiceExcluded && line.dimensionWarning).map(line=>`${line.rawName}: ${line.dimensionWarning}`),...(options.blockers || [])];
+    orderDetail.validation.blockers=options.blockers||[];
+    orderDetail.validation.canCalculate=!orderDetail.validation.blockers.length;
     await page.exposeFunction("procurementDimensionFixture",(path:string,rawBody:string)=>{
-      if(path.includes("/order-lines/")) {
-        const id=Number(path.split("/").at(-1)); const line=orderDetail.lines.find(line=>line.id===id)!;
-        const body=JSON.parse(rawBody);
-        if(!(body.potDiameterCm>0 && body.heightCm>0))throw new Error("Invalid dimensions");
-        Object.assign(line,body,{dimensionsReviewed:true,dimensionWarning:""});
-        orderDetail.validation.blockers=[...orderDetail.lines.filter(line=>!line.invoiceExcluded && line.dimensionWarning).map(line=>`${line.rawName}: ${line.dimensionWarning}`),...(options.blockers || [])];
-        orderDetail.validation.canCalculate=orderDetail.validation.blockers.length===0;
+      if(path.endsWith("/measurements")) {
+        const {items}=JSON.parse(rawBody);
+        if(items.length!==1 || items[0].lineId!==1001 || items[0].previousPotDiameterCm!==10)throw new Error("Unexpected receipt selection");
+        Object.assign(orderDetail.lines[0],{receiptPotDiameterCm:items[0].potDiameterCm,receiptHeightCm:items[0].heightCm,cataloguePotDiameterCm:items[0].potDiameterCm,catalogueHeightCm:items[0].heightCm});
       }
       return orderDetail;
     });
@@ -341,7 +340,7 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
     window.fetch = (input, init) => {
       const raw = typeof input === "string" ? input : input instanceof Request ? input.url : input.toString();
       const path = new URL(raw, window.location.origin).pathname;
-      if(dimensionReview && (path === "/api/v1/admin/procurement/orders/4" || path.startsWith("/api/v1/admin/procurement/order-lines/"))) {
+      if(dimensionReview && (path === "/api/v1/admin/procurement/orders/4" || path === "/api/v1/admin/procurement/orders/4/measurements")) {
         return (window as unknown as {procurementDimensionFixture:(path:string,body:string)=>Promise<unknown>}).procurementDimensionFixture(path,String(init?.body || "{}")).then(json);
       }
       if(catalogMatch && ["/api/v1/admin/procurement","/api/v1/admin/procurement/orders/4","/api/v1/admin/procurement/aliases/9","/api/v1/admin/procurement/order-lines/1001"].includes(path)){
@@ -1131,6 +1130,9 @@ test("@desktop @phone invoice picker stays in viewport from a scrolled row and r
   await trigger.click();
   await picker.getByRole("button", { name: "Сопоставить", exact: true }).first().click();
   await expect(picker).toBeHidden();
+  await expect(order.getByRole("table",{name:"Требуют решения"}).getByRole("row").filter({hasText:"Нижняя строка без инвойса"})).toHaveCount(0);
+  await order.getByRole("tab",{name:/^Все /}).click();
+  await order.getByLabel("Поиск строки закупки").fill("Нижняя строка без инвойса");
   await expect(order.getByRole("row").filter({ hasText: "Нижняя строка без инвойса" })).toContainText("Added invoice 1");
 });
 
@@ -1146,14 +1148,14 @@ test("@desktop @phone procurement uses quiet checks, styled controls and a singl
  const row=order.getByRole('row').filter({hasText:'Нижняя строка без инвойса'});
  await row.locator('.procurement-row-more > summary').click();
  await row.getByRole('button',{name:'Исправить размеры',exact:true}).press("Enter");
- const editor=page.getByRole('dialog',{name:'Размеры и размещение',exact:true});
+ const editor=page.getByRole('dialog',{name:'Данные инвойса и размещение',exact:true});
  await expect(editor).toBeVisible();
  await editor.getByLabel('Высота растения, см').fill('0');
- await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeDisabled();
+ await expect(editor.getByRole('button',{name:'Сохранить данные инвойса',exact:true})).toBeDisabled();
  await editor.getByLabel('Диаметр горшка, см').fill('15,5');
  await editor.getByLabel('Высота растения, см').fill('45');
  await editor.getByLabel('Телега / коробка').fill('2');
- const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+ const save=editor.getByRole('button',{name:'Сохранить данные инвойса',exact:true});
  expect(await save.evaluate(el=>getComputedStyle(el).borderRadius)).not.toBe('0px');
  const rect=await editor.boundingBox();expect(rect!.y).toBeGreaterThanOrEqual(0);expect(rect!.y+rect!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
  await save.click();await expect(editor).toBeHidden();
@@ -1179,7 +1181,7 @@ test("@desktop @phone purchase tabs switch groups, keep totals and return to all
  await expect(order.getByRole('button',{name:'Рассчитать',exact:true})).toHaveCount(0);
  await all.click();
  await expect(all).toHaveAttribute('aria-selected','true');
- await expect(tabs.getByRole('tab')).toHaveCount(7);
+ await expect(tabs.getByRole('tab')).toHaveCount(6);
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(5);
  await order.getByRole('button',{name:'Показать ещё строки закупки',exact:true}).click();
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(10);
@@ -1265,77 +1267,45 @@ test("@desktop @phone pricing shows monthly costs and leaves unknown marketplace
 });
 
 
-test("@desktop @phone dimension blockers lead to explicit review and unblock calculation",async({page})=>{
+test("@desktop defaults to active purchases and respects an explicit all filter",async({page})=>{
+ await mockProcurement(page,{invoicePicker:true});
+ await page.goto('/admin?section=procurement');
+ await expect(page.getByLabel("Статус закупки")).toHaveValue("active");
+ await page.getByLabel("Статус закупки").selectOption("all"); await page.reload();
+ await expect(page.getByLabel("Статус закупки")).toHaveValue("all");
+});
+test("@desktop defaults to all purchases when there is no active purchase",async({page})=>{
+ await mockProcurement(page,{unifiedReceived:true});
+ await page.goto('/admin?section=procurement');
+ await expect(page.getByLabel("Статус закупки")).toHaveValue("all");
+ await expect(page.getByRole("table",{name:"Закупки",exact:true})).toContainText("Тестовый поставщик");
+});
+test("@desktop @phone invoice dimensions allow costing and receipt corrections preserve invoice values",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,currency:"EUR",dimensionReview:true});
  await page.goto('/admin?section=procurement&order=4');
- await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
+ await expect(order.getByRole('button',{name:'Проверить размеры',exact:true})).toHaveCount(0);
  await openPurchaseCosts(order);
- const calculate=order.getByRole('button',{name:'Рассчитать',exact:true});
- await expect(calculate).toBeDisabled();
- await expect(calculate).toHaveAccessibleDescription(/Завершите сверку перед расчётом/);
- await expect(order.locator('.procurement-checklist li')).toHaveCount(0);
- await order.getByRole('textbox',{name:'Курс оплаты',exact:true}).fill('123');
- await order.getByRole('button',{name:'Перейти к сверке',exact:true}).click();
- await order.getByRole('tab',{name:'Проверить размеры 2',exact:true}).click();
- await expect(order.getByRole('tab',{name:'Проверить размеры 2',exact:true})).toHaveAttribute('aria-selected','true');
- await expect(order.locator('.procurement-order-lines > tbody > tr')).toHaveCount(2);
- const first=order.getByRole('row').filter({hasText:'Бонсай D10'});
- await first.getByRole('button',{name:'Проверить размеры',exact:true}).click();
- const editor=page.getByRole('dialog',{name:'Проверить размеры',exact:true});
- await expect(editor).toContainText('Инвойс: горшок 12 см, высота 20 см. Карточка сайта: D10.');
- await editor.getByRole('button',{name:'Отмена',exact:true}).click();
- await expect(order.getByRole('tab',{name:'Проверить размеры 2',exact:true})).toBeVisible();
- await first.getByRole('button',{name:'Проверить размеры',exact:true}).click();
- await editor.getByRole('button',{name:'Использовать размеры инвойса',exact:true}).click();
- await editor.getByLabel('Высота растения, см').fill('21');
- await editor.getByRole('button',{name:'Подтвердить размеры',exact:true}).click();
- await expect(editor).toBeHidden();
- await expect(order.getByRole('tab',{name:'Проверить размеры 1',exact:true})).toBeVisible();
- await openPurchaseCosts(order);
- await expect(order.getByRole('textbox',{name:'Курс оплаты',exact:true})).toHaveValue('123');
- await expect(calculate).toBeDisabled();
+ await expect(order.getByRole('button',{name:'Рассчитать',exact:true})).toBeEnabled();
  await order.getByRole('button',{name:'Приёмка',exact:true}).click();
- const second=order.getByRole('row').filter({hasText:'Непентес микс'});
- await expect(second.getByRole('button',{name:'Выбрать товар СБИС',exact:true})).toHaveCount(0);
- await second.getByRole('button',{name:'Проверить размеры',exact:true}).click();
- await expect(editor.getByLabel('Диаметр горшка, см')).toHaveValue('12');
- await editor.getByRole('button',{name:'Использовать размеры инвойса',exact:true}).click();
- await expect(editor.getByLabel('Диаметр горшка, см')).toHaveValue('9');
- await expect(editor.getByLabel('Высота растения, см')).toHaveValue('20');
- await editor.getByRole('button',{name:'Подтвердить размеры',exact:true}).click();
- await expect(editor).toBeHidden();
- await expect(order.getByRole('tab',{name:'Проверить размеры 0',exact:true})).toHaveAttribute('aria-selected','true');
- await openPurchaseCosts(order);
- await expect(calculate).toBeEnabled();
- await expect(order.locator('.procurement-review-blockers')).toHaveCount(0);
- await page.reload();
- await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
- await openPurchaseCosts(order);
- await expect(calculate).toBeEnabled();
- await openPurchaseReview(order);
- await expect(order.getByRole('tab',{name:'Проверить размеры 0',exact:true})).toBeVisible();
- expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+ await order.getByRole('button',{name:'Внести изменения в размерах'}).click();
+ const pot=order.getByRole('spinbutton',{name:'Горшок · Бонсай D10'});
+ await expect(pot).toHaveValue('12');await pot.fill('10');
+ await order.getByRole('button',{name:/Сохранить на сайте и отправить/}).click();
+ await expect(order.getByText(/Размеры сохранены на сайте/)).toBeVisible();
+ await expect(pot).toHaveValue('10');
+ await expect(order.getByRole('row').filter({has:page.getByRole('spinbutton',{name:'Горшок · Бонсай D10'})})).toContainText('Ø 12 · 20');
 });
-
-
-test("@desktop @phone dimension review keeps arithmetic blockers visible",async({page})=>{
+test("@desktop @phone arithmetic mismatch blocks costing while receipt sizes stay available",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,currency:"EUR",dimensionReview:true,blockers:["Итог документа не совпадает с суммой строк"]});
  await page.goto('/admin?section=procurement&order=4');
- await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
- await order.getByRole('tab',{name:'Проверить размеры 2',exact:true}).click();
- for(let i=0;i<2;i++) {
-   await order.getByRole('button',{name:'Проверить размеры',exact:true}).first().click();
-   const editor=page.getByRole('dialog',{name:'Проверить размеры',exact:true});
-   await editor.getByRole('button',{name:'Подтвердить размеры',exact:true}).click();
-   await expect(editor).toBeHidden();
-   await expect(order.getByRole('tab',{name:`Проверить размеры ${1-i}`,exact:true})).toBeVisible();
- }
- await expect(order.locator('.procurement-review-blockers li')).toHaveText(['Итог документа не совпадает с суммой строк']);
+ await expect(order.getByText("Итог документа не совпадает с суммой строк",{exact:true})).toBeVisible();
  await openPurchaseCosts(order);
  await expect(order.getByRole('button',{name:'Рассчитать',exact:true})).toBeDisabled();
- await expect(order.getByRole('button',{name:'Рассчитать',exact:true})).toHaveAccessibleDescription(/Итог документа не совпадает/);
+ await order.getByRole('button',{name:'Приёмка',exact:true}).click();
+ await order.getByRole('button',{name:'Внести изменения в размерах'}).click();
+ await expect(order.getByRole('spinbutton',{name:'Горшок · Бонсай D10'})).toHaveValue('12');
 });
 
  test("@desktop @phone unified prices are searchable and do not send prices",async({page})=>{

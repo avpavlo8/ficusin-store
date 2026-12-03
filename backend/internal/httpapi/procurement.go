@@ -37,6 +37,7 @@ type procurementService interface {
 	SabyPriceXLSX(context.Context, int64) ([]byte, string, error)
 	ReceivingPDF(context.Context, int64) ([]byte, string, error)
 	MeasurementPDF(context.Context, int64) ([]byte, string, error)
+	SaveReceiptSizes(context.Context, procurement.Actor, int64, procurement.ReceiptSizeUpdate) (procurement.OrderDetail, error)
 	CalculateOrder(context.Context, procurement.Actor, int64, procurement.CalculationInput) (procurement.OrderDetail, error)
 	UpdateOrderStatus(context.Context, procurement.Actor, int64, procurement.OrderStatusUpdate) (procurement.OrderDetail, error)
 	DeleteOrder(context.Context, procurement.Actor, int64) error
@@ -369,6 +370,28 @@ func (handlers procurementHandlers) deleteOrder(response http.ResponseWriter, re
 		return
 	}
 	response.WriteHeader(http.StatusNoContent)
+}
+
+func (handlers procurementHandlers) saveReceiptSizes(response http.ResponseWriter, request *http.Request) {
+	_, actor, ok := handlers.admin.authorize(response, request, admin.PermissionProcurementEdit)
+	if !ok {
+		return
+	}
+	orderID, ok := pathID(response, request)
+	if !ok {
+		return
+	}
+	var input procurement.ReceiptSizeUpdate
+	if decodeJSON(request, &input) != nil {
+		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректные данные строки"})
+		return
+	}
+	item, err := handlers.service.SaveReceiptSizes(request.Context(), procurement.Actor{CustomerID: actor.CustomerID, Role: actor.Role}, orderID, input)
+	if err != nil {
+		handlers.failed(response, "save procurement receipt sizes", err)
+		return
+	}
+	writeJSON(response, http.StatusOK, item)
 }
 
 func (handlers procurementHandlers) updateOrderLine(response http.ResponseWriter, request *http.Request) {

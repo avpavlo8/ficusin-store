@@ -82,6 +82,7 @@ LEFT JOIN LATERAL (
 		saby.PriceEligible = &sabyPriceEligible
 		saby.SizeLinked = observed["saby"].Linked
 		saby.PotDiameter = parseDimension(name, potPattern)
+		saby.Height = parseDimension(name, sabyReceiptHeight)
 		for channel, values := range map[string]*PublicationValues{"wb": &wb, "ozon": &ozon} {
 			card := observed[channel]
 			values.SizeLinked = card.Linked

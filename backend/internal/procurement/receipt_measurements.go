@@ -4,52 +4,14 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// A supplier invoice describes the incoming plants. Only the operator's checked
-// measurements are suitable for replacing the selling variant's dimensions.
-func checkProcurementReceiptMeasurements(ctx context.Context, tx pgx.Tx, orderID int64) error {
-	var unchecked, conflicts int
-	err := tx.QueryRow(ctx, `WITH receipt_lines AS (
-  SELECT line.canonical_variant_id, line.pot_diameter_cm, line.height_cm,
-    line.dimensions_reviewed, line.receiving_mode
-  FROM procurement_order_lines line
-  WHERE line.procurement_order_id=$1 AND line.receiving_parent_line_id IS NULL
-    AND NOT line.invoice_excluded AND line.reconciliation_status NOT IN ('missing','superseded')
-    AND line.match_status<>'ignored' AND line.invoiced_qty>0
-    AND EXISTS (SELECT 1 FROM procurement_documents d WHERE d.procurement_order_id=$1 AND d.superseded_at IS NULL)
-), conflicting_variants AS (
-  SELECT canonical_variant_id FROM receipt_lines
-  WHERE canonical_variant_id IS NOT NULL AND receiving_mode='catalog'
-  GROUP BY canonical_variant_id
-  HAVING COUNT(DISTINCT (pot_diameter_cm, height_cm))>1
-)
-SELECT COUNT(*) FILTER (WHERE NOT dimensions_reviewed OR COALESCE(pot_diameter_cm,0)<=0 OR COALESCE(height_cm,0)<=0),
-  (SELECT COUNT(*) FROM conflicting_variants)
-FROM receipt_lines`, orderID).Scan(&unchecked, &conflicts)
-	if err != nil {
-		return fmt.Errorf("check procurement receipt measurements: %w", err)
-	}
-	if unchecked > 0 {
-		return &UserFacingError{Message: fmt.Sprintf("Подтвердите диаметр горшка и высоту в %d строках инвойса перед приёмкой.", unchecked)}
-	}
-	if conflicts > 0 {
-		return &UserFacingError{Message: "У одной карточки сайта получились разные размеры. Сверьте замеры и при необходимости выберите разные варианты."}
-	}
-	return nil
-}
-
 func finalizeProcurementReceipt(ctx context.Context, tx pgx.Tx, orderID int64) error {
-	if err := checkProcurementReceiptMeasurements(ctx, tx, orderID); err != nil {
-		return err
-	}
-	if _, err := saveProcurementReceiptMeasurements(ctx, tx, Actor{}, orderID, true); err != nil {
-		return err
-	}
 	return fulfilOrderAllocations(ctx, tx, orderID)
 }
 
@@ -86,6 +48,7 @@ func loadProcurementReceiptMeasurements(ctx context.Context, tx pgx.Tx, orderID 
   WHERE procurement_order_id=$1 AND canonical_variant_id IS NOT NULL AND receiving_parent_line_id IS NULL
     AND match_status='confirmed' AND receiving_mode='catalog' AND invoiced_qty>0
     AND NOT invoice_excluded AND reconciliation_status NOT IN ('missing','superseded')
+    AND NOT EXISTS (SELECT 1 FROM procurement_receipt_sizes rs JOIN procurement_order_lines owner ON owner.id=rs.order_line_id AND owner.procurement_document_id=rs.document_id AND owner.canonical_variant_id=rs.variant_id WHERE owner.procurement_order_id=$1 AND rs.variant_id=procurement_order_lines.canonical_variant_id)
     AND dimensions_reviewed AND pot_diameter_cm>0 AND height_cm>0
   GROUP BY canonical_variant_id
   HAVING COUNT(DISTINCT (pot_diameter_cm,height_cm))=1
@@ -128,6 +91,12 @@ func saveProcurementReceiptMeasurements(ctx context.Context, tx pgx.Tx, actor Ac
 	if err != nil {
 		return 0, err
 	}
+	changed, _, err := writeProcurementMeasurements(ctx, tx, actor, orderID, measurements, forward)
+	return changed, err
+}
+
+func writeProcurementMeasurements(ctx context.Context, tx pgx.Tx, actor Actor, orderID int64, measurements []checkedProcurementMeasurements, forward bool) (int, []string, error) {
+	var queued []string
 	changed := 0
 	for _, m := range measurements {
 		potChanged := m.oldPot == nil || *m.oldPot != m.pot
@@ -142,32 +111,34 @@ JOIN attribute_definitions d ON d.code=a.code AND d.value_scope='variant' AND d.
 ON CONFLICT(variant_id,attribute_id) DO UPDATE
 SET value=EXCLUDED.value,source=EXCLUDED.source,updated_at=EXCLUDED.updated_at`, m.variantID, m.pot, m.height)
 		if err != nil {
-			return 0, fmt.Errorf("save checked procurement measurements for site variant %d: %w", m.variantID, err)
+			return 0, nil, fmt.Errorf("save checked procurement measurements for site variant %d: %w", m.variantID, err)
 		}
 		if tag.RowsAffected() != 2 {
-			return 0, fmt.Errorf("procurement measurement attributes are unavailable for site variant %d", m.variantID)
+			return 0, nil, fmt.Errorf("procurement measurement attributes are unavailable for site variant %d", m.variantID)
 		}
 		label := measuredVariantLabel(m.label, m.pot, m.height)
 		if _, err = tx.Exec(ctx, `UPDATE product_variants v SET updated_at=CURRENT_TIMESTAMP,
   label=CASE WHEN NOT EXISTS(SELECT 1 FROM product_variants sibling WHERE sibling.product_id=v.product_id
       AND sibling.id<>v.id AND sibling.archived_at IS NULL AND LOWER(sibling.label)=LOWER($2)) THEN $2 ELSE v.label END
   WHERE v.id=$1`, m.variantID, label); err != nil {
-			return 0, fmt.Errorf("refresh measured site variant %d: %w", m.variantID, err)
+			return 0, nil, fmt.Errorf("refresh measured site variant %d: %w", m.variantID, err)
 		}
 		channels := []string{}
 		if forward {
 			channels, err = queueProcurementMeasurements(ctx, tx, m, potChanged, heightChanged, "")
 			if err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 		}
 		if err = audit(ctx, tx, actor, "procurement.variant.measurements", "variant", m.variantID,
 			map[string]any{"orderId": orderID, "potDiameterCm": m.pot, "heightCm": m.height, "previousPotDiameterCm": m.oldPot, "previousHeightCm": m.oldHeight, "queuedChannels": channels}); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
+		queued = append(queued, channels...)
 		changed++
 	}
-	return changed, nil
+	slices.Sort(queued)
+	return changed, slices.Compact(queued), nil
 }
 
 func approveChannelMeasurements(ctx context.Context, tx pgx.Tx, orderID int64, channel string) (int, error) {

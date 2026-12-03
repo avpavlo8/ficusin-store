@@ -3354,6 +3354,36 @@ paths:
                 kind:
                   type: string
               type: object
+  /admin/procurement/orders/{id}/measurements:
+    post:
+      operationId: post_admin_procurement_orders_id_measurements
+      responses:
+        2XX:
+          description: Successful response. Payload and business rules are implemented by the source handler.
+        default:
+          $ref: "#/components/responses/ValidationError"
+      x-source: backend/internal/httpapi/procurement.go#saveReceiptSizes
+      tags:
+        - Procurement
+      security:
+        - Session: []
+      x-permissions:
+        - procurement.edit
+      description:
+        "Requires an authenticated administrator. Permission checks in the handler depend on
+        the operation: procurement.edit."
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/procurement.ReceiptSizeUpdate"
   /admin/procurement/orders/{id}/calculate:
     post:
       operationId: post_admin_procurement_orders_id_calculate
@@ -9433,6 +9463,24 @@ components:
         supplierId:
           type: integer
       type: object
+    procurement.ReceiptSizeUpdate:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [lineId, documentId, variantId, potDiameterCm, heightCm]
+            properties:
+              lineId: {type: integer}
+              documentId: {type: integer}
+              variantId: {type: integer}
+              potDiameterCm: {type: number, exclusiveMinimum: 0}
+              heightCm: {type: number, exclusiveMinimum: 0}
+              previousPotDiameterCm: {type: [number, "null"]}
+              previousHeightCm: {type: [number, "null"]}
     procurement.CalculationInput:
       properties:
         additionalCostsRub:
@@ -9555,6 +9603,8 @@ components:
           anyOf:
             - type: integer
             - type: "null"
+        confirmSuggestedPair:
+          type: boolean
         invoiceLineIds:
           items:
             type: integer

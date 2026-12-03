@@ -18,8 +18,12 @@ export function ProcurementLineEditor({
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
-  const [pot, setPot] = useState(line.potDiameterCm?.toString() || "");
-  const [height, setHeight] = useState(line.heightCm?.toString() || "");
+  const [pot, setPot] = useState(
+    (line.invoiceDocumentId ? line.invoicePotDiameterCm : line.potDiameterCm)?.toString() || "",
+  );
+  const [height, setHeight] = useState(
+    (line.invoiceDocumentId ? line.invoiceHeightCm : line.heightCm)?.toString() || "",
+  );
   const [loadUnit, setLoadUnit] = useState(line.loadUnit || "");
   const [note, setNote] = useState(
     kind === "exclusion" ? line.invoiceExclusionReason || "" : line.comparisonNote || "",
@@ -30,8 +34,6 @@ export function ProcurementLineEditor({
     if (!saving) onClose();
   };
   const ref = useProcurementDialog(close);
-  const reviewingDimensions =
-    kind === "dimensions" && (line.invoicedQuantity ?? 0) > 0 && !line.dimensionsReviewed;
   const siteDimensions = [
     line.cataloguePotDiameterCm && `горшок ${line.cataloguePotDiameterCm} см`,
     line.catalogueHeightCm && `высота ${line.catalogueHeightCm} см`,
@@ -40,9 +42,7 @@ export function ProcurementLineEditor({
     .join(" · ");
   const title =
     kind === "dimensions"
-      ? reviewingDimensions
-        ? "Проверить размеры"
-        : "Размеры и размещение"
+      ? "Данные инвойса и размещение"
       : kind === "comparison"
         ? "Принять расхождение"
         : "Исключить позицию";
@@ -124,12 +124,6 @@ export function ProcurementLineEditor({
                     : "высота не указана"}
                   . Карточка сайта: {siteDimensions || line.catalogueLabel || "размеры не указаны"}.
                 </p>
-                {reviewingDimensions && (
-                  <p className="procurement-warning">
-                    Сверьте выбранный товар и размеры. Если товар выбран верно, подтвердите размеры
-                    из инвойса или укажите измеренные. Они будут использованы для расчёта доставки.
-                  </p>
-                )}
                 {Boolean(line.matchAlias?.potDiameterCm && line.matchAlias?.heightCm) && (
                   <button
                     type="button"
@@ -204,13 +198,7 @@ export function ProcurementLineEditor({
               Отмена
             </button>
             <button className="primary" disabled={saving || !valid}>
-              {saving
-                ? "Сохраняем…"
-                : kind === "dimensions"
-                  ? reviewingDimensions
-                    ? "Подтвердить размеры"
-                    : "Сохранить"
-                  : title}
+              {saving ? "Сохраняем…" : kind === "dimensions" ? "Сохранить данные инвойса" : title}
             </button>
           </div>
         </form>
