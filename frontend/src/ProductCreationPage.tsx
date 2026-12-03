@@ -215,8 +215,9 @@ export function ProductCreationPage({
   const [marketplaceCardBusy, setMarketplaceCardBusy] = useState(false);
   const [marketplaceCardRevision, setMarketplaceCardRevision] = useState(0);
   type VerifiedArticles = Partial<Record<"wb" | "ozon", string>>;
-  const loadedMarketplaceCards = useRef(new Map<string, VerifiedArticles>());
-  const [verifiedCards, setVerifiedCards] = useState<{ key: string; articles: VerifiedArticles }>();
+  type CardCheck = { key: string; articles: VerifiedArticles; recoveredWB: boolean };
+  const loadedMarketplaceCards = useRef(new Map<string, CardCheck>());
+  const [verifiedCards, setVerifiedCards] = useState<CardCheck>();
   const [publicationMode, setPublicationMode] = useState<string>();
   useEffect(() => {
     if (productId || tab !== "channels" || publicationMode) return;
@@ -722,7 +723,7 @@ export function ProductCreationPage({
     const cached = loadedMarketplaceCards.current.get(key);
     if (cached) {
       const reset = setTimeout(() => {
-        setVerifiedCards({ key, articles: cached });
+        setVerifiedCards(cached);
         setMarketplaceCardBusy(false);
         setMarketplaceCardError("");
       }, 0);
@@ -794,7 +795,6 @@ export function ProductCreationPage({
             }
             verified[channel] = card.externalIds.offerId;
           }
-          setVerifiedCards({ key, articles: verified });
           const selectedContent = editorContent(current, row);
           const initialContent = serverVariants.current.find(
             (item) => item.id === variantId,
@@ -806,7 +806,9 @@ export function ProductCreationPage({
             originalDescription: initialContent?.description ?? original.current?.description,
             sku: row.sku,
           });
-          if (recovering && (stale.status === "missing" || verified.wb === stale.article)) {
+          const recoveredWB =
+            recovering && (stale.status === "missing" || verified.wb === stale.article);
+          if (recoveredWB) {
             merged.wb = {
               ...merged.wb,
               article: stale.article,
@@ -838,8 +840,9 @@ export function ProductCreationPage({
                   : item,
               ),
             });
-          if (Object.keys(data.errors).length === 0)
-            loadedMarketplaceCards.current.set(key, verified);
+          const check = { key, articles: verified, recoveredWB };
+          setVerifiedCards(check);
+          if (Object.keys(data.errors).length === 0) loadedMarketplaceCards.current.set(key, check);
           setMarketplaceCardError(
             Object.entries(data.errors)
               .map(([channel, error]) => `${channel === "wb" ? "Wildberries" : "Ozon"}: ${error}`)
@@ -2581,7 +2584,16 @@ export function ProductCreationPage({
                 />
               </fieldset>
               {channelStatuses
-                .filter((status) => status.variantId === variant.serverId)
+                .filter(
+                  (status) =>
+                    status.variantId === variant.serverId &&
+                    !(
+                      status.channel === "wb" &&
+                      verifiedCards?.key === cardReadKey &&
+                      verifiedCards.recoveredWB &&
+                      status.message === "связанная карточка не найдена на площадке"
+                    ),
+                )
                 .map((status) => (
                   <p className="editor-secondary" role="status" key={status.channel}>
                     {status.channel === "wb"

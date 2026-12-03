@@ -1518,7 +1518,7 @@ for (const state of ['missing','replaced','replaced-same-price','network-error']
   const channel={mode:'create',enabled:false,existingId:'',category:{id:'10',name:'Растения'},attributes:{}};
   const marketplace={name:'',article:'',description:'',brand:'Фикусин',model:'',tnved:'12345',units:1,ozon:{...channel},wb:{...channel}};
   await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
-   links:{11:{wb:oldId}},articles:{11:{wb:article}},publications:[],publicationMode:'mock',barcodes:{},
+   links:{11:{wb:oldId}},articles:{11:{wb:article}},publications:[{variantId:11,channel:'wb',status:'error',message:'связанная карточка не найдена на площадке'}],publicationMode:'mock',barcodes:{},
    config:{variants:[{variantId:11,marketplace}]},
   }}));
   const previews:unknown[]=[];
@@ -1549,6 +1549,7 @@ for (const state of ['missing','replaced','replaced-same-price','network-error']
    await expect(e.getByRole('alert').filter({hasText:'WB временно недоступен'})).toBeVisible();
    await expect(wb.getByText('Новая',{exact:true})).toHaveCount(0);
   }
+  await expect(e.getByText('Wildberries: связанная карточка не найдена на площадке',{exact:true})).toHaveCount(state==='network-error'?1:0);
   expect(reads).toBe(1);expect(f.mutations).toHaveLength(0);
   await e.getByRole('button',{name:'Сохранить',exact:true}).click();
   if(state==='missing' || state==='replaced'){
