@@ -582,10 +582,11 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Calculate the seller price using the configured shop's local tariff. Zero means no confirmed tariff for this category.
+      description: Calculate a seller price in kopecks. The default tariff quote returns zero when no tariff is configured. For creation, the verified plant category uses the configured tariff and other categories or shops use the site retail price. A missing required creation tariff returns 503.
       parameters:
         - { in: query, name: category, required: true, schema: { type: integer, minimum: 1 } }
         - { in: query, name: retailMinor, required: true, schema: { type: integer, minimum: 1, maximum: 100000000000 } }
+        - { in: query, name: operation, required: false, schema: { type: string, enum: [create] } }
       responses:
         2XX:
           description: Calculated price in kopecks.
@@ -4216,6 +4217,7 @@ paths:
                       properties:
                         productId: {type: integer, format: int64}
                         pending: {type: boolean}
+                        pendingChannels: {type: array, items: {type: string}, description: Channels with outstanding publication work for active variants.}
                         errors:
                           type: array
                           items:

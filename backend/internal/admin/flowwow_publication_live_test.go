@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	fw "github.com/avpavlo8/ficusin-store/backend/internal/flowwow"
@@ -9,6 +10,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -37,7 +39,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	actor := Actor{CustomerID: customer, Role: RoleOwner}
-	repo := NewPostgresRepository(pool).WithEditorPublicationMode("mock")
+	client := integration.NewMockFlowwowClient()
+	repo := NewPostgresRepository(pool).WithEditorPublicationMode("mock").WithEditorFlowwowShop(client.ShopID())
 	p, e := repo.CreateProduct(ctx, actor, ProductCreate{Name: "Flowwow site " + tag, Description: "Site description", PriceMinor: 123400, CatalogSection: "plants", VariantAttributes: map[string]any{"pot_diameter_cm": 13, "height_cm": 30}})
 	if e != nil {
 		t.Fatal(e)
@@ -57,11 +60,100 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = pool.Exec(ctx, `INSERT INTO product_media(product_id,object_key,is_primary) VALUES($1,'https://images.example.test/flowwow.jpg',1)`, p.ID); e != nil {
 		t.Fatal(e)
 	}
-	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "101"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
+	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "14"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
+	for _, tc := range []struct {
+		name, shop, category, action string
+		want                         int64
+	}{
+		{"new plant", client.ShopID(), "14", "create", 148100},
+		{"new replacement", client.ShopID(), "14", "resolve", 148100},
+		{"existing card", client.ShopID(), "14", "update", 123400},
+		{"other category", client.ShopID(), "101", "create", 123400},
+		{"resolve without category", client.ShopID(), "", "resolve", 0},
+		{"invalid resolve category", client.ShopID(), "abc", "resolve", -1},
+		{"invalid new category", client.ShopID(), "-9", "create", -1},
+		{"other shop", "123456", "14", "create", 123400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			candidate := plan
+			candidate.Variants = append([]EditorVariantPlan(nil), plan.Variants...)
+			ch := &candidate.Variants[0].Flowwow
+			ch.Category.ID = tc.category
+			if tc.action != "create" {
+				_, err = tx.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'flowwow','mock','7123','previous-flowwow-offer')`, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.action == "resolve" {
+				newOffer := "new-" + tag
+				ch.Article = &newOffer
+				ch.ReplaceLink = true
+			}
+			scopedRepo := NewPostgresRepository(pool).WithEditorPublicationMode("mock").WithEditorFlowwowShop(tc.shop)
+			if tc.want > 0 && tc.action != "update" {
+				category, err := strconv.ParseInt(tc.category, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				service := fw.Service{Pool: pool, Client: integration.NewFlowwowClient("", tc.shop)}
+				quoted, err := service.RetailQuote(ctx, category, 123400, true)
+				if err != nil || quoted != tc.want {
+					t.Fatalf("first price quote %d, expected %d: %v", quoted, tc.want, err)
+				}
+			}
+			var fingerprint string
+			for i := 0; i < 2; i++ {
+				err = scopedRepo.saveEditorPlanTx(ctx, tx, actor, p.ID, candidate, true, true)
+				if tc.want < 0 {
+					if !errors.Is(err, ErrInvalidInput) {
+						t.Fatalf("invalid category %q accepted: %v", tc.category, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var frozen ce.Request
+				var hash string
+				if err = tx.QueryRow(ctx, `SELECT payload,fingerprint FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&frozen, &hash); err != nil {
+					t.Fatal(err)
+				}
+				if frozen.PriceMinor != tc.want || frozen.Action != tc.action || i > 0 && hash != fingerprint {
+					t.Fatalf("save %d: action=%s, price=%d, fingerprint=%s (previous %s)", i, frozen.Action, frozen.PriceMinor, hash, fingerprint)
+				}
+				fingerprint = hash
+			}
+		})
+	}
+	t.Run("missing plant tariff never schedules the site price", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `DELETE FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=14`, client.ShopID()); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, plan, true, false); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("missing tariff: %v", err)
+		}
+		var queued bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow')`, id).Scan(&queued); err != nil || queued {
+			t.Fatalf("Flowwow publication exists: %v (%v)", queued, err)
+		}
+	})
+	if _, err := repo.SaveEditorPlan(ctx, Actor{CustomerID: customer}, p.ID, plan, true); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("unprivileged publication: %v", err)
+	}
 	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e != nil {
 		t.Fatal(e)
 	}
-	client := integration.NewMockFlowwowClient()
 	publisher := ce.ChannelPublishers{"flowwow": client}
 	for i := 0; i < 4; i++ {
 		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
@@ -76,7 +168,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e := client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Name != p.Name || items[0].Description != "Site description" {
+	if e != nil || len(items) != 1 || items[0].Price != "1481.00" || items[0].Name != p.Name || items[0].Description != "Site description" {
 		t.Fatalf("site authority %+v %v", items, e)
 	}
 	// Established links keep updating even if the create checkbox is cleared.
@@ -93,7 +185,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		}
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || fmt.Sprint(items[0].ProductID) != remote || items[0].Price != "1234.00" {
+	if e != nil || len(items) != 1 || fmt.Sprint(items[0].ProductID) != remote || items[0].Price != "1481.00" {
 		t.Fatalf("linked update %+v %v", items, e)
 	}
 
@@ -151,7 +243,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "1234.00" {
+	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "1481.00" {
 		t.Fatalf("fresh stock %+v %v", items, e)
 	}
 	if _, e = pool.Exec(ctx, `UPDATE inventory SET synced_at=NOW()-INTERVAL '3 hours' WHERE variant_id=$1`, id); e != nil {
@@ -164,7 +256,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "1234.00" || items[0].IsActive == nil || !*items[0].IsActive {
+	if e != nil || len(items) != 1 || items[0].Stock != 5 || items[0].Price != "1481.00" || items[0].IsActive == nil || !*items[0].IsActive {
 		t.Fatalf("stale stock/price %+v %v", items, e)
 	}
 	setQty := func(qty int) {
@@ -209,7 +301,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	setQty(4)
 	check(4, false, "")
 	items, _, e = client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Price != "1234.00" {
+	if e != nil || len(items) != 1 || items[0].Price != "1481.00" {
 		t.Fatal("overwrote preserved remote price", items, e)
 	}
 	if e = pool.QueryRow(ctx, `SELECT last_error FROM flowwow_inventory_sync WHERE variant_id=$1`, id).Scan(&status); e != nil || status != "" {

@@ -78,7 +78,10 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 }
 
 // RetailQuote reads the same shop tariff as the seller-price confirmation.
-func (s *Service) RetailQuote(ctx context.Context, category, retail int64) (int64, error) {
+func (s *Service) RetailQuote(ctx context.Context, category, retail int64, create bool) (int64, error) {
+	if create {
+		return ce.FlowwowFirstPrice(ctx, s.Pool, s.Client.ShopID(), category, retail)
+	}
 	return ce.FlowwowRetailPrice(ctx, s.Pool, s.Client.ShopID(), category, retail)
 }
 

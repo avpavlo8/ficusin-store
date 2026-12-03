@@ -2,12 +2,16 @@ import { useEffect, useState } from "react";
 import { api } from "./adminShared";
 import { toKopecks } from "./lib/money";
 
-export function useFlowwowRetailQuote(categoryId: string, sitePrice: string) {
+export function useFlowwowRetailQuote(categoryId: string, sitePrice: string, creating: boolean) {
   const rubles = Number(sitePrice.replace(",", "."));
   const retailMinor = rubles > 0 && rubles <= 1e9 ? toKopecks(rubles) : 0;
   const query =
     categoryId && retailMinor
-      ? new URLSearchParams({ category: categoryId, retailMinor: String(retailMinor) }).toString()
+      ? new URLSearchParams({
+          category: categoryId,
+          retailMinor: String(retailMinor),
+          ...(creating && { operation: "create" }),
+        }).toString()
       : "";
   const [result, setResult] = useState<{ query: string; price: string; placeholder: string }>();
 

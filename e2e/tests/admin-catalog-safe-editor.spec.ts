@@ -505,28 +505,60 @@ for (const width of [768, 1024, 1280]) {
   });
 }
 
-test('@desktop @phone Flowwow channel saves site-authoritative publication settings',async({page})=>{
+for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel saves site-authoritative publication settings for category ${categoryId}`,async({page})=>{
  const state=await fixture(page);
+ state.variants.get(1)![0].price=1000.01;
+ const quoteGate=Promise.withResolvers<void>();
+ const quotes:number[]=[];
+ await page.route('**/api/v1/admin/flowwow/price-quote?*',async route=>{
+   const query=new URL(route.request().url()).searchParams;
+   expect(query.get('category')).toBe(categoryId);
+   expect(query.get('operation')).toBe('create');
+   const retailMinor=Number(query.get('retailMinor'));
+   quotes.push(retailMinor);
+   if(categoryId!=='14')return route.fulfill({json:{priceMinor:retailMinor}});
+   await quoteGate.promise;
+   if(retailMinor===100002)return route.fulfill({status:503,json:{error:'Временно недоступно'}});
+   return route.fulfill({json:{priceMinor:120100}});
+ });
  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
    const query=new URL(route.request().url()).searchParams;
    if(query.get('channel')==='flowwow' && query.get('article')==='FW-SITE-10')return route.fulfill({json:{found:false,card:null}});
    return route.fallback();
  });
- await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:[{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
  await open(page);const editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  const channel=editor.getByRole('region',{name:'Flowwow',exact:true});
  await channel.getByLabel('Артикул Flowwow',{exact:true}).fill('FW-SITE-10');
  await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
- await channel.getByLabel('Подкатегория Flowwow').selectOption('101');
+ await channel.getByLabel('Подкатегория Flowwow').selectOption(categoryId);
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
  await editor.getByRole('tab',{name:'Товар',exact:true}).click();
- const retail=await editor.getByLabel('Цена на сайте, ₽ *',{exact:true}).inputValue();
- await expect(editor.getByLabel('Цена Flowwow, ₽',{exact:true})).toHaveValue(retail);
+ const retail=editor.getByLabel('Цена на сайте, ₽ *',{exact:true});
+ const price=editor.getByLabel('Цена Flowwow, ₽',{exact:true});
+ if(categoryId==='14'){
+   await expect(price).toHaveValue('');
+   await expect(price).toHaveAttribute('placeholder','Рассчитываем…');
+   await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+   quoteGate.resolve();
+   await expect(price).toHaveValue('1201');
+   await retail.fill('1000.02');
+   await expect(price).toHaveValue('');
+   await expect(price).toHaveAttribute('placeholder','Расчёт недоступен');
+   await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+   await retail.fill('1000.01');
+   await expect(price).toHaveValue('1201');
+   expect(quotes).toContain(100001);
+ }else{
+   await expect(price).toHaveValue('1000.01');
+   expect(quotes).toContain(100001);
+ }
+ await expect(price).not.toBeEditable();
  await expect(editor.getByText('При создании карточки',{exact:true})).toBeVisible();
  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  await saveEditor(editor);
  const saved=state.mutations.filter(x=>x.path.endsWith('/editor-commit')&&x.method==='POST').at(-1)?.body;
- expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe('101');expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
+ expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe(categoryId);expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
 });
 
 for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${role} has the full product editor`,async({page})=>{
@@ -936,6 +968,53 @@ test('@desktop редактор повторяет обмен на обычно�
  await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');expect(f.updates).toHaveLength(0);
  expect(f.mutations.filter(x=>x.path.endsWith('/editor-commit'))).toHaveLength(1);release();
  await page.getByRole('button',{name:'Ошибка обмена: Аглаонема Мария'}).click();await expect(page.locator('.catalog-error-detail:visible')).toContainText('Фотография отклонена');
+});
+
+test('@desktop @phone в каталоге обновляем сменяется ошибкой без изменения высоты строки',async({page},info)=>{
+ const f=await fixture(page);
+ let afterSave=false;
+ let finished=false;
+ const problems=[{variantId:10,variant:'D11',channel:'wb',message:'Фотография отклонена'},{variantId:11,variant:'D17',channel:'ozon',message:'Описание отклонено'}];
+ await page.route('**/api/v1/admin/products/1/editor-commit',route=>{afterSave=true;return route.fallback()});
+ await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:afterSave?[{
+   productId:1,pending:!finished,pendingChannels:finished?[]:['wb'],errors:finished?problems:[]
+ }]:[]}}));
+ await open(page);
+ const editor=await edit(page);
+ await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Фоновая отправка');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ const row=page.locator('table.products tr').filter({has:page.getByRole('link',{name:f.products[0].name,exact:true})});
+ const update=row.getByText('Обновляем',{exact:true});
+ await expect(update).toBeVisible();
+ await expect(row.getByRole('img',{name:'Wildberries обновляется'})).toBeVisible();
+ finished=true;
+ await expect(update).toHaveCount(0,{timeout:8000});
+ const trigger=row.getByRole('button',{name:'Ошибка обмена: '+f.products[0].name});
+ const details=row.locator('.catalog-error-detail');
+ const height=()=>row.evaluate(node=>node.getBoundingClientRect().height);
+ const before=await height();
+ if(info.project.name==='desktop'){
+   await trigger.hover();
+   await expect(details).toBeVisible();
+   await page.getByRole('heading',{name:'Список товаров',exact:true}).hover();
+   await expect(details).toBeHidden();
+   await trigger.focus();
+   await expect(details).toBeVisible();
+   await trigger.press('Escape');
+   await expect(details).toBeHidden();
+   await trigger.click();
+ }else await trigger.tap();
+ await expect(trigger).toHaveAttribute('aria-expanded','true');
+ await expect(details).toContainText('Фотография отклонена');
+ await expect(details).toContainText('Описание отклонено');
+ expect(Math.abs(await height()-before)).toBeLessThan(1);
+ const box=await details.boundingBox();
+ expect(box!.x).toBeGreaterThanOrEqual(0);
+ expect(box!.x+box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+ await page.getByRole('heading',{name:'Список товаров',exact:true}).click();
+ await expect(details).toBeHidden();
+ await expect(trigger).toHaveAttribute('aria-expanded','false');
 });
 
 test('@desktop @phone проверка заполненности и отказ WB показываются отдельно',async({page})=>{

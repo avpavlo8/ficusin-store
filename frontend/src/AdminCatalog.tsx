@@ -1,3 +1,4 @@
+import { CatalogExchangeError, type ExchangeStatus } from "./CatalogExchangeError";
 import { CatalogChannel } from "./CatalogChannel";
 import { EditorMergeCards } from "./EditorMergeCards";
 import { orderCategoryTree } from "./CategoryPicker";
@@ -16,6 +17,7 @@ import { CollectionsV2 } from "./AdminCollectionsV2";
 import { AdminProductLinks, type LinkChannel } from "./AdminProductLinks";
 import {
   catalogSlug,
+  channelLabels,
   categoryPath,
   normalizeCatalogQuery,
   readinessFor,
@@ -418,12 +420,6 @@ export function Products({
   const mutationRevision = useRef(0);
   const locallyUpdated = useRef(new Map<number, number>());
   const locallyDeleted = useRef(new Set<number>());
-  type ExchangeStatus = {
-    productId: number;
-    pending: boolean;
-    errors: { variantId: number; variant: string; channel: string; message: string }[];
-  };
-  const [expandedError, setExpandedError] = useState<number | null>(null);
   const [exchange, setExchange] = useState<Map<number, ExchangeStatus>>(new Map());
   useEffect(() => {
     if (creating || editingId) return;
@@ -1287,15 +1283,19 @@ export function Products({
                   </thead>
                   <tbody>
                     {pageItems.map((product) => {
+                      const sync = exchange.get(product.id);
+                      const channelKey = (channel: string) =>
+                        channel === "wb" ? "wildberries" : channel;
+                      const updating = new Set((sync?.pendingChannels || []).map(channelKey));
+                      const connected =
+                        product.connectedChannels ??
+                        product.externalIds?.map((x) => x.provider) ??
+                        [];
                       const channels = [
                         ...new Set(
-                          (
-                            product.connectedChannels ??
-                            product.externalIds?.map((x) => x.provider) ??
-                            []
-                          )
-                            .filter((channel) => channel !== "ficusin")
-                            .map((channel) => (channel === "wb" ? "wildberries" : channel)),
+                          [...connected.map(channelKey), ...updating].filter(
+                            (ch) => ch !== "ficusin",
+                          ),
                         ),
                       ];
                       const tasks = readiness.get(product.id)?.tasks || [];
@@ -1342,24 +1342,16 @@ export function Products({
                               ) : (
                                 <strong className="catalog-product-name">{product.name}</strong>
                               )}
-                              {!!exchange.get(product.id)?.errors.length && (
-                                <button
-                                  type="button"
-                                  className="catalog-error-trigger"
-                                  aria-label={`Ошибка обмена: ${product.name}`}
-                                  aria-expanded={expandedError === product.id}
-                                  aria-controls={`catalog-errors-${product.id}`}
-                                  onClick={() =>
-                                    setExpandedError(
-                                      expandedError === product.id ? null : product.id,
-                                    )
+                              {!!sync?.errors.length && (
+                                <CatalogExchangeError
+                                  name={product.name}
+                                  errors={sync.errors}
+                                  onOpen={
+                                    can("products.edit")
+                                      ? () => open(product.id, "relationships")
+                                      : undefined
                                   }
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Escape") setExpandedError(null);
-                                  }}
-                                >
-                                  <span aria-hidden="true">!</span>
-                                </button>
+                                />
                               )}
                             </div>
                             <small>
@@ -1368,34 +1360,10 @@ export function Products({
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}
                             </small>
-                            {!!exchange.get(product.id)?.errors.length && (
-                              <div
-                                className="catalog-error-detail"
-                                id={`catalog-errors-${product.id}`}
-                                hidden={expandedError !== product.id}
-                              >
-                                <strong>Ошибка обмена</strong>
-                                <ul>
-                                  {exchange.get(product.id)?.errors.map((error, index) => (
-                                    <li key={`${error.variantId}:${error.channel}:${index}`}>
-                                      <strong>
-                                        <CatalogChannel channel={error.channel} withName />
-                                        {error.variant && ` · ${error.variant}`}
-                                      </strong>
-                                      <div>{error.message}</div>
-                                    </li>
-                                  ))}
-                                </ul>
-                                {can("products.edit") && (
-                                  <button
-                                    type="button"
-                                    className="catalog-error-open"
-                                    onClick={() => open(product.id, "relationships")}
-                                  >
-                                    Открыть обмен
-                                  </button>
-                                )}
-                              </div>
+                            {sync?.pending && (
+                              <span className="admin-pill catalog-product-updating" role="status">
+                                Обновляем
+                              </span>
                             )}
                             {tasks.length > 0 && (
                               <button
@@ -1438,7 +1406,16 @@ export function Products({
                             {channels.length ? (
                               <div className="catalog-channel-list">
                                 {channels.map((channel) => (
-                                  <CatalogChannel key={channel} channel={channel} />
+                                  <span className="catalog-channel-status" key={channel}>
+                                    <CatalogChannel channel={channel} />
+                                    {updating.has(channel) && (
+                                      <span
+                                        role="img"
+                                        aria-label={`${channelLabels[channel] || channel} обновляется`}
+                                        className="catalog-channel-spinner"
+                                      />
+                                    )}
+                                  </span>
                                 ))}
                               </div>
                             ) : (

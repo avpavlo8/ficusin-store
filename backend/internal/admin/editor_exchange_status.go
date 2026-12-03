@@ -9,14 +9,15 @@ type EditorExchangeError struct {
 	Message   string `json:"message"`
 }
 type EditorExchangeStatus struct {
-	ProductID int64                 `json:"productId"`
-	Pending   bool                  `json:"pending"`
-	Errors    []EditorExchangeError `json:"errors"`
+	ProductID       int64                 `json:"productId"`
+	PendingChannels []string              `json:"pendingChannels,omitempty"`
+	Pending         bool                  `json:"pending"`
+	Errors          []EditorExchangeError `json:"errors"`
 }
 
 func (r *PostgresRepository) EditorExchangeStatuses(ctx context.Context) ([]EditorExchangeStatus, error) {
 	rows, err := r.pool.Query(ctx, `SELECT v.product_id,
- bool_or(pub.status IN ('prepared','queued','processing')),
+ array_agg(DISTINCT pub.channel ORDER BY pub.channel) FILTER (WHERE pub.status IN ('prepared','queued','processing')),
  coalesce(jsonb_agg(jsonb_build_object('variantId',v.id,'variant',v.label,'channel',pub.channel,'message',
  coalesce(nullif(pub.message,''),'Площадка не подтвердила изменения')) ORDER BY v.id,pub.channel)
  FILTER (WHERE pub.status IN ('failed','needs_attention','blocked')),'[]')
@@ -39,9 +40,10 @@ func (r *PostgresRepository) EditorExchangeStatuses(ctx context.Context) ([]Edit
 	statuses := []EditorExchangeStatus{}
 	for rows.Next() {
 		var s EditorExchangeStatus
-		if err = rows.Scan(&s.ProductID, &s.Pending, &s.Errors); err != nil {
+		if err = rows.Scan(&s.ProductID, &s.PendingChannels, &s.Errors); err != nil {
 			return nil, err
 		}
+		s.Pending = len(s.PendingChannels) > 0
 		statuses = append(statuses, s)
 	}
 	return statuses, rows.Err()

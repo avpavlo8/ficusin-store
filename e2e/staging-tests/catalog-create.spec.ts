@@ -72,6 +72,13 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     await expect(field).toHaveValue("");
     await field.fill(`QA-${channel}-${Date.now()}`);
     await expect(editor.getByText("Новая", {exact:true})).toBeVisible();
+    if (channel === "Flowwow") {
+      await editor.getByLabel("Подкатегория Flowwow", {exact:true}).selectOption("14");
+      await editor.getByRole("tab", {name:"Товар",exact:true}).click();
+      // The form's initial site price is 1490.99; the configured markup rounds up to 1790.
+      await expect(editor.getByLabel("Цена Flowwow, ₽", {exact:true})).toHaveValue("1790");
+      await editor.getByRole("tab", {name:"Маркетплейсы",exact:true}).click();
+    }
     await field.fill("");
     await expect(editor.getByText("Новая", {exact:true})).toHaveCount(0);
   }

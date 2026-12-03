@@ -461,7 +461,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				}
 			}
 		}
-		verifyInitialPrice := r.Action == "create" && p.PhotoCount == nil
+		verifyInitialPrice := (r.Action == "create" || r.Action == "resolve") && p.PhotoCount == nil
 		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description || !photosVerified ||
 			(verifyInitialPrice && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || !flowwowPriceEqual(remote.Discount, 0))) {
 			if p.Checks >= 100 {

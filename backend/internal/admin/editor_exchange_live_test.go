@@ -80,6 +80,9 @@ func TestEditorSaveRetryAndSlowMarketplaceOnLiveDatabase(t *testing.T) {
 		must(err)
 		for _, s := range statuses {
 			if s.ProductID == product.ID {
+				if (pending && !slices.Equal(s.PendingChannels, []string{"wb"})) || (!pending && len(s.PendingChannels) != 0) {
+					t.Fatalf("incorrect pending channels: %+v", s)
+				}
 				if s.Pending != pending || len(s.Errors) != errors || errors > 0 && (s.Errors[0].VariantID != variant || s.Errors[0].Channel != "wb" || s.Errors[0].Message == "") {
 					t.Fatalf("incorrect exchange status: %+v", s)
 				}
