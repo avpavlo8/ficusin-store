@@ -206,6 +206,17 @@ func TestSabyEditorNativeCreateFullFlowPreservesTypedCodesPricePhotos(t *testing
 		t.Fatalf("wrong outcome: %+v create=%d update=%d upload=%d", result, f.creates, f.updates, f.uploads)
 	}
 }
+func TestSabyEditorCreateWithoutPhotos(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	r := sabyEditorRequestFixture()
+	r.Images = nil
+	r.Description = ""
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "created" || f.creates != 1 || f.updates != 1 || f.uploads != 0 || result.Progress.IDs.ProductID == "" {
+		t.Fatalf("unexpected photo-free publication: %+v", result)
+	}
+}
+
 func TestSabyEditorNativeExistingUpdateNeverCreatesAndReconcilesLostSaveReply(t *testing.T) {
 	f := newSabyEditorNativeFixture(t)
 	f.lostUpdate = true

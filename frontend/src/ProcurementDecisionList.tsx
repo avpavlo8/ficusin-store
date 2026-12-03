@@ -1,17 +1,19 @@
-import type { ProcurementOrderLine } from "./adminTypes";
+import { invoiceIssue } from "./procurementInvoiceIssues";
+import type { ProcurementOrderLine, ProcurementValidation } from "./adminTypes";
 import { formatOrderUnitPrice } from "./procurementUX";
 export type DecisionAction =
   | "pair"
   | "remove"
+  | "create"
   | "card"
   | "receiving"
-  | "handOver"
   | "accept"
   | "invoiceData";
 export default function ProcurementDecisionList({
   lines,
   decisionFor,
   labels,
+  validation,
   currency,
   canPair,
   saving,
@@ -19,6 +21,7 @@ export default function ProcurementDecisionList({
 }: {
   lines: ProcurementOrderLine[];
   decisionFor: (line: ProcurementOrderLine) => string;
+  validation: ProcurementValidation;
   labels: Map<string, string>;
   currency: string;
   canPair: boolean;
@@ -38,6 +41,8 @@ export default function ProcurementDecisionList({
         <tbody>
           {lines.map((line) => {
             const reason = decisionFor(line);
+            const issue =
+              reason === "calculation_data" ? invoiceIssue(line, validation) : undefined;
             const changed = reason === "changed";
             return (
               <tr key={line.id}>
@@ -49,7 +54,7 @@ export default function ProcurementDecisionList({
                   )}
                 </td>
                 <td data-label="Что проверить">
-                  {labels.get(reason)}
+                  {issue?.text || labels.get(reason)}
                   {changed ? (
                     <>
                       {line.orderedQuantity !== line.invoicedQuantity && (
@@ -106,29 +111,21 @@ export default function ProcurementDecisionList({
                         <button disabled={saving} onClick={() => act("card", line)}>
                           Выбрать карточку сайта
                         </button>
-                        <a href="/admin?section=products&create=1" target="_blank" rel="noreferrer">
-                          Создать карточку
-                        </a>
+                        {!line.canonicalVariantId && (
+                          <button disabled={saving} onClick={() => act("create", line)}>
+                            Создать карточку
+                          </button>
+                        )}
                         <button disabled={saving} onClick={() => act("receiving", line)}>
                           Способ приёмки
                         </button>
                       </>
-                    ) : reason === "receiving_assortment" ? (
-                      <button disabled={saving} onClick={() => act("receiving", line)}>
-                        Разобрать микс
-                      </button>
-                    ) : reason === "receiving_customer_handoff" ? (
-                      <button disabled={saving} onClick={() => act("handOver", line)}>
-                        Передано клиенту
-                      </button>
                     ) : changed && line.comparisonMismatch && !line.comparisonAccepted ? (
                       <button disabled={saving} onClick={() => act("accept", line)}>
                         Принять расхождение
                       </button>
                     ) : reason === "calculation_data" ? (
-                      <button onClick={() => act("invoiceData", line)}>
-                        Проверить данные инвойса
-                      </button>
+                      <button onClick={() => act("invoiceData", line)}>{issue?.action}</button>
                     ) : null}
                   </div>
                 </td>

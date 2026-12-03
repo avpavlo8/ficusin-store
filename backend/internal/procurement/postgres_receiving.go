@@ -19,13 +19,6 @@ func updateReceivingLine(ctx context.Context, tx pgx.Tx, actor Actor, lineID, or
 	if excluded || quantity <= 0 {
 		return &UserFacingError{Message: "Сначала сопоставьте строку с инвойсом и проверьте количество."}
 	}
-	if input.CustomerHandedOver != nil {
-		if mode != "customer_handoff" {
-			return ErrInvalidInput
-		}
-		_, err := tx.Exec(ctx, `UPDATE procurement_order_lines SET customer_handed_over=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1`, lineID, *input.CustomerHandedOver)
-		return err
-	}
 	var busy bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_action_batches b
   JOIN procurement_action_items i ON i.batch_id=b.id WHERE b.procurement_order_id=$1 AND b.status<>'cancelled'
@@ -155,17 +148,16 @@ func syncReceivingChildCosts(ctx context.Context, tx pgx.Tx, orderID int64) erro
 	return err
 }
 
-func checkReceivingComplete(ctx context.Context, tx pgx.Tx, orderID int64, includeHandoffs bool) error {
+func checkReceivingComplete(ctx context.Context, tx pgx.Tx, orderID int64) error {
 	var pending bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_order_lines p WHERE p.procurement_order_id=$1
   AND p.receiving_parent_line_id IS NULL AND NOT p.invoice_excluded AND p.reconciliation_status<>'superseded'
   AND (p.receiving_mode='awaiting_catalog' OR (p.receiving_mode='assortment' AND COALESCE((SELECT SUM(c.invoiced_qty) FROM procurement_order_lines c
-     WHERE c.receiving_parent_line_id=p.id AND c.reconciliation_status<>'superseded'),0)<>COALESCE(p.invoiced_qty,p.ordered_qty))
-   OR ($2 AND p.receiving_mode='customer_handoff' AND NOT p.customer_handed_over)))`, orderID, includeHandoffs).Scan(&pending); err != nil {
+     WHERE c.receiving_parent_line_id=p.id AND c.reconciliation_status<>'superseded'),0)<>COALESCE(p.invoiced_qty,p.ordered_qty))))`, orderID).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
-		return &UserFacingError{Message: "Перед поступлением разберите миксы и выберите новые карточки СБИС, а перед завершением также отметьте передачу растений под заказ."}
+		return &UserFacingError{Message: "Перед складским поступлением разберите миксы и выберите карточки для оставшихся позиций."}
 	}
 	return nil
 }

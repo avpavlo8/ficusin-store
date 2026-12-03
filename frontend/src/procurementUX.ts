@@ -134,7 +134,7 @@ export const receivingModeLabel = (mode?: string) =>
     : mode === "assortment"
       ? "Разобрать после приезда"
       : mode === "customer_handoff"
-        ? "Под заказ · передать клиенту"
+        ? "Под заказ клиенту"
         : "Обычная приёмка";
 
 // Keep editing and scrolling together when the plan inserts or reorders rows.

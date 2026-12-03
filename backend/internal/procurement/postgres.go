@@ -592,7 +592,7 @@ func (store *PostgresStore) OrderDetail(ctx context.Context, orderID int64) (Ord
             l.receiving_mode,l.customer_handed_over,l.channel_costs,l.channel_quotes,l.channel_prices,l.dimensions_reviewed,l.retail_override_rub,l.additional_purchase_unit_rub::DOUBLE PRECISION,l.baseline_site_price_minor::DOUBLE PRECISION/100,COALESCE(pv.label,''),
             COALESCE(p.name,''),variant_numeric_attribute(pv.id,'pot_diameter_cm')::DOUBLE PRECISION,
             variant_numeric_attribute(pv.id,'height_cm')::DOUBLE PRECISION,
-            l.procurement_document_id, invoice_size.pot_diameter_cm::float8, invoice_size.height_cm::float8, rs.pot_diameter_cm::float8,rs.height_cm::float8,
+            delivery_size.pot_diameter_cm::float8, delivery_size.height_cm::float8, l.procurement_document_id, invoice_size.pot_diameter_cm::float8, invoice_size.height_cm::float8, rs.pot_diameter_cm::float8,rs.height_cm::float8,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('sabyId',child.saby_id,'name',n.name,'code',n.code,'quantity',child.invoiced_qty,'currentRetailRub',COALESCE(child.baseline_site_price_minor,child_variant.base_price_minor,0)::NUMERIC/100) ORDER BY child.id)
              FROM procurement_order_lines child JOIN saby_nomenclature n ON n.saby_id=child.saby_id
              LEFT JOIN product_variants child_variant ON child_variant.id=child.canonical_variant_id
@@ -602,6 +602,7 @@ func (store *PostgresStore) OrderDetail(ctx context.Context, orderID int64) (Ord
 		LEFT JOIN saby_nomenclature n ON n.saby_id = l.saby_id
 		LEFT JOIN product_variants pv ON pv.id=l.canonical_variant_id
         LEFT JOIN products p ON p.id=pv.product_id
+        LEFT JOIN procurement_delivery_dimensions delivery_size ON delivery_size.line_id=l.id
         LEFT JOIN procurement_invoice_dimensions invoice_size ON invoice_size.line_id=l.id
         LEFT JOIN procurement_receipt_sizes rs ON rs.order_line_id=l.id AND rs.document_id=l.procurement_document_id AND rs.variant_id=l.canonical_variant_id
 		WHERE l.procurement_order_id = $1 AND l.receiving_parent_line_id IS NULL AND l.reconciliation_status <> 'superseded'
@@ -625,7 +626,7 @@ func (store *PostgresStore) OrderDetail(ctx context.Context, orderID int64) (Ord
 			&line.UnitCostRUB, &line.CurrentUnitCostRUB, &line.CurrentUnitCostKind, &line.CurrentUnitCostEffectiveAt,
 			&line.CurrentRetailRUB, &line.ProposedRetailRUB,
 			&line.ProposedMarketplaceRUB, &line.ProposedMarketplaceStrikeRUB,
-			&line.CustomerRequest, &line.ComparisonAccepted, &line.ComparisonNote, &line.InvoiceComponents, &line.MatchAlias, &line.ReceivingMode, &line.CustomerHandedOver, &line.ChannelCosts, &line.ChannelQuotes, &line.ChannelPrices, &line.DimensionsReviewed, &line.RetailOverrideRUB, &line.AdditionalPurchaseUnitRUB, &line.LabelRetailRUB, &line.CatalogueLabel, &line.CatalogueName, &line.CataloguePotDiameterCM, &line.CatalogueHeightCM, &line.InvoiceDocumentID, &line.InvoicePotDiameterCM, &line.InvoiceHeightCM, &line.ReceiptPotDiameterCM, &line.ReceiptHeightCM, &line.ReceivingAllocations); err != nil {
+			&line.CustomerRequest, &line.ComparisonAccepted, &line.ComparisonNote, &line.InvoiceComponents, &line.MatchAlias, &line.ReceivingMode, &line.CustomerHandedOver, &line.ChannelCosts, &line.ChannelQuotes, &line.ChannelPrices, &line.DimensionsReviewed, &line.RetailOverrideRUB, &line.AdditionalPurchaseUnitRUB, &line.LabelRetailRUB, &line.CatalogueLabel, &line.CatalogueName, &line.CataloguePotDiameterCM, &line.CatalogueHeightCM, &line.DeliveryPotDiameterCM, &line.DeliveryHeightCM, &line.InvoiceDocumentID, &line.InvoicePotDiameterCM, &line.InvoiceHeightCM, &line.ReceiptPotDiameterCM, &line.ReceiptHeightCM, &line.ReceivingAllocations); err != nil {
 			return OrderDetail{}, fmt.Errorf("scan procurement order line: %w", err)
 		}
 		if line.ReceivingMode != "catalog" {
@@ -739,9 +740,6 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 				result.PendingAssortments++
 			}
 		}
-		if line.ReceivingMode == "customer_handoff" && !line.CustomerHandedOver {
-			result.PendingHandoffs++
-		}
 		if line.MatchStatus != "confirmed" && line.MatchStatus != "deferred" {
 			continue
 		}
@@ -751,7 +749,7 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 		if line.ComparisonMismatch && !line.ComparisonAccepted {
 			result.ComparisonMismatch++
 		}
-		if kind == KindInternational && (line.InvoicePotDiameterCM == nil || *line.InvoicePotDiameterCM <= 0 || line.InvoiceHeightCM == nil || *line.InvoiceHeightCM <= 0) {
+		if kind == KindInternational && (line.DeliveryPotDiameterCM == nil || *line.DeliveryPotDiameterCM <= 0 || line.DeliveryHeightCM == nil || *line.DeliveryHeightCM <= 0) {
 			result.MissingDimensions++
 		}
 		if kind == KindInternational && documents > 0 && !validInvoiceLoadUnit(line.LoadUnit) {
@@ -789,7 +787,7 @@ func (store *PostgresStore) loadOrderValidation(ctx context.Context, orderID int
 		result.Blockers = append(result.Blockers, fmt.Sprintf("Не подтверждено расхождений заказа и инвойса: %d", result.ComparisonMismatch))
 	}
 	if result.MissingDimensions > 0 {
-		result.Blockers = append(result.Blockers, fmt.Sprintf("В инвойсе не указаны размеры для расчёта: %d", result.MissingDimensions))
+		result.Blockers = append(result.Blockers, fmt.Sprintf("Укажите недостающие размеры для расчёта доставки. Строк: %d", result.MissingDimensions))
 	}
 	if result.MissingLoadUnits > 0 {
 		result.Blockers = append(result.Blockers, fmt.Sprintf("Не указана телега: %d", result.MissingLoadUnits))
@@ -912,7 +910,7 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 			invoiced_qty, comparison_accepted,
 			reconciliation_status,channel_costs,channel_prices,retail_override_rub,
             COALESCE((SELECT base_price_minor::DOUBLE PRECISION/100 FROM product_variants WHERE id=canonical_variant_id),0)
-		FROM procurement_order_lines LEFT JOIN procurement_invoice_dimensions sz ON sz.line_id=procurement_order_lines.id WHERE procurement_order_id = $1 AND receiving_parent_line_id IS NULL
+		FROM procurement_order_lines LEFT JOIN procurement_delivery_dimensions sz ON sz.line_id=procurement_order_lines.id WHERE procurement_order_id = $1 AND receiving_parent_line_id IS NULL
 			AND reconciliation_status<>'superseded' AND NOT invoice_excluded
 			AND (reconciliation_status<>'added' OR comparison_accepted) FOR UPDATE OF procurement_order_lines
 	`, orderID)

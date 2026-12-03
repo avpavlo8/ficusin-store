@@ -1,10 +1,10 @@
+import { invoiceIssue } from "./procurementInvoiceIssues";
 import { AdminProductSearch } from "./AdminProductSearch";
 import { NumericInput } from "./NumericInput";
 import { currentActionFailures, recommendedPackageCount } from "./lib/procurement-state";
 import { receivingModeLabel, formatOrderUnitPrice } from "./procurementUX";
 import type { PublicationNotice } from "./ProcurementChangesTable";
 
-import { ProcurementReceivingDialog } from "./ProcurementReceivingDialog";
 import {
   lazy,
   Suspense,
@@ -46,6 +46,12 @@ import { invoiceSuggestions, type InvoiceSuggestion } from "./procurementSuggest
 const ProcurementLineEditor = lazy(() =>
   import("./ProcurementLineEditor").then((module) => ({ default: module.ProcurementLineEditor })),
 );
+const ProcurementReceivingDialog = lazy(() =>
+  import("./ProcurementReceivingDialog").then((module) => ({
+    default: module.ProcurementReceivingDialog,
+  })),
+);
+const ProcurementQuickCard = lazy(() => import("./ProcurementQuickCard"));
 const ProcurementDecisionList = lazy(() => import("./ProcurementDecisionList"));
 const ProcurementOrderDocuments = lazy(() => import("./ProcurementOrderDocuments"));
 const ProcurementSiteMatchDialog = lazy(() => import("./ProcurementSiteMatchDialog"));
@@ -1337,12 +1343,14 @@ export function ProcurementOrderDetailDialog({
   const [uploading, setUploading] = useState(false);
   const [arrivalDate, setArrivalDate] = useState<string | null>(null);
   const [pairingLineID, setPairingLineID] = useState<number | null>(null);
+  const [creatingCard, setCreatingCard] = useState<ProcurementOrderLine | null>(null);
+  const [sabyLocation, setSabyLocation] = useState({ category: "", folder: "" });
   const [matchingLine, setMatchingLine] = useState<ProcurementOrderLine | null>(null);
   const [pricingLine, setPricingLine] = useState<ProcurementOrderLine | null>(null);
   const [receivingLine, setReceivingLine] = useState<ProcurementOrderLine | null>(null);
   const [lineEditor, setLineEditor] = useState<{
     line: ProcurementOrderLine;
-    kind: "dimensions" | "comparison" | "exclusion";
+    kind: "dimensions" | "estimate" | "comparison" | "exclusion";
   } | null>(null);
   const [costs, setCosts] = useState({
     exchangeRate: 0,
@@ -1386,27 +1394,6 @@ export function ProcurementOrderDetailDialog({
     const timer = window.setTimeout(() => void load(), 4000);
     return () => window.clearTimeout(timer);
   }, [detail, load]);
-  const handOver = async (line: ProcurementOrderLine) => {
-    if (
-      !window.confirm(
-        `Подтвердить, что «${line.rawName}», ${line.invoicedQuantity} шт., переданы клиенту?`,
-      )
-    )
-      return;
-    setSaving(true);
-    try {
-      await api(`/api/v1/admin/procurement/order-lines/${line.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ customerHandedOver: true }),
-      });
-      await load();
-      onSaved();
-    } catch (error) {
-      onError((error as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
   const calculate = async () => {
     setSaving(true);
     try {
@@ -1729,7 +1716,7 @@ export function ProcurementOrderDetailDialog({
     const confirmation = force
       ? "Принудительно завершить закупку? CRM не будет ждать подтверждения проведения из СБИС. Используйте это только если поступление уже действительно проведено."
       : status === "received"
-        ? "Завершить приёмку и выполнить клиентские заявки? Поступление СБИС и передача под заказ должны быть подтверждены."
+        ? "Завершить приёмку и выполнить клиентские заявки?"
         : status === "cancelled"
           ? "Отменить закупку? Заявки вернутся в открытые."
           : restoring
@@ -1844,19 +1831,7 @@ export function ProcurementOrderDetailDialog({
   const needsLoadUnit = (line: ProcurementOrderLine) =>
     Boolean(detail?.validation.missingLoadUnits) && !/^\d+$/.test(line.loadUnit?.trim());
   const needsCalculationData = (line: ProcurementOrderLine) =>
-    isReviewing &&
-    !line.invoiceExcluded &&
-    ["confirmed", "deferred"].includes(line.matchStatus) &&
-    line.reconciliationStatus !== "missing" &&
-    ((Boolean(detail?.validation.invalidLines) &&
-      (line.invoicedQuantity == null || line.quantity <= 0 || line.unitPrice <= 0)) ||
-      needsLoadUnit(line) ||
-      (Boolean(detail?.validation.missingDimensions) &&
-        (!(line.invoiceHeightCm ?? line.matchAlias?.heightCm) ||
-          !(line.invoicePotDiameterCm ?? line.matchAlias?.potDiameterCm))) ||
-      (line.reconciliationStatus !== "changed" &&
-        line.comparisonMismatch &&
-        !line.comparisonAccepted));
+    isReviewing && Boolean(invoiceIssue(line, detail?.validation));
   const matchesSearch = (line: ProcurementOrderLine) =>
     `${line.rawName} ${line.catalogueName || line.sabyName} ${line.supplierArticle} ${line.invoiceRawName}`
       .toLocaleLowerCase("ru")
@@ -1879,13 +1854,8 @@ export function ProcurementOrderDetailDialog({
             line.reconciliationStatus === "changed" &&
             line.comparisonMismatch &&
             !line.comparisonAccepted
-          : filter.startsWith("receiving_")
-            ? !line.invoiceExcluded &&
-              line.receivingMode === filter.slice(10) &&
-              (line.receivingMode !== "customer_handoff" || !line.customerHandedOver) &&
-              (line.receivingMode !== "assortment" ||
-                (line.receivingAllocations || []).reduce((sum, part) => sum + part.quantity, 0) !==
-                  line.invoicedQuantity)
+          : filter === "receiving_awaiting_catalog"
+            ? !line.invoiceExcluded && line.receivingMode === "awaiting_catalog"
             : !line.invoiceExcluded && line.reconciliationStatus === filter);
   const decisionFor = (line: ProcurementOrderLine) => {
     if (line.invoiceExcluded) return "";
@@ -1894,8 +1864,6 @@ export function ProcurementOrderDetailDialog({
     if (needsSiteCard(line) || line.receivingMode === "awaiting_catalog") return "unmatched";
     if (matchesFilter(line, "changed")) return "changed";
     if (needsCalculationData(line)) return "calculation_data";
-    if (matchesFilter(line, "receiving_assortment")) return "receiving_assortment";
-    if (matchesFilter(line, "receiving_customer_handoff")) return "receiving_customer_handoff";
     return "";
   };
   const outstanding = (detail?.lines || []).filter((line) => decisionFor(line));
@@ -1964,10 +1932,8 @@ export function ProcurementOrderDetailDialog({
     {
       value: "calculation_data",
       label: "Данные инвойса",
-      hint: "Проверьте номер телеги, количество и закупочную цену. Если в счёте ошибка, загрузите исправленный PDF.",
+      hint: "Откройте строку, чтобы заполнить недостающие данные для расчёта.",
     },
-    { value: "receiving_assortment", label: "Разобрать миксы" },
-    { value: "receiving_customer_handoff", label: "Передать клиенту" },
     { value: "receiving_awaiting_catalog", label: "Выбрать карточки" },
   ].map((group) => ({ ...group, count: linesForFilter(group.value).length }));
   const nextReview = isReviewing && reviewGroups.find((group) => group.hint && group.count > 0);
@@ -2304,6 +2270,7 @@ export function ProcurementOrderDetailDialog({
             {orderSection === "receipt" && (
               <Suspense fallback={<p role="status">Загружаем лист приёмки…</p>}>
                 <ProcurementReceiptSizes
+                  onSplit={setReceivingLine}
                   detail={detail}
                   saved={(item) => {
                     setDetail(normalizeProcurementOrderDetail(item));
@@ -2342,6 +2309,7 @@ export function ProcurementOrderDetailDialog({
                   uploading={uploading}
                   needsInvoice={needsInvoice}
                   invoiceTotalMismatch={invoiceTotalMismatch}
+                  onEstimate={(line) => setLineEditor({ line, kind: "estimate" })}
                   onCostsChange={setCosts}
                   onOpenReview={() => openOrderSection(needsInvoice ? "documents" : "lines")}
                   onCalculate={calculate}
@@ -2515,6 +2483,7 @@ export function ProcurementOrderDetailDialog({
                   <Suspense fallback={<p role="status">Загружаем строки…</p>}>
                     <ProcurementDecisionList
                       lines={decisionPage}
+                      validation={detail.validation}
                       currency={detail.order.currency}
                       decisionFor={decisionFor}
                       labels={new Map(reviewGroups.map((group) => [group.value, group.label]))}
@@ -2531,17 +2500,30 @@ export function ProcurementOrderDetailDialog({
                           case "card":
                             setMatchingLine(line);
                             break;
+                          case "create":
+                            setCreatingCard(line);
+                            break;
                           case "receiving":
                             setReceivingLine(line);
-                            break;
-                          case "handOver":
-                            void handOver(line);
                             break;
                           case "accept":
                             void acceptMismatch(line);
                             break;
                           case "invoiceData":
-                            selectLineTab("calculation_data");
+                            switch (invoiceIssue(line, detail.validation)?.target) {
+                              case "estimate":
+                                setLineEditor({ line, kind: "estimate" });
+                                break;
+                              case "dimensions":
+                                editLine(line);
+                                break;
+                              case "comparison":
+                                void acceptMismatch(line);
+                                break;
+                              case "documents":
+                                openOrderSection("documents");
+                                break;
+                            }
                             break;
                         }
                       }}
@@ -2649,13 +2631,8 @@ export function ProcurementOrderDetailDialog({
                                   ))}
                                 </small>
                               )}
-                              {line.receivingMode === "customer_handoff" && (
-                                <small>
-                                  {line.customerHandedOver
-                                    ? "Передано клиенту"
-                                    : "Ожидает передачи клиенту"}
-                                </small>
-                              )}
+                              {line.receivingMode === "customer_handoff" &&
+                                line.customerHandedOver && <small>Передано клиенту</small>}
                               {line.invoiceExclusionReason && (
                                 <small>{line.invoiceExclusionReason}</small>
                               )}
@@ -2666,6 +2643,7 @@ export function ProcurementOrderDetailDialog({
                             <td hidden={missingInvoiceView}>
                               {line.loadUnit === "shelf" ? "Полка" : line.loadUnit || "—"}
                               <small>
+                                {line.orderedQuantity > 0 && "План: "}
                                 {[
                                   line.potDiameterCm && `D${line.potDiameterCm}`,
                                   line.heightCm && `${line.heightCm} см`,
@@ -2673,8 +2651,10 @@ export function ProcurementOrderDetailDialog({
                                   .filter(Boolean)
                                   .join(" · ") || "Размер не заполнен"}
                               </small>
-                              {lineFilter === "calculation_data" && needsLoadUnit(line) && (
-                                <small className="procurement-warning">Укажите номер телеги</small>
+                              {lineFilter === "calculation_data" && (
+                                <small className="procurement-warning">
+                                  {invoiceIssue(line, detail.validation)?.text}
+                                </small>
                               )}
                               {supplierDimensionsChanged(line) && (
                                 <small>
@@ -2690,7 +2670,7 @@ export function ProcurementOrderDetailDialog({
                               )}
                               {line.dimensionWarning && (
                                 <small className="procurement-warning">
-                                  Размеры требуют подтверждения
+                                  Перемерить при приёмке
                                 </small>
                               )}
                             </td>
@@ -2797,6 +2777,18 @@ export function ProcurementOrderDetailDialog({
                                       Размеры и телега
                                     </button>
                                   )}
+                                {line.invoiceDocumentId &&
+                                  !line.invoiceExcluded &&
+                                  (line.invoicedQuantity || 0) > 0 &&
+                                  ((!line.invoicePotDiameterCm && !line.cataloguePotDiameterCm) ||
+                                    (!line.invoiceHeightCm && !line.catalogueHeightCm)) && (
+                                    <button
+                                      disabled={closed || saving}
+                                      onClick={() => setLineEditor({ line, kind: "estimate" })}
+                                    >
+                                      Размер для расчёта
+                                    </button>
+                                  )}
                                 {!line.invoiceExcluded && (line.invoicedQuantity || 0) > 0 && (
                                   <button
                                     disabled={closed || saving}
@@ -2807,23 +2799,22 @@ export function ProcurementOrderDetailDialog({
                                       : "Способ приёмки"}
                                   </button>
                                 )}
-                                {line.receivingMode === "customer_handoff" &&
-                                  !line.customerHandedOver && (
-                                    <button
-                                      disabled={closed || saving}
-                                      onClick={() => void handOver(line)}
-                                    >
-                                      Передано клиенту
-                                    </button>
-                                  )}
                                 {(needsSiteCard(line) ||
                                   line.receivingMode === "awaiting_catalog") && (
-                                  <button
-                                    disabled={closed || saving}
-                                    onClick={() => setMatchingLine(line)}
-                                  >
-                                    Выбрать карточку сайта
-                                  </button>
+                                  <>
+                                    <button
+                                      disabled={closed || saving}
+                                      onClick={() => setMatchingLine(line)}
+                                    >
+                                      Выбрать карточку сайта
+                                    </button>
+                                    <button
+                                      disabled={closed || saving}
+                                      onClick={() => setCreatingCard(line)}
+                                    >
+                                      Создать карточку
+                                    </button>
+                                  </>
                                 )}
                                 {(line.reconciliationStatus === "changed" ||
                                   lineFilter === "calculation_data") &&
@@ -2963,13 +2954,14 @@ export function ProcurementOrderDetailDialog({
                                 >
                                   Выбрать карточку сайта
                                 </button>
-                                <a
-                                  href="/admin?section=products&create=1"
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  Создать карточку
-                                </a>
+                                {!line.canonicalVariantId && (
+                                  <button
+                                    disabled={closed || saving}
+                                    onClick={() => setCreatingCard(line)}
+                                  >
+                                    Создать карточку
+                                  </button>
+                                )}
                                 <button
                                   disabled={closed || saving}
                                   onClick={() => setReceivingLine(line)}
@@ -3077,7 +3069,12 @@ export function ProcurementOrderDetailDialog({
                         line.matchStatus === "ignored" ||
                         line.receivingMode === "customer_handoff",
                     ) &&
-                      !detail.validation.pendingHandoffs)) && (
+                      detail.lines.some(
+                        (line) =>
+                          !line.invoiceExcluded &&
+                          line.matchStatus !== "ignored" &&
+                          line.receivingMode === "customer_handoff",
+                      ))) && (
                     <button
                       className="primary"
                       disabled={saving}
@@ -3186,10 +3183,32 @@ export function ProcurementOrderDetailDialog({
           />
         </Suspense>
       )}
+      {creatingCard && detail && (
+        <Suspense fallback={<p role="status">Открываем форму…</p>}>
+          <ProcurementQuickCard
+            key={creatingCard.id}
+            line={creatingCard}
+            currency={detail.order.currency}
+            exchangeRate={detail.costs.exchangeRate}
+            defaults={sabyLocation}
+            onClose={() => setCreatingCard(null)}
+            onSaved={(location) => {
+              if (location) setSabyLocation(location);
+              setCreatingCard(null);
+              void load(true);
+              onSaved();
+            }}
+          />
+        </Suspense>
+      )}
       {matchingLine && (
         <Suspense fallback={<p role="status">Загружаем каталог сайта…</p>}>
           <ProcurementSiteMatchDialog
             line={matchingLine}
+            onCreate={() => {
+              setCreatingCard(matchingLine);
+              setMatchingLine(null);
+            }}
             onClose={() => setMatchingLine(null)}
             onSaved={() => {
               setMatchingLine(null);
@@ -3201,16 +3220,18 @@ export function ProcurementOrderDetailDialog({
         </Suspense>
       )}
       {receivingLine && (
-        <ProcurementReceivingDialog
-          line={receivingLine}
-          onClose={() => setReceivingLine(null)}
-          onSaved={() => {
-            setReceivingLine(null);
-            void load(true);
-            onSaved();
-          }}
-          onError={externalError}
-        />
+        <Suspense fallback={<p role="status">Открываем приёмку…</p>}>
+          <ProcurementReceivingDialog
+            line={receivingLine}
+            onClose={() => setReceivingLine(null)}
+            onSaved={() => {
+              setReceivingLine(null);
+              void load(true);
+              onSaved();
+            }}
+            onError={externalError}
+          />
+        </Suspense>
       )}
     </>
   );

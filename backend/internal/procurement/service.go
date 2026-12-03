@@ -492,10 +492,21 @@ func (service *Service) DeleteOrder(ctx context.Context, actor Actor, orderID in
 }
 
 func (service *Service) UpdateOrderLine(ctx context.Context, actor Actor, lineID int64, input OrderLineUpdate) (OrderDetail, error) {
+	if estimate := input.DeliveryEstimate; estimate != nil {
+		if lineID <= 0 || estimate.DocumentID <= 0 || (estimate.HeightCM == nil && estimate.PotDiameterCM == nil) || input.SiteVariantID != nil || input.ChannelCosts != nil || input.ChannelPrices != nil || input.RetailOverrideRUB != nil || input.ReceivingMode != nil || input.ReceivingAllocations != nil || input.ExpectedUnitPrice != nil || input.HeightCM != nil || input.PotDiameterCM != nil || input.LoadUnit != nil || input.InvoiceLineID != nil || input.InvoiceLineIDs != nil || input.InvoiceExcluded != nil || input.AcceptComparison != nil || input.ComparisonNote != nil || input.ExclusionReason != nil || input.ConfirmSuggestedPair {
+			return OrderDetail{}, ErrInvalidInput
+		}
+		for _, value := range []*float64{estimate.HeightCM, estimate.PotDiameterCM} {
+			if value != nil && (!finiteNonnegative(*value) || *value <= 0 || *value > 10000) {
+				return OrderDetail{}, ErrInvalidInput
+			}
+		}
+		return service.store.UpdateOrderLine(ctx, actor, lineID, input)
+	}
 	if input.SiteVariantID != nil {
 		if lineID <= 0 || *input.SiteVariantID <= 0 ||
 			input.ChannelCosts != nil || input.ChannelPrices != nil || input.RetailOverrideRUB != nil ||
-			input.ReceivingMode != nil || input.ReceivingAllocations != nil || input.CustomerHandedOver != nil ||
+			input.ReceivingMode != nil || input.ReceivingAllocations != nil ||
 			input.ExpectedUnitPrice != nil || input.PotDiameterCM != nil || input.HeightCM != nil || input.LoadUnit != nil ||
 			input.InvoiceLineID != nil || input.InvoiceLineIDs != nil || input.InvoiceExcluded != nil || input.ExclusionReason != nil ||
 			input.AcceptComparison != nil || input.ComparisonNote != nil {
@@ -504,7 +515,7 @@ func (service *Service) UpdateOrderLine(ctx context.Context, actor Actor, lineID
 		return service.store.UpdateOrderLine(ctx, actor, lineID, input)
 	}
 	if input.ChannelCosts != nil || input.ChannelPrices != nil || input.RetailOverrideRUB != nil {
-		if lineID <= 0 || input.ReceivingMode != nil || input.ReceivingAllocations != nil || input.CustomerHandedOver != nil || input.ExpectedUnitPrice != nil || input.PotDiameterCM != nil || input.HeightCM != nil || input.LoadUnit != nil || input.InvoiceLineID != nil || input.InvoiceLineIDs != nil || input.InvoiceExcluded != nil || input.AcceptComparison != nil || input.ComparisonNote != nil {
+		if lineID <= 0 || input.ReceivingMode != nil || input.ReceivingAllocations != nil || input.ExpectedUnitPrice != nil || input.PotDiameterCM != nil || input.HeightCM != nil || input.LoadUnit != nil || input.InvoiceLineID != nil || input.InvoiceLineIDs != nil || input.InvoiceExcluded != nil || input.AcceptComparison != nil || input.ComparisonNote != nil {
 			return OrderDetail{}, ErrInvalidInput
 		}
 		if len(input.ChannelPrices) > 2 {
@@ -528,12 +539,9 @@ func (service *Service) UpdateOrderLine(ctx context.Context, actor Actor, lineID
 		}
 		return service.store.UpdateOrderLine(ctx, actor, lineID, input)
 	}
-	receiving := input.ReceivingMode != nil || input.ReceivingAllocations != nil || input.CustomerHandedOver != nil
+	receiving := input.ReceivingMode != nil || input.ReceivingAllocations != nil
 	if receiving {
 		if lineID <= 0 || input.ExpectedUnitPrice != nil || input.PotDiameterCM != nil || input.HeightCM != nil || input.LoadUnit != nil || input.AcceptComparison != nil || input.ComparisonNote != nil || input.InvoiceExcluded != nil || input.InvoiceLineID != nil || input.InvoiceLineIDs != nil {
-			return OrderDetail{}, ErrInvalidInput
-		}
-		if input.CustomerHandedOver != nil && (input.ReceivingMode != nil || input.ReceivingAllocations != nil) {
 			return OrderDetail{}, ErrInvalidInput
 		}
 		if input.ReceivingMode != nil && !oneOf(*input.ReceivingMode, "catalog", "assortment", "customer_handoff", "awaiting_catalog") {

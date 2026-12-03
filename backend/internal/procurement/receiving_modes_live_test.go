@@ -77,7 +77,7 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	must(err)
 	detail, err = store.OrderDetail(ctx, orderID)
 	must(err)
-	if detail.Validation.Unmatched != 0 || !detail.Validation.CanCalculate || detail.Validation.PendingAssortments != 1 || detail.Validation.PendingHandoffs != 1 {
+	if detail.Validation.Unmatched != 0 || !detail.Validation.CanCalculate || detail.Validation.PendingAssortments != 1 {
 		t.Fatalf("deferred lines blocked invoice calculation %+v", detail.Validation)
 	}
 	costs := CalculationInput{ExchangeRate: 120, DeliveryToMoscowRUB: 120000, DeliveryToRyazanRUB: 17000}
@@ -177,15 +177,8 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	if math.Abs(expectedCost-receiptCost) > .0001 {
 		t.Fatalf("receipt inflated cost: %.4f instead of %.4f", receiptCost, expectedCost)
 	}
-	if _, err = store.UpdateOrderStatus(ctx, actor, orderID, OrderStatusUpdate{Status: "received", Force: true, Note: "test"}); err == nil {
-		t.Fatal("force completion hid pending customer handoff")
-	}
-	_, err = store.UpdateOrderLine(ctx, actor, handoffID, OrderLineUpdate{CustomerHandedOver: &yes})
-	must(err)
-	detail, err = store.OrderDetail(ctx, orderID)
-	must(err)
-	if detail.Order.Status != "ready_to_receive" || detail.Validation.PendingHandoffs != 0 || detail.Lines[0].UnitCostRUB == nil {
-		t.Fatal("handoff invalidated the calculation")
+	if _, err = store.UpdateOrderStatus(ctx, actor, orderID, OrderStatusUpdate{Status: "received"}); err == nil {
+		t.Fatal("unverified stock receipt allowed completion")
 	}
 	// Once a receipt has been queued, allocation changes are forbidden.
 	_, err = pool.Exec(ctx, `UPDATE procurement_action_items SET status='queued' WHERE batch_id=$1`, batch.ID)
@@ -194,9 +187,11 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 		t.Fatal("sent receipt distribution was editable")
 	}
 	// A purchase consisting only of a customer handoff needs no fictitious
-	// Saby stock document, but cannot close until the handoff is confirmed.
+	// Saby stock document or additional handoff confirmation.
 	parsed.DocumentNumber += "-HANDOFF"
 	parsed.Lines = parsed.Lines[1:2]
+	parsed.Lines[0].RawName = "Customer plant without invoice diameter"
+	parsed.Lines[0].PotDiameterCM = nil
 	parsed.ProductSubtotal = 80
 	parsed.DocumentTotal = 80
 	parsed.CalculatedTotal = 80
@@ -209,22 +204,31 @@ func TestReceivingAssortmentAndCustomerHandoffPreserveInvoiceAndLogistics(t *tes
 	must(err)
 	_, err = store.UpdateOrderLine(ctx, actor, customerLine, OrderLineUpdate{ReceivingMode: &handoffMode})
 	must(err)
-	_, err = store.UpdateOrderLine(ctx, actor, customerLine, OrderLineUpdate{PotDiameterCM: &pot, HeightCM: &height})
+	customerDetail, err = store.OrderDetail(ctx, customerOrder.Order.ID)
 	must(err)
+	if customerDetail.Validation.CanCalculate || customerDetail.Validation.MissingDimensions != 1 {
+		t.Fatal("missing delivery diameter not reported")
+	}
+	estimate := DeliveryEstimate{DocumentID: *customerDetail.Lines[0].InvoiceDocumentID, PotDiameterCM: &pot}
+	customerDetail, err = store.UpdateOrderLine(ctx, actor, customerLine, OrderLineUpdate{DeliveryEstimate: &estimate})
+	must(err)
+	if !customerDetail.Validation.CanCalculate || customerDetail.Lines[0].InvoicePotDiameterCM != nil || *customerDetail.Lines[0].DeliveryPotDiameterCM != pot {
+		t.Fatal("delivery estimate leaked into invoice or failed to unlock calculation")
+	}
+	estimate.DocumentID++
+	_, err = store.UpdateOrderLine(ctx, actor, customerLine, OrderLineUpdate{DeliveryEstimate: &estimate})
+	if err == nil {
+		t.Fatal("stale estimate accepted")
+	}
 	customerDetail, err = store.CalculateOrder(ctx, actor, customerOrder.Order.ID, costs)
 	must(err)
 	if customerDetail.Validation.CanPrepareReceipt {
 		t.Fatal("all-customer purchase offers an empty stock receipt")
 	}
-	if _, err = store.UpdateOrderStatus(ctx, actor, customerOrder.Order.ID, OrderStatusUpdate{Status: "received"}); err == nil {
-		t.Fatal("customer purchase closed before handoff")
-	}
-	_, err = store.UpdateOrderLine(ctx, actor, customerLine, OrderLineUpdate{CustomerHandedOver: &yes})
-	must(err)
 	customerDetail, err = store.UpdateOrderStatus(ctx, actor, customerOrder.Order.ID, OrderStatusUpdate{Status: "received"})
 	must(err)
 	if customerDetail.Order.Status != "received" {
-		t.Fatal("confirmed customer handoff did not finish")
+		t.Fatal("client-only purchase did not finish")
 	}
 	// Detach an accidental card without dropping the plant from logistics.
 	parsed.DocumentNumber += "-NEW-CARD"

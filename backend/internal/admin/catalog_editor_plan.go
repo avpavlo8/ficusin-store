@@ -35,15 +35,16 @@ type EditorChannel = catalogeditor.Channel
 type EditorMarketplace = catalogeditor.Marketplace
 type EditorSaby = catalogeditor.Saby
 type EditorVariantPlan struct {
-	wbInitialPrice    *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
-	ArticleSelections map[string]string             `json:"articleSelections,omitempty"`
-	PriceMode         string                        `json:"priceMode,omitempty"`
-	Flowwow           EditorChannel                 `json:"flowwow"`
-	VariantID         int64                         `json:"variantId"`
-	Saby              EditorSaby                    `json:"saby"`
-	Marketplace       EditorMarketplace             `json:"marketplace"`
-	OzonPrice         string                        `json:"ozonPrice"`
-	WBPrice           string                        `json:"wbPrice"`
+	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
+	wbInitialPrice     *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
+	ArticleSelections  map[string]string             `json:"articleSelections,omitempty"`
+	PriceMode          string                        `json:"priceMode,omitempty"`
+	Flowwow            EditorChannel                 `json:"flowwow"`
+	VariantID          int64                         `json:"variantId"`
+	Saby               EditorSaby                    `json:"saby"`
+	Marketplace        EditorMarketplace             `json:"marketplace"`
+	OzonPrice          string                        `json:"ozonPrice"`
+	WBPrice            string                        `json:"wbPrice"`
 }
 
 func (v EditorVariantPlan) selectsNewArticle(channel string, ch EditorChannel) bool {
@@ -552,6 +553,8 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					}
 					ch.Mode = "create"
 				}
+			} else if channel == "saby" && v.verifySabyLinkOnly {
+				action = "link"
 			} else if existing != "" {
 				action = "update"
 				ch.Enabled = true

@@ -480,6 +480,10 @@ func (handlers adminHandlers) createProduct(response http.ResponseWriter, reques
 	}
 	product, err := handlers.repository.CreateProduct(request.Context(), actor, input)
 	if err != nil {
+		if input.Invoice != nil && errors.Is(err, admin.ErrInvalidInput) {
+			writeJSON(response, http.StatusBadRequest, errorResponse{Error: strings.TrimPrefix(err.Error(), admin.ErrInvalidInput.Error()+": ")})
+			return
+		}
 		handlers.failed(response, "create admin product", err)
 		return
 	}
