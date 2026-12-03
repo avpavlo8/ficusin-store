@@ -11,6 +11,8 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   const remoteId = 8_000_000_000 + variantId;
   const editor = page.locator(".editor-page");
   await editor.getByRole("tab", {name:"Маркетплейсы",exact:true}).click();
+  await expect(editor.getByRole("tab", {name:"Маркетплейсы",exact:true})).toHaveAttribute("aria-selected", "true");
+  await expect(editor.getByRole("heading", {name:"Цены площадок",exact:true})).toHaveCount(0);
   const article = editor.getByRole("textbox", {name:"Артикул Flowwow",exact:true});
   await expect(article).toHaveValue("");
   await article.fill(offer);
@@ -68,6 +70,8 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
     expect.objectContaining({variantId,channel:"flowwow",previousMinor:149099,nextMinor:120100}),
   ]));
   const dialog=page.getByRole("dialog",{name:"Изменение цен продавца"});
+  await expect(dialog.getByRole("columnheader",{name:"Было",exact:true})).toBeVisible();
+  await expect(dialog.getByRole("columnheader",{name:"Станет",exact:true})).toBeVisible();
   const flowwow=dialog.getByRole("row").filter({hasText:"Flowwow"});
   await expect(flowwow).toBeVisible();
   expect((await flowwow.getByRole("cell").allTextContents()).slice(-2).map(text=>text.replace(/[^\d,]/g,""))).toEqual(["1490,99","1201,00"]);

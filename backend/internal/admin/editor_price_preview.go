@@ -23,13 +23,20 @@ func (r *PostgresRepository) WithEditorPriceReader(reader sellerPriceReader) {
 	r.editorPriceReader = reader
 }
 
+type WBPriceRecovery struct {
+	PreviousID string `json:"previousId"`
+	Article    string `json:"article"`
+	TargetID   string `json:"targetId,omitempty"`
+}
+
 type RetailPriceChange struct {
-	CheckWBPrice     bool           `json:"checkWBPrice,omitempty"`
-	WBPriceMinor     *int64         `json:"wbPriceMinor,omitempty"`
-	ExcludedChannels []string       `json:"excludedChannels,omitempty"`
-	Attributes       map[string]any `json:"attributes,omitempty"`
-	VariantID        int64          `json:"variantId"`
-	SitePriceMinor   int64          `json:"sitePriceMinor"`
+	WBRecovery       *WBPriceRecovery `json:"wbRecovery,omitempty"`
+	CheckWBPrice     bool             `json:"checkWBPrice,omitempty"`
+	WBPriceMinor     *int64           `json:"wbPriceMinor,omitempty"`
+	ExcludedChannels []string         `json:"excludedChannels,omitempty"`
+	Attributes       map[string]any   `json:"attributes,omitempty"`
+	VariantID        int64            `json:"variantId"`
+	SitePriceMinor   int64            `json:"sitePriceMinor"`
 }
 type EditorPriceLine struct {
 	VariantID     int64  `json:"variantId"`
@@ -45,6 +52,7 @@ type EditorPricePreview struct {
 type frozenSellerPrice struct {
 	EditorPriceLine
 	OptionalWB, UnavailableWB bool
+	WBRecovery                *WBPriceRecovery
 	ManualWBMinor             *int64
 	Retail                    int64
 	Target, Offer             string
@@ -97,7 +105,7 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 			}
 		}
 		seen[v.VariantID] = true
-		if site == v.SitePriceMinor && !v.CheckWBPrice && (v.WBPriceMinor == nil || sameManualWBPrice(plans[v.VariantID], *v.WBPriceMinor)) {
+		if v.WBRecovery == nil && site == v.SitePriceMinor && !v.CheckWBPrice && (v.WBPriceMinor == nil || sameManualWBPrice(plans[v.VariantID], *v.WBPriceMinor)) {
 			continue
 		}
 		links, err := editorLinkedChannels(ctx, tx, v.VariantID, mode)
@@ -113,12 +121,35 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 			if v.ExcludedChannels != nil {
 				skip = slices.Contains(v.ExcludedChannels, channel)
 			}
+			if channel == "wb" && v.WBRecovery != nil {
+				known, err := editorLinkedArticle(ctx, tx, v.VariantID, channel, mode)
+				if err != nil {
+					return nil, err
+				}
+				intent := v.WBRecovery
+				oldID, err := strconv.ParseInt(intent.PreviousID, 10, 64)
+				if err != nil || oldID <= 0 || intent.PreviousID != target || intent.Article == "" || known != intent.Article || scope == "site_only" {
+					return nil, fmt.Errorf("%w: исходная связь WB изменилась, заново проверьте артикул", ErrInvalidInput)
+				}
+				if intent.TargetID != "" {
+					id, err := strconv.ParseInt(intent.TargetID, 10, 64)
+					if err != nil || id <= 0 || id == oldID {
+						return nil, ErrInvalidInput
+					}
+				}
+				skip = false
+			}
 			if skip || target == "!ambiguous" || target == "" || scope == "site_only" && channel != "flowwow" {
 				continue
 			}
 			f := frozenSellerPrice{EditorPriceLine: EditorPriceLine{VariantID: v.VariantID, Channel: channel}, Retail: v.SitePriceMinor, Target: target}
 			if channel == "wb" {
-				f.OptionalWB = site == v.SitePriceMinor
+				f.WBRecovery = v.WBRecovery
+				if f.WBRecovery != nil {
+					f.Offer = f.WBRecovery.Article
+					f.Target = f.WBRecovery.TargetID
+				}
+				f.OptionalWB = site == v.SitePriceMinor && f.WBRecovery == nil
 				if v.WBPriceMinor != nil {
 					if *v.WBPriceMinor <= 0 || *v.WBPriceMinor > 100000000000 {
 						return nil, ErrInvalidInput
@@ -179,6 +210,11 @@ func fillSellerCalculation(ctx context.Context, q ce.PriceQuery, f *frozenSeller
 	}
 	f.Amount, f.Compare, f.NextMinor = amount, compare, amount
 	if f.Channel == "wb" {
+		if f.WBRecovery != nil && f.Target == "" {
+			// Creation uses whole rubles and no discount, not the update price tuple.
+			f.NextMinor = ((amount + 99) / 100) * 100
+			return nil
+		}
 		base, discount := procurement.WildberriesPriceFields(amount, compare)
 		f.NextMinor = base * (100 - discount)
 	}
@@ -258,7 +294,27 @@ func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Contex
 			return ErrPriceChannelUnavailable
 		}
 		readCtx, cancel := context.WithTimeout(readParent, 10*time.Second)
-		remote, err := r.editorPriceReader.ReadSellerPrice(readCtx, f.Channel, f.Target, f.Offer)
+		var remote ce.SellerPrice
+		var err error
+		if f.WBRecovery != nil {
+			verifier, ok := r.editorPriceReader.(interface {
+				VerifyWBRecovery(context.Context, string, string, string) error
+			})
+			if !ok {
+				cancel()
+				return ErrPriceChannelUnavailable
+			}
+			err = verifier.VerifyWBRecovery(readCtx, f.WBRecovery.PreviousID, f.Offer, f.Target)
+			if err != nil {
+				cancel()
+				return fmt.Errorf("%w: не удалось подтвердить связь Wildberries: %s", ErrInvalidInput, err)
+			}
+		}
+		if f.WBRecovery != nil && f.Target == "" {
+			remote.Unset = true
+		} else {
+			remote, err = r.editorPriceReader.ReadSellerPrice(readCtx, f.Channel, f.Target, f.Offer)
+		}
 		cancel()
 		if err != nil || (remote.Minor <= 0 && !(f.Channel == "wb" && remote.Unset && remote.Minor == 0)) {
 			if f.OptionalWB {
@@ -304,7 +360,7 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 	}
 	changes := map[int64]RetailPriceChange{}
 	for _, q := range quoted {
-		if q.CheckWBPrice {
+		if q.CheckWBPrice || q.WBRecovery != nil {
 			var current int64
 			if e := tx.QueryRow(ctx, "SELECT base_price_minor FROM product_variants WHERE id=$1 AND product_id=$2", q.VariantID, pid).Scan(&current); e != nil {
 				return nil, e
@@ -328,7 +384,7 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 		for _, row := range in.Config.Variants {
 			change, checked := changes[row.VariantID]
 			if !checked {
-				if row.PriceMode != "manual" || row.Marketplace.WB.PublicationPaused || row.Marketplace.WB.ReplaceLink {
+				if row.Marketplace.WB.StaleLinkID == "" && (row.PriceMode != "manual" || row.Marketplace.WB.PublicationPaused || row.Marketplace.WB.ReplaceLink) {
 					continue
 				}
 				if e := tx.QueryRow(ctx, "SELECT base_price_minor FROM product_variants WHERE id=$1 AND product_id=$2", row.VariantID, pid).Scan(&change.SitePriceMinor); e != nil {
@@ -342,7 +398,15 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 					change.ExcludedChannels = append(change.ExcludedChannels, ch)
 				}
 			}
-			if row.PriceMode == "manual" && !slices.Contains(change.ExcludedChannels, "wb") {
+			wb := row.Marketplace.WB
+			if wb.StaleLinkID != "" {
+				if wb.PublicationPaused || !wb.ReplaceLink || wb.Article == nil || *wb.Article == "" {
+					return nil, ErrInvalidInput
+				}
+				change.WBRecovery = &WBPriceRecovery{PreviousID: wb.StaleLinkID, Article: *wb.Article, TargetID: wb.ExistingID}
+				change.CheckWBPrice = true
+			}
+			if row.PriceMode == "manual" && (change.WBRecovery != nil || !slices.Contains(change.ExcludedChannels, "wb")) {
 				n, e := strconv.ParseFloat(row.WBPrice, 64)
 				if e == nil && n > 0 {
 					amt, e := money.Minor(n)
@@ -371,7 +435,8 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 	}
 	for _, a := range actual {
 		if !slices.ContainsFunc(frozen, func(f frozenSellerPrice) bool {
-			return f.VariantID == a.VariantID && f.Channel == a.Channel && f.Target == a.Target && f.Offer == a.Offer && f.Retail == a.Retail && (f.ManualWBMinor == nil && a.ManualWBMinor == nil || f.ManualWBMinor != nil && a.ManualWBMinor != nil && *f.ManualWBMinor == *a.ManualWBMinor)
+			sameRecovery := f.WBRecovery == nil && a.WBRecovery == nil || f.WBRecovery != nil && a.WBRecovery != nil && *f.WBRecovery == *a.WBRecovery
+			return sameRecovery && f.VariantID == a.VariantID && f.Channel == a.Channel && f.Target == a.Target && f.Offer == a.Offer && f.Retail == a.Retail && (f.ManualWBMinor == nil && a.ManualWBMinor == nil || f.ManualWBMinor != nil && a.ManualWBMinor != nil && *f.ManualWBMinor == *a.ManualWBMinor)
 		}) {
 			return nil, fmt.Errorf("%w: вариант или связь с площадкой изменились", ErrInvalidInput)
 		}
@@ -395,7 +460,7 @@ func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, a
 				return e
 			}
 		}
-		if f.Amount == 0 || f.NextMinor == f.PreviousMinor {
+		if f.Amount == 0 || f.NextMinor == f.PreviousMinor || f.WBRecovery != nil && f.Target == "" {
 			continue
 		}
 		req := ce.Request{Action: "price", ProductID: pid, VariantID: f.VariantID, PriceMinor: f.Retail, ExistingID: f.Offer, Price: &ce.PriceRequest{AfterContent: true, TargetID: f.Target, PriceMinor: f.Amount, PreviousMinor: &f.PreviousMinor, FlowwowShop: f.Shop, FlowwowCategory: f.Category}}
@@ -406,7 +471,14 @@ func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, a
 		if f.ManualWBMinor != nil {
 			origin = "explicit"
 		}
-		reason, err := ce.PriceSnapshotCurrent(ctx, tx, req, f.Channel, r.editorPublicationMode, origin)
+		var reason string
+		var err error
+		if f.WBRecovery != nil {
+			req.Price.WBPreviousLinkID = f.WBRecovery.PreviousID
+			// The confirmed target is verified again after the content worker binds it.
+		} else {
+			reason, err = ce.PriceSnapshotCurrent(ctx, tx, req, f.Channel, r.editorPublicationMode, origin)
+		}
 		if err != nil {
 			return err
 		}

@@ -213,6 +213,7 @@ export function MarketplaceEditor({
               ...ch,
               article,
               confirmedNewArticle: undefined,
+              staleLinkId: undefined,
               publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
               mode: "create",
               enabled: Boolean(article.trim()) && !same,
@@ -272,6 +273,9 @@ export function MarketplaceEditor({
                     });
                 }}
               />
+              {ch.staleLinkId && ch.articleCheck === "absent" && (
+                <p className="editor-secondary">Карточка будет создана после сохранения.</p>
+              )}
               {linked[channel] === "!ambiguous" &&
                 ch.articleCheck === "absent" &&
                 ch.article?.trim() &&

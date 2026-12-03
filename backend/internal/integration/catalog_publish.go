@@ -399,10 +399,11 @@ const (
 	wbArticleOrID wbMatch = iota
 	wbExactArticle
 	wbExactID
+	wbRecoveryArticle
 )
 
 func (m wbMatch) accepts(identifier, article, id string) bool {
-	return m != wbExactID && article == identifier || m != wbExactArticle && id == identifier
+	return m != wbExactID && article == identifier || (m == wbExactID || m == wbArticleOrID) && id == identifier
 }
 
 func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, match wbMatch) (*wbCatalogCard, error) {
@@ -417,6 +418,7 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 	}
 	cursor := map[string]any{"limit": 100}
 	var found *wbCatalogCard
+	sawRows := false
 	for page := 0; page < 100; page++ {
 		out.Cards = nil
 		out.Cursor.Total = nil
@@ -428,6 +430,7 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 		if out.Cards == nil {
 			return nil, errors.New("WB вернул неполный ответ поиска")
 		}
+		sawRows = sawRows || len(out.Cards) > 0
 		for _, raw := range out.Cards {
 			var v struct {
 				ID      int64  `json:"nmID"`
@@ -472,8 +475,22 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 			return nil, errors.New("слишком много совпадений WB; уточните артикул")
 		}
 	}
+	if match == wbRecoveryArticle && found == nil && sawRows {
+		return nil, errors.New("WB нашёл только похожие артикулы. Проверьте точный артикул перед созданием карточки")
+	}
 	return found, nil
 }
+func (p *CatalogPublisher) lookupResolution(ctx context.Context, channel string, r ce.Request) (ce.RemoteIDs, error) {
+	if channel == "wb" && r.Channel.StaleLinkID != "" {
+		card, err := p.findLinkedWBCard(ctx, r.Channel.StaleLinkID, r.SellerArticle(channel))
+		if err != nil || card == nil {
+			return ce.RemoteIDs{}, err
+		}
+		return card.ids, nil
+	}
+	return p.lookup(ctx, channel, r.SellerArticle(channel), true)
+}
+
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
@@ -514,16 +531,39 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	// Resolve a changed seller article before touching either remote card.
 	// Returning after this read lets the worker reserve/check ownership first.
 	if r.Action == "resolve" && s.Stage == "" {
-		ids, e := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+		var ids ce.RemoteIDs
+		var snapshot *wbCatalogCard
+		var e error
+		if ch == "wb" && r.Channel.StaleLinkID != "" {
+			snapshot, e = p.findLinkedWBCard(ctx, r.Channel.StaleLinkID, r.SellerArticle(ch))
+			if snapshot != nil {
+				ids = snapshot.ids
+			}
+		} else {
+			ids, e = p.lookup(ctx, ch, r.SellerArticle(ch), true)
+		}
 		if e != nil {
 			return ce.Result{}, e
+		}
+		if ch == "wb" && r.Channel.StaleLinkID != "" && r.Channel.ExistingID != "" && ids.ProductID != r.Channel.ExistingID {
+			return ce.Result{}, errors.New("карточка Wildberries изменилась после проверки; обновите данные перед сохранением")
 		}
 		if ids.ProductID != "" && ids.ProductID != "0" {
 			r.ExistingID = ids.OfferID
 			if ch == "wb" {
 				r.ExistingID = ids.ProductID
 			}
-			hydrated, found, err := p.hydrateCatalogUpdate(ctx, ch, r)
+			var hydrated ce.Request
+			var found ce.RemoteIDs
+			var err error
+			if snapshot != nil {
+				var fields map[string]any
+				if err = json.Unmarshal(snapshot.raw, &fields); err == nil {
+					hydrated, found, err = p.hydrateSnapshot(ctx, ch, r, snapshot.ids, fields)
+				}
+			} else {
+				hydrated, found, err = p.hydrateCatalogUpdate(ctx, ch, r)
+			}
 			if err != nil {
 				return ce.Result{}, err
 			}
@@ -674,12 +714,15 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	}
 	switch s.Stage {
 	case "check", "reconcile":
-		ids, e := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+		ids, e := p.lookupResolution(ctx, ch, r)
 		if e != nil {
 			return ce.Result{}, e
 		}
 		if ids.ProductID != "" && ids.ProductID != "0" {
 			if !s.CreateAttempted {
+				if ch == "wb" && r.Channel.StaleLinkID != "" && s.Stage == "check" {
+					return ce.Result{Progress: ce.Progress{SitePhotos: s.SitePhotos}, Status: "queued", Message: "Карточка появилась на Wildberries. Проверяем её перед обновлением."}, nil
+				}
 				return ce.Result{}, errors.New("этот артикул уже существует на площадке; выберите «Уже есть»")
 			}
 			if ids.Barcode != r.Barcode {
@@ -737,11 +780,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if !updating {
 			// A save and the previous check can be separated by a lease or by
 			// minutes of queueing. In particular Ozon import is also an upsert.
-			ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+			ids, err := p.lookupResolution(ctx, ch, r)
 			if err != nil || ids.ProductID != "" {
 				s.Stage, s.CreateAttempted = "check", false
 				if err != nil {
 					return ce.Result{Progress: s}, err
+				}
+				if ch == "wb" && r.Channel.StaleLinkID != "" {
+					return ce.Result{Progress: ce.Progress{SitePhotos: s.SitePhotos}, Status: "queued", Message: "Карточка появилась на Wildberries. Проверяем её перед обновлением."}, nil
 				}
 				return result("failed", "Артикул уже появился на площадке. Проверьте найденную карточку перед привязкой.")
 			}

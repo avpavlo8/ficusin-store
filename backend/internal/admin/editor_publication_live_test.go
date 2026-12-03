@@ -221,6 +221,13 @@ func TestEditorPublicationLocalDatabase(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("content update changed unapproved %s price: %s want %v", channel, actual, want)
 		}
+		if channel == "wb" {
+			reader := integration.EditorPricePublisher{Marketplaces: mock.Executor}
+			remote, err := reader.ReadSellerPrice(ctx, "wb", card.ExternalIDs.ProductID, card.ExternalIDs.OfferID)
+			if err != nil || remote.Minor != 400000 {
+				t.Fatalf("WB price API after content update: %d kopecks, %v", remote.Minor, err)
+			}
+		}
 	}
 
 	// Creation destinations do not control established links. New edits wait

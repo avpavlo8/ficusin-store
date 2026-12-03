@@ -4387,9 +4387,25 @@ paths:
         - { in: query, name: article, schema: { type: string, maxLength: 500 } }
       responses:
         2XX:
-          {
-            description: Existing marketplace cards and per-channel load errors.,
-          }
+          description: A linked lookup returns cards, per-channel lookup errors and staleLinks. For WB a successful, complete lookup can report a missing card or a replacement for the same seller article. An explicit article query returns found and card.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: boolean }
+                  card: { type: [object, "null"] }
+                  cards: { type: object, additionalProperties: { type: object } }
+                  errors: { type: object, additionalProperties: { type: string } }
+                  staleLinks:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [status, previousId, article]
+                      properties:
+                        status: { type: string, enum: [missing, replaced] }
+                        previousId: { type: string }
+                        article: { type: string }
         default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/editor-publications/{channel}/retry:
     post:
@@ -8462,6 +8478,14 @@ components:
         checkWBPrice:
           type: boolean
           description: Compare the linked WB seller price on save even when the retail price is unchanged.
+        wbRecovery:
+          type: object
+          description: Prepare a price for a missing or replaced WB card with the same seller article.
+          required: [previousId, article]
+          properties:
+            previousId: {type: string}
+            article: {type: string}
+            targetId: {type: string, description: Newly found WB nmID when the existing seller article was found under a different identifier.}
         wbPriceMinor:
           type: integer
           minimum: 1
@@ -8586,6 +8610,9 @@ components:
         updateLinkedContent:
           type: boolean
           description: The manager edited content after selecting an exact existing card.
+        staleLinkId:
+          type: string
+          description: Previous linked WB nmID from a successful stale-link lookup. The server verifies that this is still the target being replaced.
         replaceLink:
           type: boolean
       type: object

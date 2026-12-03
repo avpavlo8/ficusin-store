@@ -237,6 +237,15 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 	}
 	oldName, oldDescription := payload["name"], payload["description"]
 	payload["action"], payload["existingId"] = "update", linked
+	// A completed repair authorizes only its original resolve operation. A
+	// later content-only save targets the newly confirmed binding.
+	if channel == "wb" {
+		if config, ok := payload["channel"].(map[string]any); ok && config["staleLinkId"] != nil {
+			delete(config, "staleLinkId")
+			delete(config, "replaceLink")
+			delete(config, "existingId")
+		}
+	}
 	payload["attributes"], payload["name"], payload["description"] = attrs, name, description
 	if channel == "saby" {
 		payload["name"] = editorSabyName(name, attrs)

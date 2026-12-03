@@ -77,3 +77,44 @@ func TestMarketplaceHydrationIgnoresSabyAndUnknownChannels(t *testing.T) {
 		t.Fatalf("unexpected read-only channel calls: %v", source.calls)
 	}
 }
+
+type staleMarketplaceReader struct {
+	*marketplaceChannelsReader
+	status string
+}
+
+func (s staleMarketplaceReader) ReadLinkedEditorCard(ctx context.Context, channel, identifier, article string) (ce.RemoteCard, error) {
+	if channel != "wb" {
+		return s.marketplaceChannelsReader.ReadLinkedEditorCard(ctx, channel, identifier, article)
+	}
+	card := ce.RemoteCard{StaleLink: &ce.StaleLink{Status: s.status, PreviousID: identifier, Article: article}}
+	if s.status == "replaced" {
+		card.ExternalIDs = ce.RemoteIDs{ProductID: "9700", OfferID: article}
+		card.Card.Channel.Category.Name = "Комнатные растения"
+	}
+	return card, nil
+}
+func TestMarketplaceCardsSeparatesStaleWBLinkFromReadErrors(t *testing.T) {
+	for _, status := range []string{"missing", "replaced"} {
+		t.Run(status, func(t *testing.T) {
+			repo := &marketplaceChannelsRepository{}
+			deps := adminDependencies(repo, admin.RoleOwner, "owner@example.invalid")
+			deps.EditorReferences = staleMarketplaceReader{&marketplaceChannelsReader{calls: map[string]string{}}, status}
+			response := httptest.NewRecorder()
+			NewRouter(discardLogger(), deps).ServeHTTP(response, adminRequest(http.MethodGet, "/api/v1/admin/products/1/marketplace-cards?variantId=10", ""))
+			var data struct {
+				Cards      map[string]ce.RemoteCard
+				Errors     map[string]string
+				StaleLinks map[string]ce.StaleLink
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
+				t.Fatal(err)
+			}
+			stale := data.StaleLinks["wb"]
+			card, found := data.Cards["wb"]
+			if response.Code != 200 || stale.Status != status || stale.PreviousID != "123" || stale.Article != "самшит" || len(data.Errors) != 0 || found != (status == "replaced") || found && card.ExternalIDs.ProductID != "9700" {
+				t.Fatalf("body %s", response.Body.String())
+			}
+		})
+	}
+}

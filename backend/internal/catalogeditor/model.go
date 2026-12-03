@@ -22,6 +22,7 @@ type Channel struct {
 	Name                *string        `json:"name,omitempty"`
 	Description         *string        `json:"description,omitempty"`
 	Article             *string        `json:"article,omitempty"`
+	StaleLinkID         string         `json:"staleLinkId,omitempty"`
 	ReplaceLink         bool           `json:"replaceLink,omitempty"`
 	Enabled             bool           `json:"enabled"`
 	Mode                string         `json:"mode"`
@@ -255,13 +256,14 @@ type SellerPrice struct {
 	Category int64
 }
 type PriceRequest struct {
-	PreviousMinor   *int64 `json:"previousMinor,omitempty"`
-	AfterContent    bool   `json:"afterContent,omitempty"`
-	FlowwowShop     string `json:"flowwowShop,omitempty"`
-	FlowwowCategory int64  `json:"flowwowCategory,omitempty"`
-	TargetID        string `json:"targetId"`
-	PriceMinor      int64  `json:"priceMinor"`
-	CompareAtMinor  *int64 `json:"compareAtMinor,omitempty"`
+	WBPreviousLinkID string `json:"wbPreviousLinkId,omitempty"`
+	PreviousMinor    *int64 `json:"previousMinor,omitempty"`
+	AfterContent     bool   `json:"afterContent,omitempty"`
+	FlowwowShop      string `json:"flowwowShop,omitempty"`
+	FlowwowCategory  int64  `json:"flowwowCategory,omitempty"`
+	TargetID         string `json:"targetId"`
+	PriceMinor       int64  `json:"priceMinor"`
+	CompareAtMinor   *int64 `json:"compareAtMinor,omitempty"`
 }
 
 type OzonAttributeGroup struct {
@@ -370,7 +372,14 @@ func SiteAttributeCode(a Attribute) string {
 	return ""
 }
 
+type StaleLink struct {
+	Status     string `json:"status"`
+	PreviousID string `json:"previousId"`
+	Article    string `json:"article"`
+}
+
 type RemoteCard struct {
-	Card        Request   `json:"card"`
-	ExternalIDs RemoteIDs `json:"externalIds"`
+	StaleLink   *StaleLink `json:"-"`
+	Card        Request    `json:"card"`
+	ExternalIDs RemoteIDs  `json:"externalIds"`
 }

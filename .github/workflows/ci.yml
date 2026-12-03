@@ -350,7 +350,7 @@ jobs:
         run: |
           createdb -h 127.0.0.1 -U postgres ficusin_local_publisher_test
           createdb -h 127.0.0.1 -U postgres ficusin_staging_file_mock_test
-          go -C backend test ./internal/admin -run '^TestEditorPublicationLocalDatabase$|^TestFlowwowPublicationLocalDatabase$|^TestEditorFlowwowGalleryLocalDatabase$|^TestEditorMoveD13IntoD17LeavesArchivedSource$|^TestAtomicRetailPreviewAndRetry$' -count=1
+          go -C backend test ./internal/admin -run '^TestEditorPublicationLocalDatabase$|^TestFlowwowPublicationLocalDatabase$|^TestEditorFlowwowGalleryLocalDatabase$|^TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement$|^TestEditorMoveD13IntoD17LeavesArchivedSource$|^TestAtomicRetailPreviewAndRetry$' -count=1
           go -C backend test ./internal/admin -run '^TestEditorSabyLinksReadMirrorWithoutChangingIdentityOrSavedPlan$|^TestEditorSabyTwoSizesKeepSeparateLinks$|^TestEditorRevisionConcurrentSave$|^TestEditorWorkersCannotCreateSameSellerArticleForTwoVariants$' -count=1
           go -C backend test -p 1 ./internal/integration ./internal/migrate -run '^TestUpgradedFlowwowStockWorkerNeverCallsPriceAPI$|^TestLegacyEditorFenceLocalDatabase$' -count=1
           createdb -h 127.0.0.1 -U postgres ficusin_season_local

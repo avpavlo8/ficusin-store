@@ -47,8 +47,8 @@ export function EditorPriceConfirmation({
           <tr>
             <th>Вариант</th>
             <th>Площадка</th>
-            <th>Сейчас</th>
-            <th>После сохранения</th>
+            <th scope="col">Было</th>
+            <th scope="col">Станет</th>
           </tr>
         </thead>
         <tbody>
@@ -58,12 +58,12 @@ export function EditorPriceConfirmation({
               <td>
                 <CatalogChannel channel={row.channel} withName />
               </td>
-              <td>
+              <td className="editor-price-before">
                 {row.previousMinor === 0 && (row.channel === "wb" || row.channel === "wildberries")
                   ? "Цена не установлена"
                   : money.format(row.previousMinor / 100)}
               </td>
-              <td>{money.format(row.nextMinor / 100)}</td>
+              <td className="editor-price-after">{money.format(row.nextMinor / 100)}</td>
             </tr>
           ))}
         </tbody>

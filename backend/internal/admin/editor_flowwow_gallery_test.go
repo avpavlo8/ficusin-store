@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -21,15 +22,18 @@ func TestEditorFlowwowGalleryLocalDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	var db string
+	if err := pool.QueryRow(ctx, "SELECT current_database()").Scan(&db); err != nil || db != "ficusin_local_publisher_test" {
+		t.Fatal("isolated database required", err)
+	}
+	if err := migrate.Apply(ctx, pool, "../../../timeweb/migrations"); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	var db string
-	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&db); err != nil || db != "ficusin_local_publisher_test" {
-		t.Fatal("isolated database required", err)
-	}
 	var product, own, other int64
 	if err := tx.QueryRow(ctx, "INSERT INTO products(name,slug) VALUES('flowwow gallery',$1) RETURNING id", fmt.Sprintf("gallery-%d", time.Now().UnixNano())).Scan(&product); err != nil {
 		t.Fatal(err)

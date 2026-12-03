@@ -279,6 +279,21 @@ func priceUnavailable(s ce.Progress, message string) (ce.Result, error) {
 	return ce.Result{Progress: s, Status: "failed", Message: message}, nil
 }
 
+func (p *EditorPricePublisher) VerifyWBRecovery(ctx context.Context, previous, article, target string) error {
+	if p.Marketplaces == nil || !p.Marketplaces.Configured("wb") {
+		return errors.New("Нет доступа к Wildberries")
+	}
+	reader := CatalogPublisher{Executor: p.Marketplaces}
+	found, err := reader.findLinkedWBCard(ctx, previous, article)
+	if err != nil {
+		return err
+	}
+	if found == nil && target == "" || found != nil && target != "" && found.ids.ProductID == target && found.ids.OfferID == article {
+		return nil
+	}
+	return errors.New("Карточка по этому артикулу изменилась. Откройте редактор заново")
+}
+
 func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
 	var price ce.SellerPrice
 	if ch == "flowwow" && p.Flowwow != nil {
