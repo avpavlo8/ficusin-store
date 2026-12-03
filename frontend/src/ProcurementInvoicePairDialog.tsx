@@ -79,9 +79,10 @@ export function ProcurementInvoicePairDialog({
         <div className="procurement-invoice-pair-body">
           <strong>Для «{plannedLine.sabyName || plannedLine.rawName}»</strong>
           <p id="invoice-pair-description">
-            Отметьте одну или несколько свободных строк — их количество сложится с уже привязанным.
-            Названия поставщика сохранятся для следующих документов. Строку другого товара можно
-            поменять местами с текущей.
+            Выберите строки, которые поставщик выставил по этой позиции.
+            {plannedLine.canonicalVariantId
+              ? ""
+              : " После сохранения можно будет выбрать карточку сайта."}
           </p>
           <p>
             План: <strong>{plannedLine.orderedQuantity} шт.</strong> · уже в инвойсе:{" "}

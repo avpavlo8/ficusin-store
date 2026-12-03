@@ -2,7 +2,6 @@
 .admin-page
   :is(
     .procurement-page-heading,
-    .procurement-summary-links,
     .procurement-plan-dialog,
     .procurement-content,
     .procurement-order-dialog,
@@ -40,7 +39,6 @@
 .admin-page
   :is(
     .procurement-page-heading,
-    .procurement-summary-links,
     .procurement-plan-dialog,
     .procurement-content,
     .procurement-order-dialog,
@@ -56,7 +54,6 @@
 .admin-page
   :is(
     .procurement-page-heading,
-    .procurement-summary-links,
     .procurement-plan-dialog,
     .procurement-content,
     .procurement-order-dialog,
@@ -72,7 +69,6 @@
 .admin-page
   :is(
     .procurement-page-heading,
-    .procurement-summary-links,
     .procurement-plan-dialog,
     .procurement-content,
     .procurement-order-dialog,
@@ -88,7 +84,6 @@
 .admin-page
   :is(
     .procurement-page-heading,
-    .procurement-summary-links,
     .procurement-plan-dialog,
     .procurement-content,
     .procurement-order-dialog,
@@ -106,7 +101,6 @@
 .admin-page
   :is(
     .procurement-page-heading,
-    .procurement-summary-links,
     .procurement-plan-dialog,
     .procurement-content,
     .procurement-order-dialog,
@@ -274,14 +268,6 @@
 }
 .admin-page .procurement-section-details .procurement-block {
   padding-top: 8px;
-}
-.admin-page .procurement-summary-links {
-  margin: 0 0 12px;
-}
-.admin-page .procurement-summary-links button {
-  border: 0;
-  background: #eaebec;
-  color: #7d4f12;
 }
 .admin-page .procurement-order-dialog > header {
   padding: 16px 24px;
@@ -1121,5 +1107,60 @@
   }
   .admin-page .procurement-change-values dd + dt {
     margin-top: 4px;
+  }
+}
+.admin-page .procurement-decisions td small {
+  display: block;
+}
+@media (max-width: 700px) {
+  .admin-page .procurement-order-body .admin-table.procurement-decisions,
+  .admin-page .procurement-order-body .admin-table.procurement-decisions tbody {
+    display: block;
+    min-width: 0;
+  }
+  .admin-page .procurement-order-body .admin-table.procurement-decisions thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .admin-page .procurement-order-body .admin-table.procurement-decisions tr {
+    display: grid;
+    gap: 5px;
+    padding: 10px 0;
+    border-bottom: 1px solid #d5d6d9;
+  }
+  .admin-page .procurement-order-body .admin-table.procurement-decisions td {
+    border: 0;
+    padding: 2px 8px;
+    white-space: normal;
+  }
+}
+
+.admin-page .procurement-review-filter {
+  margin-bottom: 12px;
+}
+.admin-page .procurement-review-filter summary {
+  width: fit-content;
+  padding: 8px 12px;
+  border: 1px solid #d5d6d9;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.admin-page .procurement-review-filter[open] summary {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 520px) {
+  .admin-page .procurement-order-dialog .procurement-order-sections {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 2px;
+  }
+  .admin-page .procurement-order-dialog .procurement-order-sections button {
+    flex: 0 0 auto;
+    padding-inline: 5px;
   }
 }

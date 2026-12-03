@@ -149,6 +149,9 @@ func TestInvoiceFirstSabyPricesOnLiveDatabase(t *testing.T) {
 		}
 	}
 	orderID := imported.Order.ID
+	if _, err := pool.Exec(ctx, `UPDATE procurement_order_lines SET pot_diameter_cm=10,height_cm=25,dimensions_reviewed=TRUE WHERE procurement_order_id=$1`, imported.Order.ID); err != nil {
+		t.Fatal(err)
+	}
 	detail, err := store.CalculateOrder(ctx, actor, orderID, CalculationInput{})
 	if err != nil {
 		t.Fatal(err)
@@ -229,6 +232,9 @@ func TestInvoiceFirstLateSiteVariantOnLiveDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,saby_id,label,base_price_minor,is_active) VALUES($1,$2,'D10',0,1) RETURNING id`, productID, key).Scan(&variantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE procurement_order_lines SET pot_diameter_cm=10,height_cm=25,dimensions_reviewed=TRUE WHERE procurement_order_id=$1`, imported.Order.ID); err != nil {
 		t.Fatal(err)
 	}
 	detail, err := store.CalculateOrder(ctx, actor, imported.Order.ID, CalculationInput{})

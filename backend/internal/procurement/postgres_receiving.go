@@ -176,8 +176,9 @@ func confirmOriginalPlanAliases(ctx context.Context, tx pgx.Tx, actorID, aliasID
 	rows, err := tx.Query(ctx, `SELECT DISTINCT a.id FROM procurement_order_lines p
   JOIN procurement_orders o ON o.id=p.procurement_order_id
   JOIN procurement_supplier_aliases a ON a.supplier_id=o.supplier_id
-  AND a.raw_name=p.raw_name AND a.supplier_article=p.supplier_article
-  AND a.pot_diameter_cm IS NOT DISTINCT FROM p.pot_diameter_cm AND a.height_cm IS NOT DISTINCT FROM p.height_cm
+  AND ((a.raw_name=p.raw_name AND a.supplier_article=p.supplier_article
+  AND a.pot_diameter_cm IS NOT DISTINCT FROM p.pot_diameter_cm AND a.height_cm IS NOT DISTINCT FROM p.height_cm)
+   OR EXISTS(SELECT 1 FROM jsonb_array_elements(p.invoice_components) part WHERE (part->>'aliasId')::bigint=a.id))
   WHERE p.supplier_alias_id=$1 AND p.ordered_qty>0 AND p.receiving_mode='catalog'
   AND p.reconciliation_status IN('matched','changed') AND o.status NOT IN('received','cancelled')
   AND a.id<>$1 AND a.match_status IN('unmatched','suggested','new_product') ORDER BY a.id`, aliasID)

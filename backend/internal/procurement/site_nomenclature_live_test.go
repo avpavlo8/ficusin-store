@@ -79,4 +79,145 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 		t.Fatal("legacy invoice-only row without an alias could not select the site variant")
 	}
 
+	// Reproduce purchase 23: first pair an unknown plan with two invoice names,
+	// then reload and select one site variant for the whole group.
+	store = store.WithFileStorage(newPrivateTestFileStorage())
+	buyer := Actor{CustomerID: actor, Role: "owner"}
+	pot, height := 9.0, 20.0
+	input := PlanCreate{SupplierID: supplier, SourceKind: "manual", Items: []PlanItem{{RawName: "Аглаонема микс", Quantity: 12, ExpectedUnitPrice: 4.25, PotDiameterCM: &pot, HeightCM: &height}}}
+	plan, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", plan.ID)
+	parsed := ParsedDocument{ParserKind: "domestic_payment_invoice", DocumentNumber: code, Currency: "RUB", ArithmeticOK: true, ProductSubtotal: 51, DocumentTotal: 51, CalculatedTotal: 51}
+	for i, name := range []string{"Aglao Mix", "Aglao Assorted"} {
+		parsed.Lines = append(parsed.Lines, ParsedLine{SourcePage: 1, SourceLine: i + 1, RawName: name, Quantity: 6, UnitPrice: 4.25, LineTotal: 25.5, PotDiameterCM: &pot, HeightCM: &height, LoadUnit: "1"})
+	}
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: plan.ID, FileName: "aglao.pdf", ContentType: "application/pdf", Content: []byte("%PDF-" + code)}, parsed)
+	must(err)
+	detail, err := store.OrderDetail(ctx, plan.ID)
+	must(err)
+	var parent int64
+	var ids []int64
+	for _, row := range detail.Lines {
+		if row.OrderedQuantity > 0 {
+			parent = row.ID
+		} else {
+			ids = append(ids, row.ID)
+		}
+	}
+	if len(ids) != 2 || parent == 0 {
+		t.Fatalf("missing invoice fixture: %+v", detail.Lines)
+	}
+	_, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{InvoiceLineIDs: ids})
+	must(err)
+	detail, err = store.OrderDetail(ctx, plan.ID)
+	must(err)
+	if len(detail.Lines) != 1 || detail.Lines[0].CanonicalVariantID != nil || detail.Lines[0].MatchStatus != "unmatched" || detail.Lines[0].ReconciliationStatus != "matched" || detail.Lines[0].Quantity != 12 || detail.Lines[0].UnitPrice != 4.25 || detail.Validation.CanCalculate {
+		t.Fatalf("pending site selection after reload: %+v", detail)
+	}
+	if _, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{InvoiceLineIDs: ids}); err == nil {
+		t.Fatal("duplicate invoice selection succeeded")
+	}
+	var learned int
+	countLearned := func() int {
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM procurement_supplier_aliases WHERE supplier_id=$1 AND raw_name IN ('Aglao Mix','Aglao Assorted','Аглаонема микс') AND canonical_variant_id=$2 AND match_status='confirmed'`, supplier, variant).Scan(&learned))
+		return learned
+	}
+	if countLearned() != 0 {
+		t.Fatal("prematurely learned supplier names")
+	}
+	_, err = store.UpdateOrderLine(ctx, buyer, parent, OrderLineUpdate{SiteVariantID: &variant})
+	must(err)
+	if countLearned() != 3 {
+		t.Fatalf("learned %d of 3 names", learned)
+	}
+
+	input.Items[0].SiteVariantID = variant
+	known, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", known.ID)
+	parsed.DocumentNumber += "-2"
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: known.ID, FileName: "aglao-repeat.pdf", ContentType: "application/pdf", Content: []byte("%PDF-repeat-" + code)}, parsed)
+	must(err)
+	detail, err = store.OrderDetail(ctx, known.ID)
+	must(err)
+	if len(detail.Lines) != 1 || detail.Lines[0].CanonicalVariantID == nil || *detail.Lines[0].CanonicalVariantID != variant || detail.Lines[0].Quantity != 12 || detail.Lines[0].MatchStatus != "confirmed" {
+		t.Fatalf("next order lost the site card: %+v", detail.Lines)
+	}
+
+	if detail.Validation.CanCalculate {
+		t.Fatal("unreviewed dimensions allowed calculation")
+	}
+	if _, err = store.CalculateOrder(ctx, buyer, known.ID, CalculationInput{ExchangeRate: 1}); err == nil {
+		t.Fatal("calculated without measurements")
+	}
+	_, err = store.UpdateOrderLine(ctx, buyer, detail.Lines[0].ID, OrderLineUpdate{PotDiameterCM: &pot, HeightCM: &height})
+	must(err)
+	// Older invoices store an absent packaging amount as NULL.
+	_, err = pool.Exec(ctx, `UPDATE procurement_documents SET package_total=NULL WHERE procurement_order_id=$1`, known.ID)
+	must(err)
+	detail, err = store.CalculateOrder(ctx, buyer, known.ID, CalculationInput{ExchangeRate: 1})
+	must(err)
+	if detail.Order.Status != "ready_to_receive" || detail.Lines[0].ProposedRetailRUB == nil {
+		t.Fatal("measured site-only plant did not reach pricing")
+	}
+
+	// Reusing an identical supplier label for a sibling SKU on another plan
+	// must not change the first plan, or teach the shared alias a new SKU.
+	var sibling int64
+	must(pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,sku,label,base_price_minor,is_active) VALUES($1,$2,'D14',100000,1) RETURNING id`, product, code+"1").Scan(&sibling))
+	input.Items[0].SiteVariantID = sibling
+	another, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", another.ID)
+	must(pool.QueryRow(ctx, `SELECT canonical_variant_id=$2 AND supplier_alias_id IS NULL FROM procurement_order_lines WHERE procurement_order_id=$1`, another.ID, sibling).Scan(&accepted))
+	if !accepted || countLearned() != 3 {
+		t.Fatal("second plan replaced the first plan's supplier mapping")
+	}
+
+	// An invoice article alone cannot attach an unrelated accounting card
+	// to the site-only variant selected when ordering.
+	accountingID := code + "-accounting"
+	_, err = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,name,balance) VALUES($1,$1,'Invoice accounting card',0)`, accountingID)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM saby_nomenclature WHERE saby_id=$1", accountingID)
+	input.Items[0].SupplierArticle = "SHARED"
+	conflict, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", conflict.ID)
+	_, err = pool.Exec(ctx, `INSERT INTO procurement_supplier_aliases(supplier_id,raw_name,normalized_name,supplier_article,pot_diameter_cm,height_cm,matched_saby_id,match_status) VALUES($1,'Invoice accounting card','invoice accounting card','SHARED',$2,$3,$4,'confirmed')`, supplier, pot, height, accountingID)
+	must(err)
+	parsed.DocumentNumber += "-conflict"
+	parsed.Lines = parsed.Lines[:1]
+	parsed.Lines[0].RawName = "Invoice accounting card"
+	parsed.Lines[0].SupplierArticle = "SHARED"
+	parsed.Lines[0].Quantity = 12
+	parsed.Lines[0].LineTotal = 51
+	_, err = store.ImportDocument(ctx, buyer, DocumentUpload{SupplierID: supplier, OrderID: conflict.ID, FileName: "conflict.pdf", ContentType: "application/pdf", Content: []byte("%PDF-conflict-" + code)}, parsed)
+	must(err)
+	must(pool.QueryRow(ctx, `SELECT saby_id IS NULL AND canonical_variant_id=$2 AND procurement_document_id IS NULL FROM procurement_order_lines WHERE procurement_order_id=$1 AND ordered_qty>0`, conflict.ID, sibling).Scan(&accepted))
+	if !accepted {
+		t.Fatal("conflicting accounting card attached to an explicit site variant")
+	}
+
+	// Existing requests with an exact site SKU take precedence over a shared
+	// accounting ID. Older requests without a SKU can still use that ID.
+	tx, err := pool.Begin(ctx)
+	must(err)
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,name,balance) VALUES($1,$1,'Shared accounting card',0)`, code)
+	must(err)
+	_, err = tx.Exec(ctx, `INSERT INTO procurement_requests(kind,saby_id,canonical_variant_id,requested_name,quantity) VALUES('customer_order',$1,$2,'other SKU',1),('customer_order',$1,$3,'selected SKU',1)`, code, sibling, variant)
+	must(err)
+	must(allocateRequests(ctx, tx, parent, code, 2))
+	var allocated int
+	must(tx.QueryRow(ctx, `SELECT count(*) FROM procurement_request_allocations a JOIN procurement_requests r ON r.id=a.request_id WHERE a.procurement_order_line_id=$1 AND r.canonical_variant_id=$2`, parent, sibling).Scan(&allocated))
+	if allocated != 0 {
+		t.Fatal("purchase covered a request for another site SKU")
+	}
+	must(tx.QueryRow(ctx, `SELECT count(*) FROM procurement_request_allocations a JOIN procurement_requests r ON r.id=a.request_id WHERE a.procurement_order_line_id=$1 AND r.canonical_variant_id=$2`, parent, variant).Scan(&allocated))
+	if allocated != 1 {
+		t.Fatal("purchase did not cover the requested site SKU")
+	}
+
 }

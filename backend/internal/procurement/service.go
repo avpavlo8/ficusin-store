@@ -419,6 +419,7 @@ func (service *Service) CreatePlan(ctx context.Context, actor Actor, input PlanC
 		return OrderSummary{}, ErrInvalidInput
 	}
 	seen := make(map[string]bool, len(input.Items))
+	variants := make(map[int64]bool)
 	for index := range input.Items {
 		item := &input.Items[index]
 		item.SabyID = strings.TrimSpace(item.SabyID)
@@ -431,7 +432,7 @@ func (service *Service) CreatePlan(ctx context.Context, actor Actor, input PlanC
 			}
 			item.Quantity = item.PackageCount * item.UnitsPerPackage
 		}
-		if (item.SabyID == "" && item.RawName == "") || item.Quantity <= 0 || item.Quantity > 1000000 || item.ExpectedUnitPrice < 0 || math.IsNaN(item.ExpectedUnitPrice) || math.IsInf(item.ExpectedUnitPrice, 0) || (item.SabyID != "" && seen[item.SabyID]) {
+		if item.SiteVariantID < 0 || (item.SiteVariantID > 0 && variants[item.SiteVariantID]) || (item.SabyID == "" && item.RawName == "") || item.Quantity <= 0 || item.Quantity > 1000000 || item.ExpectedUnitPrice < 0 || math.IsNaN(item.ExpectedUnitPrice) || math.IsInf(item.ExpectedUnitPrice, 0) || (item.SiteVariantID == 0 && item.SabyID != "" && seen[item.SabyID]) {
 			return OrderSummary{}, ErrInvalidInput
 		}
 		for _, dimension := range []*float64{item.PotDiameterCM, item.HeightCM} {
@@ -439,6 +440,7 @@ func (service *Service) CreatePlan(ctx context.Context, actor Actor, input PlanC
 				return OrderSummary{}, ErrInvalidInput
 			}
 		}
+		variants[item.SiteVariantID] = true
 		seen[item.SabyID] = true
 	}
 	return service.store.CreatePlan(ctx, actor, input)

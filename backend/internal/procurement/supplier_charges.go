@@ -25,7 +25,7 @@ func supplierPackageCharges(text string, total float64) (expense, deposit float6
 }
 
 func loadSupplierCharges(ctx context.Context, tx pgx.Tx, orderID int64, exchangeRate float64) (expense, deposit float64, err error) {
-	rows, err := tx.Query(ctx, `SELECT extracted_text,package_total::DOUBLE PRECISION,currency
+	rows, err := tx.Query(ctx, `SELECT extracted_text,COALESCE(package_total,0)::DOUBLE PRECISION,currency
 	 FROM procurement_documents WHERE procurement_order_id=$1 AND superseded_at IS NULL AND parser_kind='holland_packing_list'`, orderID)
 	if err != nil {
 		return 0, 0, err

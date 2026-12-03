@@ -146,6 +146,7 @@ type PlanCreate struct {
 }
 
 type PlanItem struct {
+	SiteVariantID     int64    `json:"siteVariantId,omitempty"`
 	Category          string   `json:"category"`
 	SabyID            string   `json:"sabyId"`
 	RawName           string   `json:"rawName"`

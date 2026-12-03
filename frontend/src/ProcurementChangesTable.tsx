@@ -3,8 +3,8 @@ import { money } from "./adminShared";
 import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
 
 const channels = [
-  { id: "site", name: "Сайт", action: "Выгрузить на сайт" },
-  { id: "saby_price", name: "СБИС", action: "Выгрузить для СБИС" },
+  { id: "site", name: "Сайт", action: "Сохранить на сайте" },
+  { id: "saby_price", name: "СБИС", action: "Скачать цены для СБИС" },
   { id: "ozon", name: "Ozon", action: "Выгрузить на Ozon" },
   { id: "wb", name: "Wildberries", action: "Выгрузить на Wildberries" },
 ] as const;

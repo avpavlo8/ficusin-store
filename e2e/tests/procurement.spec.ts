@@ -49,6 +49,7 @@ async function openCalculatorSettings(page: Page) {
 test("@desktop @phone assortment waits for arrival and distributes into existing cards",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,catalogMatch:true,currency:"EUR"});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await openPurchaseCosts(order);
  await order.getByRole('textbox',{name:'Курс оплаты',exact:true}).fill('123');
@@ -84,6 +85,7 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(row).toContainText('Распределено 60 / 60 шт.');
  await page.reload();
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(page.getByRole('dialog',{name:'Закупка № 4',exact:true}).getByRole('row').filter({hasText:'Бонсай Зантоксилум D15'})).toContainText('Bonsai Zantaxilum D15: 60 шт.');
@@ -92,6 +94,7 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
 test("@desktop @phone accidental card can be detached while waiting for a new Saby card",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,catalogMatch:true});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
@@ -108,6 +111,7 @@ test("@desktop @phone accidental card can be detached while waiting for a new Sa
  await expect(row).not.toContainText('Bonsai Zantaxilum D15');
  await expect(row).toContainText('60 шт.');
  await page.reload();
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(page.getByRole('dialog',{name:'Закупка № 4',exact:true}).getByRole('row').filter({hasText:'Bonsai Zantaxilum'})).toContainText('Ожидает карточку сайта');
@@ -116,6 +120,7 @@ test("@desktop @phone accidental card can be detached while waiting for a new Sa
 test("@desktop @phone invoice match exposes missing site card and resolves it inside purchase",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,catalogMatch:true});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  const sabyTab = order.getByRole('tab',{name:'Без карточки сайта 1',exact:true});
  await sabyTab.click();
@@ -137,6 +142,7 @@ test("@desktop @phone invoice match exposes missing site card and resolves it in
  await expect(matched).toContainText('Bonsai Zantaxilum D15');
  await expect(matched).toContainText('60 шт.');
  await page.reload();
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(page.getByRole('dialog',{name:'Закупка № 4',exact:true}).getByRole('row').filter({hasText:'Bonsai Zantaxilum'})).toContainText('Bonsai Zantaxilum D15');
@@ -145,9 +151,10 @@ test("@desktop @phone invoice match exposes missing site card and resolves it in
 test("@desktop @phone lines only in the invoice are not counted again in the Saby queue", async ({ page }) => {
   await mockProcurement(page, { invoicePicker: true, catalogMatch: true, mixedReview: true });
   await page.goto("/admin?section=procurement&order=4");
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
   const order = page.getByRole("dialog", { name: "Закупка № 4", exact: true });
   const pending = order.getByRole("tab", { name: "Только в инвойсе 30", exact: true });
-  await expect(pending).toHaveAttribute("aria-selected", "true");
+  await expect(order.getByRole("tab",{name:/^Требуют решения/})).toHaveAttribute("aria-selected", "true");
   await expect(order.getByText("Не выбраны товары СБИС: 31", { exact: true })).toHaveCount(0);
   await order.getByRole("tab", { name: "Без карточки сайта 1", exact: true }).click();
   const rows = order.getByRole("tabpanel").locator("tbody > tr");
@@ -174,6 +181,7 @@ test("@desktop @phone manager can inspect incoming plants without editing contro
 test("@desktop @phone several invoice rows fulfil one planned quantity",async({page})=>{
  await mockProcurement(page,{invoicePicker:true});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  await page.getByRole('dialog',{name:'Закупка № 4',exact:true}).getByRole('tab',{name:'Только в закупке 1',exact:true}).click();
  await page.getByRole('button',{name:'Выбрать из инвойса',exact:true}).click();
  const picker=page.getByRole('dialog',{name:'Выбрать строки инвойса',exact:true});
@@ -591,9 +599,10 @@ test("@desktop procurement opens inside the existing admin panel", async ({ page
   await expect(documentOrder.getByRole("link", {name: /Счёт № TEST-100/})).toHaveAttribute("href", "/api/v1/admin/procurement/documents/7/source.pdf");
   await expect(documentOrder.getByText(/OTHER-ORDER/)).toHaveCount(0);
   await documentOrder.getByRole("button", {name: "Закрыть", exact:true}).click();
+  await expect(page.getByText("Связи с товарами СБИС", {exact:false})).toHaveCount(0);
+  await procurementTab(page,"Интеграции");
   await page.getByText("Связи с товарами СБИС", { exact: false }).click();
   await expect(page.getByText("Тестовая строка D10")).toBeVisible();
-  await expect(page.getByText("Нет связи с СБИС: 2",{exact:false})).toBeVisible();
   await page.getByRole("button", { name: "Выбрать товар СБИС", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Выбрать товар СБИС" })).toBeVisible();
   await expect(page.getByText("Тестовый товар D10")).toBeVisible();
@@ -1058,7 +1067,7 @@ test("@desktop procurement touched rows highlight automatically and survive reop
   await expect(reopenedRow).toHaveClass(/procurement-row-touched/);
 });
 
-test("@desktop procurement can add a linked Saby product outside recommendations", async ({ page }) => {
+test("@desktop procurement can add a site variant without a Saby card outside recommendations", async ({ page }) => {
   await mockProcurement(page);
   await page.goto("/admin");
   await openProcurementSection(page);
@@ -1072,10 +1081,7 @@ test("@desktop procurement can add a linked Saby product outside recommendations
   const drawer = page.getByLabel("Рекомендации к закупке", { exact: true });
   await drawer.getByPlaceholder("Название, код или артикул").fill("Bonsai Zantaxilum");
   await expect(drawer.getByText("Bonsai Zantaxilum D15", { exact: true })).toBeVisible();
-  await expect(drawer.getByText("Остаток 3", { exact: true })).toBeVisible();
-  await expect(drawer.getByText("X616872557", { exact: true })).toBeVisible();
-  await expect(drawer.getByText("Инвойсы Голландии", { exact: true })).toBeVisible();
-  await expect(drawer.getByText("Продажи и рекомендация подтянутся после добавления товара.", { exact: true })).toBeVisible();
+  await expect(drawer.getByText("SITE-777", {exact:true})).toBeVisible();
   await drawer.getByRole("button", { name: "+ Добавить", exact: true }).click();
 
   await expect(dialog.locator("tbody tr")).toHaveCount(2);
@@ -1086,6 +1092,7 @@ test("@desktop procurement can add a linked Saby product outside recommendations
 test("@desktop @phone invoice picker stays in viewport from a scrolled row and restores focus", async ({ page }) => {
   await mockProcurement(page, { invoicePicker: true });
   await page.goto("/admin?section=procurement&view=orders&order=4");
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
   const order = page.getByRole("dialog", { name: "Закупка № 4", exact: true });
   await order.getByRole("tab", { name: /^Все / }).click();
   await expect(order.getByRole("tabpanel")).toBeVisible();
@@ -1131,6 +1138,7 @@ test("@desktop @phone invoice picker stays in viewport from a scrolled row and r
 test("@desktop @phone procurement uses quiet checks, styled controls and a single dimension form",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,blockers:[]});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await expect(order.getByText('Проверки пройдены',{exact:true})).toHaveCount(0);
  await expect(order.getByText('Артикул в PDF не указан',{exact:true})).toHaveCount(0);
@@ -1160,16 +1168,18 @@ test("@desktop @phone procurement uses quiet checks, styled controls and a singl
 test("@desktop @phone purchase tabs switch groups, keep totals and return to all",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,receivingTabs:true,blockers:[]});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  const tabs=order.getByRole('tablist',{name:'Строки закупки'});
  const all=tabs.getByRole('tab',{name:'Все 91',exact:true});
  const missing=tabs.getByRole('tab',{name:'Только в закупке 1',exact:true});
- await expect(missing).toHaveAttribute('aria-selected','true');
+ await expect(tabs.getByRole('tab',{name:/^Требуют решения/})).toHaveAttribute('aria-selected','true');
+ await missing.click();
  await expect(order.getByRole('button',{name:'Выбрать из инвойса',exact:true})).toBeVisible();
  await expect(order.getByRole('button',{name:'Рассчитать',exact:true})).toHaveCount(0);
  await all.click();
  await expect(all).toHaveAttribute('aria-selected','true');
- await expect(tabs.getByRole('tab')).toHaveCount(6);
+ await expect(tabs.getByRole('tab')).toHaveCount(7);
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(5);
  await order.getByRole('button',{name:'Показать ещё строки закупки',exact:true}).click();
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(10);
@@ -1192,6 +1202,8 @@ test("@desktop @phone purchase tabs switch groups, keep totals and return to all
  await expect(order.getByRole('tabpanel')).toContainText('Товар 2');
  await expect(order.getByRole('tabpanel')).not.toContainText('Товар 3');
  await tabs.getByRole('tab',{name:'Передать клиенту 1',exact:true}).press('ArrowRight');
+ await expect(tabs.getByRole('tab',{name:/^Требуют решения/})).toBeFocused();
+ await tabs.getByRole('tab',{name:/^Требуют решения/}).press('ArrowRight');
  await expect(all).toBeFocused();
  await expect(all).toHaveAttribute('aria-selected','true');
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(5);
@@ -1203,6 +1215,7 @@ test("@desktop @phone purchase tabs switch groups, keep totals and return to all
 test("@desktop @phone product pricing keeps market retail and Ozon FBS costs after reload",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,catalogMatch:true});
  await page.goto("/admin?section=procurement&order=4");
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole("dialog",{name:"Закупка № 4",exact:true});
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
@@ -1222,6 +1235,7 @@ test("@desktop @phone product pricing keeps market retail and Ozon FBS costs aft
  await editor.getByRole("button",{name:"Сохранить для пересчёта",exact:true}).click();
  await expect(editor).toBeHidden();
  await page.reload();
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  const reloaded=page.getByRole("dialog",{name:"Закупка № 4",exact:true}).getByRole("row").filter({hasText:"Бонсай Зантоксилум D15"});
@@ -1254,6 +1268,7 @@ test("@desktop @phone pricing shows monthly costs and leaves unknown marketplace
 test("@desktop @phone dimension blockers lead to explicit review and unblock calculation",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,currency:"EUR",dimensionReview:true});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await openPurchaseCosts(order);
  const calculate=order.getByRole('button',{name:'Рассчитать',exact:true});
@@ -1268,7 +1283,7 @@ test("@desktop @phone dimension blockers lead to explicit review and unblock cal
  const first=order.getByRole('row').filter({hasText:'Бонсай D10'});
  await first.getByRole('button',{name:'Проверить размеры',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'Проверить размеры',exact:true});
- await expect(editor).toContainText('Инвойс: D12, H20 см. Карточка сайта: D10.');
+ await expect(editor).toContainText('Инвойс: горшок 12 см, высота 20 см. Карточка сайта: D10.');
  await editor.getByRole('button',{name:'Отмена',exact:true}).click();
  await expect(order.getByRole('tab',{name:'Проверить размеры 2',exact:true})).toBeVisible();
  await first.getByRole('button',{name:'Проверить размеры',exact:true}).click();
@@ -1280,7 +1295,7 @@ test("@desktop @phone dimension blockers lead to explicit review and unblock cal
  await openPurchaseCosts(order);
  await expect(order.getByRole('textbox',{name:'Курс оплаты',exact:true})).toHaveValue('123');
  await expect(calculate).toBeDisabled();
- await openPurchaseReview(order);
+ await order.getByRole('button',{name:'Приёмка',exact:true}).click();
  const second=order.getByRole('row').filter({hasText:'Непентес микс'});
  await expect(second.getByRole('button',{name:'Выбрать товар СБИС',exact:true})).toHaveCount(0);
  await second.getByRole('button',{name:'Проверить размеры',exact:true}).click();
@@ -1295,6 +1310,7 @@ test("@desktop @phone dimension blockers lead to explicit review and unblock cal
  await expect(calculate).toBeEnabled();
  await expect(order.locator('.procurement-review-blockers')).toHaveCount(0);
  await page.reload();
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  await openPurchaseCosts(order);
  await expect(calculate).toBeEnabled();
  await openPurchaseReview(order);
@@ -1306,6 +1322,7 @@ test("@desktop @phone dimension blockers lead to explicit review and unblock cal
 test("@desktop @phone dimension review keeps arithmetic blockers visible",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,currency:"EUR",dimensionReview:true,blockers:["Итог документа не совпадает с суммой строк"]});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const order=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await order.getByRole('tab',{name:'Проверить размеры 2',exact:true}).click();
  for(let i=0;i<2;i++) {
@@ -1324,6 +1341,7 @@ test("@desktop @phone dimension review keeps arithmetic blockers visible",async(
  test("@desktop @phone unified prices are searchable and do not send prices",async({page})=>{
  await mockProcurement(page,{unified:true});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await expect(dialog.getByRole('searchbox',{name:'Найти растение в расчёте'})).toHaveCount(0);
  await openPurchaseCosts(dialog);
@@ -1360,6 +1378,7 @@ test("@desktop @phone dimension review keeps arithmetic blockers visible",async(
  test("@desktop @phone completed supply publishes the selected channel from one list",async({page})=>{
  await mockProcurement(page,{unified:true,unifiedReceived:true});
  await page.goto('/admin?section=procurement&order=4');
+ await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await openPurchaseCosts(dialog);
  const list=dialog.getByRole('table',{name:'Изменения цен и размеров по каналам'});
@@ -1378,7 +1397,7 @@ test("@desktop @phone the Saby file downloads directly from the shared list",asy
  const list=page.getByRole('table',{name:'Изменения цен и размеров по каналам'});
  await expect(list.getByRole('row').filter({hasText:'Новый товар 8'})).toContainText('643');
  const download=page.waitForEvent('download');
- await page.getByRole('button',{name:'Выгрузить для СБИС',exact:true}).click();
+ await page.getByRole('button',{name:'Скачать цены для СБИС',exact:true}).click();
  expect((await download).suggestedFilename()).toBe('first-prices.xlsx');
  expect(await page.evaluate(()=>Reflect.get(window,'sabyExports'))).toEqual([{method:'POST',body:{firstPrices:Array.from({length:8},(_,index)=>({sabyId:`NEW-${index+1}`,priceRub:636+index}))}}]);
  await page.screenshot({path:testInfo.outputPath('first-saby-prices.png'),fullPage:true});

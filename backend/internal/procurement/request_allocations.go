@@ -16,10 +16,12 @@ func allocateRequests(ctx context.Context, tx pgx.Tx, lineID int64, sabyID strin
 		FROM procurement_requests r
 		LEFT JOIN LATERAL (SELECT SUM(active_quantity)::INTEGER quantity FROM procurement_request_allocations
 			WHERE request_id=r.id AND status='active') a ON TRUE
-		WHERE r.saby_id=$1 AND r.status IN ('open','included')
+		JOIN procurement_order_lines l ON l.id=$2
+        WHERE ((r.canonical_variant_id IS NOT NULL AND r.canonical_variant_id=l.canonical_variant_id)
+            OR (r.canonical_variant_id IS NULL AND r.saby_id=$1)) AND r.status IN ('open','included')
 		ORDER BY CASE r.kind WHEN 'customer_order' THEN 0 ELSE 1 END,r.created_at,r.id
 		FOR UPDATE OF r
-	`, sabyID)
+	`, sabyID, lineID)
 	if err != nil {
 		return fmt.Errorf("load procurement requests for allocation: %w", err)
 	}
