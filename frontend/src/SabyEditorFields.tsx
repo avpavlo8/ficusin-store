@@ -110,22 +110,28 @@ export function SabyEditorFields({
   }, [code, exactLinked, linked?.id, productId, variantId, value.mode]);
   return (
     <div className="editor-saby-fields wide">
-      <div className="editor-fields">
-        <ChannelReferencePicker
-          label="Категория в СБИС"
-          channel="saby"
-          value={value.category}
-          items={refs.categories}
-          onChange={(category) => onChange({ ...value, category }, "category")}
+      <label>
+        Код товара в СБИС
+        <input
+          value={value.mode === "link" ? value.existingCode : ""}
+          placeholder="X…"
+          onChange={(event) => {
+            const existingCode = event.target.value.replace(/^[Ххx]/, "X");
+            onChange(
+              {
+                ...value,
+                existingCode,
+                mode: existingCode.trim() || linked?.id ? "link" : "create",
+              },
+              "existingCode",
+            );
+          }}
+          onBlur={() => {
+            if (value.mode === "link" && /^\d+$/.test(code) && linked?.code !== code)
+              onChange({ ...value, existingCode: `X${code}` }, "existingCode");
+          }}
         />
-        <ChannelReferencePicker
-          label="Раздел в СБИС"
-          channel="saby"
-          value={value.folder}
-          items={refs.folders}
-          onChange={(folder) => onChange({ ...value, folder }, "folder")}
-        />
-      </div>
+      </label>
       <div className="editor-channel-mode" role="group" aria-label="Создание или связь СБИС">
         <button
           type="button"
@@ -144,25 +150,26 @@ export function SabyEditorFields({
           Уже создан в СБИС
         </button>
       </div>
-      {value.mode === "link" && (
-        <label>
-          Код товара в СБИС
-          <input
-            value={value.existingCode}
-            placeholder="X…"
-            onChange={(e) =>
-              onChange(
-                { ...value, existingCode: e.target.value.replace(/^[Ххx]/, "X") },
-                "existingCode",
-              )
-            }
-          />
-        </label>
-      )}
       {value.mode === "link" && code.length >= 2 && !exactLinked && (
         <p role="status">{lookup.code === code ? lookup.message : "Проверяем код СБИС…"}</p>
       )}
       {exactLinked && linked?.name && <p role="status">{linked.name}</p>}
+
+      <ChannelReferencePicker
+        label="Категория в СБИС"
+        channel="saby"
+        value={value.category}
+        items={refs.categories}
+        onChange={(category) => onChange({ ...value, category }, "category")}
+      />
+      <ChannelReferencePicker
+        label="Раздел в СБИС"
+        channel="saby"
+        value={value.folder}
+        items={refs.folders}
+        onChange={(folder) => onChange({ ...value, folder }, "folder")}
+      />
+
       {barcode && <small className="editor-secondary">Штрихкод: {barcode}</small>}
       {linked?.id && (
         <small className="editor-secondary">

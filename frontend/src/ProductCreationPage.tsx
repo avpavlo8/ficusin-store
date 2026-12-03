@@ -9,6 +9,7 @@ import {
 } from "./marketplaceAutofill";
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { api, money } from "./adminShared";
+import { useFlowwowRetailQuote } from "./useFlowwowRetailQuote";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
 import { EditorMergeCards } from "./EditorMergeCards";
 import { EditorPriceConfirmation, type EditorPricePreview } from "./EditorPriceConfirmation";
@@ -826,6 +827,15 @@ export function ProductCreationPage({
     cardReadKey,
     update,
   ]);
+  const creatingFlowwowCard =
+    variant.flowwow?.enabled &&
+    variant.flowwow.mode === "create" &&
+    variant.flowwow.articleCheck === "absent" &&
+    !variant.flowwow.publicationPaused;
+  const flowwowQuote = useFlowwowRetailQuote(
+    remoteLoaded && !creatingFlowwowCard ? variant.flowwow?.category.id || "" : "",
+    variant.price,
+  );
   const manualMarketplacePrices = variant.marketplacePriceMode === "manual";
   const pricingKey = JSON.stringify({
     id: variant.id,
@@ -1619,6 +1629,7 @@ export function ProductCreationPage({
               sabyEditor: {
                 ...sabyOf(row),
                 ...(field === "existingCode" && {
+                  mode: value.mode,
                   category: blankCategory(),
                   folder: blankCategory(),
                 }),
@@ -1626,7 +1637,7 @@ export function ProductCreationPage({
               },
               sabyEditorTouched: {
                 ...row.sabyEditorTouched,
-                ...(field === "existingCode" && { category: true, folder: true }),
+                ...(field === "existingCode" && { category: true, folder: true, mode: true }),
                 [field]: true,
               },
             }
@@ -1988,21 +1999,23 @@ export function ProductCreationPage({
           )}
         </fieldset>
       </section>
-      <div className="editor-layout">
-        <ProductPhotoGallery
-          items={gallery}
-          cover={commonCover(draft)}
-          variantLabel={variant.label || "Диаметр не указан"}
-          inherited={!ownGallery && gallery.length > 0}
-          busy={mediaBusy || saving}
-          disabled={loading || (Boolean(product) && !remoteLoaded)}
-          canRemove={(item) => canManage || !item.serverId}
-          error={mediaError}
-          onChange={changeGallery}
-          onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
-          onRemove={removeMedia}
-          onUpload={(files) => void upload(files)}
-        />
+      <div className="editor-layout" data-tab={tab}>
+        {tab === "product" && (
+          <ProductPhotoGallery
+            items={gallery}
+            cover={commonCover(draft)}
+            variantLabel={variant.label || "Диаметр не указан"}
+            inherited={!ownGallery && gallery.length > 0}
+            busy={mediaBusy || saving}
+            disabled={loading || (Boolean(product) && !remoteLoaded)}
+            canRemove={(item) => canManage || !item.serverId}
+            error={mediaError}
+            onChange={changeGallery}
+            onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
+            onRemove={removeMedia}
+            onUpload={(files) => void upload(files)}
+          />
+        )}
         <div
           className="editor-information"
           key={tab}
@@ -2015,143 +2028,146 @@ export function ProductCreationPage({
             <>
               <section className="editor-section">
                 <h2>Основное</h2>
-                <div className="editor-fields editor-main-fields">
-                  <label className="wide">
-                    Название товара *
-                    <input
-                      className="editor-product-name"
-                      value={content.name}
-                      onChange={(event) => changeContent({ name: event.target.value })}
-                      placeholder="Название товара"
-                    />
-                  </label>
-                  <div className="wide admin-field">
-                    <span className="admin-field-label">Категория на сайте *</span>
-                    {categoryLoadMessage && (
-                      <p role="alert">
-                        {categoryLoadMessage}{" "}
-                        <button
-                          type="button"
-                          className="admin-action"
-                          onClick={() => {
-                            setCatalogLoading(true);
-                            setCatalogError("");
-                            setRemoteError("");
-                            setCatalogRevision((value) => value + 1);
-                          }}
-                        >
-                          Повторить загрузку категорий
-                        </button>
-                      </p>
-                    )}
-                    <CategoryPicker
-                      categories={categories}
-                      value={draft.categoryId}
-                      onChange={(categoryId) => {
-                        if (categoryId === draft.categoryId) return;
-                        setSchema([]);
-                        setSchemaCategoryId(undefined);
-                        setSchemaError("");
-                        editDraft({ categoryId });
-                      }}
-                    />
-                  </div>
-                  {product && !remoteLoaded ? (
-                    <div className="editor-saby-fields wide" role="status" aria-busy={loading}>
-                      <p className="editor-secondary">
-                        {loading
-                          ? "Загружаем данные связи СБИС…"
-                          : "Данные связи СБИС пока не загружены."}
-                      </p>
-                    </div>
-                  ) : (
-                    <fieldset
-                      className="editor-protected-fields wide"
-                      disabled={!canManage}
-                      aria-label="Связь с СБИС"
-                    >
-                      <SabyEditorFields
-                        key={variant.id}
-                        productId={productId}
-                        variantId={variant.serverId}
-                        onMatch={(code, category, folder) => {
-                          const current = latest.current.variants || [];
-                          const row = current.find((r) => r.id === variant.id);
-                          if (
-                            !row ||
-                            row.sabyEditor.existingCode.trim().toUpperCase() !== code.toUpperCase()
-                          )
-                            return;
-                          const config = {
-                            ...row.sabyEditor,
-                            ...(category?.id && { category }),
-                            ...(folder?.id && { folder }),
-                          };
-                          if (JSON.stringify(config) !== JSON.stringify(row.sabyEditor))
-                            update({
-                              variants: current.map((r) =>
-                                r.id === row.id ? { ...r, sabyEditor: config } : r,
-                              ),
-                            });
-                        }}
-                        value={sabyEditor}
-                        onChange={changeSaby}
-                        linked={
-                          sabyLinks[String(variant.serverId)] ||
-                          (variant.sabyId ? { id: variant.sabyId, code: "" } : undefined)
-                        }
-                        barcode={channelBarcodes[String(variant.serverId)]}
-                      />
-                    </fieldset>
-                  )}
-                  <label className="wide">
-                    {plant ? "О растении" : "Описание"}
-                    <AutoTextarea
-                      rows={5}
-                      value={content.description}
-                      onChange={(event) => changeContent({ description: event.target.value })}
-                    />
-                  </label>
-                  {plant && (
-                    <label>
-                      Латинское название
+                <div className="editor-product-basics">
+                  <div className="editor-fields editor-main-fields">
+                    <label className="wide">
+                      Название товара *
                       <input
-                        value={content.latinName}
-                        onChange={(event) => changeContent({ latinName: event.target.value })}
+                        className="editor-product-name"
+                        value={content.name}
+                        onChange={(event) => changeContent({ name: event.target.value })}
+                        placeholder="Название товара"
                       />
                     </label>
-                  )}
+                    <div className="wide admin-field">
+                      <span className="admin-field-label">Категория на сайте *</span>
+                      {categoryLoadMessage && (
+                        <p role="alert">
+                          {categoryLoadMessage}{" "}
+                          <button
+                            type="button"
+                            className="admin-action"
+                            onClick={() => {
+                              setCatalogLoading(true);
+                              setCatalogError("");
+                              setRemoteError("");
+                              setCatalogRevision((value) => value + 1);
+                            }}
+                          >
+                            Повторить загрузку категорий
+                          </button>
+                        </p>
+                      )}
+                      <CategoryPicker
+                        categories={categories}
+                        value={draft.categoryId}
+                        onChange={(categoryId) => {
+                          if (categoryId === draft.categoryId) return;
+                          setSchema([]);
+                          setSchemaCategoryId(undefined);
+                          setSchemaError("");
+                          editDraft({ categoryId });
+                        }}
+                      />
+                    </div>
+                    <label className="wide">
+                      {plant ? "О растении" : "Описание"}
+                      <AutoTextarea
+                        rows={5}
+                        value={content.description}
+                        onChange={(event) => changeContent({ description: event.target.value })}
+                      />
+                    </label>
+                    {plant && (
+                      <label>
+                        Латинское название
+                        <input
+                          value={content.latinName}
+                          onChange={(event) => changeContent({ latinName: event.target.value })}
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <section className="editor-saby-panel" aria-labelledby="editor-saby-title">
+                    <h3 id="editor-saby-title">СБИС</h3>
+                    {product && !remoteLoaded ? (
+                      <div className="editor-saby-fields" role="status" aria-busy={loading}>
+                        <p className="editor-secondary">
+                          {loading
+                            ? "Загружаем данные связи СБИС…"
+                            : "Данные связи СБИС пока не загружены."}
+                        </p>
+                      </div>
+                    ) : (
+                      <fieldset
+                        className="editor-protected-fields"
+                        disabled={!canManage}
+                        aria-label="Связь с СБИС"
+                      >
+                        <SabyEditorFields
+                          key={variant.id}
+                          productId={productId}
+                          variantId={variant.serverId}
+                          onMatch={(code, category, folder) => {
+                            const current = latest.current.variants || [];
+                            const row = current.find((r) => r.id === variant.id);
+                            if (
+                              !row ||
+                              row.sabyEditor.existingCode.trim().toUpperCase() !==
+                                code.toUpperCase()
+                            )
+                              return;
+                            const config = {
+                              ...row.sabyEditor,
+                              ...(category?.id && { category }),
+                              ...(folder?.id && { folder }),
+                            };
+                            if (JSON.stringify(config) !== JSON.stringify(row.sabyEditor))
+                              update({
+                                variants: current.map((r) =>
+                                  r.id === row.id ? { ...r, sabyEditor: config } : r,
+                                ),
+                              });
+                          }}
+                          value={sabyEditor}
+                          onChange={changeSaby}
+                          linked={
+                            sabyLinks[String(variant.serverId)] ||
+                            (variant.sabyId ? { id: variant.sabyId, code: "" } : undefined)
+                          }
+                          barcode={channelBarcodes[String(variant.serverId)]}
+                        />
+                      </fieldset>
+                    )}
+                  </section>
                 </div>
               </section>
               <section className="editor-section">
-                <h2>Цена и вариант</h2>
+                <h2>Цены</h2>
                 <fieldset
                   className="editor-protected-fields editor-fields"
                   disabled={!remoteLoaded}
                 >
-                  {!plant && (
+                  <div className="wide editor-site-price">{priceField}</div>
+                  <div className="wide editor-channel-prices">
+                    {marketplacePriceField("ozon", "Цена Ozon, ₽")}
+                    {marketplacePriceField("wb", "Цена Wildberries, ₽")}
                     <label>
-                      Название варианта
-                      <input
-                        value={variant.label}
-                        onChange={(event) => changeVariant({ label: event.target.value })}
-                        placeholder="Например, пакет 5 л"
+                      Цена Flowwow, ₽
+                      <NumericInput
+                        readOnly
+                        aria-label="Цена Flowwow, ₽"
+                        title={
+                          creatingFlowwowCard ? "При создании карточки" : "Расчёт по цене сайта"
+                        }
+                        value={creatingFlowwowCard ? variant.price : flowwowQuote.price}
+                        placeholder={creatingFlowwowCard ? "" : flowwowQuote.placeholder}
                       />
+                      {creatingFlowwowCard && (
+                        <small className="editor-secondary">При создании карточки</small>
+                      )}
                     </label>
-                  )}
-                  {priceField}
-                  <label>
-                    Оптовый минимум, шт.
-                    <NumericInput
-                      disabled={!canManage}
-                      min="1"
-                      step="1"
-                      value={variant.wholesaleMinQty}
-                      onChange={(event) => changeVariant({ wholesaleMinQty: event.target.value })}
-                    />
-                  </label>
-                  {marketplacePriceField("wb", "Цена Wildberries, ₽")}
-                  {marketplacePriceField("ozon", "Цена Ozon, ₽")}
+                  </div>
                   <div
                     className="editor-marketplace-price-mode"
                     role="group"
@@ -2207,6 +2223,34 @@ export function ProductCreationPage({
                   </div>
                 </fieldset>
               </section>
+              <details className="editor-variant-settings">
+                <summary>Настройки варианта</summary>
+                <fieldset
+                  className="editor-protected-fields editor-fields"
+                  disabled={!remoteLoaded}
+                >
+                  {!plant && (
+                    <label>
+                      Название варианта
+                      <input
+                        value={variant.label}
+                        onChange={(event) => changeVariant({ label: event.target.value })}
+                        placeholder="Например, пакет 5 л"
+                      />
+                    </label>
+                  )}
+                  <label>
+                    Оптовый минимум, шт.
+                    <NumericInput
+                      disabled={!canManage}
+                      min="1"
+                      step="1"
+                      value={variant.wholesaleMinQty}
+                      onChange={(event) => changeVariant({ wholesaleMinQty: event.target.value })}
+                    />
+                  </label>
+                </fieldset>
+              </details>
               <section className="editor-section">
                 <h2>Габариты упаковки</h2>
                 {!remoteLoaded ? (
@@ -2452,24 +2496,22 @@ export function ProductCreationPage({
                   }}
                   name={content.name}
                   description={content.description}
-                  prices={{
-                    ozon: variant.ozon.price,
-                    wb: variant.wb.price,
-                  }}
-                />
-                <ProductFlowwow
-                  key={variant.id}
-                  productId={productId || undefined}
-                  variantId={variant.serverId}
-                  siteName={content.name}
-                  siteDescription={content.description}
-                  value={variant.flowwow || blankFlowwow()}
-                  linked={linkedMarketplaces.flowwow}
-                  price={variant.price}
-                  stock={
-                    serverVariants.current.find((row) => row.id === variant.serverId)?.stock ?? 0
+                  flowwow={
+                    <ProductFlowwow
+                      key={variant.id}
+                      productId={productId || undefined}
+                      variantId={variant.serverId}
+                      siteName={content.name}
+                      siteDescription={content.description}
+                      value={variant.flowwow || blankFlowwow()}
+                      linked={linkedMarketplaces.flowwow}
+                      stock={
+                        serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
+                        0
+                      }
+                      onChange={(flowwow) => changeVariant({ flowwow })}
+                    />
                   }
-                  onChange={(flowwow) => changeVariant({ flowwow })}
                 />
               </fieldset>
               {typeof productId === "number" && productId > 0 && (

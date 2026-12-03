@@ -107,6 +107,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	procurementAPI := newProcurementHandlers(logger, adminAPI, dependencies.Procurement)
 	if dependencies.Flowwow != nil {
 		mux.HandleFunc("GET /api/v1/admin/flowwow", flowwowHandler(adminAPI, dependencies.Flowwow, "list"))
+		mux.HandleFunc("GET /api/v1/admin/flowwow/price-quote", flowwowHandler(adminAPI, dependencies.Flowwow, "price-quote"))
 		mux.HandleFunc("GET /api/v1/admin/flowwow/references", flowwowHandler(adminAPI, dependencies.Flowwow, "references"))
 		mux.HandleFunc("GET /api/v1/admin/flowwow/products", flowwowHandler(adminAPI, dependencies.Flowwow, "products"))
 	}

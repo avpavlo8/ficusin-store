@@ -575,6 +575,28 @@ paths:
       responses:
         2XX: { description: Current Flowwow data. }
         default: { $ref: "#/components/responses/ValidationError" }
+  /admin/flowwow/price-quote:
+    get:
+      operationId: get_admin_flowwow_price_quote
+      x-source: backend/internal/httpapi/flowwow.go#flowwowHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Calculate the seller price using the configured shop's local tariff. Zero means no confirmed tariff for this category.
+      parameters:
+        - { in: query, name: category, required: true, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: retailMinor, required: true, schema: { type: integer, minimum: 1, maximum: 100000000000 } }
+      responses:
+        2XX:
+          description: Calculated price in kopecks.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [priceMinor]
+                properties:
+                  priceMinor: { type: integer, minimum: 0 }
+        default: { $ref: "#/components/responses/ValidationError" }
   /admin/flowwow/references:
     get:
       operationId: get_admin_flowwow_references

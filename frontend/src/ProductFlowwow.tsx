@@ -36,7 +36,6 @@ export function ProductFlowwow({
   variantId,
   siteName,
   siteDescription,
-  price,
   stock,
   onChange,
 }: {
@@ -46,7 +45,6 @@ export function ProductFlowwow({
   variantId?: number;
   siteName: string;
   siteDescription: string;
-  price: string;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
 }) {
@@ -248,10 +246,10 @@ export function ProductFlowwow({
     return <span role="status">Поле пока не поддерживается. Обратитесь к администратору.</span>;
   };
   return (
-    <section className="editor-channel-panel" aria-label="Flowwow">
-      <h3>
+    <section className="editor-marketplace-panel" aria-label="Flowwow">
+      <h2>
         <CatalogChannel channel="flowwow" withName />
-      </h3>
+      </h2>
       <MarketplaceSellerArticle
         channel="flowwow"
         article={article}
@@ -299,7 +297,7 @@ export function ProductFlowwow({
         }
       />
       {showFields && (
-        <>
+        <div className="editor-marketplace-fields">
           <label>
             Название Flowwow
             <AutoTextarea
@@ -319,8 +317,7 @@ export function ProductFlowwow({
             />
           </label>
           <p className="editor-secondary">
-            На Flowwow отправляются первые 6 фотографий сайта. Цена на сайте {price || "—"} ₽ ·
-            Остаток {stock} шт.
+            На Flowwow отправляются первые 6 фотографий сайта. Остаток {stock} шт.
           </p>
           <label>
             Подкатегория Flowwow
@@ -373,7 +370,7 @@ export function ProductFlowwow({
                 </label>
               ))}
           </div>
-        </>
+        </div>
       )}
     </section>
   );
