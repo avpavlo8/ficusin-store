@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5"
 )
@@ -21,6 +24,8 @@ func (r *PostgresRepository) WithEditorPriceReader(reader sellerPriceReader) {
 }
 
 type RetailPriceChange struct {
+	CheckWBPrice     bool           `json:"checkWBPrice,omitempty"`
+	WBPriceMinor     *int64         `json:"wbPriceMinor,omitempty"`
 	ExcludedChannels []string       `json:"excludedChannels,omitempty"`
 	Attributes       map[string]any `json:"attributes,omitempty"`
 	VariantID        int64          `json:"variantId"`
@@ -39,11 +44,13 @@ type EditorPricePreview struct {
 }
 type frozenSellerPrice struct {
 	EditorPriceLine
-	Retail          int64
-	Target, Offer   string
-	Amount, Compare int64
-	Shop            string
-	Category        int64
+	OptionalWB, UnavailableWB bool
+	ManualWBMinor             *int64
+	Retail                    int64
+	Target, Offer             string
+	Amount, Compare           int64
+	Shop                      string
+	Category                  int64
 }
 
 func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPriceChange, mode string) ([]frozenSellerPrice, error) {
@@ -90,7 +97,7 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 			}
 		}
 		seen[v.VariantID] = true
-		if site == v.SitePriceMinor {
+		if site == v.SitePriceMinor && !v.CheckWBPrice && (v.WBPriceMinor == nil || sameManualWBPrice(plans[v.VariantID], *v.WBPriceMinor)) {
 			continue
 		}
 		links, err := editorLinkedChannels(ctx, tx, v.VariantID, mode)
@@ -98,6 +105,9 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 			return nil, err
 		}
 		for _, channel := range []string{"wb", "ozon", "flowwow"} {
+			if site == v.SitePriceMinor && channel != "wb" {
+				continue
+			}
 			target := links[channel]
 			skip := plans[v.VariantID].PublicationPaused(channel)
 			if v.ExcludedChannels != nil {
@@ -106,10 +116,21 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 			if skip || target == "!ambiguous" || target == "" || scope == "site_only" && channel != "flowwow" {
 				continue
 			}
-			if v.SitePriceMinor == 0 {
+			f := frozenSellerPrice{EditorPriceLine: EditorPriceLine{VariantID: v.VariantID, Channel: channel}, Retail: v.SitePriceMinor, Target: target}
+			if channel == "wb" {
+				f.OptionalWB = site == v.SitePriceMinor
+				if v.WBPriceMinor != nil {
+					if *v.WBPriceMinor <= 0 || *v.WBPriceMinor > 100000000000 {
+						return nil, ErrInvalidInput
+					}
+					f.ManualWBMinor = v.WBPriceMinor
+					saved := plans[v.VariantID]
+					f.OptionalWB = f.OptionalWB && sameManualWBPrice(saved, *v.WBPriceMinor)
+				}
+			}
+			if v.SitePriceMinor == 0 && !f.OptionalWB {
 				return nil, fmt.Errorf("%w: для связанной площадки %s цена должна быть положительной", ErrInvalidInput, channel)
 			}
-			f := frozenSellerPrice{EditorPriceLine: EditorPriceLine{VariantID: v.VariantID, Channel: channel}, Retail: v.SitePriceMinor, Target: target}
 			if channel == "flowwow" {
 				f.Offer = target
 				if err = tx.QueryRow(ctx, "SELECT remote_id FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2", v.VariantID, mode).Scan(&f.Target); err != nil {
@@ -121,6 +142,15 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 	}
 	return rows, nil
 }
+func sameManualWBPrice(plan EditorVariantPlan, minor int64) bool {
+	price, err := strconv.ParseFloat(plan.WBPrice, 64)
+	if err != nil || plan.PriceMode != "manual" {
+		return false
+	}
+	saved, err := money.Minor(price)
+	return err == nil && saved == minor
+}
+
 func fillSellerCalculation(ctx context.Context, q ce.PriceQuery, f *frozenSellerPrice, attributes map[string]any) error {
 	if f.Channel == "flowwow" {
 		a, e := ce.FlowwowRetailPrice(ctx, q, f.Shop, f.Category, f.Retail)
@@ -128,21 +158,28 @@ func fillSellerCalculation(ctx context.Context, q ce.PriceQuery, f *frozenSeller
 		f.NextMinor = a
 		return e
 	}
-	amount, compare, ok, e := procurement.EditorRetailPriceWithPackage(ctx, q, f.VariantID, f.Channel, f.Retail, attributes)
-	if e != nil {
-		return e
-	}
-	if !ok {
-		return fmt.Errorf("%w: нет данных для расчёта цены %s", ErrInvalidInput, f.Channel)
+	var amount, compare int64
+	if f.Channel == "wb" && f.ManualWBMinor != nil {
+		var markup float64
+		if err := q.QueryRow(ctx, "SELECT marketplace_strike_markup::float8 FROM procurement_pricing_settings WHERE id=1").Scan(&markup); err != nil {
+			return err
+		}
+		amount = *f.ManualWBMinor
+		compare = procurement.CompareAtPrice(int64(math.Ceil(float64(amount)/100)), markup) * 100
+	} else {
+		var ok bool
+		var err error
+		amount, compare, ok, err = procurement.EditorRetailPriceWithPackage(ctx, q, f.VariantID, f.Channel, f.Retail, attributes)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: нет данных для расчёта цены %s", ErrInvalidInput, f.Channel)
+		}
 	}
 	f.Amount, f.Compare, f.NextMinor = amount, compare, amount
 	if f.Channel == "wb" {
-		base := amount / 100
-		discount := int64(0)
-		if compare > amount {
-			base = compare / 100
-			discount = int64((1 - float64(amount)/100/float64(base)) * 100)
-		}
+		base, discount := procurement.WildberriesPriceFields(amount, compare)
 		f.NextMinor = base * (100 - discount)
 	}
 	return nil
@@ -178,28 +215,10 @@ func (r *PostgresRepository) PreviewEditorPrices(ctx context.Context, actor Acto
 	for _, v := range changes {
 		dimensions[v.VariantID] = v.Attributes
 	}
-	for i := range rows {
-		f := &rows[i]
-		if r.editorPriceReader == nil {
-			return out, ErrPriceChannelUnavailable
-		}
-		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		remote, err := r.editorPriceReader.ReadSellerPrice(readCtx, f.Channel, f.Target, f.Offer)
-		cancel()
-		if err != nil || remote.Minor <= 0 {
-			return out, fmt.Errorf("%w: не удалось проверить текущую цену %s", ErrInvalidInput, f.Channel)
-		}
-		f.PreviousMinor, f.Shop, f.Category = remote.Minor, remote.Shop, remote.Category
-		if e = fillSellerCalculation(ctx, r.pool, f, dimensions[f.VariantID]); e != nil {
-			return out, e
-		}
-		if f.Amount == 0 {
-			out.Warnings = append(out.Warnings, "Для категории Flowwow нет подтверждённого тарифа магазина. Цена на Flowwow останется прежней.")
-			continue
-		}
-		if f.PreviousMinor != f.NextMinor {
-			out.Prices = append(out.Prices, f.EditorPriceLine)
-		}
+	optionalCtx, cancelOptional := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelOptional()
+	if err := r.compareSellerPrices(ctx, optionalCtx, rows, dimensions, &out); err != nil {
+		return out, err
 	}
 	if len(rows) == 0 {
 		return out, nil
@@ -210,51 +229,149 @@ func (r *PostgresRepository) PreviewEditorPrices(ctx context.Context, actor Acto
 	e = r.pool.QueryRow(ctx, "INSERT INTO catalog_editor_price_previews(product_id,actor_id,mode,revision,variants,prices) VALUES($1,$2,$3,$4,$5,$6) RETURNING token::text", pid, actor.CustomerID, r.editorPublicationMode, rev, changes, rows).Scan(&out.Fingerprint)
 	return out, e
 }
+
+// Optional drift checks share one time budget across all sizes in this save.
+// A failed optional check records a warning and cannot produce a price job.
+func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Context, rows []frozenSellerPrice, dimensions map[int64]map[string]any, out *EditorPricePreview) error {
+	addWarning := func(message string) {
+		if !slices.Contains(out.Warnings, message) {
+			out.Warnings = append(out.Warnings, message)
+		}
+	}
+	for i := range rows {
+		f := &rows[i]
+		readParent := ctx
+		if f.OptionalWB {
+			readParent = optionalCtx
+			if f.Retail == 0 {
+				f.UnavailableWB = true
+				addWarning("Не удалось рассчитать цену Wildberries. Цена на площадке не отправлена.")
+				continue
+			}
+			if optionalCtx.Err() != nil || r.editorPriceReader == nil {
+				f.UnavailableWB = true
+				addWarning("Не удалось проверить цену Wildberries. Цена на площадке не отправлена.")
+				continue
+			}
+		}
+		if r.editorPriceReader == nil {
+			return ErrPriceChannelUnavailable
+		}
+		readCtx, cancel := context.WithTimeout(readParent, 10*time.Second)
+		remote, err := r.editorPriceReader.ReadSellerPrice(readCtx, f.Channel, f.Target, f.Offer)
+		cancel()
+		if err != nil || (remote.Minor <= 0 && !(f.Channel == "wb" && remote.Unset && remote.Minor == 0)) {
+			if f.OptionalWB {
+				f.UnavailableWB = true
+				addWarning("Не удалось проверить цену Wildberries. Цена на площадке не отправлена.")
+				continue
+			}
+			return fmt.Errorf("%w: не удалось проверить текущую цену %s", ErrInvalidInput, f.Channel)
+		}
+		f.PreviousMinor, f.Shop, f.Category = remote.Minor, remote.Shop, remote.Category
+		if e := fillSellerCalculation(readParent, r.pool, f, dimensions[f.VariantID]); e != nil {
+			if f.OptionalWB {
+				f.UnavailableWB = true
+				addWarning("Не удалось рассчитать цену Wildberries. Цена на площадке не отправлена.")
+				continue
+			}
+			return e
+		}
+		if f.Amount == 0 {
+			addWarning("Для категории Flowwow нет подтверждённого тарифа магазина. Цена на Flowwow останется прежней.")
+			continue
+		}
+		if f.PreviousMinor != f.NextMinor {
+			out.Prices = append(out.Prices, f.EditorPriceLine)
+		}
+	}
+	return nil
+}
 func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.Tx, actor Actor, pid, rev int64, in EditorCommit) ([]frozenSellerPrice, error) {
 	if r.editorPublicationMode != "live" && r.editorPublicationMode != "mock" {
 		return nil, nil
 	}
-	changes := []RetailPriceChange{}
-	for _, v := range in.Product.Variants {
-		if v.ID > 0 && v.PriceMinor != nil && !v.Remove {
-			change := RetailPriceChange{VariantID: v.ID, SitePriceMinor: *v.PriceMinor}
-			if in.Config != nil {
-				for _, row := range in.Config.Variants {
-					if row.VariantID != v.ID {
-						continue
-					}
-					change.ExcludedChannels = []string{}
-					for ch, config := range map[string]EditorChannel{"wb": row.Marketplace.WB, "ozon": row.Marketplace.Ozon, "flowwow": row.Flowwow} {
-						if config.PublicationPaused || config.ReplaceLink {
-							change.ExcludedChannels = append(change.ExcludedChannels, ch)
-						}
-					}
-				}
-			}
-			changes = append(changes, change)
+	var frozen []frozenSellerPrice
+	var quoted []RetailPriceChange
+	if in.PriceApproval != "" {
+		e := tx.QueryRow(ctx, "SELECT prices,variants FROM catalog_editor_price_previews WHERE token::text=$1 AND product_id=$2 AND actor_id=$3 AND revision=$4 AND mode=$5 AND created_at>=now()-interval '30 minutes'", in.PriceApproval, pid, actor.CustomerID, rev, r.editorPublicationMode).Scan(&frozen, &quoted)
+		if e == pgx.ErrNoRows {
+			return nil, fmt.Errorf("%w: повторите расчёт и подтвердите цены площадок", ErrInvalidInput)
+		}
+		if e != nil {
+			return nil, e
 		}
 	}
-	actual, e := retailTargets(ctx, tx, pid, changes, r.editorPublicationMode)
+	changes := map[int64]RetailPriceChange{}
+	for _, q := range quoted {
+		if q.CheckWBPrice {
+			var current int64
+			if e := tx.QueryRow(ctx, "SELECT base_price_minor FROM product_variants WHERE id=$1 AND product_id=$2", q.VariantID, pid).Scan(&current); e != nil {
+				return nil, e
+			}
+			changes[q.VariantID] = RetailPriceChange{VariantID: q.VariantID, SitePriceMinor: current, CheckWBPrice: true}
+		}
+	}
+	for _, v := range in.Product.Variants {
+		if v.Remove {
+			delete(changes, v.ID)
+			continue
+		}
+		if v.ID > 0 && v.PriceMinor != nil {
+			change := changes[v.ID]
+			change.VariantID = v.ID
+			change.SitePriceMinor = *v.PriceMinor
+			changes[v.ID] = change
+		}
+	}
+	if in.Config != nil {
+		for _, row := range in.Config.Variants {
+			change, checked := changes[row.VariantID]
+			if !checked {
+				if row.PriceMode != "manual" || row.Marketplace.WB.PublicationPaused || row.Marketplace.WB.ReplaceLink {
+					continue
+				}
+				if e := tx.QueryRow(ctx, "SELECT base_price_minor FROM product_variants WHERE id=$1 AND product_id=$2", row.VariantID, pid).Scan(&change.SitePriceMinor); e != nil {
+					return nil, e
+				}
+				change.VariantID = row.VariantID
+			}
+			change.ExcludedChannels = []string{}
+			for ch, config := range map[string]EditorChannel{"wb": row.Marketplace.WB, "ozon": row.Marketplace.Ozon, "flowwow": row.Flowwow} {
+				if config.PublicationPaused || config.ReplaceLink {
+					change.ExcludedChannels = append(change.ExcludedChannels, ch)
+				}
+			}
+			if row.PriceMode == "manual" && !slices.Contains(change.ExcludedChannels, "wb") {
+				n, e := strconv.ParseFloat(row.WBPrice, 64)
+				if e == nil && n > 0 {
+					amt, e := money.Minor(n)
+					if e != nil {
+						return nil, e
+					}
+					change.WBPriceMinor = &amt
+				}
+			}
+			changes[row.VariantID] = change
+		}
+	}
+	items := make([]RetailPriceChange, 0, len(changes))
+	for _, change := range changes {
+		items = append(items, change)
+	}
+	actual, e := retailTargets(ctx, tx, pid, items, r.editorPublicationMode)
 	if e != nil {
 		return nil, e
 	}
 	if len(actual) == 0 && in.PriceApproval == "" {
 		return nil, nil
 	}
-	var frozen []frozenSellerPrice
-	e = tx.QueryRow(ctx, "SELECT prices FROM catalog_editor_price_previews WHERE token::text=$1 AND product_id=$2 AND actor_id=$3 AND revision=$4 AND mode=$5 AND created_at>=now()-interval '30 minutes'", in.PriceApproval, pid, actor.CustomerID, rev, r.editorPublicationMode).Scan(&frozen)
-	if e != nil && e != pgx.ErrNoRows {
-		return nil, e
-	}
-	if e == pgx.ErrNoRows || len(frozen) != len(actual) {
+	if len(frozen) != len(actual) {
 		return nil, fmt.Errorf("%w: повторите расчёт и подтвердите цены площадок", ErrInvalidInput)
-	}
-	if e != nil {
-		return nil, e
 	}
 	for _, a := range actual {
 		if !slices.ContainsFunc(frozen, func(f frozenSellerPrice) bool {
-			return f.VariantID == a.VariantID && f.Channel == a.Channel && f.Target == a.Target && f.Offer == a.Offer && f.Retail == a.Retail
+			return f.VariantID == a.VariantID && f.Channel == a.Channel && f.Target == a.Target && f.Offer == a.Offer && f.Retail == a.Retail && (f.ManualWBMinor == nil && a.ManualWBMinor == nil || f.ManualWBMinor != nil && a.ManualWBMinor != nil && *f.ManualWBMinor == *a.ManualWBMinor)
 		}) {
 			return nil, fmt.Errorf("%w: вариант или связь с площадкой изменились", ErrInvalidInput)
 		}
@@ -263,6 +380,9 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 }
 func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, actor Actor, pid int64, rows []frozenSellerPrice) error {
 	for _, f := range rows {
+		if f.UnavailableWB {
+			continue
+		}
 		now := f
 		if err := fillSellerCalculation(ctx, tx, &now, nil); err != nil {
 			return err
@@ -282,14 +402,18 @@ func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, a
 		if f.Channel != "flowwow" {
 			req.Price.CompareAtMinor = &f.Compare
 		}
-		reason, err := ce.PriceSnapshotCurrent(ctx, tx, req, f.Channel, r.editorPublicationMode, "formula")
+		origin := "formula"
+		if f.ManualWBMinor != nil {
+			origin = "explicit"
+		}
+		reason, err := ce.PriceSnapshotCurrent(ctx, tx, req, f.Channel, r.editorPublicationMode, origin)
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			return fmt.Errorf("%w: %s", ErrInvalidInput, reason)
 		}
-		if _, err = queueConfirmedMarketplacePrice(ctx, tx, actor, req, f.Channel, r.editorPublicationMode, "formula"); err != nil {
+		if _, err = queueConfirmedMarketplacePrice(ctx, tx, actor, req, f.Channel, r.editorPublicationMode, origin); err != nil {
 			return err
 		}
 	}

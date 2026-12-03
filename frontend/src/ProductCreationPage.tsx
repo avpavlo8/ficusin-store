@@ -1187,16 +1187,24 @@ export function ProductCreationPage({
       let priceApproval = approvedPrices?.fingerprint;
       let priceWarnings = approvedPrices?.warnings;
       if (!created && canManage && !priceApproval) {
-        const changed = variants.flatMap((item) => {
+        const priceChecks = variants.flatMap((item) => {
           const old = serverVariants.current.find((row) => row.id === item.serverId);
+          if (!old || item.removePending || item.archived) return [];
           const sitePriceMinor = Math.round(Number(item.price) * 100);
-          if (
-            !old ||
-            item.removePending ||
-            item.archived ||
-            sitePriceMinor === Math.round(old.price * 100)
-          )
-            return [];
+          const retailChanged = sitePriceMinor !== Math.round(old.price * 100);
+          const excludedChannels = (["wb", "ozon", "flowwow"] as const).filter((ch) => {
+            const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
+            return config?.publicationPaused || config?.replaceLink;
+          });
+          const wbLink = channelLinks[String(old.id)]?.wb;
+          const linkedWB = !!wbLink && wbLink !== "!ambiguous" && !excludedChannels.includes("wb");
+          if (!retailChanged && !linkedWB) return [];
+          let wbPriceMinor: number | undefined;
+          if (linkedWB && item.marketplacePriceMode === "manual") {
+            wbPriceMinor = Math.round(Number(item.wb.price) * 100);
+            if (!Number.isSafeInteger(wbPriceMinor) || wbPriceMinor <= 0)
+              throw new Error(`Укажите положительную цену Wildberries для варианта ${item.label}.`);
+          }
           const attributes = Object.fromEntries(
             packageDimensionCodes
               .filter((code) => (item.attributes[code] ?? null) !== (old.attributes[code] ?? null))
@@ -1206,24 +1214,21 @@ export function ProductCreationPage({
             {
               variantId: old.id,
               sitePriceMinor,
-              ...(canManage && {
-                excludedChannels: (["wb", "ozon", "flowwow"] as const).filter((ch) => {
-                  const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
-                  return config?.publicationPaused || config?.replaceLink;
-                }),
-              }),
+              excludedChannels,
+              ...(!retailChanged && { checkWBPrice: true }),
+              ...(wbPriceMinor !== undefined && { wbPriceMinor }),
               ...(Object.keys(attributes).length && { attributes }),
             },
           ];
         });
-        if (changed.length) {
+        if (priceChecks.length) {
           let preview: EditorPricePreview;
           try {
             preview = await api<EditorPricePreview>(
               `/api/v1/admin/products/${targetProduct.id}/editor-price-preview`,
               {
                 method: "POST",
-                body: JSON.stringify({ variants: changed }),
+                body: JSON.stringify({ variants: priceChecks }),
                 signal: AbortSignal.timeout(30000),
               },
             );

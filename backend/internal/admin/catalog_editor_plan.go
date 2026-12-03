@@ -549,12 +549,21 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 				continue
 			}
+			channelImages := images
+			if channel == "flowwow" {
+				channelImages, err = editorFlowwowGallery(ctx, tx, productID, v.VariantID)
+				if err != nil {
+					return err
+				}
+			}
 			if channel != "saby" && action == "create" {
-				if price <= 0 || len(images) == 0 {
+				if price <= 0 || len(channelImages) == 0 {
 					return fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
 				}
 			}
-			if existing != "" && (channel == "wb" || channel == "ozon") {
+			// An atomic editor save writes WB prices only via its confirmed preview.
+			// The separate plan API retains its unapproved price drafts.
+			if existing != "" && (channel == "wb" && !resumeFailed || channel == "ozon") {
 				text := v.WBPrice
 				if channel == "ozon" {
 					text = v.OzonPrice
@@ -602,7 +611,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return e
 				}
 			}
-			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": images, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
+			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": channelImages, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
 			if channel == "saby" {
 				payload["action"], payload["existingId"] = action, existing
 			}

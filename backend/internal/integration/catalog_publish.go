@@ -260,9 +260,13 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	if e := validateCatalogRequest("wb", r, allowLocal); e != nil {
 		return nil, e
 	}
-	price, e := catalogPrice(r.WBPrice)
-	if e != nil {
-		return nil, e
+	size := map[string]any{"techSize": "0", "skus": []string{r.Barcode}}
+	if r.Action != "updating" {
+		price, err := catalogPrice(r.WBPrice)
+		if err != nil {
+			return nil, err
+		}
+		size["price"] = int64(math.Ceil(price))
 	}
 	attrs, e := catalogAttributes("wb", r)
 	if e != nil {
@@ -273,7 +277,7 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 		return nil, errors.New("некорректная категория Wildberries")
 	}
 	name, description := catalogContent(r)
-	return []map[string]any{{"subjectID": category, "variants": []any{map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{map[string]any{"techSize": "0", "price": int64(math.Ceil(price)), "skus": []string{r.Barcode}}}}}}}, nil
+	return []map[string]any{{"subjectID": category, "variants": []any{map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}}}}, nil
 }
 func (p *CatalogPublisher) read(ctx context.Context, ch, path string, payload any, target any) error {
 	e := p.Executor
@@ -1218,6 +1222,15 @@ func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []ma
 		for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
 			if v, ok := card[key]; ok {
 				update[key] = v
+			}
+		}
+		// The content endpoint also accepts prices inside sizes. Only the approved
+		// price job may write an existing card's price.
+		if sizes, ok := update["sizes"].([]any); ok {
+			for _, row := range sizes {
+				if size, ok := row.(map[string]any); ok {
+					delete(size, "price")
+				}
 			}
 		}
 		if packagingOnly {

@@ -72,7 +72,7 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 	})
 }
 
-func TestCatalogExistingCardsApplyOnlySitePhotoChanges(t *testing.T) {
+func TestCatalogExistingCardsUseTheirGalleryPolicy(t *testing.T) {
 	ctx := context.Background()
 	site := "https://shop.example.com/"
 	before := []string{site + "one.jpg", site + "two.jpg", site + "three.jpg"}
@@ -113,8 +113,8 @@ func TestCatalogExistingCardsApplyOnlySitePhotoChanges(t *testing.T) {
 				req.Images, req.Action = after, "update"
 				s.SitePhotos = &ce.SitePhotoBaseline{Before: before}
 				advance(s, run)
-				if !slices.Equal(m.cards[req.SKU].Images, append([]string{manual}, after...)) {
-					t.Fatalf("Flowwow lost seller's photo: %v", m.cards[req.SKU].Images)
+				if !slices.Equal(m.cards[req.SKU].Images, after) {
+					t.Fatalf("Flowwow did not replace the gallery with the site photos: %v", m.cards[req.SKU].Images)
 				}
 				return
 			}
@@ -199,5 +199,53 @@ func TestWildberriesMatchesLetterboxedSitePhotoAndDeduplicatesPreviousUpload(t *
 	}
 	if want := []string{live[0], live[2]}; !slices.Equal(changes.apply(live), want) {
 		t.Fatalf("manual image or converted upload was lost")
+	}
+}
+
+func TestFlowwowReadbackRequiresSiteOrderIncludingCDNCrops(t *testing.T) {
+	files := make(map[string][]byte)
+	for i, name := range []string{"cover", "detail"} {
+		img := image.NewRGBA(image.Rect(0, 0, 90, 120))
+		for y := range 120 {
+			for x := range 90 {
+				img.SetRGBA(x, y, color.RGBA{R: uint8(x + i*130), G: uint8(y), B: uint8(110 - i*70), A: 255})
+			}
+		}
+		for path, photo := range map[string]image.Image{
+			"/" + name + ".jpg":        img,
+			"/" + name + "-square.jpg": img.SubImage(image.Rect(0, 15, 90, 105)),
+		} {
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, photo, &jpeg.Options{Quality: 94}); err != nil {
+				t.Fatal(err)
+			}
+			files[path] = buf.Bytes()
+		}
+	}
+	client := &http.Client{Transport: flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+		data, found := files[r.URL.Path]
+		if !found {
+			return nil, fmt.Errorf("unexpected image %s", r.URL)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	want := []string{"https://site.test/cover.jpg", "https://site.test/detail.jpg"}
+	const cover = "https://flowwow.test/cover-square.jpg"
+	const detail = "https://flowwow.test/detail-square.jpg"
+	for name, fixture := range map[string]struct {
+		actual []string
+		match  bool
+	}{
+		"ordered CDN crops":          {[]string{cover, detail}, true},
+		"cover returned last":        {[]string{detail, cover}, false},
+		"duplicate instead of cover": {[]string{detail, detail}, false},
+		"missing photo":              {[]string{cover}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := flowwowGalleryConfirmed(t.Context(), client, want, fixture.actual)
+			if err != nil || got != fixture.match {
+				t.Fatalf("match=%t, want=%t, error=%v", got, fixture.match, err)
+			}
+		})
 	}
 }

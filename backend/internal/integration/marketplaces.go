@@ -486,12 +486,7 @@ func (executor *MarketplaceExecutor) executeWBGroup(ctx context.Context, items [
 			if err != nil || nmID <= 0 {
 				return sameOutcome(items, procurement.ActionExecution{}, errors.New("для Wildberries нужен числовой nmID, а не артикул продавца"))
 			}
-			price := int64(item.NewValue)
-			discount := int64(0)
-			if item.CompareAtValue != nil && *item.CompareAtValue > item.NewValue {
-				price = int64(*item.CompareAtValue)
-				discount = int64((1 - item.NewValue/float64(price)) * 100)
-			}
+			price, discount := wbEditorPrice(item)
 			data = append(data, map[string]any{"nmID": nmID, "price": price, "discount": discount})
 		}
 		payload := map[string]any{"data": data}

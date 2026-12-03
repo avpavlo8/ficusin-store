@@ -1,0 +1,137 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+)
+
+func TestWBContentAndPackagingUpdateDoNotTransmitPrices(t *testing.T) {
+	ctx := context.Background()
+	for _, packagingOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("packaging=%v", packagingOnly), func(t *testing.T) {
+			p := NewMockCatalog()
+			r := cardFixture("wb")
+			var progress ce.Progress
+			for range 20 {
+				out, err := p.Advance(ctx, "wb", r, progress)
+				if err != nil {
+					t.Fatal(err)
+				}
+				progress = out.Progress
+				if out.Status == "created" {
+					break
+				}
+			}
+			transport := p.Executor.client.Transport.(*catalogMockTransport)
+			key := "wb:" + r.SellerArticle("wb")
+			card := transport.cards[key]
+			card.Document["sizes"] = []any{map[string]any{"chrtID": 42, "techSize": "0", "price": 9555, "skus": []string{r.Barcode}}}
+			transport.cards[key] = card
+			writes := 0
+			p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if strings.Contains(req.URL.Path, "/api/v2/") {
+					t.Fatalf("content accessed pricing API: %s", req.URL.Path)
+				}
+				if req.URL.Path == "/content/v2/cards/update" {
+					writes++
+					body, err := io.ReadAll(req.Body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Body = io.NopCloser(strings.NewReader(string(body)))
+					var rows []struct {
+						Sizes []map[string]any `json:"sizes"`
+					}
+					if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 || len(rows[0].Sizes) != 1 {
+						t.Fatalf("invalid update: %s", body)
+					}
+					size := rows[0].Sizes[0]
+					if _, hasPrice := size["price"]; hasPrice || size["chrtID"] != float64(42) || size["skus"].([]any)[0] != r.Barcode {
+						t.Fatalf("wrong size: %+v", size)
+					}
+				}
+				return transport.RoundTrip(req)
+			})
+			r.Action, r.ExistingID, r.WBPrice, r.PackagingOnly = "update", progress.IDs.ProductID, "", packagingOnly
+			r.Packaging.Width += 1
+			progress = ce.Progress{}
+			for i := 0; i < 10 && writes == 0; i++ {
+				out, err := p.Advance(ctx, "wb", r, progress)
+				if err != nil {
+					t.Fatal(err)
+				}
+				progress = out.Progress
+			}
+			if writes != 1 {
+				t.Fatalf("actual content writes = %d", writes)
+			}
+		})
+	}
+}
+
+func TestWBPriceReaderDistinguishesUnpricedCardFromIncompleteResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply   string
+		unset, failed bool
+	}{
+		{"zero", `[{"nmID":123,"sizes":[{"price":0,"discountedPrice":0}]}]`, true, false},
+		{"missing", `[]`, false, true},
+		{"another card", `[{"nmID":124,"sizes":[{"price":0,"discountedPrice":0}]}]`, false, true},
+		{"empty", `[{"nmID":123,"sizes":[]}]`, false, true},
+		{"unknown", `[{"nmID":123,"sizes":[{}]}]`, false, true},
+		{"multiple prices", `[{"nmID":123,"sizes":[{"price":0,"discountedPrice":0},{"price":100,"discountedPrice":100}]}]`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := NewMockCatalog().Executor
+			executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":{"listGoods":` + tc.reply + `}}`)), Header: make(http.Header)}, nil
+			})
+			read, err := (&EditorPricePublisher{Marketplaces: executor}).ReadSellerPrice(context.Background(), "wb", "123", "")
+			if (err != nil) != tc.failed || read.Unset != tc.unset {
+				t.Fatalf("read %+v, error %v", read, err)
+			}
+		})
+	}
+}
+
+func TestWBConfirmedPriceCanDecreaseIncreaseOrStartFromExplicitZero(t *testing.T) {
+	for _, old := range []float64{2500, 100, 0} {
+		t.Run(fmt.Sprint(old), func(t *testing.T) {
+			ctx := context.Background()
+			executor := NewMockCatalog().Executor
+			transport := executor.client.Transport.(*catalogMockTransport)
+			transport.cards["wb:plant"] = mockCard{ID: 124, Offer: "plant", Price: old, BasePrice: old}
+			writes := 0
+			executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/v2/upload/task" {
+					writes++
+				}
+				return transport.RoundTrip(req)
+			})
+			p := &EditorPricePublisher{Marketplaces: executor, Mock: true}
+			was, compare := int64(old*100), int64(200000)
+			r := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: "124", PreviousMinor: &was, PriceMinor: 150000, CompareAtMinor: &compare}}
+			var progress ce.Progress
+			var result ce.Result
+			for range 4 {
+				var err error
+				result, err = p.Advance(ctx, "wb", r, progress)
+				if err != nil {
+					t.Fatal(err)
+				}
+				progress = result.Progress
+			}
+			card := transport.cards["wb:plant"]
+			if writes != 1 || result.Status != "synced" || card.BasePrice != 2000 || card.Discount != 25 || card.Price != 1500 {
+				t.Fatalf("writes=%d result=%+v applied=%+v", writes, result, card)
+			}
+		})
+	}
+}

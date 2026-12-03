@@ -266,17 +266,6 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 	if (r.Action == "" || r.PackagingOnly) && len(r.Images) == 0 {
 		r.Images = ids.Gallery.Photos
 	}
-	if ch == "wb" {
-		if _, err := catalogPrice(r.WBPrice); err != nil {
-			prices, err := p.Executor.readWBProductPrices(ctx, ids.ProductID)
-			if err != nil {
-				return r, ids, err
-			}
-			if len(prices) > 0 {
-				r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
-			}
-		}
-	}
 	if ch == "ozon" {
 		if _, err := catalogPrice(r.OzonPrice); err != nil {
 			var prices struct {

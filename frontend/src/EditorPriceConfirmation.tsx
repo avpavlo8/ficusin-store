@@ -58,7 +58,11 @@ export function EditorPriceConfirmation({
               <td>
                 <CatalogChannel channel={row.channel} withName />
               </td>
-              <td>{money.format(row.previousMinor / 100)}</td>
+              <td>
+                {row.previousMinor === 0 && (row.channel === "wb" || row.channel === "wildberries")
+                  ? "Цена не установлена"
+                  : money.format(row.previousMinor / 100)}
+              </td>
               <td>{money.format(row.nextMinor / 100)}</td>
             </tr>
           ))}

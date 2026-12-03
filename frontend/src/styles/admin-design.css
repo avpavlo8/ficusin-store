@@ -2458,21 +2458,6 @@
   color: var(--ws-muted);
   font-size: 13px;
 }
-.admin-page .ws-main .catalog-product-cell .catalog-task {
-  margin-top: 4px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ws-rust);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-.admin-page .ws-main .catalog-product-cell .catalog-task:hover:not(:disabled) {
-  text-decoration: underline;
-}
 .admin-page .ws-main .catalog-price-cell {
   font-weight: 600;
   white-space: nowrap;

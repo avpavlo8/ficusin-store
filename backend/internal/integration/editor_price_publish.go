@@ -192,13 +192,11 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	return result("queued", "Ожидаем применения цены и скидки площадки")
 }
 func wbEditorPrice(item procurement.ActionItem) (int64, int64) {
-	base := int64(item.NewValue)
-	discount := int64(0)
-	if item.CompareAtValue != nil && *item.CompareAtValue > item.NewValue {
-		base = int64(*item.CompareAtValue)
-		discount = int64((1 - item.NewValue/float64(base)) * 100)
+	var compare int64
+	if item.CompareAtValue != nil {
+		compare = int64(math.Round(*item.CompareAtValue * 100))
 	}
-	return base, discount
+	return procurement.WildberriesPriceFields(int64(math.Round(item.NewValue*100)), compare)
 }
 func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
 	if ch == "wb" {
@@ -231,7 +229,7 @@ func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch st
 				return false, nil
 			}
 			for _, size := range g.Sizes {
-				if math.Abs(float64(size.Price)-float64(base)) > .01 || math.Abs(float64(size.Discounted)-float64(base)*(100-float64(discount))/100) > 1.01 {
+				if math.Abs(float64(size.Price)-float64(base)) > .01 || int64(math.Round(float64(size.Discounted)*100)) != base*(100-discount) {
 					return false, nil
 				}
 			}
@@ -317,8 +315,8 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 					ID       int64 `json:"nmID"`
 					Discount int64 `json:"discount"`
 					Sizes    []struct {
-						Price      marketplaceNumber `json:"price"`
-						Discounted marketplaceNumber `json:"discountedPrice"`
+						Price      *marketplaceNumber `json:"price"`
+						Discounted *marketplaceNumber `json:"discountedPrice"`
 					} `json:"sizes"`
 				} `json:"listGoods"`
 			} `json:"data"`
@@ -329,14 +327,18 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		}
 		for _, g := range out.Data.ListGoods {
 			if g.ID == id {
-				for _, size := range g.Sizes {
-					n := int64(math.Round(float64(size.Discounted) * 100))
-					if n <= 0 || price.Minor != 0 && price.Minor != n {
-						return price, errors.New("Цены размеров Wildberries различаются")
+				for index, size := range g.Sizes {
+					if size.Discounted == nil || *size.Discounted < 0 {
+						return price, errors.New("Wildberries не вернул текущую цену размера")
+					}
+					n := int64(math.Round(float64(*size.Discounted) * 100))
+					if n == 0 && (size.Price == nil || *size.Price != 0) || index > 0 && price.Minor != n {
+						return price, errors.New("Цены размеров Wildberries различаются или не подтверждены")
 					}
 					price.Minor = n
 				}
-				if price.Minor > 0 {
+				if len(g.Sizes) > 0 {
+					price.Unset = price.Minor == 0
 					return price, nil
 				}
 			}

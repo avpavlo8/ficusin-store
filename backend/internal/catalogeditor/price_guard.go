@@ -23,14 +23,11 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 		return "Нет точной цены или идентификатора канала", nil
 	}
 	if channel == "wb" {
-		price := float64(r.Price.PriceMinor) / 100
-		base, discount := int64(price), int64(0)
-		if r.Price.CompareAtMinor != nil && *r.Price.CompareAtMinor > r.Price.PriceMinor {
-			base = *r.Price.CompareAtMinor / 100
-			if base > 0 {
-				discount = int64((1 - price/float64(base)) * 100)
-			}
+		var compare int64
+		if r.Price.CompareAtMinor != nil {
+			compare = *r.Price.CompareAtMinor
 		}
+		base, discount := procurement.WildberriesPriceFields(r.Price.PriceMinor, compare)
 		if base <= 0 || discount < 0 || discount > 99 {
 			return "Цена или скидка Wildberries не поддерживается площадкой", nil
 		}

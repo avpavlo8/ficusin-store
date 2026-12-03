@@ -1040,10 +1040,11 @@ test('@desktop @phone проверка заполненности и отказ 
  await expect(details).toBeVisible();
  await expect(details).toContainText('Wildberries · D11');
  await expect(details).toContainText('Фотография отклонена');
- await expect(row.locator('.catalog-task')).toHaveCount(0);
+ await expect(row.getByRole('button',{name:'Рекомендации по заполнению'})).toHaveCount(0);
  const pending=page.locator('table.products tr').filter({has:page.getByRole('link',{name:'Хлорофитум',exact:true})});
  await expect(pending.getByRole('button',{name:/Ошибка обмена/})).toHaveCount(0);
- await expect(pending.getByRole('button',{name:'Добавьте описание'})).toBeVisible();
+ await expect(pending.getByRole('button',{name:'Рекомендации по заполнению'})).toHaveText('?');
+ await expect(pending.getByRole('button',{name:'Добавьте описание'})).toHaveCount(0);
  await details.getByRole('button',{name:'Открыть обмен'}).click();
  const editor=page.locator('.editor-page');
  await expect(editor.getByRole('tab',{name:'Маркетплейсы'})).toHaveAttribute('aria-selected','true');
@@ -1052,6 +1053,41 @@ test('@desktop @phone проверка заполненности и отказ 
  await expect.poll(()=>heading.locator('img').evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
 });
+
+for (const readOnly of [false, true]) {
+ test(`@desktop @phone рекомендации по заполнению за знаком вопроса, ${readOnly ? 'только просмотр без Popover API' : 'переход к разделу'}`,async({page})=>{
+  const f=await fixture(page);
+  Object.assign(f.products[1],{image:'',careInstructions:''});
+  if(readOnly){
+   await page.addInitScript(()=>Object.defineProperty(HTMLElement.prototype,'showPopover',{value:undefined}));
+   await page.route('**/api/v1/admin/dashboard',route=>route.fulfill({json:{user:owner.user,role:'manager',permissions:['dashboard.read','products.read'],dashboard:{products:2}}}));
+  }
+  await page.route('**/api/v1/admin/products/exchange-status',route=>route.fulfill({json:{products:[{productId:2,pending:false,errors:[{variantId:20,variant:'D11',channel:'wb',message:'Отказ WB'}]}]}}));
+  await open(page);
+  const row=page.locator('table.products tr').filter({has:page.getByText('Хлорофитум',{exact:true})});
+  const help=row.getByRole('button',{name:'Рекомендации по заполнению'}), error=row.getByRole('button',{name:'Ошибка обмена: Хлорофитум'});
+  const notice=row.locator('.catalog-notice-detail').filter({hasText:'Что заполнить'}), problem=row.locator('.catalog-error-detail');
+  await expect(help).toHaveText('?');await expect(error).toHaveText('!');
+  await expect(notice).toBeHidden();await expect(problem).toBeHidden();
+  const height=await row.evaluate(el=>el.getBoundingClientRect().height);
+  await error.click();await expect(problem).toBeVisible();await expect(problem).toContainText('Отказ WB');
+  await help.click();await expect(problem).toBeHidden();await expect(notice).toBeVisible();
+  expect(await row.evaluate(el=>el.getBoundingClientRect().height)).toBe(height);
+  for(const name of ['Добавьте основное фото','Добавьте описание','Заполните рекомендации по уходу']){
+    await expect(notice.getByText(name,{exact:true})).toBeVisible();
+  }
+  await help.press('Escape');await expect(notice).toBeHidden();
+  await help.click();
+  if(readOnly) {
+    await expect(notice.getByRole('button')).toHaveCount(0);
+    await page.getByRole('heading',{name:'Список товаров'}).click();await expect(notice).toBeHidden();
+  } else {
+    await notice.getByRole('button',{name:'Добавьте основное фото'}).click();
+    await expect(page).toHaveURL(/[?&]product=2(?:&|$)/);
+    await expect(page).toHaveURL(/[?&]tab=photos(?:&|$)/);
+  }
+ });
+}
 
 test('@desktop @phone D13 и D17 сохраняют собственные привязки и тексты площадок, пустой вариант остаётся пустым',async({page})=>{
  const f=await fixture(page);const sizes=f.variants.get(1)!;
@@ -1159,6 +1195,64 @@ test('@desktop @phone одна проверка цены выбранного в
  expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000,excludedChannels:[],attributes:{package_length_cm:30}}]}));
  await saveEditor(e);expect(previews).toHaveLength(2);await expect(d).toHaveCount(0);
 });
+
+for (const scenario of ['выше расчёта', 'ниже ручной цены', 'не установлена', 'совпадает', 'временно недоступна'] as const) {
+ test(`@desktop @phone сохранение описания, когда цена Wildberries ${scenario}`, async ({page}) => {
+  const f = await fixture(page);
+  await page.route('**/api/v1/admin/products/1/editor-plan', route => route.fulfill({json:{
+    config:{variants:[]},links:{11:{wb:'123456'}},articles:{11:{wb:'товар-D17'}},
+    publications:[],publicationMode:'mock',barcodes:{},
+  }}));
+  const requests: unknown[] = [];
+  const previous = scenario === 'не установлена' ? 0 : scenario === 'выше расчёта' ? 350000 : 200000;
+  const next = 250000;
+  const different = scenario === 'выше расчёта' || scenario === 'ниже ручной цены' || scenario === 'не установлена';
+  const unavailable = scenario === 'временно недоступна';
+  await page.route('**/api/v1/admin/products/1/editor-price-preview', route => {
+   requests.push(route.request().postDataJSON());
+   return route.fulfill({json:{
+    prices:different ? [{variantId:11,channel:'wb',previousMinor:previous,nextMinor:next}] : [],
+    fingerprint:different ? 'approved-D17' : '',
+    warnings:unavailable ? ['Wildberries: цену продавца проверить не удалось. Цена не отправлена.'] : [],
+   }});
+  });
+  await open(page);
+  const editor = await edit(page);
+  await editor.getByRole('button',{name:/^D17/}).click();
+  const manual = scenario === 'ниже ручной цены';
+  if (manual) {
+    await editor.getByRole('button',{name:'Вручную',exact:true}).click();
+    await editor.getByLabel('Цена Wildberries, ₽',{exact:true}).fill('2500');
+  }
+  const description = editor.getByRole('textbox',{name:'О растении',exact:true});
+  await description.fill('Исправленное описание');
+  const save = editor.getByRole('button',{name:'Сохранить',exact:true});
+  await save.click();
+  const dialog = page.getByRole('dialog',{name:'Изменение цен продавца'});
+  if (different) {
+    const row = dialog.getByRole('row').filter({hasText:'Wildberries'});
+    const rub = (minor:number) => new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format(minor/100);
+    await expect(row.getByRole('cell')).toHaveText(['D17','Wildberries',previous ? rub(previous) : 'Цена не установлена',rub(next)]);
+    await dialog.getByRole('button',{name:'Отмена'}).click();
+    await expect(description).toHaveValue('Исправленное описание');
+    expect(f.mutations).toHaveLength(0);
+    await save.click();
+    await dialog.getByRole('button',{name:'Сохранить и отправить'}).click();
+  }
+  const notice = page.locator('.catalog-action-notice');
+  await expect(notice).toContainText('Сохранено на сайте');
+  if (unavailable) await expect(notice).toContainText('цену продавца проверить не удалось');
+  expect(requests).toEqual(Array(different ? 2 : 1).fill({variants:[{
+    variantId:11,sitePriceMinor:149000,excludedChannels:[],checkWBPrice:true,...(manual && {wbPriceMinor:250000}),
+  }]}));
+  const commits = f.mutations.filter(row => row.path.endsWith('/editor-commit'));
+  expect(commits).toHaveLength(1);
+  expect(commits[0].body.priceApproval).toBe(different ? 'approved-D17' : undefined);
+  expect(commits[0].body.product.description).toBe('Исправленное описание');
+  expect(commits[0].body.product.variants?.some((v:{priceMinor?:number})=>v.priceMinor !== undefined) ?? false).toBe(false);
+  if (manual) expect(commits[0].body.config.variants.find((v:{variantId:number})=>v.variantId===11)).toMatchObject({wbPrice:'2500',priceMode:'manual'});
+ });
+}
 
 test('@desktop @phone объединение карточек с разными видами сохраняет поля размеров и отделяет архив',async({page})=>{
  const f=await fixture(page,{total:3,role:'manager'});const target=f.products[0],source=f.products[1];f.products[2].status='archived';

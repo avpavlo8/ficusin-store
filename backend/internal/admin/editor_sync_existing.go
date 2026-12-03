@@ -253,26 +253,34 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		}
 	}
 	images := []string{}
-	seen := map[string]bool{}
-	rows, err := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id IS NULL OR p.variant_id=$2) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, variant)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var image string
-		if err = rows.Scan(&image); err != nil {
-			rows.Close()
+	var err error
+	if channel == "flowwow" {
+		images, err = editorFlowwowGallery(ctx, tx, productID, variant)
+		if err != nil {
 			return nil, err
 		}
-		if (strings.HasPrefix(image, "https://") || strings.HasPrefix(image, "http://")) && !editorVideoURL(image) && !seen[image] {
-			images = append(images, image)
-			seen[image] = true
+	} else {
+		seen := map[string]bool{}
+		rows, err := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id IS NULL OR p.variant_id=$2) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, variant)
+		if err != nil {
+			return nil, err
 		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
+		for rows.Next() {
+			var image string
+			if err = rows.Scan(&image); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if (strings.HasPrefix(image, "https://") || strings.HasPrefix(image, "http://")) && !editorVideoURL(image) && !seen[image] {
+				images = append(images, image)
+				seen[image] = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
 	payload["images"] = images
 	if channel != "saby" {

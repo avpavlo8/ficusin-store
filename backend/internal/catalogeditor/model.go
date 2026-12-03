@@ -249,6 +249,7 @@ type Packaging struct {
 	Weight float64 `json:"weightGrams"`
 }
 type SellerPrice struct {
+	Unset    bool // A matching WB card explicitly reported zero for all sizes.
 	Minor    int64
 	Shop     string
 	Category int64

@@ -4886,13 +4886,7 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 100
-                  items:
-                    type: object
-                    required: [variantId, sitePriceMinor]
-                    properties:
-                      variantId: { type: integer }
-                      sitePriceMinor: { type: integer, minimum: 0 }
-                      attributes: { type: object, description: Modified package dimensions by code }
+                  items: { $ref: '#/components/schemas/admin.RetailPriceChange' }
       responses:
         '200':
           description: Seller prices in minor currency units. Supply the returned fingerprint in priceApproval when committing the reviewed retail changes.
@@ -8462,7 +8456,16 @@ components:
           type: string
       type: object
     admin.RetailPriceChange:
+      type: object
+      required: [variantId, sitePriceMinor]
       properties:
+        checkWBPrice:
+          type: boolean
+          description: Compare the linked WB seller price on save even when the retail price is unchanged.
+        wbPriceMinor:
+          type: integer
+          minimum: 1
+          description: Explicit target in kopecks when the variant uses manual pricing.
         excludedChannels:
           type: array
           items: {type: string, enum: [wb, ozon, flowwow]}
@@ -8471,9 +8474,9 @@ components:
           type: object
         sitePriceMinor:
           type: integer
+          minimum: 0
         variantId:
           type: integer
-      type: object
     analytics.Attribution:
       properties:
         analyticsAllowed:

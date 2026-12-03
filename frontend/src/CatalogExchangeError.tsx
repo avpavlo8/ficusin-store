@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CatalogChannel } from "./CatalogChannel";
 
 export type ExchangeStatus = {
@@ -8,20 +8,37 @@ export type ExchangeStatus = {
   errors: { variantId: number; variant: string; channel: string; message: string }[];
 };
 
-export function CatalogExchangeError({
-  name,
-  errors,
-  onOpen,
+export function CatalogNotice({
+  label,
+  error = false,
+  children,
 }: {
-  name: string;
-  errors: ExchangeStatus["errors"];
-  onOpen?: () => void;
+  label: string;
+  error?: boolean;
+  children: ReactNode;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const pinned = useRef(false);
   const [open, setOpen] = useState(false);
+
+  const show = () => {
+    const popup = panel.current;
+    if (!popup) return;
+    popup.hidden = false;
+    popup.showPopover?.();
+    setOpen(true);
+  };
+  const close = () => {
+    const popup = panel.current;
+    pinned.current = false;
+    if (popup) {
+      if (popup.hasAttribute("popover")) popup.hidePopover?.();
+      popup.hidden = true;
+    }
+    setOpen(false);
+  };
 
   useLayoutEffect(() => {
     if (!open || !trigger.current || !panel.current) return;
@@ -41,22 +58,28 @@ export function CatalogExchangeError({
       popup.style.top = Math.max(8, top) + "px";
     };
     position();
-    const observer = new ResizeObserver(position);
-    observer.observe(popup);
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(position) : undefined;
+    observer?.observe(popup);
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !button.parentElement?.contains(event.target)) close();
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    document.addEventListener("keydown", dismissOnEscape);
+    document.addEventListener("pointerdown", dismissOutside);
     window.addEventListener("scroll", position, true);
     window.addEventListener("resize", position);
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
+      document.removeEventListener("keydown", dismissOnEscape);
+      document.removeEventListener("pointerdown", dismissOutside);
       window.removeEventListener("scroll", position, true);
       window.removeEventListener("resize", position);
     };
   }, [open]);
 
-  const show = () => panel.current?.showPopover();
-  const close = () => {
-    pinned.current = false;
-    panel.current?.hidePopover();
-  };
   return (
     <div
       className="catalog-error-notice"
@@ -76,7 +99,7 @@ export function CatalogExchangeError({
         if (!event.currentTarget.contains(event.relatedTarget)) close();
       }}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && panel.current?.matches(":popover-open")) {
+        if (event.key === "Escape" && open) {
           event.preventDefault();
           trigger.current?.focus();
           close();
@@ -87,48 +110,67 @@ export function CatalogExchangeError({
         ref={trigger}
         type="button"
         className="catalog-error-trigger"
-        aria-label={`Ошибка обмена: ${name}`}
+        data-error={error || undefined}
+        aria-label={label}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
-          if (pinned.current && panel.current?.matches(":popover-open")) close();
+          if (pinned.current && open) close();
           else {
             pinned.current = true;
             show();
           }
         }}
       >
-        <span aria-hidden="true">!</span>
+        <span aria-hidden="true">{error ? "!" : "?"}</span>
       </button>
       <div
         ref={panel}
-        popover="auto"
+        hidden={!open}
+        popover={typeof HTMLElement.prototype.showPopover === "function" ? "auto" : undefined}
         id={id}
-        className="catalog-error-detail"
+        className={error ? "catalog-notice-detail catalog-error-detail" : "catalog-notice-detail"}
         onToggle={(event) => {
+          if (typeof event.currentTarget.showPopover !== "function") return;
           const visible = event.currentTarget.matches(":popover-open");
           setOpen(visible);
           if (!visible) pinned.current = false;
         }}
       >
-        <strong>Ошибка обмена</strong>
-        <ul>
-          {errors.map((error) => (
-            <li key={JSON.stringify([error.variantId, error.channel, error.message])}>
-              <strong>
-                <CatalogChannel channel={error.channel} withName />
-                {error.variant && ` · ${error.variant}`}
-              </strong>
-              <div>{error.message}</div>
-            </li>
-          ))}
-        </ul>
-        {onOpen && (
-          <button type="button" className="catalog-error-open" onClick={onOpen}>
-            Открыть обмен
-          </button>
-        )}
+        {children}
       </div>
     </div>
+  );
+}
+
+export function CatalogExchangeError({
+  name,
+  errors,
+  onOpen,
+}: {
+  name: string;
+  errors: ExchangeStatus["errors"];
+  onOpen?: () => void;
+}) {
+  return (
+    <CatalogNotice label={`Ошибка обмена: ${name}`} error>
+      <strong>Ошибка обмена</strong>
+      <ul>
+        {errors.map((error) => (
+          <li key={JSON.stringify([error.variantId, error.channel, error.message])}>
+            <strong>
+              <CatalogChannel channel={error.channel} withName />
+              {error.variant && ` · ${error.variant}`}
+            </strong>
+            <div>{error.message}</div>
+          </li>
+        ))}
+      </ul>
+      {onOpen && (
+        <button type="button" className="catalog-error-open" onClick={onOpen}>
+          Открыть обмен
+        </button>
+      )}
+    </CatalogNotice>
   );
 }
