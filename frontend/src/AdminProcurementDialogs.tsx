@@ -1519,8 +1519,7 @@ export function ProcurementOrderDetailDialog({
     setSaving(true);
     note("Выгружаем…");
     try {
-      const received = detail?.order.status === "received";
-      if (received && channel === "saby_price") {
+      if (channel === "saby_price") {
         await downloadSabyPrices();
         note("Файл XLSX сохранён. Импортируйте его в СБИС.");
         return;
@@ -1533,24 +1532,14 @@ export function ProcurementOrderDetailDialog({
         },
       );
       const { batch } = await api<{ batch: ProcurementActionBatch }>(
-        `/api/v1/admin/procurement/batches/${draft.id}/approve${received ? "" : "?includeMeasurements=1"}`,
+        `/api/v1/admin/procurement/batches/${draft.id}/approve`,
         { method: "POST" },
       );
-      const sizeNote = batch.measurementsQueued
-        ? ` Обновление размеров в очереди (${batch.measurementsQueued}).`
-        : batch.measurementsInFeed
-          ? ` Размеры обновлены в фиде (${batch.measurementsInFeed}).`
-          : "";
-      if (channel === "saby_price") {
-        if (draft.items.length) {
-          await downloadSabyPrices();
-          note(`Файл XLSX сохранён. Импортируйте его в СБИС.${sizeNote}`);
-        } else note(`Выгрузка цен не требуется.${sizeNote}`);
-      } else if (channel === "site") {
+      if (channel === "site") {
         note("Изменения применены.");
       } else {
         note(
-          `${batch.items.length ? "Запрос на выгрузку цен принят." : "Выгрузка цен не требуется."}${sizeNote}`,
+          batch.items.length ? "Запрос на выгрузку цен принят." : "Выгрузка цен не требуется.",
           false,
           batch.id,
         );
@@ -2375,7 +2364,7 @@ export function ProcurementOrderDetailDialog({
                       <p>После загрузки здесь появятся расхождения с планом.</p>
                     ) : inDecisions && unpaired.length ? (
                       <p>
-                        Только в закупке · {linesForFilter("missing").length}　 Только в инвойсе ·{" "}
+                        Только в закупке · {linesForFilter("missing").length} · Только в инвойсе ·{" "}
                         {pendingInvoiceLines.length}
                       </p>
                     ) : activeReview?.hint ? (

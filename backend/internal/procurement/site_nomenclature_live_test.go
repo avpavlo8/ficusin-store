@@ -148,6 +148,13 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 	if !detail.Validation.CanCalculate {
 		t.Fatalf("invoice sizes must allow calculation before arrival: %+v", detail.Validation)
 	}
+	correctedPot := 17.0
+	detail, err = store.UpdateOrderLine(ctx, buyer, detail.Lines[0].ID, OrderLineUpdate{PotDiameterCM: &correctedPot})
+	must(err)
+	updated := detail.Lines[0]
+	if updated.InvoicePotDiameterCM == nil || *updated.InvoicePotDiameterCM != correctedPot || updated.InvoiceHeightCM == nil || *updated.InvoiceHeightCM != height || updated.DimensionsReviewed || updated.ReceiptPotDiameterCM != nil {
+		t.Fatalf("invoice correction must be used for costing only: %+v", updated)
+	}
 	// Older invoices store an absent packaging amount as NULL.
 	_, err = pool.Exec(ctx, `UPDATE procurement_documents SET package_total=NULL WHERE procurement_order_id=$1`, known.ID)
 	must(err)

@@ -18,8 +18,12 @@ export function ProcurementLineEditor({
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
-  const [pot, setPot] = useState(line.potDiameterCm?.toString() || "");
-  const [height, setHeight] = useState(line.heightCm?.toString() || "");
+  const [pot, setPot] = useState(
+    (line.invoiceDocumentId ? line.invoicePotDiameterCm : line.potDiameterCm)?.toString() || "",
+  );
+  const [height, setHeight] = useState(
+    (line.invoiceDocumentId ? line.invoiceHeightCm : line.heightCm)?.toString() || "",
+  );
   const [loadUnit, setLoadUnit] = useState(line.loadUnit || "");
   const [note, setNote] = useState(
     kind === "exclusion" ? line.invoiceExclusionReason || "" : line.comparisonNote || "",
