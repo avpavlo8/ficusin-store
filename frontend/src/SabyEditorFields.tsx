@@ -132,6 +132,24 @@ export function SabyEditorFields({
           }}
         />
       </label>
+      <div className="editor-channel-mode" role="group" aria-label="Создание или связь СБИС">
+        <button
+          type="button"
+          className="admin-action"
+          aria-pressed={value.mode === "create"}
+          onClick={() => onChange({ ...value, mode: "create" }, "mode")}
+        >
+          Создать в СБИС
+        </button>
+        <button
+          type="button"
+          className="admin-action"
+          aria-pressed={value.mode === "link"}
+          onClick={() => onChange({ ...value, mode: "link" }, "mode")}
+        >
+          Уже создан в СБИС
+        </button>
+      </div>
       {value.mode === "link" && code.length >= 2 && !exactLinked && (
         <p role="status">{lookup.code === code ? lookup.message : "Проверяем код СБИС…"}</p>
       )}
@@ -152,24 +170,6 @@ export function SabyEditorFields({
         onChange={(folder) => onChange({ ...value, folder }, "folder")}
       />
 
-      <div className="editor-channel-mode" role="group" aria-label="Создание или связь СБИС">
-        <button
-          type="button"
-          className="admin-action"
-          aria-pressed={value.mode === "create"}
-          onClick={() => onChange({ ...value, mode: "create" }, "mode")}
-        >
-          Создать в СБИС
-        </button>
-        <button
-          type="button"
-          className="admin-action"
-          aria-pressed={value.mode === "link"}
-          onClick={() => onChange({ ...value, mode: "link" }, "mode")}
-        >
-          Уже создан в СБИС
-        </button>
-      </div>
       {barcode && <small className="editor-secondary">Штрихкод: {barcode}</small>}
       {linked?.id && (
         <small className="editor-secondary">

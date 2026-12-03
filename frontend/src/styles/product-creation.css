@@ -1374,6 +1374,13 @@
   font-size: 13px;
 }
 @media (max-width: 760px) {
+  .editor-page .editor-saby-fields input {
+    font-size: 16px;
+  }
+  .editor-page .editor-saby-fields :is(input, button) {
+    scroll-margin-block: calc(var(--ws-topbar) + 12px)
+      calc(var(--ws-tabbar) + 80px + env(safe-area-inset-bottom));
+  }
   .admin-page .editor-save-actions {
     bottom: calc(var(--ws-tabbar) + env(safe-area-inset-bottom));
     flex-wrap: wrap;
