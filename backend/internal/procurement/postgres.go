@@ -420,8 +420,8 @@ func (store *PostgresStore) CreatePlan(ctx context.Context, actor Actor, input P
 			source.ExpectedUnitPrice, source.UnitsPerPackage).Scan(&aliasID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = tx.QueryRow(ctx, `UPDATE procurement_supplier_aliases SET
-				normalized_name=$3, matched_saby_id=COALESCE(NULLIF($7,''),matched_saby_id),
-				match_status=CASE WHEN $7<>'' THEN $8::TEXT ELSE match_status END,
+				normalized_name=$3, matched_saby_id=CASE WHEN canonical_variant_id IS NULL THEN COALESCE(matched_saby_id,NULLIF($7,'')) ELSE matched_saby_id END,
+				match_status=CASE WHEN $7<>'' AND canonical_variant_id IS NULL AND matched_saby_id IS NULL THEN $8::TEXT ELSE match_status END,
 				supplier_category=$9,expected_unit_price=NULLIF($10::NUMERIC, 0),units_per_package=NULLIF($11,0),
 				occurrences=occurrences+1,last_seen_at=CURRENT_DATE,updated_at=CURRENT_TIMESTAMP
 				WHERE supplier_id=$1 AND LOWER(raw_name)=LOWER($2) AND COALESCE(supplier_article,'')=$4
@@ -435,8 +435,16 @@ func (store *PostgresStore) CreatePlan(ctx context.Context, actor Actor, input P
 			return OrderSummary{}, fmt.Errorf("save procurement plan directory entry: %w", err)
 		}
 		if source.SiteVariantID > 0 {
-			if _, err := tx.Exec(ctx, `UPDATE procurement_supplier_aliases SET canonical_variant_id=$2,matched_saby_id=NULLIF($3,''),match_status='confirmed' WHERE id=$1`, aliasID, source.SiteVariantID, source.SabyID); err != nil {
+			tag, err := tx.Exec(ctx, `UPDATE procurement_supplier_aliases SET canonical_variant_id=$2,matched_saby_id=NULLIF($3,''),match_status='confirmed'
+                WHERE id=$1 AND (canonical_variant_id IS NULL OR canonical_variant_id=$2)
+                    AND (matched_saby_id IS NULL OR matched_saby_id=$3)`, aliasID, source.SiteVariantID, source.SabyID)
+			if err != nil {
 				return OrderSummary{}, err
+			}
+			if tag.RowsAffected() == 0 {
+				// This supplier name belongs to another SKU. Keep the buyer's
+				// choice on this plan without changing that shared mapping.
+				aliasID = 0
 			}
 		}
 		if strings.TrimSpace(source.SabyID) == "" {
@@ -447,9 +455,9 @@ func (store *PostgresStore) CreatePlan(ctx context.Context, actor Actor, input P
 			_, err = tx.Exec(ctx, `
 				INSERT INTO procurement_order_lines (procurement_order_id, supplier_alias_id, raw_name, supplier_article,
 					ordered_qty, expected_unit_price, load_unit, pot_diameter_cm, height_cm, match_status,canonical_variant_id)
-                SELECT $1,$2,$3,$4,$5,NULLIF($6::NUMERIC,0),$7,$8,$9, CASE WHEN canonical_variant_id IS NOT NULL THEN 'confirmed' ELSE 'new_product' END,canonical_variant_id FROM procurement_supplier_aliases WHERE id=$2
+                SELECT $1,a.id,$3,$4,$5,NULLIF($6::NUMERIC,0),$7,$8,$9, CASE WHEN $10::BIGINT>0 OR a.canonical_variant_id IS NOT NULL THEN 'confirmed' ELSE 'new_product' END,COALESCE(NULLIF($10,0),a.canonical_variant_id) FROM (SELECT $2::BIGINT AS alias_id) source LEFT JOIN procurement_supplier_aliases a ON a.id=source.alias_id
 			`, orderID, aliasID, rawName, strings.TrimSpace(source.SupplierArticle), quantity,
-				source.ExpectedUnitPrice, loadUnit, source.PotDiameterCM, source.HeightCM)
+				source.ExpectedUnitPrice, loadUnit, source.PotDiameterCM, source.HeightCM, source.SiteVariantID)
 			if err != nil {
 				return OrderSummary{}, fmt.Errorf("insert manual procurement plan line: %w", err)
 			}
@@ -460,7 +468,7 @@ func (store *PostgresStore) CreatePlan(ctx context.Context, actor Actor, input P
 			INSERT INTO procurement_order_lines (procurement_order_id, supplier_alias_id, saby_id,
 				canonical_variant_id, raw_name, supplier_article, ordered_qty, expected_unit_price,
 				load_unit, pot_diameter_cm, height_cm, match_status, customer_request)
-			SELECT $1, alias.id, nomenclature.saby_id, directory.variant_id,
+			SELECT $1, CASE WHEN $11::BIGINT>0 THEN NULLIF($12::BIGINT,0) ELSE alias.id END, nomenclature.saby_id, directory.variant_id,
 				$6, $7, $4, NULLIF($5::NUMERIC, 0), $8,
 				$9, $10, 'confirmed',
 				EXISTS (SELECT 1 FROM procurement_requests r WHERE ((directory.variant_id IS NOT NULL AND r.canonical_variant_id=directory.variant_id)
@@ -482,7 +490,7 @@ func (store *PostgresStore) CreatePlan(ctx context.Context, actor Actor, input P
 			RETURNING procurement_order_lines.id
 		`, orderID, input.SupplierID, source.SabyID, quantity, source.ExpectedUnitPrice,
 			strings.TrimSpace(source.RawName), strings.TrimSpace(source.SupplierArticle), loadUnit,
-			source.PotDiameterCM, source.HeightCM, source.SiteVariantID).Scan(&lineID)
+			source.PotDiameterCM, source.HeightCM, source.SiteVariantID, aliasID).Scan(&lineID)
 		if insertErr != nil {
 			if errors.Is(insertErr, pgx.ErrNoRows) {
 				return OrderSummary{}, ErrNotFound
@@ -877,6 +885,7 @@ func (store *PostgresStore) CalculateOrder(ctx context.Context, actor Actor, ord
 			AND line.supplier_alias_id=alias.id
 			AND alias.match_status='confirmed'
 			AND alias.matched_saby_id IS NOT NULL
+            AND (line.canonical_variant_id IS NULL OR line.canonical_variant_id=alias.canonical_variant_id)
 			AND line.match_status<>'ignored' AND line.receiving_mode='catalog'
             AND (jsonb_array_length(line.invoice_components)=0 OR line.match_status='confirmed')
 			AND NOT line.invoice_excluded
@@ -1298,7 +1307,9 @@ func (store *PostgresStore) ImportDocument(
 			err = tx.QueryRow(ctx, `SELECT COUNT(*)::INTEGER,COALESCE(MIN(id),0) FROM procurement_order_lines
 				WHERE procurement_order_id=$1 AND ordered_qty>0 AND procurement_document_id IS NULL
 					AND reconciliation_status='planned' AND LOWER(supplier_article)=LOWER($2)
-                    AND (canonical_variant_id IS NULL OR NOT EXISTS(SELECT 1 FROM procurement_supplier_aliases a WHERE a.id=$3 AND a.match_status='confirmed' AND a.canonical_variant_id<>procurement_order_lines.canonical_variant_id))
+                    AND NOT EXISTS(SELECT 1 FROM procurement_supplier_aliases a WHERE a.id=$3 AND a.match_status='confirmed' AND
+                        (a.canonical_variant_id<>procurement_order_lines.canonical_variant_id OR
+                        ((a.canonical_variant_id IS NULL OR procurement_order_lines.canonical_variant_id IS NULL) AND a.matched_saby_id<>procurement_order_lines.saby_id)))
                     `, orderID, line.SupplierArticle, aliasID).Scan(&candidateCount, &reconciledID)
 		} else if matchStatus == "confirmed" {
 			err = tx.QueryRow(ctx, `SELECT COUNT(*)::INTEGER,COALESCE(MIN(p.id),0) FROM procurement_order_lines p

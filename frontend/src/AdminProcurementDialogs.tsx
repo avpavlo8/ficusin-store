@@ -435,11 +435,8 @@ export function ProcurementPlanDialog({
         : [...current, makeLine(recommendation)],
     );
   const addSiteProduct = (candidate: NomenclatureCandidate) => {
-    const recommendation = recommendationsFor(supplierId).find(
-      (item) => candidate.sabyId && item.sabyId === candidate.sabyId,
-    );
     const line = {
-      ...makeLine(recommendation),
+      ...makeLine(),
       id: `variant-${candidate.variantId}`,
       siteVariantId: candidate.variantId,
       sabyId: candidate.sabyId,

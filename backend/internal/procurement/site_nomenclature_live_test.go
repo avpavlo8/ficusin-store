@@ -162,4 +162,37 @@ VALUES($1,'Legacy invoice plant',0,2,500,'added','new_product') RETURNING id`, o
 		t.Fatal("measured site-only plant did not reach pricing")
 	}
 
+	// Reusing an identical supplier label for a sibling SKU on another plan
+	// must not change the first plan, or teach the shared alias a new SKU.
+	var sibling int64
+	must(pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,sku,label,base_price_minor,is_active) VALUES($1,$2,'D14',100000,1) RETURNING id`, product, code+"1").Scan(&sibling))
+	input.Items[0].SiteVariantID = sibling
+	another, err := store.CreatePlan(ctx, buyer, input)
+	must(err)
+	defer pool.Exec(ctx, "DELETE FROM procurement_orders WHERE id=$1", another.ID)
+	must(pool.QueryRow(ctx, `SELECT canonical_variant_id=$2 AND supplier_alias_id IS NULL FROM procurement_order_lines WHERE procurement_order_id=$1`, another.ID, sibling).Scan(&accepted))
+	if !accepted || countLearned() != 3 {
+		t.Fatal("second plan replaced the first plan's supplier mapping")
+	}
+
+	// Existing requests with an exact site SKU take precedence over a shared
+	// accounting ID. Older requests without a SKU can still use that ID.
+	tx, err := pool.Begin(ctx)
+	must(err)
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,code,name,balance) VALUES($1,$1,'Shared accounting card',0)`, code)
+	must(err)
+	_, err = tx.Exec(ctx, `INSERT INTO procurement_requests(kind,saby_id,canonical_variant_id,requested_name,quantity) VALUES('customer_order',$1,$2,'other SKU',1),('customer_order',$1,$3,'selected SKU',1)`, code, sibling, variant)
+	must(err)
+	must(allocateRequests(ctx, tx, parent, code, 2))
+	var allocated int
+	must(tx.QueryRow(ctx, `SELECT count(*) FROM procurement_request_allocations a JOIN procurement_requests r ON r.id=a.request_id WHERE a.procurement_order_line_id=$1 AND r.canonical_variant_id=$2`, parent, sibling).Scan(&allocated))
+	if allocated != 0 {
+		t.Fatal("purchase covered a request for another site SKU")
+	}
+	must(tx.QueryRow(ctx, `SELECT count(*) FROM procurement_request_allocations a JOIN procurement_requests r ON r.id=a.request_id WHERE a.procurement_order_line_id=$1 AND r.canonical_variant_id=$2`, parent, variant).Scan(&allocated))
+	if allocated != 1 {
+		t.Fatal("purchase did not cover the requested site SKU")
+	}
+
 }
