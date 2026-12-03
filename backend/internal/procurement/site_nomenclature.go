@@ -34,6 +34,15 @@ func (store *PostgresStore) SearchSiteNomenclature(ctx context.Context, query st
 }
 
 func linkProcurementSiteLine(ctx context.Context, tx pgx.Tx, actor Actor, lineID, variantID int64) error {
+	aliasID, err := invoiceSiteAlias(ctx, tx, lineID)
+	if err != nil {
+		return err
+	}
+	_, err = resolveAliasTx(ctx, tx, actor, aliasID, AliasResolution{MatchStatus: "confirmed", VariantID: variantID, OrderLineID: lineID})
+	return err
+}
+
+func invoiceSiteAlias(ctx context.Context, tx pgx.Tx, lineID int64) (int64, error) {
 	var aliasID, supplierID int64
 	var line ParsedLine
 	var seenAt *time.Time
@@ -44,22 +53,51 @@ func linkProcurementSiteLine(ctx context.Context, tx pgx.Tx, actor Actor, lineID
 FROM procurement_order_lines l JOIN procurement_orders o ON o.id=l.procurement_order_id
 WHERE l.id=$1 AND NOT l.invoice_excluded AND l.reconciliation_status NOT IN ('missing','superseded')
   AND l.invoiced_qty>0 AND l.receiving_mode IN ('catalog','awaiting_catalog')
-  AND o.status IN ('review','invoice_received','ready_to_receive')`, lineID).Scan(
+  AND l.receiving_parent_line_id IS NULL AND o.status IN ('review','invoice_received','ready_to_receive') FOR UPDATE OF o`, lineID).Scan(
 		&aliasID, &supplierID, &line.RawName, &line.SupplierArticle, &line.PotDiameterCM, &line.HeightCM, &seenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("read procurement line for site card: %w", err)
+		return 0, fmt.Errorf("read procurement line for site card: %w", err)
 	}
 	if aliasID == 0 {
 		aliasID, _, _, err = upsertAlias(ctx, tx, supplierID, line, seenAt)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE procurement_order_lines SET supplier_alias_id=$2 WHERE id=$1`, lineID, aliasID); err != nil {
-			return fmt.Errorf("attach supplier alias to procurement line: %w", err)
+			return 0, fmt.Errorf("attach supplier alias to procurement line: %w", err)
 		}
+	}
+	return aliasID, nil
+}
+
+// BindNewInvoiceCard reserves the supplier alias before scheduling the Saby card.
+// A second employee creating from the same invoice or alias cannot overwrite the first choice.
+func BindNewInvoiceCard(ctx context.Context, tx pgx.Tx, actor Actor, lineID, variantID int64, prepareSaby func(existingCode string) error) error {
+	aliasID, err := invoiceSiteAlias(ctx, tx, lineID)
+	if err != nil {
+		return err
+	}
+	var linked bool
+	var sabyID, code string
+	err = tx.QueryRow(ctx, `SELECT l.canonical_variant_id IS NOT NULL OR a.canonical_variant_id IS NOT NULL,
+		COALESCE(l.saby_id,a.matched_saby_id,''), COALESCE(n.code,'')
+		FROM procurement_supplier_aliases a JOIN procurement_order_lines l ON l.supplier_alias_id=a.id
+		LEFT JOIN saby_nomenclature n ON n.saby_id=COALESCE(l.saby_id,a.matched_saby_id) AND n.missing_since IS NULL
+		WHERE a.id=$1 AND l.id=$2 FOR UPDATE OF a,l`, aliasID, lineID).Scan(&linked, &sabyID, &code)
+	if err != nil {
+		return err
+	}
+	if linked {
+		return &UserFacingError{Message: "Карточка сайта уже выбрана. Обновите закупку."}
+	}
+	if sabyID != "" && code == "" {
+		return &UserFacingError{Message: "Не найден действующий код связанного товара СБИС. Проверьте связь."}
+	}
+	if err := prepareSaby(code); err != nil {
+		return err
 	}
 	_, err = resolveAliasTx(ctx, tx, actor, aliasID, AliasResolution{MatchStatus: "confirmed", VariantID: variantID, OrderLineID: lineID})
 	return err

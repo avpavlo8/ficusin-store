@@ -273,16 +273,23 @@ type ProductUpdate struct {
 }
 
 // ProductCreate — карточка, заведённая в магазине с нуля.
+type InvoiceCardSource struct {
+	LineID   int64          `json:"lineId"`
+	Category EditorCategory `json:"category"`
+	Folder   EditorCategory `json:"folder"`
+}
+
 type ProductCreate struct {
-	CreationID        string         `json:"creationId,omitempty"`
-	VariantAttributes map[string]any `json:"variantAttributes"`
-	Name              string         `json:"name"`
-	LatinName         string         `json:"latinName"`
-	Description       string         `json:"description"`
-	CatalogSection    string         `json:"catalogSection"`
-	CategoryID        *int64         `json:"categoryId"`
-	PriceMinor        int64          `json:"priceMinor"`
-	Attributes        map[string]any `json:"attributes"`
+	Invoice           *InvoiceCardSource `json:"invoice,omitempty"`
+	CreationID        string             `json:"creationId,omitempty"`
+	VariantAttributes map[string]any     `json:"variantAttributes"`
+	Name              string             `json:"name"`
+	LatinName         string             `json:"latinName"`
+	Description       string             `json:"description"`
+	CatalogSection    string             `json:"catalogSection"`
+	CategoryID        *int64             `json:"categoryId"`
+	PriceMinor        int64              `json:"priceMinor"`
+	Attributes        map[string]any     `json:"attributes"`
 }
 
 // ImportRequest — массовый импорт из справочника СБИС по кодам товаров.

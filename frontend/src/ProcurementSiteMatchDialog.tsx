@@ -5,11 +5,13 @@ import { useProcurementDialog, useProcurementError } from "./procurementUX";
 
 export default function ProcurementSiteMatchDialog({
   line,
+  onCreate,
   onClose,
   onSaved,
   onError,
 }: {
   line: ProcurementOrderLine;
+  onCreate: () => void;
   onClose: () => void;
   onSaved: () => void;
   onError: (message: string) => void;
@@ -135,11 +137,12 @@ export default function ProcurementSiteMatchDialog({
           <button type="button" disabled={saving} onClick={close}>
             Выбрать позже
           </button>
-          <a href="/admin?section=products&create=1" target="_blank" rel="noreferrer">
-            Создать карточку сайта
-          </a>
+          {!line.canonicalVariantId && (
+            <button type="button" disabled={saving} onClick={onCreate}>
+              Создать карточку сайта
+            </button>
+          )}
         </div>
-        <p>После создания вернитесь к инвойсу и найдите карточку по названию.</p>
       </div>
     </>
   );

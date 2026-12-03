@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -44,6 +45,18 @@ func (repository *PostgresRepository) CreateProduct(
 ) (Product, error) {
 	if !Can(actor.Role, PermissionProductsManage) {
 		return Product{}, ErrForbidden
+	}
+	if input.Invoice != nil {
+		if !Can(actor.Role, PermissionProcurementEdit) {
+			return Product{}, ErrForbidden
+		}
+		if repository.editorPublicationMode != "live" && repository.editorPublicationMode != "mock" {
+			return Product{}, fmt.Errorf("%w: обмен карточками со СБИС отключён", ErrInvalidInput)
+		}
+		if input.Invoice.LineID <= 0 || input.PriceMinor <= 0 || input.CreationID == "" {
+			return Product{}, fmt.Errorf("%w: проверьте строку закупки и цену карточки в рублях", ErrInvalidInput)
+		}
+		input.CatalogSection = "plants"
 	}
 	creationID := strings.TrimSpace(input.CreationID)
 	if creationID != "" && (!validProductCreationID(creationID) || actor.CustomerID <= 0) {
@@ -84,7 +97,7 @@ func (repository *PostgresRepository) CreateProduct(
 		}
 	}
 
-	if input.CategoryID == nil && len(input.VariantAttributes) > 0 {
+	if input.CategoryID == nil && (input.Invoice != nil || len(input.VariantAttributes) > 0) {
 		var categoryID int64
 		if err := tx.QueryRow(ctx, `SELECT id FROM categories WHERE slug='plants'`).Scan(&categoryID); err != nil {
 			return Product{}, err
@@ -137,6 +150,27 @@ func (repository *PostgresRepository) CreateProduct(
 	}
 	if pot, ok := variantAttributes["pot_diameter_cm"]; ok {
 		if _, err := tx.Exec(ctx, `UPDATE product_variants SET label=$2 WHERE id=$1`, variantID, fmt.Sprintf("Горшок %v см", pot)); err != nil {
+			return Product{}, err
+		}
+	}
+	if source := input.Invoice; source != nil {
+		err := procurement.BindNewInvoiceCard(ctx, tx, procurement.Actor{CustomerID: actor.CustomerID, Role: actor.Role}, source.LineID, variantID, func(code string) error {
+			saby := EditorSaby{Mode: "create", Category: source.Category, Folder: source.Folder}
+			if code != "" {
+				saby = EditorSaby{Mode: "link", ExistingCode: code}
+			} else if saby.Category.ID == "" || saby.Folder.ID == "" {
+				return fmt.Errorf("%w: выберите категорию и раздел СБИС", ErrInvalidInput)
+			}
+			return repository.saveEditorPlanTx(ctx, tx, actor, id, EditorPlan{Variants: []EditorVariantPlan{{VariantID: variantID, Saby: saby, verifySabyLinkOnly: code != ""}}}, true, false)
+		})
+		if errors.Is(err, procurement.ErrNotFound) {
+			return Product{}, fmt.Errorf("%w: строка уже недоступна для создания карточки", ErrInvalidInput)
+		}
+		var issue *procurement.UserFacingError
+		if errors.As(err, &issue) {
+			return Product{}, fmt.Errorf("%w: %s", ErrInvalidInput, issue.Message)
+		}
+		if err != nil {
 			return Product{}, err
 		}
 	}

@@ -71,7 +71,7 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 			return nil, nil, err
 		}
 	}
-	if state.Gallery != nil && !state.Gallery.changed() {
+	if (state.Created && len(r.Images) == 0) || (state.Gallery != nil && !state.Gallery.changed()) {
 		return fields, nil, nil
 	}
 	images, ids, err := sabyEditorImageDataWithDelta(card.value("ImageData"), state.Images, state.Gallery)
@@ -265,7 +265,7 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 			return errors.New("СБИС не подтвердил цену выбранного прайс-листа")
 		}
 	}
-	if state.Gallery != nil && !state.Gallery.changed() {
+	if (state.Created && len(r.Images) == 0) || (state.Gallery != nil && !state.Gallery.changed()) {
 		return nil
 	}
 	images, err := parseSabyEditorNativeRecordSet(card.value("ImageData"))

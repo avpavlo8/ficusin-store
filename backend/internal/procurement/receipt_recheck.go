@@ -43,7 +43,7 @@ func (store *PostgresStore) RecheckReceipt(ctx context.Context, actor Actor, sou
 	if status != "ready_to_receive" {
 		return ActionBatch{}, ErrInvalidInput
 	}
-	if err = checkReceivingComplete(ctx, tx, orderID, true); err != nil {
+	if err = checkReceivingComplete(ctx, tx, orderID); err != nil {
 		return ActionBatch{}, err
 	}
 	var sourceID, lineID int64

@@ -12,17 +12,30 @@ export function ProcurementLineEditor({
   onError,
 }: {
   line: ProcurementOrderLine;
-  kind: "dimensions" | "comparison" | "exclusion";
+  kind: "loadUnit" | "dimensions" | "estimate" | "comparison" | "exclusion";
   currency: string;
   onClose: () => void;
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
+  const estimate = kind === "estimate";
+  const fixedPot = line.invoicePotDiameterCm || line.cataloguePotDiameterCm;
+  const fixedHeight = line.invoiceHeightCm || line.catalogueHeightCm;
   const [pot, setPot] = useState(
-    (line.invoiceDocumentId ? line.invoicePotDiameterCm : line.potDiameterCm)?.toString() || "",
+    (estimate
+      ? line.deliveryPotDiameterCm || fixedPot
+      : line.invoiceDocumentId
+        ? line.invoicePotDiameterCm
+        : line.potDiameterCm
+    )?.toString() || "",
   );
   const [height, setHeight] = useState(
-    (line.invoiceDocumentId ? line.invoiceHeightCm : line.heightCm)?.toString() || "",
+    (estimate
+      ? line.deliveryHeightCm || fixedHeight
+      : line.invoiceDocumentId
+        ? line.invoiceHeightCm
+        : line.heightCm
+    )?.toString() || "",
   );
   const [loadUnit, setLoadUnit] = useState(line.loadUnit || "");
   const [note, setNote] = useState(
@@ -40,15 +53,20 @@ export function ProcurementLineEditor({
   ]
     .filter(Boolean)
     .join(" · ");
-  const title =
-    kind === "dimensions"
-      ? "Данные инвойса и размещение"
-      : kind === "comparison"
-        ? "Принять расхождение"
-        : "Исключить позицию";
+  const trolley = kind === "loadUnit";
+  const title = trolley
+    ? "Указать телегу"
+    : estimate
+      ? "Размер для расчёта доставки"
+      : kind === "dimensions"
+        ? "Данные инвойса и размещение"
+        : kind === "comparison"
+          ? "Принять расхождение"
+          : "Исключить позицию";
   const number = (value: string) => Number(value.replace(",", "."));
-  const valid =
-    kind === "dimensions"
+  const valid = trolley
+    ? /^\d+$/.test(loadUnit.trim())
+    : kind === "dimensions" || estimate
       ? Number.isFinite(number(height)) &&
         Number.isFinite(number(pot)) &&
         number(height) > 0 &&
@@ -57,16 +75,25 @@ export function ProcurementLineEditor({
   const save = async () => {
     if (!valid || saving) return;
     setSaving(true);
-    const body =
-      kind === "dimensions"
+    const body = trolley
+      ? { loadUnit: loadUnit.trim() }
+      : estimate
         ? {
-            potDiameterCm: pot === "" ? null : number(pot),
-            heightCm: number(height),
-            loadUnit: loadUnit.trim(),
+            deliveryEstimate: {
+              documentId: line.invoiceDocumentId,
+              potDiameterCm: fixedPot ? undefined : number(pot),
+              heightCm: fixedHeight ? undefined : number(height),
+            },
           }
-        : kind === "comparison"
-          ? { acceptComparison: true, comparisonNote: note.trim() }
-          : { invoiceExcluded: true, exclusionReason: note.trim() };
+        : kind === "dimensions"
+          ? {
+              potDiameterCm: pot === "" ? null : number(pot),
+              heightCm: number(height),
+              loadUnit: loadUnit.trim(),
+            }
+          : kind === "comparison"
+            ? { acceptComparison: true, comparisonNote: note.trim() }
+            : { invoiceExcluded: true, exclusionReason: note.trim() };
     try {
       await api(`/api/v1/admin/procurement/order-lines/${line.id}`, {
         method: "PATCH",
@@ -111,37 +138,54 @@ export function ProcurementLineEditor({
           }}
         >
           <div className="procurement-receiving-body">
-            {kind === "dimensions" ? (
+            {trolley ? (
+              <label>
+                Номер телеги
+                <input
+                  inputMode="numeric"
+                  disabled={saving}
+                  value={loadUnit}
+                  onChange={(event) => setLoadUnit(event.target.value)}
+                  required
+                />
+              </label>
+            ) : kind === "dimensions" || estimate ? (
               <>
+                {estimate && (
+                  <p>
+                    Введите примерный размер только для распределения доставки. Фактический размер
+                    можно записать при приёмке.
+                  </p>
+                )}
                 <p>
                   Инвойс:{" "}
-                  {line.matchAlias?.potDiameterCm
-                    ? `горшок ${line.matchAlias.potDiameterCm} см`
+                  {line.invoicePotDiameterCm
+                    ? `горшок ${line.invoicePotDiameterCm} см`
                     : "горшок не указан"}
                   ,{" "}
-                  {line.matchAlias?.heightCm
-                    ? `высота ${line.matchAlias.heightCm} см`
-                    : "высота не указана"}
+                  {line.invoiceHeightCm ? `высота ${line.invoiceHeightCm} см` : "высота не указана"}
                   . Карточка сайта: {siteDimensions || line.catalogueLabel || "размеры не указаны"}.
                 </p>
-                {Boolean(line.matchAlias?.potDiameterCm && line.matchAlias?.heightCm) && (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => {
-                      setPot(String(line.matchAlias!.potDiameterCm));
-                      setHeight(String(line.matchAlias!.heightCm));
-                    }}
-                  >
-                    Использовать размеры инвойса
-                  </button>
-                )}
+                {!estimate &&
+                  Boolean(line.matchAlias?.potDiameterCm && line.matchAlias?.heightCm) && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        setPot(String(line.matchAlias!.potDiameterCm));
+                        setHeight(String(line.matchAlias!.heightCm));
+                      }}
+                    >
+                      Использовать размеры инвойса
+                    </button>
+                  )}
                 <div className="admin-form-grid">
                   <label>
-                    Диаметр горшка, см
+                    {estimate ? "Диаметр для расчёта, см" : "Диаметр горшка, см"}
                     <input
                       disabled={saving}
                       inputMode="decimal"
+                      readOnly={estimate && !!fixedPot}
                       value={pot}
                       onChange={(event) => setPot(event.target.value)}
                       required
@@ -152,20 +196,23 @@ export function ProcurementLineEditor({
                     <input
                       disabled={saving}
                       inputMode="decimal"
+                      readOnly={estimate && !!fixedHeight}
                       value={height}
                       onChange={(event) => setHeight(event.target.value)}
                       required
                     />
                   </label>
-                  <label className="wide">
-                    Телега / коробка
-                    <input
-                      disabled={saving}
-                      value={loadUnit}
-                      onChange={(event) => setLoadUnit(event.target.value)}
-                      placeholder="Например, 2 или полка"
-                    />
-                  </label>
+                  {!estimate && (
+                    <label className="wide">
+                      Телега / коробка
+                      <input
+                        disabled={saving}
+                        value={loadUnit}
+                        onChange={(event) => setLoadUnit(event.target.value)}
+                        placeholder="Например, 2 или полка"
+                      />
+                    </label>
+                  )}
                 </div>
               </>
             ) : (
@@ -198,7 +245,13 @@ export function ProcurementLineEditor({
               Отмена
             </button>
             <button className="primary" disabled={saving || !valid}>
-              {saving ? "Сохраняем…" : kind === "dimensions" ? "Сохранить данные инвойса" : title}
+              {saving
+                ? "Сохраняем…"
+                : estimate
+                  ? "Сохранить оценку"
+                  : kind === "dimensions"
+                    ? "Сохранить данные инвойса"
+                    : title}
             </button>
           </div>
         </form>

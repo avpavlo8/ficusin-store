@@ -14,10 +14,12 @@ export default function ProcurementReceiptSizes({
   detail,
   saved,
   download,
+  onSplit,
 }: {
   detail: ProcurementOrderDetail;
   saved: (detail: ProcurementOrderDetail) => void;
   download: () => void;
+  onSplit: (line: ProcurementOrderLine) => void;
 }) {
   const [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
@@ -29,6 +31,12 @@ export default function ProcurementReceiptSizes({
       (l.invoicedQuantity ?? 0) > 0 &&
       l.matchStatus !== "ignored" &&
       !["missing", "superseded"].includes(l.reconciliationStatus),
+  );
+  const mixes = lines.filter(
+    (l) =>
+      l.receivingMode === "assortment" &&
+      (l.receivingAllocations || []).reduce((sum, item) => sum + item.quantity, 0) !==
+        l.invoicedQuantity,
   );
   const differs = (l: ProcurementOrderLine) => {
     const s = invoiceSize(l);
@@ -105,6 +113,22 @@ export default function ProcurementReceiptSizes({
           Внести изменения в размерах
         </button>
       </div>
+      {mixes.length > 0 &&
+        detail.order.status !== "received" &&
+        detail.order.status !== "cancelled" && (
+          <section aria-label="Миксы к разбору">
+            <h4>Миксы к разбору</h4>
+            {mixes.map((line) => (
+              <div key={line.id} className="procurement-inline-actions">
+                <span>
+                  {line.catalogueName || line.invoiceRawName || line.rawName} ·{" "}
+                  {line.invoicedQuantity} шт.
+                </span>
+                <button onClick={() => onSplit(line)}>Разобрать микс</button>
+              </div>
+            ))}
+          </section>
+        )}
       {open && (
         <>
           <p>

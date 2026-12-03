@@ -185,7 +185,6 @@ type OrderDetail struct {
 type OrderValidation struct {
 	PendingAssortments  int      `json:"pendingAssortments"`
 	PendingCatalog      int      `json:"pendingCatalog"`
-	PendingHandoffs     int      `json:"pendingHandoffs"`
 	CanPrepareReceipt   bool     `json:"canPrepareReceipt"`
 	CanCalculate        bool     `json:"canCalculate"`
 	CanPrepareActions   bool     `json:"canPrepareActions"`
@@ -214,6 +213,8 @@ type ReceivingAllocation struct {
 
 type OrderLine struct {
 	InvoiceDocumentID            *int64                       `json:"invoiceDocumentId,omitempty"`
+	DeliveryPotDiameterCM        *float64                     `json:"deliveryPotDiameterCm,omitempty"`
+	DeliveryHeightCM             *float64                     `json:"deliveryHeightCm,omitempty"`
 	InvoicePotDiameterCM         *float64                     `json:"invoicePotDiameterCm,omitempty"`
 	InvoiceHeightCM              *float64                     `json:"invoiceHeightCm,omitempty"`
 	ReceiptPotDiameterCM         *float64                     `json:"receiptPotDiameterCm,omitempty"`
@@ -354,7 +355,14 @@ type OrderStatusUpdate struct {
 	Force               bool    `json:"force"`
 }
 
+type DeliveryEstimate struct {
+	DocumentID    int64    `json:"documentId"`
+	PotDiameterCM *float64 `json:"potDiameterCm,omitempty"`
+	HeightCM      *float64 `json:"heightCm,omitempty"`
+}
+
 type OrderLineUpdate struct {
+	DeliveryEstimate     *DeliveryEstimate       `json:"deliveryEstimate,omitempty"`
 	ConfirmSuggestedPair bool                    `json:"confirmSuggestedPair,omitempty"`
 	SiteVariantID        *int64                  `json:"siteVariantId,omitempty"`
 	ChannelPrices        map[string]int64        `json:"channelPrices"`
@@ -362,7 +370,6 @@ type OrderLineUpdate struct {
 	ChannelCosts         map[string]ChannelCosts `json:"channelCosts"`
 	ReceivingMode        *string                 `json:"receivingMode"`
 	ReceivingAllocations *[]ReceivingAllocation  `json:"receivingAllocations"`
-	CustomerHandedOver   *bool                   `json:"customerHandedOver"`
 	ExpectedUnitPrice    *float64                `json:"expectedUnitPrice"`
 	PotDiameterCM        *float64                `json:"potDiameterCm"`
 	HeightCM             *float64                `json:"heightCm"`

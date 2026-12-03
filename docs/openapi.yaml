@@ -8200,6 +8200,24 @@ components:
       type: object
     admin.ProductCreate:
       properties:
+        invoice:
+          type: object
+          description: Attach the new plant variant to this open invoice line and schedule its Saby identity in the creation transaction. Requires procurement.edit, creationId and a positive RUB priceMinor.
+          required: [lineId]
+          properties:
+            lineId:
+              type: integer
+              minimum: 1
+            category:
+              type: object
+              properties:
+                id: { type: string }
+                name: { type: string }
+            folder:
+              type: object
+              properties:
+                id: { type: string }
+                name: { type: string }
         creationId:
           type: string
           pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
@@ -9579,10 +9597,16 @@ components:
           anyOf:
             - type: string
             - type: "null"
-        customerHandedOver:
-          anyOf:
-            - type: boolean
-            - type: "null"
+        deliveryEstimate:
+          type: object
+          required: [documentId]
+          properties:
+            documentId:
+              type: integer
+            potDiameterCm:
+              type: number
+            heightCm:
+              type: number
         exclusionReason:
           anyOf:
             - type: string

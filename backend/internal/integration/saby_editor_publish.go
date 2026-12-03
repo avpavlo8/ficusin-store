@@ -386,8 +386,8 @@ func validateSabyEditorPublishRequest(r ce.Request) error {
 	if err := validateSabyEditorEAN13(r.Barcode); err != nil {
 		return err
 	}
-	if r.Action != "update" && (len(r.Images) == 0 || len(r.Images) > 30) {
-		return errors.New("Для СБИС добавьте от 1 до 30 фотографий")
+	if r.Action != "update" && len(r.Images) > 30 {
+		return errors.New("Для СБИС можно добавить до 30 фотографий")
 	}
 	for _, image := range r.Images {
 		u, err := url.Parse(image)
@@ -414,6 +414,10 @@ func sabyEditorPreparedValid(native sabyEditorPublishState, r ce.Request, id str
 	}
 	requestData, _ := json.Marshal(r)
 	photosPrepared := len(r.Images) > 0 && len(native.ImageIDs) >= len(r.Images)
+	if native.Created && len(r.Images) == 0 {
+		prepared, err := parseSabyEditorNativeRecord(native.PreparedData)
+		photosPrepared = err == nil && prepared.value("ImageData") == nil && len(native.Images) == 0
+	}
 	if native.Gallery != nil {
 		photosPrepared = len(native.Images) == len(native.Gallery.Added) && len(native.ImageIDs) >= len(native.Images)
 	}

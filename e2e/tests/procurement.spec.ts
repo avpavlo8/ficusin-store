@@ -46,6 +46,17 @@ async function openCalculatorSettings(page: Page) {
 }
 
 
+test("@desktop trolley can be saved without overwriting missing invoice dimensions",async({page})=>{
+ await mockProcurement(page,{invoicePicker:true,missingTrolley:true,currency:"EUR"});
+ await page.goto("/admin?section=procurement&order=4");
+ const order=page.getByRole("dialog",{name:"Закупка № 4",exact:true});
+ await order.getByRole("button",{name:"Указать телегу",exact:true}).click();
+ const form=page.getByRole("dialog",{name:"Указать телегу",exact:true});
+ await form.getByLabel("Номер телеги").fill("2");
+ await form.getByRole("button",{name:"Указать телегу",exact:true}).click();
+ await expect(order.getByRole("button",{name:"Перейти к расчёту",exact:true})).toBeVisible();
+});
+
 test("@desktop @phone assortment waits for arrival and distributes into existing cards",async({page})=>{
  await mockProcurement(page,{invoicePicker:true,catalogMatch:true,currency:"EUR"});
  await page.goto('/admin?section=procurement&order=4');
@@ -67,9 +78,10 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
  await openPurchaseReview(order);
  await expect(row).toContainText('Разобрать после приезда');
  await expect(row).toContainText('Распределено 0 / 60 шт.');
- await order.getByRole('tab',{name:'Разобрать миксы 1',exact:true}).click();
- await expect(order.locator('.procurement-order-lines > tbody > tr')).toHaveCount(1);
- await row.getByRole('button',{name:'Разобрать микс',exact:true}).click();
+ await order.getByRole('button',{name:'Приёмка',exact:true}).click();
+ const mixes=order.getByRole('region',{name:'Миксы к разбору'});
+ await expect(mixes).toContainText('60 шт.');
+ await mixes.getByRole('button',{name:'Разобрать микс',exact:true}).click();
  await dialog.getByRole('textbox',{name:'Поиск карточки для разбора'}).fill('Bonsai');
  await dialog.getByRole('button',{name:'Добавить',exact:true}).click();
  const qty=dialog.getByRole('textbox',{name:'Количество: Bonsai Zantaxilum D15',exact:true});
@@ -80,7 +92,8 @@ test("@desktop @phone assortment waits for arrival and distributes into existing
  await qty.fill('60');
  await dialog.getByRole('button',{name:'Сохранить распределение',exact:true}).click();
  await expect(dialog).toBeHidden();
- await expect(order.getByRole('tab',{name:'Разобрать миксы 0',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(mixes).toHaveCount(0);
+ await openPurchaseReview(order);
  await order.getByRole('tab',{name:/^Все /}).click();
  await order.getByRole("textbox",{name:"Поиск строки закупки",exact:true}).fill("BONSAI");
  await expect(row).toContainText('Распределено 60 / 60 шт.');
@@ -194,7 +207,7 @@ test("@desktop @phone several invoice rows fulfil one planned quantity",async({p
  await expect(page.getByRole('row').filter({hasText:'Нижняя строка без инвойса'})).toContainText('60 шт.');
 });
 
-async function mockProcurement(page: import("@playwright/test").Page, options: { sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
+async function mockProcurement(page: import("@playwright/test").Page, options: { missingTrolley?: boolean; sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
   const procurement = {
     summary: { openOrders: 1, unresolvedAliases: 12, availabilityChecks: 3, openRequests: 2 },
     integrations: { wb: true, ozon: false, saby: false },
@@ -237,6 +250,10 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       { ...baseLine, id: 1001, rawName: "Нижняя строка без инвойса", sabyName: "Нижняя строка без инвойса", sabyId: "SABY-MISSING", orderedQuantity:60, invoicedQuantity: null, reconciliationStatus: "missing" },
       ...Array.from({ length: 30 }, (_, index) => ({ ...baseLine, id: index + 2000, matchAlias: {id:index+2000}, rawName: `Добавлено ${index + 1}`, invoiceRawName: `Added invoice ${index + 1}`, sabyId: "", orderedQuantity: 0, invoicedQuantity: index<3?[10,20,30][index]:1, reconciliationStatus: "added" })),
     ];
+  }
+  if (options.missingTrolley) {
+    orderDetail.lines = [{...orderDetail.lines[0], id:1001, invoiceDocumentId:7, invoicePotDiameterCm:12, catalogueHeightCm:30, loadUnit:""}];
+    Object.assign(orderDetail.validation,{missingLoadUnits:1,unmatched:0,blockers:["Не указана телега: 1"]});
   }
   if (options.receivingTabs) {
     Object.assign(orderDetail.lines[0], {receivingMode:"assortment",receivingAllocations:[]});
@@ -440,6 +457,11 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       if (path === "/api/v1/admin/procurement/order-lines/1001" && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body));
         const planned = orderDetail.lines.find(line => line.id === 1001)!;
+        if(planned.loadUnit === "" && Object.keys(body).length===1 && body.loadUnit==="2"){
+          planned.loadUnit=body.loadUnit;
+          Object.assign(orderDetail.validation,{missingLoadUnits:0,canCalculate:true,blockers:[]});
+          return json(orderDetail);
+        }
         if(body.receivingMode){
           Object.assign(planned,{receivingMode:body.receivingMode,matchStatus:body.receivingMode==="catalog"?"unmatched":"deferred",receivingAllocations:(body.receivingAllocations || []).map((part:{sabyId:string;quantity:number})=>({...part,name:"Bonsai Zantaxilum D15",code:"X616872557"}))});
           orderDetail.validation.unmatched=0;orderDetail.validation.blockers=[];
@@ -1181,14 +1203,10 @@ test("@desktop @phone purchase tabs switch groups, keep totals and return to all
  await expect(order.getByRole('button',{name:'Рассчитать',exact:true})).toHaveCount(0);
  await all.click();
  await expect(all).toHaveAttribute('aria-selected','true');
- await expect(tabs.getByRole('tab')).toHaveCount(6);
+ await expect(tabs.getByRole('tab')).toHaveCount(4);
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(5);
  await order.getByRole('button',{name:'Показать ещё строки закупки',exact:true}).click();
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(10);
- await tabs.getByRole('tab',{name:'Разобрать миксы 1',exact:true}).click();
- await expect(order.locator('.procurement-order-lines > tbody > tr')).toHaveCount(1);
- await expect(order.getByRole('tabpanel')).toContainText('Товар 1');
- await expect(order.getByRole('tabpanel')).not.toContainText('Товар 4');
  await tabs.getByRole('tab',{name:'Только в инвойсе 30',exact:true}).click();
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(5);
  await expect(order.getByRole('button',{name:'Выбрать карточку сайта',exact:true})).toHaveCount(5);
@@ -1199,11 +1217,8 @@ test("@desktop @phone purchase tabs switch groups, keep totals and return to all
  await expect(order.getByLabel('Поиск строки закупки')).toHaveValue('');
  await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(1);
  await expect(order.getByRole('button',{name:'Выбрать из инвойса',exact:true})).toBeVisible();
- await tabs.getByRole('tab',{name:'Передать клиенту 1',exact:true}).click();
- await expect(order.getByRole('tabpanel').locator('tbody > tr')).toHaveCount(1);
- await expect(order.getByRole('tabpanel')).toContainText('Товар 2');
- await expect(order.getByRole('tabpanel')).not.toContainText('Товар 3');
- await tabs.getByRole('tab',{name:'Передать клиенту 1',exact:true}).press('ArrowRight');
+ await expect(tabs.getByRole('tab',{name:/Передать клиенту|Разобрать миксы/})).toHaveCount(0);
+ await tabs.getByRole('tab').last().press('ArrowRight');
  await expect(tabs.getByRole('tab',{name:/^Требуют решения/})).toBeFocused();
  await tabs.getByRole('tab',{name:/^Требуют решения/}).press('ArrowRight');
  await expect(all).toBeFocused();

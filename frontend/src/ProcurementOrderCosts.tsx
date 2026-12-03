@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { invoiceIssue } from "./procurementInvoiceIssues";
 import { NumericInput } from "./NumericInput";
 import { money } from "./adminShared";
 import type { ProcurementOrderDetail, ProcurementOrderLine } from "./adminTypes";
@@ -22,6 +23,7 @@ export default function ProcurementOrderCosts({
   invoiceTotalMismatch,
   onCostsChange,
   onOpenReview,
+  onEstimate,
   onCalculate,
   onPublish,
   onEditPrice,
@@ -37,12 +39,17 @@ export default function ProcurementOrderCosts({
   invoiceTotalMismatch: boolean;
   onCostsChange: (value: OrderCosts) => void;
   onOpenReview: () => void;
+  onEstimate: (line: ProcurementOrderLine) => void;
   onCalculate: () => void;
   onPublish: (channel: string) => void;
   publicationNotices: Record<string, PublicationNotice>;
   priceChangeThreshold: number;
   onEditPrice: (line: ProcurementOrderLine) => void;
 }) {
+  const missingSize =
+    detail.validation.missingDimensions === 1
+      ? detail.lines.find((line) => invoiceIssue(line, detail.validation)?.target === "estimate")
+      : undefined;
   const fieldId = useId();
   const isReady = detail.order.status === "ready_to_receive";
   const showChanges = isReady || detail.order.status === "received";
@@ -54,10 +61,17 @@ export default function ProcurementOrderCosts({
             ? "Загрузите инвойс перед расчётом."
             : invoiceTotalMismatch
               ? "Итог документа не совпадает с суммой строк."
-              : "Завершите сверку перед расчётом."}{" "}
-          <button type="button" onClick={onOpenReview}>
-            {needsInvoice ? "Открыть документы" : "Перейти к сверке"}
-          </button>
+              : detail.validation.blockers?.join(". ") || "Завершите сверку перед расчётом."}{" "}
+          {missingSize && !needsInvoice && !invoiceTotalMismatch ? (
+            <button type="button" onClick={() => onEstimate(missingSize)}>
+              Ввести оценку ·{" "}
+              {missingSize.catalogueName || missingSize.invoiceRawName || missingSize.rawName}
+            </button>
+          ) : (
+            <button type="button" onClick={onOpenReview}>
+              {needsInvoice ? "Открыть документы" : "Перейти к сверке"}
+            </button>
+          )}
         </p>
       )}
       {showChanges && (

@@ -62,6 +62,14 @@ func receivingRows(detail OrderDetail, measurements bool) ([]receivingPDFRow, er
 		needsMeasurement := pot == nil || height == nil || line.DimensionWarning != "" || (line.CataloguePotDiameterCM != nil && *pot != *line.CataloguePotDiameterCM) || (line.CatalogueHeightCM != nil && *height != *line.CatalogueHeightCM)
 
 		if measurements {
+			switch line.ReceivingMode {
+			case "customer_handoff":
+				name += " · под заказ"
+			case "assortment":
+				if len(line.ReceivingAllocations) == 0 {
+					name += " · разобрать после приезда"
+				}
+			}
 			var price int64
 			if line.ProposedRetailRUB != nil {
 				price = *line.ProposedRetailRUB

@@ -129,7 +129,7 @@ export function ProcurementReceivingDialog({
               <option value="catalog">В одну карточку сайта</option>
               <option value="awaiting_catalog">Карточки пока нет — выбрать позже</option>
               <option value="assortment">Разобрать по карточкам после приезда</option>
-              <option value="customer_handoff">Под заказ — передать клиенту</option>
+              <option value="customer_handoff">Под заказ клиенту</option>
             </select>
           </label>
           {mode === "awaiting_catalog" && (
@@ -143,7 +143,8 @@ export function ProcurementReceivingDialog({
           )}
           {mode === "customer_handoff" && (
             <p>
-              После приезда отметьте передачу клиенту. В поступление СБИС эта позиция не войдёт.
+              Растение входит в стоимость закупки и в лист приёмки. Складской остаток по нему не
+              начисляется.
             </p>
           )}
           {mode === "assortment" && (

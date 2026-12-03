@@ -742,6 +742,8 @@ export type ProcurementOrderLine = {
   invoiceDocumentId?: number;
   invoicePotDiameterCm?: number;
   invoiceHeightCm?: number;
+  deliveryPotDiameterCm?: number;
+  deliveryHeightCm?: number;
   receiptPotDiameterCm?: number;
   receiptHeightCm?: number;
   cataloguePotDiameterCm?: number;
@@ -811,7 +813,6 @@ export type ProcurementOrderLine = {
 export type ProcurementValidation = {
   pendingCatalog?: number;
   pendingAssortments?: number;
-  pendingHandoffs?: number;
   canPrepareReceipt?: boolean;
   canCalculate: boolean;
   canPrepareActions: boolean;

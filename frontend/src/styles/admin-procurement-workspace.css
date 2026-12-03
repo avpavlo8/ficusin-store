@@ -1207,3 +1207,13 @@
     padding-inline: 5px;
   }
 }
+
+.admin-page .procurement-quick-card-fields {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.admin-page .procurement-quick-card-fields select {
+  max-width: 100%;
+}

@@ -1345,7 +1345,7 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 		}
 		return store.OrderDetail(ctx, orderID)
 	}
-	if input.ChannelCosts != nil || input.ChannelPrices != nil || input.RetailOverrideRUB != nil || input.PotDiameterCM != nil || input.HeightCM != nil || input.LoadUnit != nil {
+	if input.DeliveryEstimate != nil || input.ChannelCosts != nil || input.ChannelPrices != nil || input.RetailOverrideRUB != nil || input.PotDiameterCM != nil || input.HeightCM != nil || input.LoadUnit != nil {
 		var busy bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM procurement_action_batches b JOIN procurement_action_items i ON i.batch_id=b.id WHERE b.procurement_order_id=$1 AND (b.status NOT IN('draft','cancelled','completed') OR (b.status<>'cancelled' AND i.channel='saby_receipt' AND i.status NOT IN('draft','skipped','not_configured'))))`, orderID).Scan(&busy); err != nil {
 			return OrderDetail{}, err
@@ -1357,7 +1357,7 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 	if orderStatus == "ordered" || (orderStatus != "draft" && input.ExpectedUnitPrice != nil) {
 		return OrderDetail{}, ErrInvalidInput
 	}
-	if input.ReceivingMode != nil || input.ReceivingAllocations != nil || input.CustomerHandedOver != nil {
+	if input.ReceivingMode != nil || input.ReceivingAllocations != nil {
 		if err := updateReceivingLine(ctx, tx, actor, lineID, orderID, input); err != nil {
 			return OrderDetail{}, err
 		}
@@ -1432,6 +1432,23 @@ func (store *PostgresStore) UpdateOrderLine(ctx context.Context, actor Actor, li
 		}
 		if !eligible {
 			return OrderDetail{}, &UserFacingError{Message: "Предложение изменилось. Обновите список и проверьте пару."}
+		}
+	}
+	if e := input.DeliveryEstimate; e != nil {
+		tag, err := tx.Exec(ctx, `INSERT INTO procurement_delivery_estimates AS prior(order_line_id,document_id,source_page,source_line,pot_diameter_cm,height_cm)
+  SELECT l.id,l.procurement_document_id,l.source_page,l.source_line,$3::numeric,$4::numeric
+  FROM procurement_order_lines l JOIN procurement_invoice_dimensions i ON i.line_id=l.id
+  WHERE l.id=$1 AND l.procurement_document_id=$2 AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded'
+  AND ($3::numeric IS NULL OR COALESCE(i.pot_diameter_cm,variant_numeric_attribute(l.canonical_variant_id,'pot_diameter_cm'),0)=0)
+  AND ($4::numeric IS NULL OR COALESCE(i.height_cm,variant_numeric_attribute(l.canonical_variant_id,'height_cm'),0)=0)
+  ON CONFLICT(order_line_id) DO UPDATE SET document_id=EXCLUDED.document_id,source_page=EXCLUDED.source_page,source_line=EXCLUDED.source_line,
+  pot_diameter_cm=COALESCE(EXCLUDED.pot_diameter_cm,CASE WHEN (prior.document_id,prior.source_page,prior.source_line) IS NOT DISTINCT FROM (EXCLUDED.document_id,EXCLUDED.source_page,EXCLUDED.source_line) THEN prior.pot_diameter_cm END),
+  height_cm=COALESCE(EXCLUDED.height_cm,CASE WHEN (prior.document_id,prior.source_page,prior.source_line) IS NOT DISTINCT FROM (EXCLUDED.document_id,EXCLUDED.source_page,EXCLUDED.source_line) THEN prior.height_cm END)`, lineID, e.DocumentID, e.PotDiameterCM, e.HeightCM)
+		if err != nil {
+			return OrderDetail{}, err
+		}
+		if tag.RowsAffected() != 1 {
+			return OrderDetail{}, &UserFacingError{Message: "Данные строки изменились. Откройте закупку заново и проверьте размеры."}
 		}
 	}
 	if input.PotDiameterCM != nil || input.HeightCM != nil {
@@ -1562,7 +1579,7 @@ func (store *PostgresStore) UpdateOrderStatus(ctx context.Context, actor Actor, 
 		return OrderDetail{}, ErrInvalidInput
 	}
 	if input.Status == "received" {
-		if err := checkReceivingComplete(ctx, tx, orderID, true); err != nil {
+		if err := checkReceivingComplete(ctx, tx, orderID); err != nil {
 			return OrderDetail{}, err
 		}
 	}
@@ -1570,7 +1587,7 @@ func (store *PostgresStore) UpdateOrderStatus(ctx context.Context, actor Actor, 
 		var prepared bool
 		if err := tx.QueryRow(ctx, `
 			SELECT (EXISTS(SELECT 1 FROM procurement_order_lines l WHERE l.procurement_order_id=$1
-                AND l.receiving_mode='customer_handoff' AND l.customer_handed_over AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded')
+                AND l.receiving_mode='customer_handoff' AND l.match_status<>'ignored' AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded')
               AND NOT EXISTS(SELECT 1 FROM procurement_order_lines l WHERE l.procurement_order_id=$1
                 AND l.receiving_parent_line_id IS NULL AND l.receiving_mode<>'customer_handoff' AND l.match_status<>'ignored'
                 AND NOT l.invoice_excluded AND l.reconciliation_status<>'superseded'))
