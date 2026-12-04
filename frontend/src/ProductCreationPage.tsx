@@ -37,6 +37,7 @@ import {
 } from "./galleryOrder";
 import { MarketplaceEditor } from "./MarketplaceEditor";
 import { SabyEditorFields } from "./SabyEditorFields";
+import { SabyEditorPrice } from "./SabyEditorPrice";
 import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
   marketplaceOf,
@@ -2231,6 +2232,22 @@ export function ProductCreationPage({
                           }
                           barcode={channelBarcodes[String(variant.serverId)]}
                         />
+                        {canManage &&
+                          productId &&
+                          variant.serverId &&
+                          !variant.removePending &&
+                          sabyLinks[String(variant.serverId)]?.code &&
+                          (!sabyEditor.existingCode ||
+                            sabyEditor.existingCode.trim().toUpperCase() ===
+                              sabyLinks[String(variant.serverId)].code.toUpperCase()) && (
+                            <SabyEditorPrice
+                              key={variant.serverId}
+                              productId={productId}
+                              variantId={variant.serverId}
+                              code={sabyLinks[String(variant.serverId)].code}
+                              sitePriceMinor={Math.round(Number(variant.price) * 100)}
+                            />
+                          )}
                       </fieldset>
                     )}
                   </section>

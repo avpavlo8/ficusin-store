@@ -46,6 +46,11 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	card := mock.cards["SITE-1"]
 	card.Properties["complianceDocuments"] = []any{map[string]any{"type": 4, "link": nil}}
 	card.Properties["isFlowering"] = 0
+	card.Properties["composition"] = ""
+	card.Properties["canAdditional"] = false
+	card.Properties["flowerSize"] = 2
+	delete(card.Properties, "stock")
+	card.Stock = 0
 	card.Discount = "12"
 	mock.cards["SITE-1"] = card
 	r.Name = "Новое название"
@@ -61,7 +66,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		p = out.Progress
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" || remote.Discount != "12" {
+	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" || remote.Discount != "12" || remote.Stock != 5 {
 		t.Fatalf("update %+v", remote)
 	}
 	documents, _ := json.Marshal(remote.Properties["complianceDocuments"])
@@ -90,6 +95,23 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	remote, _ = c.find(ctx, "SITE-1", "")
 	if remote.Price != "1234.56" || remote.Discount != "12" || remote.Stock != 0 {
 		t.Fatalf("inventory %+v", remote)
+	}
+}
+
+func TestFlowwowUpdateKeepsGuardForMeaningfulUnsupportedProperties(t *testing.T) {
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	for field, value := range map[string]any{"composition": "Земля и кора", "unknownFlag": false, "unknownNumber": 0} {
+		t.Run(field, func(t *testing.T) {
+			remote := &FlowwowProduct{
+				Type: 1, SubCategoryID: 101, Price: "1250", Discount: "0",
+				Properties: map[string]any{field: value},
+			}
+			_, err := client.productPayload(context.Background(), request, request.SKU, remote)
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("unsupported populated field %s was not protected: %v", field, err)
+			}
+		})
 	}
 }
 func TestFlowwowReplacementVerifiesFirstPriceOnlyForNewCard(t *testing.T) {
