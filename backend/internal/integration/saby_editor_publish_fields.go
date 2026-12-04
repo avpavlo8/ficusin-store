@@ -248,7 +248,7 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 		// An intentional clear may read back as an empty native document.
 		empty := strings.TrimSpace(r.Description) == "" &&
 			(sabyEditorJSONEqual(raw, []byte("null")) || sabyEditorJSONEqual(raw, []byte("[]")) || sabyEditorJSONEqual(raw, []byte(`""`)))
-		if !empty && !sabyEditorJSONEqual(raw, expected) {
+		if !empty && !sabyEditorDescriptionMatches(raw, expected) {
 			return errSabyDescriptionMismatch
 		}
 	}

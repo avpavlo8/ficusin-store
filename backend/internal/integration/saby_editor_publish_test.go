@@ -295,6 +295,30 @@ func TestSabyDescriptionDriftPreservesVerifiedIdentity(t *testing.T) {
 	}
 }
 
+func TestSabyDescriptionReadbackAcceptsEquivalentParagraphs(t *testing.T) {
+	expected, err := sabyEditorDescription("Первый абзац\n\nВторой абзац")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		raw   string
+		match bool
+	}{
+		{"omitted blank paragraph and normalized spacing", `[["p",{"version":"2"},"Первый","\u00a0абзац"],["p","Второй абзац"]]`, true},
+		{"empty rich-text marker", `[["p","Первый абзац"],["p",["br"]],["p","Второй абзац"]]`, true},
+		{"changed text", `[["p","Первый абзац"],["p","Другой абзац"]]`, false},
+		{"missing paragraph", `[["p","Первый абзац"]]`, false},
+		{"unknown content node", `[["p","Первый абзац"],["p","Второй абзац",["img",{"src":"photo.jpg"}]]]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sabyEditorDescriptionMatches(json.RawMessage(tc.raw), expected); got != tc.match {
+				t.Fatalf("description readback: got match=%v, want %v", got, tc.match)
+			}
+		})
+	}
+}
+
 func TestSabyEditorNativeExistingUpdateNeverCreatesAndReconcilesLostSaveReply(t *testing.T) {
 	f := newSabyEditorNativeFixture(t)
 	f.lostUpdate = true

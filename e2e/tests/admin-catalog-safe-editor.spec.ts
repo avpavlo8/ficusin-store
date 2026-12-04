@@ -1110,6 +1110,33 @@ test('@desktop @phone повтор обмена обновляет только 
  expect(f.mutations).toEqual([]);
 });
 
+test('@desktop @phone отправка подготовленной цены СБИС относится к выбранному размеру',async({page})=>{
+ const f=await fixture(page);
+ const proposal={id:22,variantId:10,channel:'saby',targetId:'X-4022',priceMinor:149000,
+   expectedSitePriceMinor:149000,status:'draft',message:'',fingerprint:'price-22',canApprove:true,canRetry:false,blockReason:''};
+ const writes:unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+   config:{variants:[]},links:{},articles:{},barcodes:{},publicationMode:'live',publications:[],
+   sabyLinks:{10:{id:'4022',code:'X-4022',name:'D11'},11:{id:'4023',code:'X-4023',name:'D17'}},
+ }}));
+ await page.route('**/api/v1/admin/products/1/editor-prices',route=>route.fulfill({json:{
+   prices:[writes.length?{...proposal,status:'synced',canApprove:false}:proposal],publicationMode:'live',
+ }}));
+ await page.route('**/api/v1/admin/products/1/editor-prices/22/approve',route=>{
+   writes.push({method:route.request().method(),body:route.request().postDataJSON()});
+   return route.fulfill({json:{...proposal,status:'queued',canApprove:false}});
+ });
+ await open(page);
+ const editor=await edit(page);
+ const send=editor.getByRole('button',{name:/Отправить .* в СБИС/});
+ await expect(send).toBeVisible();
+ expect(writes).toEqual([]);
+ await send.click();
+ await expect(send).toHaveCount(0);
+ expect(writes).toEqual([{method:'POST',body:{fingerprint:'price-22'}}]);
+ expect(f.mutations).toEqual([]);
+});
+
 test('@desktop @phone точный код СБИС подставляет данные только своего варианта',async({page})=>{
  const f=await fixture(page);const rows=f.variants.get(1)!;rows[0].label='D13';rows[0].attributes.pot_diameter_cm=13;
  rows.forEach(v=>{v.sabyId='';v.externalIds=[]});let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve});let first=true,started=false;

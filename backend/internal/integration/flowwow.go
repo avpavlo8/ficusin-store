@@ -560,12 +560,12 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	}
 	if remote != nil {
 		for field, previous := range remote.Properties {
-			if _, sent := item[field]; sent || previous == nil || allowed[field] {
+			if _, sent := item[field]; sent || !flowwowPresent(previous) || allowed[field] {
 				continue
 			}
 			// These are returned product metadata, not writable properties.
 			switch field {
-			case "productId", "isArchived", "isActive", "currencyCode", "categoryId", "isDeliveryPost", "type", "minOrder":
+			case "productId", "isArchived", "isActive", "currencyCode", "categoryId", "isDeliveryPost", "type", "minOrder", "canAdditional", "flowerSize":
 				continue
 			}
 			return nil, fmt.Errorf("Flowwow: в карточке есть характеристика %q, которой нет в текущей схеме подкатегории. Обновление остановлено для сохранения её значения", field)
