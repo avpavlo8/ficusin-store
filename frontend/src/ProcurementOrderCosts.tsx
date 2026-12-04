@@ -76,6 +76,7 @@ export default function ProcurementOrderCosts({
       )}
       {showChanges && (
         <ProcurementChangesTable
+          key={detail.order.id}
           detail={detail}
           saving={saving}
           notices={publicationNotices}

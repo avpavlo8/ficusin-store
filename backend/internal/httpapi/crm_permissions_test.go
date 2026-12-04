@@ -27,6 +27,7 @@ func TestCRMManagerDeniedRoutes(t *testing.T) {
 		{"GET", "/api/v1/admin/analytics", ""}, {"GET", "/api/v1/admin/settings", ""},
 		{"PATCH", "/api/v1/admin/procurement/order-lines/18", `{"invoiceLineIds":[1,2]}`},
 		{"POST", "/api/v1/admin/procurement/orders", "{}"},
+		{"POST", "/api/v1/admin/procurement/orders/18/flowwow-prices", `{"fingerprint":"check"}`},
 		{"GET", "/api/v1/admin/procurement/orders/18/saby-prices.xlsx", ""},
 		{"POST", "/api/v1/admin/procurement/orders/18/saby-prices.xlsx", `{ "firstPrices": [{"sabyId":"3892","priceRub":636}] }`},
 		{"GET", "/api/v1/admin/procurement/orders/18/receiving.pdf", ""},
@@ -61,6 +62,33 @@ func TestCRMContentEditUsesOnlyAtomicProductPatch(t *testing.T) {
 		}
 	}
 }
+
+type procurementFlowwowReadStub struct{ adminRepositoryStub }
+
+func (*procurementFlowwowReadStub) ProcurementFlowwowPrices(_ context.Context, _ admin.Actor, id int64, fingerprint string) (admin.ProcurementFlowwowPreview, error) {
+	if id != 18 || fingerprint != "" {
+		return admin.ProcurementFlowwowPreview{}, admin.ErrInvalidInput
+	}
+	return admin.ProcurementFlowwowPreview{Items: []admin.ProcurementFlowwowPriceItem{{VariantID: 12, Status: "synced"}}}, nil
+}
+
+func TestManagerCanReadProcurementFlowwowPrices(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewRouter(discardLogger(), adminDependencies(&procurementFlowwowReadStub{}, admin.RoleManager, "")).ServeHTTP(w, adminRequest("GET", "/api/v1/admin/procurement/orders/18/flowwow-prices", ""))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"variantId":12`) {
+		t.Fatalf("invalid preview: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestProcurementFlowwowRequiresPreview(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewRouter(discardLogger(), adminDependencies(&adminRepositoryStub{}, admin.RoleOwner, "")).ServeHTTP(w,
+		adminRequest("POST", "/api/v1/admin/procurement/orders/23/flowwow-prices", `{"fingerprint":" "}`))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "обновите список цен Flowwow") {
+		t.Fatalf("unexpected approval response: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestCRMManagerPermissionResponse(t *testing.T) {
 	response := httptest.NewRecorder()
 	NewRouter(discardLogger(), adminDependencies(&adminRepositoryStub{}, admin.RoleManager, "")).ServeHTTP(response, adminRequest("GET", "/api/v1/admin/dashboard", ""))

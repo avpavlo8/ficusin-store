@@ -354,6 +354,8 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("DELETE /api/v1/admin/procurement/plan-drafts/{id}", procurementAPI.deleteNamedPlanDraft)
 	mux.HandleFunc("POST /api/v1/admin/procurement/plans/preview", procurementAPI.previewPlan)
 	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}", procurementAPI.orderDetail)
+	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}/flowwow-prices", procurementAPI.flowwowPrices)
+	mux.HandleFunc("POST /api/v1/admin/procurement/orders/{id}/flowwow-prices", procurementAPI.flowwowPrices)
 	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}/saby-prices.xlsx", procurementAPI.sabyPriceXLSX)
 	mux.HandleFunc("POST /api/v1/admin/procurement/orders/{id}/saby-prices.xlsx", procurementAPI.sabyPriceXLSX)
 	mux.HandleFunc("GET /api/v1/admin/procurement/orders/{id}/receiving.pdf", procurementAPI.receivingPDF)

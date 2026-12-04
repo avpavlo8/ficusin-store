@@ -528,6 +528,63 @@ func queueConfirmedMarketplacePrice(ctx context.Context, tx pgx.Tx, actor Actor,
 	return id, insertAudit(ctx, tx, actor, "editor.price.approve", "editor_price", fmt.Sprint(id), nil, audit)
 }
 
+// A card save authorizes the site retail price on its linked Saby size. This
+// also adopts current drafts left by the former separate price approval button.
+func (r *PostgresRepository) queueSavedSabyPrices(ctx context.Context, tx pgx.Tx, actor Actor, productID int64) error {
+	mode := r.editorPublicationMode
+	if !Can(actor.Role, PermissionProductsManage) || (mode != "mock" && mode != "live") || (mode == "live" && r.priceChannelsConfigured != nil && !r.priceChannelsConfigured["saby"]) {
+		return nil
+	}
+	// A prepared proposal for an old price, code, variant or native identity
+	// must never be repurposed for a different listing.
+	rows, err := tx.Query(ctx, `SELECT DISTINCT v.id,v.saby_id,n.code,v.base_price_minor
+        FROM catalog_editor_price_publications j
+        JOIN product_variants v ON v.id=j.variant_id AND v.product_id=j.product_id AND v.archived_at IS NULL
+        JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL
+        WHERE j.product_id=$1 AND j.channel='saby' AND j.status='draft'
+          AND j.target_id=n.code AND v.base_price_minor>0 AND j.price_minor=v.base_price_minor
+          AND j.expected_site_price_minor=v.base_price_minor AND j.payload->>'sabyId'=v.saby_id
+          AND j.fingerprint=encode(sha256(convert_to(j.payload::text,'UTF8')),'hex')
+          AND j.payload->>'action'='price' AND j.payload->>'productId'=v.product_id::text AND j.payload->>'variantId'=v.id::text
+          AND j.payload#>>'{price,targetId}'=j.target_id AND j.payload#>>'{price,priceMinor}'=v.base_price_minor::text
+        ORDER BY n.code,v.id`, productID)
+	if err != nil {
+		return err
+	}
+	requests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ce.Request, error) {
+		req := ce.Request{ProductID: productID, Action: "price", Price: &ce.PriceRequest{AfterContent: true}}
+		err := row.Scan(&req.VariantID, &req.SabyID, &req.Price.TargetID, &req.PriceMinor)
+		req.Price.PriceMinor = req.PriceMinor
+		return req, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, req := range requests {
+		// A second Save can replace a queued price only while no worker has
+		// ever claimed it. The shared target lock serializes manual approvals.
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, mode+":saby:"+req.Price.TargetID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',
+           message='Заменено новой ценой при сохранении карточки',updated_at=now()
+           WHERE product_id=$1 AND variant_id=$2 AND channel='saby' AND execution_mode=$3 AND target_id=$4
+             AND status='queued' AND attempts=0 AND progress='{}'::jsonb AND payload#>>'{price,afterContent}'='true'
+             AND expected_site_price_minor<>$5`, productID, req.VariantID, mode, req.Price.TargetID, req.PriceMinor); err != nil {
+			return err
+		}
+		if _, err = queueConfirmedMarketplacePrice(ctx, tx, actor, req, "saby", mode, "explicit"); err != nil {
+			return err
+		}
+		// The helper may have reused an identical active job (A → B → A).
+		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now()
+          WHERE variant_id=$1 AND channel='saby' AND target_id=$2 AND status='draft' AND price_minor=$3`, req.VariantID, req.Price.TargetID, req.PriceMinor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // A new deliberate Save resumes the latest previously approved price for this
 // channel. A job that may have reached the provider resumes verification only.
 func (r *PostgresRepository) retryEditorPrices(ctx context.Context, tx pgx.Tx, pid int64) error {
@@ -548,8 +605,10 @@ func (r *PostgresRepository) retryEditorPrices(ctx context.Context, tx pgx.Tx, p
       (CASE WHEN j.channel='flowwow' THEN cfg->'flowwow' ELSE cfg->'marketplace'->j.channel END)->>'publicationPaused'='true')
    AND NOT EXISTS(SELECT 1 FROM catalog_editor_publications pub WHERE pub.variant_id=v.id AND pub.channel=j.channel
     AND pub.execution_mode=j.execution_mode AND pub.payload->>'action' IN ('link','resolve') AND pub.status IN ('prepared','queued','processing','needs_attention','failed'))
-   AND (EXISTS(SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=j.channel
-       AND l.execution_mode=j.execution_mode AND CASE WHEN j.channel='ozon' THEN l.offer_id ELSE l.remote_id END=j.target_id)
+   AND ((j.channel='saby' AND j.payload->>'sabyId'=v.saby_id AND EXISTS(
+       SELECT 1 FROM saby_nomenclature n WHERE n.saby_id=v.saby_id AND n.missing_since IS NULL AND n.code=j.target_id))
+    OR (j.channel<>'saby' AND EXISTS(SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=j.channel
+       AND l.execution_mode=j.execution_mode AND CASE WHEN j.channel='ozon' THEN l.offer_id ELSE l.remote_id END=j.target_id))
     OR (NOT EXISTS(SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel=j.channel AND l.execution_mode=j.execution_mode)
        AND EXISTS(SELECT 1 FROM canonical_product_directory cd WHERE cd.variant_id=v.id AND
           (CASE WHEN j.channel='ozon' THEN cd.ozon_articles WHEN j.channel='wb' THEN

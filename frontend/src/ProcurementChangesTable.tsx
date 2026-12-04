@@ -1,6 +1,11 @@
 import { useId, useState } from "react";
 import ProcurementMarketplacePriceResult from "./ProcurementMarketplacePriceResult";
 import { marketplaceQuoteIssue } from "./lib/procurement-state";
+import {
+  flowwowPriceLabels,
+  useProcurementFlowwowPrices,
+  type FlowwowPrice,
+} from "./useProcurementFlowwowPrices";
 import { money } from "./adminShared";
 import type {
   ProcurementOrderDetail,
@@ -146,6 +151,35 @@ function ChangeValue({
   );
 }
 
+function FlowwowPriceCell({ item }: { item?: FlowwowPrice }) {
+  if (!item) return "—";
+  return (
+    <>
+      {item.status !== "unlinked" && (item.currentMinor != null || item.nextMinor != null) && (
+        <div>
+          <ChangeValue
+            before={item.currentMinor}
+            after={item.nextMinor}
+            format={(minor) => money.format(minor / 100)}
+          />
+        </div>
+      )}
+      <span
+        className={
+          ["blocked", "failed", "needs_attention"].includes(item.status)
+            ? "procurement-warning"
+            : "procurement-change-muted"
+        }
+      >
+        {flowwowPriceLabels[item.status]}
+      </span>
+      {item.message && item.message !== flowwowPriceLabels[item.status] && (
+        <small>{item.message}</small>
+      )}
+    </>
+  );
+}
+
 function ChannelChanges({
   row,
   channel,
@@ -252,9 +286,24 @@ export default function ProcurementChangesTable({
   const [limit, setLimit] = useState(20);
   const term = query.trim().toLocaleLowerCase("ru");
   const ready = detail.order.status === "ready_to_receive";
+  const flowwow = useProcurementFlowwowPrices(detail.order.id, notices.site);
+  const flowwowRows = new Map(
+    flowwow.preview?.items.map((item) => [`variant-${item.variantId}`, item]),
+  );
   const plants = changeRows(detail);
-  const rows = plants.filter(({ name, line }) =>
-    [name, line?.rawName, line?.invoiceRawName, line?.supplierArticle, line?.sabyCode]
+  const known = new Set(plants.map((row) => row.key));
+  for (const [key, item] of flowwowRows) {
+    if (!known.has(key)) plants.push({ key, name: item.name, conflictingMeasurements: false });
+  }
+  const rows = plants.filter(({ key, name, line }) =>
+    [
+      name,
+      line?.rawName,
+      line?.invoiceRawName,
+      line?.supplierArticle,
+      line?.sabyCode,
+      flowwowRows.get(key)?.name,
+    ]
       .join(" ")
       .toLocaleLowerCase("ru")
       .includes(term),
@@ -318,6 +367,9 @@ export default function ProcurementChangesTable({
             {action}
           </button>
         ))}
+        <button type="button" disabled={saving || !flowwow.canSend} onClick={flowwow.publish}>
+          Выгрузить на Flowwow
+        </button>
         {ready && (
           <button
             type="button"
@@ -329,6 +381,18 @@ export default function ProcurementChangesTable({
         )}
       </div>
       <div className="procurement-publication-feedback" aria-live="polite">
+        {(flowwow.loadError || flowwow.sendError) && (
+          <p className="procurement-warning">
+            Flowwow · {flowwow.loadError || flowwow.sendError}{" "}
+            {flowwow.loadError && (
+              <button type="button" onClick={flowwow.refresh}>
+                Обновить цены Flowwow
+              </button>
+            )}
+          </p>
+        )}
+        {flowwow.checking && <p>Проверяем цены Flowwow…</p>}
+        {flowwow.sending && <p>Flowwow · Отправляем цены…</p>}
         {["site", "saby_price", "ozon", "wb", "avito"].map((channel) => {
           const notice = notices[channel];
           const namedBatch =
@@ -395,6 +459,7 @@ export default function ProcurementChangesTable({
                     {name}
                   </th>
                 ))}
+                <th scope="col">Flowwow</th>
               </tr>
             </thead>
             <tbody>
@@ -418,15 +483,22 @@ export default function ProcurementChangesTable({
                   </th>
                   {channels.map(({ id, name }) => (
                     <td key={id} data-label={name}>
-                      <ChannelChanges row={row} channel={id} threshold={threshold} />
+                      {row.line || row.unified ? (
+                        <ChannelChanges row={row} channel={id} threshold={threshold} />
+                      ) : (
+                        "—"
+                      )}
                     </td>
                   ))}
+                  <td data-label="Flowwow">
+                    <FlowwowPriceCell item={flowwowRows.get(row.key)} />
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      ) : (
+      ) : flowwow.checking ? null : (
         <p>
           {term ? "Таких растений нет в списке." : "Нет сопоставленных растений для публикации."}
         </p>
@@ -442,7 +514,8 @@ export default function ProcurementChangesTable({
         </div>
       )}
       <small className="procurement-change-note">
-        Для СБИС цены выгружаются в XLSX. Тире означает, что значение неизвестно.
+        Для СБИС цены выгружаются в XLSX. Цены Flowwow рассчитываются по сохранённой цене сайта.
+        Тире означает, что значение неизвестно.
       </small>
     </section>
   );

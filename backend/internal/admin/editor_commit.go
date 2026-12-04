@@ -221,6 +221,9 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	if err = r.queueEditorPrices(ctx, tx, actor, id, confirmedPrices); err != nil {
 		return result, err
 	}
+	if err = r.queueSavedSabyPrices(ctx, tx, actor, id); err != nil {
+		return result, err
+	}
 	if err = r.retryEditorPrices(ctx, tx, id); err != nil {
 		return result, err
 	}

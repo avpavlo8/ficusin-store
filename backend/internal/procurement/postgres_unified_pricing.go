@@ -101,14 +101,7 @@ const uniquePricingSabyVariants = `
  SELECT saby_id,MIN(variant_id) AS variant_id FROM candidates GROUP BY saby_id
  HAVING bool_or(resolved) AND COUNT(DISTINCT variant_id)=1`
 
-func loadUnifiedOrderPreview(ctx context.Context, db pricingReader, s PricingSettings, orderID int64) (*UnifiedOrderPreview, error) {
-	if s.Economics.Unified == nil || !s.Economics.Unified.Enabled {
-		return nil, nil
-	}
-	// Closed receipts retain their historical identity and acquisition costs.
-	// Resolve a missing identity for this read-only preview through an exact,
-	// confirmed Saby link; ambiguous directory entries must remain unresolved.
-	rows, err := db.Query(ctx, `WITH directory AS (`+uniquePricingSabyVariants+`), complete_links AS (
+const resolvedPricingOrderLines = `WITH directory AS (` + uniquePricingSabyVariants + `), complete_links AS (
  SELECT x.order_line_id FROM procurement_pricing_line_links x
  JOIN procurement_order_lines l ON l.id=x.order_line_id
  JOIN procurement_orders o ON o.id=l.procurement_order_id
@@ -128,7 +121,38 @@ func loadUnifiedOrderPreview(ctx context.Context, db pricingReader, s PricingSet
  ), resolved AS (
  SELECT l.*,COALESCE(l.canonical_variant_id,d.variant_id) AS preview_variant_id
  FROM source l LEFT JOIN directory d ON d.saby_id=l.pricing_saby_id
+ )`
+
+// PricePublicationVariants returns the concrete saleable sizes represented by this
+// invoice, including confirmed assortment children and completed historical splits.
+func PricePublicationVariants(ctx context.Context, db pricingReader, orderID int64) ([]int64, error) {
+	rows, err := db.Query(ctx, resolvedPricingOrderLines+`, eligible AS (
+   SELECT * FROM resolved l WHERE l.receiving_mode='catalog' AND l.match_status='confirmed'
+    AND NOT l.invoice_excluded AND l.reconciliation_status NOT IN ('missing','excluded','superseded')
+    AND (l.reconciliation_status<>'added' OR l.comparison_accepted) AND l.pricing_qty>0
+ ), actual AS (
+   SELECT canonical_variant_id,procurement_order_line_id FROM procurement_cost_history
+   WHERE procurement_order_id=$1 AND cost_kind='actual'
  )
+ SELECT l.preview_variant_id FROM eligible l WHERE l.preview_variant_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM actual h WHERE h.procurement_order_line_id=l.id)
+ UNION SELECT h.canonical_variant_id FROM actual h
+ WHERE h.procurement_order_line_id IS NULL OR EXISTS (SELECT 1 FROM eligible l WHERE l.id=h.procurement_order_line_id)
+ ORDER BY 1`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+func loadUnifiedOrderPreview(ctx context.Context, db pricingReader, s PricingSettings, orderID int64) (*UnifiedOrderPreview, error) {
+	if s.Economics.Unified == nil || !s.Economics.Unified.Enabled {
+		return nil, nil
+	}
+	// Closed receipts retain their historical identity and acquisition costs.
+	// Resolve a missing identity for this read-only preview through an exact,
+	// confirmed Saby link; ambiguous directory entries must remain unresolved.
+	rows, err := db.Query(ctx, resolvedPricingOrderLines+`
  SELECT COALESCE(l.preview_variant_id,0),MIN(l.id),
  COALESCE(NULLIF(MAX(n.name),''),MAX(l.raw_name)),
  SUM(l.pricing_qty)::int,

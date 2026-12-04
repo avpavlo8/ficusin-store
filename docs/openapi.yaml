@@ -3447,6 +3447,64 @@ paths:
           required: true
           schema:
             type: string
+  /admin/procurement/orders/{id}/flowwow-prices:
+    get:
+      operationId: get_admin_procurement_orders_id_flowwow_prices
+      x-source: backend/internal/httpapi/procurement_flowwow_prices.go#flowwowPrices
+      tags: [Procurement]
+      security:
+        - Session: []
+      x-permissions: [procurement.read]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Flowwow seller prices for the purchase, in kopecks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcurementFlowwowPreview"
+        default:
+          $ref: "#/components/responses/ValidationError"
+    post:
+      operationId: post_admin_procurement_orders_id_flowwow_prices
+      x-source: backend/internal/httpapi/procurement_flowwow_prices.go#flowwowPrices
+      tags: [Procurement]
+      security:
+        - Session: []
+      x-permissions: [procurement.edit]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              properties:
+                fingerprint:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Flowwow seller prices for the purchase, in kopecks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcurementFlowwowPreview"
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/procurement/orders/{id}/saby-prices.xlsx:
     get:
       operationId: get_admin_procurement_orders_id_saby_prices_xlsx
@@ -7382,6 +7440,34 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    ProcurementFlowwowPreview:
+      type: object
+      required: [items]
+      properties:
+        fingerprint:
+          type: string
+        items:
+          type: array
+          items:
+            type: object
+            required: [variantId, name, status]
+            properties:
+              variantId:
+                type: integer
+                format: int64
+              name:
+                type: string
+              status:
+                type: string
+                enum: [ready, synced, unlinked, blocked, queued, processing, failed, needs_attention]
+              message:
+                type: string
+              currentMinor:
+                type: integer
+                format: int64
+              nextMinor:
+                type: integer
+                format: int64
     OrderRealizationRevision:
       type: object
       required: [id, number, state, createdAt]

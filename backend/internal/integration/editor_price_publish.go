@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -264,6 +265,63 @@ func (p *EditorPricePublisher) VerifyWBRecovery(ctx context.Context, previous, a
 	return errors.New("Карточка по этому артикулу изменилась. Откройте редактор заново")
 }
 
+func (c *FlowwowClient) sellerPrice(card FlowwowProduct, offer string) (ce.SellerPrice, error) {
+	if card.IsArchived || offer == "" || card.OfferID != offer {
+		return ce.SellerPrice{}, errors.New("Карточка Flowwow не соответствует активной связи")
+	}
+	if card.Discount != "" && !flowwowPriceEqual(card.Discount, 0) {
+		return ce.SellerPrice{}, errors.New("У Flowwow действует скидка; требуется сверка цены продавца")
+	}
+	value, err := strconv.ParseFloat(card.Price, 64)
+	minor, amountErr := money.Minor(value)
+	if err != nil || amountErr != nil || minor <= 0 || card.Currency != "" && card.Currency != "RUB" {
+		return ce.SellerPrice{}, errors.New("Flowwow не вернул подтверждённую цену в рублях")
+	}
+	return ce.SellerPrice{Minor: minor, Shop: c.ShopID(), Category: card.SubCategoryID}, nil
+}
+
+// ReadFlowwowSellerPrices reads linked cards in bounded batches. Missing,
+// ambiguous, discounted and mismatched cards have no usable seller price.
+func (p *EditorPricePublisher) ReadFlowwowSellerPrices(ctx context.Context, targets map[string]string) (map[string]ce.SellerPrice, error) {
+	if p.Flowwow == nil {
+		return nil, errors.New("Нет доступа к ценам Flowwow")
+	}
+	var ids []int64
+	for target, offer := range targets {
+		id, err := strconv.ParseInt(target, 10, 64)
+		if err == nil && id > 0 && strconv.FormatInt(id, 10) == target && offer != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	prices := make(map[string]ce.SellerPrice, len(ids))
+	for batch := range slices.Chunk(ids, 50) {
+		cards, total, err := p.Flowwow.Products(ctx, map[string]any{"productIds": batch, "extended": true, "withArchive": true, "limit": len(batch)})
+		if err != nil {
+			return nil, err
+		}
+		if cards == nil || total != len(cards) {
+			return nil, errors.New("Flowwow вернул неполный список цен")
+		}
+		seen := make(map[int64]bool, len(cards))
+		for _, card := range cards {
+			if _, ok := slices.BinarySearch(batch, card.ProductID); !ok {
+				continue
+			}
+			target := strconv.FormatInt(card.ProductID, 10)
+			if seen[card.ProductID] {
+				delete(prices, target)
+				continue
+			}
+			seen[card.ProductID] = true
+			if price, err := p.Flowwow.sellerPrice(card, targets[target]); err == nil {
+				prices[target] = price
+			}
+		}
+	}
+	return prices, nil
+}
+
 func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
 	var price ce.SellerPrice
 	if ch == "flowwow" && p.Flowwow != nil {
@@ -271,14 +329,8 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		if e != nil {
 			return price, e
 		}
-		if card != nil && !card.IsArchived && card.OfferID == offer && fmt.Sprint(card.ProductID) == target {
-			amount, e := strconv.ParseFloat(card.Price, 64)
-			if e == nil && amount > 0 {
-				if card.Discount != "0" && card.Discount != "" {
-					return price, errors.New("У Flowwow действует скидка; требуется сверка цены продавца")
-				}
-				return ce.SellerPrice{Minor: int64(math.Round(amount * 100)), Shop: p.Flowwow.ShopID(), Category: card.SubCategoryID}, nil
-			}
+		if card != nil && fmt.Sprint(card.ProductID) == target {
+			return p.Flowwow.sellerPrice(*card, offer)
 		}
 	}
 	if ch != "flowwow" && (p.Marketplaces == nil || !p.Marketplaces.Configured(ch)) {

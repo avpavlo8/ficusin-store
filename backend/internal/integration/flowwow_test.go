@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
 
 type flowwowRoundTrip func(*http.Request) (*http.Response, error)
@@ -114,6 +115,34 @@ func TestFlowwowUpdateKeepsGuardForMeaningfulUnsupportedProperties(t *testing.T)
 		})
 	}
 }
+
+func TestFlowwowReadbackReportsSpecificFieldsBeforeCheckingFiles(t *testing.T) {
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	request.Action = "update"
+	mock := client.client.Transport.(*flowwowMockTransport)
+	progress := ce.Progress{Stage: "verify", IDs: ce.RemoteIDs{ProductID: "42", OfferID: request.SKU}}
+	card := FlowwowProduct{ProductID: 42, OfferID: request.SKU, Type: 1, Name: request.Name, Description: "Прежнее описание", Images: []string{"https://cdn.invalid/unnecessary.jpg"}}
+	mock.cards[request.SKU] = card
+	result, err := client.Advance(t.Context(), "flowwow", request, progress)
+	if err != nil || result.Status != "queued" || !strings.Contains(result.Message, "отличается описание") || strings.Contains(result.Message, "30 минут") {
+		t.Fatalf("description mismatch hidden: %+v, %v", result, err)
+	}
+	card.Description, card.Images = request.Description, nil
+	mock.cards[request.SKU] = card
+	progress.Checks = 99
+	result, err = client.Advance(t.Context(), "flowwow", request, progress)
+	if err != nil || result.Status != "needs_attention" || !strings.Contains(result.Message, "0 фото, ожидалось 1") {
+		t.Fatalf("terminal photo mismatch hidden: %+v, %v", result, err)
+	}
+	card.Images = request.Images
+	mock.cards[request.SKU] = card
+	result, err = client.Advance(t.Context(), "flowwow", request, progress)
+	if err != nil || result.Status != "synced" {
+		t.Fatalf("fully verified card did not finish: %+v, %v", result, err)
+	}
+}
+
 func TestFlowwowReplacementVerifiesFirstPriceOnlyForNewCard(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockFlowwowClient()
