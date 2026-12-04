@@ -53,8 +53,10 @@ export function mergeMarketplaceCards(
       replaceLink: false,
       mode: "create",
       existingId:
-        local.existingId ||
-        (channel === "wb" ? remote.externalIds.productId : remote.externalIds.offerId),
+        channel === "wb"
+          ? remote.externalIds.productId
+          : local.existingId || remote.externalIds.offerId,
+      ...(channel === "wb" && { articleCheck: "found", confirmedNewArticle: undefined }),
       category: local.category.id ? local.category : remote.card.channel.category,
       attributes: { ...remote.card.channel.attributes, ...local.attributes },
     };
