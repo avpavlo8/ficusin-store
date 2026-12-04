@@ -82,13 +82,16 @@ func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
 	}
 	return nil
 }
+
+const ozonCatalogPhotoLimit = 15
+
 func validateCatalogPhotos(ch string, images []string, allowLocal bool) error {
 	if len(images) == 0 {
 		return errors.New("добавьте фотографию")
 	}
 	max := 30
 	if ch == "ozon" {
-		max = 15
+		max = ozonCatalogPhotoLimit
 	}
 	if len(images) > max {
 		return fmt.Errorf("для %s допустимо максимум %d фото", ch, max)
@@ -411,6 +414,10 @@ func (m wbMatch) accepts(identifier, article, id string) bool {
 }
 
 func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, match wbMatch) (*wbCatalogCard, error) {
+	return p.searchWBCard(ctx, identifier, identifier, match)
+}
+
+func (p *CatalogPublisher) searchWBCard(ctx context.Context, search, identifier string, match wbMatch) (*wbCatalogCard, error) {
 	// WB search is partial; accept an exact nmID or vendorCode only.
 	var out struct {
 		Cards  []json.RawMessage `json:"cards"`
@@ -421,13 +428,17 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 		} `json:"cursor"`
 	}
 	cursor := map[string]any{"limit": 100}
+	filter := map[string]any{"withPhoto": -1}
+	if search != "" {
+		filter["textSearch"] = search
+	}
 	var found *wbCatalogCard
 	for page := 0; page < 100; page++ {
 		out.Cards = nil
 		out.Cursor.Total = nil
 		out.Cursor.UpdatedAt = ""
 		out.Cursor.NmID = 0
-		if e := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": map[string]any{"textSearch": identifier, "withPhoto": -1}}}, &out); e != nil {
+		if e := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": cursor, "filter": filter}}, &out); e != nil {
 			return nil, e
 		}
 		if out.Cards == nil {
@@ -479,6 +490,21 @@ func (p *CatalogPublisher) findWBCard(ctx context.Context, identifier string, ma
 	}
 	return found, nil
 }
+
+func (p *CatalogPublisher) lookupCatalogTarget(ctx context.Context, channel string, expected ce.RemoteIDs) (ce.RemoteIDs, error) {
+	if channel != "wb" || expected.ProductID == "" || expected.OfferID == "" {
+		return p.lookup(ctx, channel, expected.OfferID, true)
+	}
+	card, err := p.findLinkedWBCard(ctx, expected.ProductID, expected.OfferID)
+	if err != nil {
+		return ce.RemoteIDs{}, err
+	}
+	if card == nil {
+		return ce.RemoteIDs{}, errors.New("Wildberries не подтвердил сохранённую карточку. Повторите проверку связи.")
+	}
+	return card.ids, nil
+}
+
 func (p *CatalogPublisher) lookupResolution(ctx context.Context, channel string, r ce.Request) (ce.RemoteIDs, error) {
 	if channel == "wb" && r.Channel.StaleLinkID != "" {
 		card, err := p.findLinkedWBCard(ctx, r.Channel.StaleLinkID, r.SellerArticle(channel))
@@ -498,7 +524,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		return p.verifyWBContent(ctx, s)
 	}
 	if ch == "wb" && s.Stage == "wb-media-readback" {
-		ids, err := p.lookup(ctx, ch, s.IDs.OfferID, true)
+		ids, err := p.lookupCatalogTarget(ctx, ch, s.IDs)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
@@ -665,11 +691,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		s.Stage = "check"
 	}
 	if ch == "wb" && r.Action == "updating" && (s.Stage == "price" || s.Stage == "price-readback") {
-		ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
+		ids, err := p.lookupCatalogTarget(ctx, ch, s.IDs)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if ids.ProductID != s.IDs.ProductID {
+		if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 			return result("needs_attention", "Связь WB изменилась. Цена не отправлялась")
 		}
 		matcher := newCatalogPhotoMatcher(nil)
@@ -713,7 +739,16 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	}
 	switch s.Stage {
 	case "check", "reconcile":
-		ids, e := p.lookupResolution(ctx, ch, r)
+		var ids ce.RemoteIDs
+		var e error
+		if ch == "wb" && r.Action == "updating" && s.Stage == "reconcile" {
+			ids, e = p.lookupCatalogTarget(ctx, ch, s.IDs)
+			if e == nil && (ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID) {
+				return result("needs_attention", "Wildberries вернул другую карточку при проверке обновления.")
+			}
+		} else {
+			ids, e = p.lookupResolution(ctx, ch, r)
+		}
 		if e != nil {
 			return ce.Result{}, e
 		}
@@ -776,6 +811,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		updating := s.Stage == "update"
 		ownedUncreatedUpdate := false
 		var live ce.RemoteIDs
+		var wbSnapshot *wbCatalogCard
 		if !updating {
 			// A save and the previous check can be separated by a lease or by
 			// minutes of queueing. In particular Ozon import is also an upsert.
@@ -792,12 +828,27 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 		}
 		if updating {
-			ids, e := p.lookup(ctx, ch, s.IDs.OfferID, true)
+			var ids ce.RemoteIDs
+			var e error
+			if ch == "wb" {
+				wbSnapshot, e = p.findLinkedWBCard(ctx, s.IDs.ProductID, s.IDs.OfferID)
+				if e == nil && wbSnapshot == nil {
+					return ce.Result{Progress: s}, errors.New("Wildberries не подтвердил сохранённую карточку. Повторите проверку связи.")
+				}
+				if wbSnapshot != nil {
+					ids = wbSnapshot.ids
+				}
+			} else {
+				ids, e = p.lookupCatalogTarget(ctx, ch, s.IDs)
+			}
 			if e != nil {
 				return ce.Result{}, e
 			}
 			if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 				return ce.Result{}, errors.New("связанный товар изменился; артикул созданной карточки менять нельзя")
+			}
+			if ch == "wb" && s.IDs.Barcode != "" && ids.Barcode != s.IDs.Barcode {
+				return ce.Result{Progress: s}, errors.New("штрихкод связанной карточки Wildberries изменился; проверьте привязку")
 			}
 			if s.ReapplyPayload && (r.Barcode == "" || ids.Barcode != r.Barcode) {
 				return ce.Result{}, errors.New("штрихкод ранее созданной карточки не подтверждён; нужна явная проверка связи")
@@ -823,7 +874,19 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					if err != nil {
 						return ce.Result{Progress: s}, err
 					}
-					r.Images = changes.apply(live.Gallery.Photos)
+					photos := live.Gallery.Photos
+					if len(photos)-len(changes.Removed)+len(changes.Added) > ozonCatalogPhotoLimit && len(changes.Added) > 0 {
+						// Only compare rehosted photos if the combined gallery would
+						// overflow. Existing marketplace photos keep their positions.
+						changes, err = newCatalogPhotoMatcher(nil).delta(ctx, photos, s.SitePhotos, r.Images, changes.Added)
+						if err != nil {
+							return ce.Result{Progress: s}, err
+						}
+					}
+					r.Images = changes.apply(photos)
+					if len(r.Images) > ozonCatalogPhotoLimit {
+						return result("needs_attention", fmt.Sprintf("Ozon: после объединения получится %d фото, максимум %d. На Ozon уже %d фото. Выберите, какие фотографии оставить.", len(r.Images), ozonCatalogPhotoLimit, len(photos)))
+					}
 					if len(changes.Added)+len(changes.Removed) > 0 {
 						count := len(r.Images)
 						s.PhotoCount, s.PhotoWrite = &count, changes.Added
@@ -906,7 +969,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			endpoint := "/content/v2/cards/upload"
 			var requestBody any = body
 			if updating {
-				updated, err := p.wbUpdate(ctx, s.IDs.ProductID, body, r.PackagingOnly)
+				updated, err := buildWBUpdate(wbSnapshot.raw, body, r.PackagingOnly)
 				if err != nil {
 					return ce.Result{}, err
 				}
@@ -989,7 +1052,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		return result("queued", "Ожидаем результат задания Ozon.")
 	case "packaging-readback":
-		actual, ids, err := p.hydrateCatalogUpdate(ctx, ch, ce.Request{ExistingID: r.ExistingID, WBPrice: r.WBPrice, OzonPrice: r.OzonPrice})
+		current := ce.Request{ExistingID: r.ExistingID, WBPrice: r.WBPrice, OzonPrice: r.OzonPrice}
+		if ch == "wb" {
+			current.Channel.Article = &s.IDs.OfferID
+		}
+		actual, ids, err := p.hydrateCatalogUpdate(ctx, ch, current)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
@@ -1053,7 +1120,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		id, _ := strconv.ParseInt(s.IDs.ProductID, 10, 64)
 		media := r.Images
 		if r.Action == "updating" {
-			live, err := p.lookup(ctx, ch, s.IDs.OfferID, true)
+			live, err := p.lookupCatalogTarget(ctx, ch, s.IDs)
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
@@ -1264,61 +1331,52 @@ func catalogPackagingMatches(actual, desired ce.Packaging, channel string) bool 
 	return math.Abs(actual.Weight-weight) <= .001
 }
 
-func (p *CatalogPublisher) wbUpdate(ctx context.Context, id string, created []map[string]any, packagingOnly bool) ([]map[string]any, error) {
-	var out struct {
-		Cards []map[string]any `json:"cards"`
+func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packagingOnly bool) ([]map[string]any, error) {
+	var card map[string]any
+	if err := json.Unmarshal(snapshot, &card); err != nil {
+		return nil, err
 	}
-	if e := p.read(ctx, "wb", "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": map[string]any{"limit": 100}, "filter": map[string]any{"textSearch": id, "withPhoto": -1}}}, &out); e != nil {
-		return nil, e
+	desired := created[0]["variants"].([]any)[0].(map[string]any)
+	update := map[string]any{}
+	for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
+		if v, ok := card[key]; ok {
+			update[key] = v
+		}
 	}
-	for _, card := range out.Cards {
-		remoteNumber, ok := card["nmID"].(float64)
-		if !ok || strconv.FormatInt(int64(remoteNumber), 10) != id {
-			continue
-		}
-		desired := created[0]["variants"].([]any)[0].(map[string]any)
-		update := map[string]any{}
-		for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
-			if v, ok := card[key]; ok {
-				update[key] = v
+	// The content endpoint also accepts prices inside sizes. Only the approved
+	// price job may write an existing card's price.
+	if sizes, ok := update["sizes"].([]any); ok {
+		for _, row := range sizes {
+			if size, ok := row.(map[string]any); ok {
+				delete(size, "price")
 			}
 		}
-		// The content endpoint also accepts prices inside sizes. Only the approved
-		// price job may write an existing card's price.
-		if sizes, ok := update["sizes"].([]any); ok {
-			for _, row := range sizes {
-				if size, ok := row.(map[string]any); ok {
-					delete(size, "price")
-				}
-			}
-		}
-		if packagingOnly {
-			update["dimensions"] = desired["dimensions"]
-			return []map[string]any{update}, nil
-		}
-		for _, key := range []string{"vendorCode", "title", "description", "brand", "dimensions"} {
-			update[key] = desired[key]
-		}
-		attrs := map[int64]map[string]any{}
-		if old, ok := card["characteristics"].([]any); ok {
-			for _, item := range old {
-				if attr, ok := item.(map[string]any); ok {
-					if n, ok := attr["id"].(float64); ok {
-						attrs[int64(n)] = attr
-					}
-				}
-			}
-		}
-		for _, attr := range desired["characteristics"].([]map[string]any) {
-			attrs[attr["id"].(int64)] = attr
-		}
-		merged := []map[string]any{}
-		for _, attr := range attrs {
-			merged = append(merged, attr)
-		}
-		update["characteristics"] = merged
-		// Existing size IDs, barcodes and documents are carried through verbatim.
+	}
+	if packagingOnly {
+		update["dimensions"] = desired["dimensions"]
 		return []map[string]any{update}, nil
 	}
-	return nil, errors.New("связанная карточка WB не найдена")
+	for _, key := range []string{"vendorCode", "title", "description", "brand", "dimensions"} {
+		update[key] = desired[key]
+	}
+	attrs := map[int64]map[string]any{}
+	if old, ok := card["characteristics"].([]any); ok {
+		for _, item := range old {
+			if attr, ok := item.(map[string]any); ok {
+				if n, ok := attr["id"].(float64); ok {
+					attrs[int64(n)] = attr
+				}
+			}
+		}
+	}
+	for _, attr := range desired["characteristics"].([]map[string]any) {
+		attrs[attr["id"].(int64)] = attr
+	}
+	merged := []map[string]any{}
+	for _, attr := range attrs {
+		merged = append(merged, attr)
+	}
+	update["characteristics"] = merged
+	// Existing size IDs, barcodes and documents are carried through verbatim.
+	return []map[string]any{update}, nil
 }

@@ -69,7 +69,11 @@ func TestWBStaleLinkRequiresCompleteExactSearchBeforeCreating(t *testing.T) {
 			if tc.missing && (card.StaleLink == nil || card.StaleLink.Status != "missing" || card.StaleLink.PreviousID != previous || card.StaleLink.Article != article || card.ExternalIDs.ProductID != "") {
 				t.Fatalf("stale receipt %+v", card)
 			}
-			if !slices.Equal(searches, []string{previous, article}) {
+			expected := []string{previous, article}
+			if tc.missing {
+				expected = append(expected, "")
+			}
+			if !slices.Equal(searches, expected) {
 				t.Fatalf("queries %v", searches)
 			}
 			req := cardFixture("wb")

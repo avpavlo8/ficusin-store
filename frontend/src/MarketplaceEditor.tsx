@@ -261,6 +261,14 @@ export function MarketplaceEditor({
                 onFailure={() => change({ ...ch, articleCheck: "failed" })}
                 onResult={(remote) => {
                   if (remote) onCardResolved(channel, remote);
+                  else if (
+                    channel === "wb" &&
+                    linked.wb &&
+                    linked.wb !== "!ambiguous" &&
+                    ch.article?.trim() === ch.linkedArticle &&
+                    !ch.staleLinkId
+                  )
+                    change({ ...ch, articleCheck: "failed", existingId: linked.wb });
                   else
                     change({
                       ...ch,

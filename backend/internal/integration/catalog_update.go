@@ -7,12 +7,39 @@ import (
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // Hydrate updates from the existing remote card. Missing creation-form fields
 // must not erase remote characteristics, barcode, category, sizes or documents.
 func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, r ce.Request) (ce.Request, ce.RemoteIDs, error) {
+	if ch == "wb" {
+		id := strings.TrimSpace(r.ExistingID)
+		article := r.SellerArticle(ch)
+		var snapshot *wbCatalogCard
+		var err error
+		if nmID, parseErr := strconv.ParseInt(id, 10, 64); parseErr == nil && nmID > 0 && article != "" && article != id {
+			snapshot, err = p.findLinkedWBCard(ctx, id, article)
+			if err == nil && snapshot != nil && snapshot.ids.ProductID != id {
+				return r, ce.RemoteIDs{}, errors.New("связанный товар Wildberries изменился; проверьте привязку")
+			}
+		} else {
+			snapshot, err = p.findWBCard(ctx, id, wbArticleOrID)
+		}
+		if err != nil {
+			return r, ce.RemoteIDs{}, err
+		}
+		if snapshot == nil {
+			return r, ce.RemoteIDs{}, errors.New("связанная карточка Wildberries не найдена")
+		}
+		var card map[string]any
+		if err := json.Unmarshal(snapshot.raw, &card); err != nil {
+			return r, snapshot.ids, err
+		}
+		return p.hydrateSnapshot(ctx, ch, r, snapshot.ids, card)
+	}
+
 	ids, e := p.lookup(ctx, ch, r.ExistingID, false)
 	if e != nil {
 		return r, ids, e
@@ -20,40 +47,19 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 	if ids.ProductID == "" || ids.ProductID == "0" {
 		return r, ids, errors.New("связанная карточка не найдена на площадке")
 	}
-	var card map[string]any
-	if ch == "wb" {
-		var out struct {
-			Cards []map[string]any `json:"cards"`
-		}
-		e = p.read(ctx, ch, "/content/v2/get/cards/list", map[string]any{"settings": map[string]any{"cursor": map[string]any{"limit": 100}, "filter": map[string]any{"textSearch": ids.ProductID, "withPhoto": -1}}}, &out)
-		if e != nil {
-			return r, ids, e
-		}
-		for _, item := range out.Cards {
-			if numericID(item["nmID"]) == ids.ProductID {
-				card = item
-				break
-			}
-		}
-	} else {
-		var out struct {
-			Result []map[string]any `json:"result"`
-		}
-		e = p.read(ctx, ch, "/v4/product/info/attributes", map[string]any{"filter": map[string]any{"offer_id": []string{ids.OfferID}, "visibility": "ALL"}, "limit": 100, "last_id": ""}, &out)
-		if e != nil {
-			return r, ids, e
-		}
-		for _, item := range out.Result {
-			if item["offer_id"] == ids.OfferID {
-				card = item
-				break
-			}
+	var out struct {
+		Result []map[string]any `json:"result"`
+	}
+	e = p.read(ctx, ch, "/v4/product/info/attributes", map[string]any{"filter": map[string]any{"offer_id": []string{ids.OfferID}, "visibility": "ALL"}, "limit": 100, "last_id": ""}, &out)
+	if e != nil {
+		return r, ids, e
+	}
+	for _, item := range out.Result {
+		if item["offer_id"] == ids.OfferID {
+			return p.hydrateSnapshot(ctx, ch, r, ids, item)
 		}
 	}
-	if card == nil {
-		return r, ids, errors.New("не удалось получить характеристики связанной карточки")
-	}
-	return p.hydrateSnapshot(ctx, ch, r, ids, card)
+	return r, ids, errors.New("не удалось получить характеристики связанной карточки")
 }
 
 func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.Request, ids ce.RemoteIDs, card map[string]any) (ce.Request, ce.RemoteIDs, error) {
@@ -391,7 +397,13 @@ func (p *CatalogPublisher) findLinkedWBCard(ctx context.Context, id, article str
 	}
 	// The old nmID can now belong to a different seller article. Route by the
 	// saved article and never write to that unrelated card.
-	return p.findWBCard(ctx, article, wbExactArticle)
+	card, err = p.findWBCard(ctx, article, wbExactArticle)
+	if err != nil || card != nil {
+		return card, err
+	}
+	// WB can omit a saved card from both filtered searches. Check its
+	// main catalogue before treating the seller article as available again.
+	return p.searchWBCard(ctx, "", article, wbExactArticle)
 }
 
 // ReadEditorCardByArticle matches seller identity exactly, including numeric articles.

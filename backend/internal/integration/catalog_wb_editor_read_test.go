@@ -65,6 +65,7 @@ func TestWBEditorCardUsesExactSnapshot(t *testing.T) {
 		{"article", true, []string{"самшит"}, []string{card}, ""},
 		{"linked ID", false, []string{"82"}, []string{card}, ""},
 		{"same ID via article", false, []string{"82", "самшит"}, []string{empty, card}, ""},
+		{"same ID absent from both filtered searches", false, []string{"82", "самшит", ""}, []string{empty, empty, card}, ""},
 		{"different ID via article", false, []string{"82", "самшит"}, []string{empty, strings.Replace(card, `"nmID":82`, `"nmID":81`, 1)}, ""},
 		{"old ID reused with another vendorCode", false, []string{"82", "самшит"}, []string{strings.Replace(card, `"vendorCode":"самшит"`, `"vendorCode":"другой"`, 1), strings.Replace(card, `"nmID":82`, `"nmID":81`, 1)}, ""},
 		{"number belongs to another seller article", false, []string{"82", "самшит"}, []string{strings.NewReplacer(`"nmID":82`, `"nmID":99`, `"vendorCode":"самшит"`, `"vendorCode":"82"`).Replace(card), card}, ""},
@@ -122,5 +123,50 @@ func TestWBEditorCardUsesExactSnapshot(t *testing.T) {
 				t.Fatalf("карточка: %q, %q, %q, ошибка %v", name, description, id, err)
 			}
 		})
+	}
+}
+
+func TestWBUpdateReusesVerifiedCardWhenSellerArticleSearchOmitsIt(t *testing.T) {
+	p := NewMockCatalog()
+	request := cardFixture("wb")
+	transport := p.Executor.client.Transport.(*catalogMockTransport)
+	article := request.SellerArticle("wb")
+	transport.cards["wb:"+article] = mockCard{
+		ID: 82, Offer: article, Barcode: request.Barcode,
+		Document: map[string]any{"subjectID": 900003, "title": request.Name},
+	}
+	var searches []string
+	p.Executor.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/content/v2/get/cards/list" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(raw)))
+			var q struct {
+				Settings struct{ Filter struct{ TextSearch string } }
+			}
+			if err := json.Unmarshal(raw, &q); err != nil {
+				t.Fatal(err)
+			}
+			searches = append(searches, q.Settings.Filter.TextSearch)
+			if q.Settings.Filter.TextSearch == article {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"cards":[]}`)), Header: http.Header{}}, nil
+			}
+		}
+		return transport.RoundTrip(r)
+	})
+	request.Action, request.ExistingID = "update", "82"
+	prepared, err := p.Advance(t.Context(), "wb", request, ce.Progress{})
+	if err != nil || prepared.Progress.Stage != "update" || !slices.Equal(searches, []string{"82"}) {
+		t.Fatalf("preparing update %+v, searches %v, error %v", prepared, searches, err)
+	}
+	result, err := p.Advance(t.Context(), "wb", request, prepared.Progress)
+	if err != nil || result.Progress.Stage != "reconcile" || !slices.Equal(searches, []string{"82", "82"}) {
+		t.Fatalf("sending update %+v, searches %v, error %v", result, searches, err)
+	}
+	checked, err := p.Advance(t.Context(), "wb", request, result.Progress)
+	if err != nil || checked.Progress.Stage != "media" || !slices.Equal(searches, []string{"82", "82", "82"}) {
+		t.Fatalf("checking update %+v, searches %v, error %v", checked, searches, err)
 	}
 }

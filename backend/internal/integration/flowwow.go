@@ -81,7 +81,10 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		failure := &FlowwowError{Status: resp.StatusCode}
-		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+		if resp.StatusCode == http.StatusLocked {
+			failure.Operation = requestPath(path)
+		}
+		if resp.StatusCode == 400 || resp.StatusCode == 422 || resp.StatusCode == http.StatusLocked {
 			var diagnostic struct {
 				Message string `json:"message"`
 				Fields  []struct {
@@ -110,12 +113,16 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 }
 
 type FlowwowError struct {
-	Status  int
-	Message string
+	Status    int
+	Message   string
+	Operation string
 }
 
 func (e *FlowwowError) Error() string {
 	message := fmt.Sprintf("Flowwow: API вернул HTTP %d", e.Status)
+	if e.Operation != "" {
+		message += " (" + e.Operation + ")"
+	}
 	if e.Message != "" {
 		message += " — " + e.Message
 	}

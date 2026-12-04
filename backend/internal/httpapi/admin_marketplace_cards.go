@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"net/http"
@@ -48,7 +49,15 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 			return
 		}
 		if channel := r.URL.Query().Get("channel"); channel != "" {
-			readExactArticle(w, r, source, flowwow, view.PublicationMode)
+			linkedWBID := ""
+			if article := strings.TrimSpace(r.URL.Query().Get("article")); channel == "wb" && article == view.Articles[variant][channel] {
+				// Old catalogue links can store the seller article in place of nmID.
+				linked := links[channel]
+				if nmID, err := strconv.ParseInt(linked, 10, 64); err == nil && nmID > 0 && linked != article {
+					linkedWBID = linked
+				}
+			}
+			readExactArticle(w, r, source, flowwow, view.PublicationMode, linkedWBID)
 			return
 		}
 		cards := map[string]ce.RemoteCard{}
@@ -188,10 +197,10 @@ func editorArticleHandler(h adminHandlers, source editorReferenceSource, flowwow
 		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
 			return
 		}
-		readExactArticle(w, r, source, flowwow, "")
+		readExactArticle(w, r, source, flowwow, "", "")
 	}
 }
-func readExactArticle(w http.ResponseWriter, r *http.Request, source editorReferenceSource, flowwow flowwowService, mode string) {
+func readExactArticle(w http.ResponseWriter, r *http.Request, source editorReferenceSource, flowwow flowwowService, mode, linkedWBID string) {
 	channel := r.URL.Query().Get("channel")
 	article := strings.TrimSpace(r.URL.Query().Get("article"))
 	if (channel != "wb" && channel != "ozon" && channel != "flowwow") || article == "" || len(article) > 500 {
@@ -208,7 +217,21 @@ func readExactArticle(w http.ResponseWriter, r *http.Request, source editorRefer
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	card, err := reader.ReadEditorCardByArticle(ctx, channel, article)
+	var card *ce.RemoteCard
+	var err error
+	if linked, ok := source.(editorCardSource); ok && linkedWBID != "" {
+		var verified ce.RemoteCard
+		verified, err = linked.ReadLinkedEditorCard(ctx, channel, linkedWBID, article)
+		if err == nil {
+			if verified.ExternalIDs.ProductID == linkedWBID && verified.ExternalIDs.OfferID == article {
+				card = &verified
+			} else {
+				err = errors.New("Wildberries не подтвердил сохранённую связь. Повторите загрузку данных площадки.")
+			}
+		}
+	} else {
+		card, err = reader.ReadEditorCardByArticle(ctx, channel, article)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, errorResponse{Error: err.Error()})
 		return

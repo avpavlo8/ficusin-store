@@ -409,6 +409,23 @@ func TestFlowwowDefinitiveCreateRejectionCanBeCorrected(t *testing.T) {
 	}
 }
 
+func TestFlowwowLockedReportsTheRejectedOperation(t *testing.T) {
+	c := NewFlowwowClient("private-token", "1")
+	c.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusLocked,
+			Body:       io.NopCloser(strings.NewReader(`{"message":"Shop locked","fields":[{"path":"shop","messages":["private-token"]}]}`)),
+			Header:     http.Header{},
+		}, nil
+	})
+	_, err := c.Reference(t.Context(), "attributes", "14")
+	if err == nil || !strings.Contains(err.Error(), "423 (categories/subCategoryProperties)") ||
+		!strings.Contains(err.Error(), "Shop locked") || strings.Contains(err.Error(), "private-token") ||
+		strings.Contains(err.Error(), "subCategoryId") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestFoundFlowwowArticleKeepsItsOwnTextsAndUnknownProperties(t *testing.T) {
 	c := NewMockFlowwowClient()
 	r := flowwowFixtureRequest()

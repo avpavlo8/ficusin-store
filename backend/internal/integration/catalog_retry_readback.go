@@ -17,7 +17,7 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 	if s.IDs.OfferID == "" || s.IDs.ProductID == "" {
 		return result("needs_attention", "Не сохранился идентификатор отправленной карточки. Проверьте связь с площадкой.")
 	}
-	ids, err := p.lookup(ctx, channel, s.IDs.OfferID, true)
+	ids, err := p.lookupCatalogTarget(ctx, channel, s.IDs)
 	if err != nil {
 		return ce.Result{Progress: s}, err
 	}
@@ -100,7 +100,10 @@ func (p *CatalogPublisher) verifyWBContent(ctx context.Context, s ce.Progress) (
 	if s.UpdateRequest == nil || s.IDs.ProductID == "" || s.IDs.OfferID == "" {
 		return result("needs_attention", "Не удалось определить карточку Wildberries, на которую отправили изменения.")
 	}
-	live, ids, err := p.hydrateCatalogUpdate(ctx, "wb", ce.Request{ExistingID: s.IDs.ProductID})
+	live, ids, err := p.hydrateCatalogUpdate(ctx, "wb", ce.Request{
+		ExistingID: s.IDs.ProductID,
+		Channel:    ce.Channel{Article: &s.IDs.OfferID},
+	})
 	if err != nil {
 		return ce.Result{Progress: s}, err
 	}

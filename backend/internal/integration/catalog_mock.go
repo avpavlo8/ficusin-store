@@ -272,7 +272,7 @@ func (m *catalogMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		json.Unmarshal(raw, &body)
 		cards := []any{}
 		for key, c := range m.cards {
-			if strings.HasPrefix(key, "wb:") && (c.Offer == body.Settings.Filter.Text || fmt.Sprint(c.ID) == body.Settings.Filter.Text) {
+			if strings.HasPrefix(key, "wb:") && (body.Settings.Filter.Text == "" || c.Offer == body.Settings.Filter.Text || fmt.Sprint(c.ID) == body.Settings.Filter.Text) {
 				doc := map[string]any{}
 				for key, value := range c.Document {
 					doc[key] = value
