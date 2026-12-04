@@ -100,12 +100,35 @@ func testCashierReservations(t *testing.T, pool *pgxpool.Pool) {
  INSERT INTO order_items VALUES(20001,20001,20001,'Counter fixture','D13',2,10),
  (20002,20002,20001,'Old issued fixture','D13',3,10),(20003,20003,20001,'Old cancelled fixture','D13',4,10);`)
 	exec(string(raw))
+	discountSync, e := os.ReadFile("../../../timeweb/migrations/20261209_z_discount_stock.sql")
+	if e != nil {
+		t.Fatal(e)
+	}
+	exec(string(discountSync))
 	free := func() int64 {
 		return value(`SELECT available_qty FROM order_sale_inventory WHERE warehouse_id=1 AND variant_id=20001`)
 	}
 	if free() != 8 || value(`SELECT COUNT(*) FROM cashier_stock_reservations`) != 1 || value(`SELECT available_qty FROM inventory WHERE variant_id=20001`) != 10 {
 		t.Fatal("cutover changed physical stock or enrolled historical completed/cancelled orders")
 	}
+	t.Run("a discount specimen never reserves the regular shelf", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		_, err = tx.Exec(ctx, `INSERT INTO orders(id,order_number,payment_method,payment_status,status,delivery_method) VALUES
+			(25101,'RETURN-ONLY','on_delivery','on_delivery','new','pickup'),(25102,'RETURN-MIXED','on_delivery','on_delivery','new','pickup');
+			INSERT INTO order_items VALUES (25101,25101,20001,'Plant RET-1','discount:1',1,5,1),(25102,25102,20001,'Plant','D13',1,10,NULL),(25103,25102,20001,'Plant RET-2','discount:2',1,6,2);`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reservations, quantity int
+		err = tx.QueryRow(ctx, `SELECT COUNT(DISTINCT r.id),COALESCE(SUM(l.quantity-l.released_quantity),0) FROM cashier_stock_reservations r LEFT JOIN cashier_stock_layers l ON l.reservation_id=r.id WHERE r.order_id IN (25101,25102)`).Scan(&reservations, &quantity)
+		if err != nil || reservations != 1 || quantity != 1 {
+			t.Fatalf("regular cashier reservations=%d quantity=%d: %v", reservations, quantity, err)
+		}
+	})
 	if e := RefreshDispatchControl(ctx, pool, DispatchControl{Mode: "mock", Enabled: true, SiteWarehouseID: 1}); e != nil {
 		t.Fatal(e)
 	}

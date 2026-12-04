@@ -9,7 +9,7 @@ export function OrderProductLink({
   };
 }) {
   const href = item.productCode
-    ? `/product/${encodeURIComponent(item.productCode)}${item.sku ? `?sku=${encodeURIComponent(item.sku)}` : ""}`
+    ? `/product/${encodeURIComponent(item.productCode)}${item.sku && !item.sku.startsWith("discount:") ? `?sku=${encodeURIComponent(item.sku)}` : ""}`
     : item.productId
       ? `/admin?section=products&product=${item.productId}`
       : "";

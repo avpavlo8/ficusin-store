@@ -2,7 +2,13 @@ import { ReturnReceiptBadge } from "./ReturnState";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, Dialog } from "./adminShared";
 import { downloadReturnLabels, returnMoney } from "./returnHelpers";
-import { plantCount, returnConditions, returnChannels, returnDate } from "./returnWorkspace";
+import {
+  plantCount,
+  returnConditions,
+  returnChannels,
+  returnDate,
+  returnSaleLabel,
+} from "./returnWorkspace";
 import { ReturnNumberInput } from "./ReturnNumberInput";
 import { CatalogSearch } from "./CatalogSearch";
 import type {
@@ -82,6 +88,10 @@ export function ReturnIntakeDialog({
 }) {
   const [products, setProducts] = useState<ReturnProduct[]>([]);
   const [intake, setIntake] = useState<ReturnIntake>();
+  const unitsById = useMemo(
+    () => new Map(intake?.items.map((item) => [item.id, item])),
+    [intake?.items],
+  );
   const [data, setData] = useState<ReturnIntakeData>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -336,7 +346,9 @@ export function ReturnIntakeDialog({
       setIntake(next);
       if (labels)
         await downloadReturnLabels(
-          next.items.filter((item) => item.condition === "restoring").map((item) => item.id),
+          next.items
+            .filter((item) => !item.saleStatus && item.condition === "restoring")
+            .map((item) => item.id),
           includeDate,
         );
       else if (!receipt) onCreated(next.items);
@@ -374,13 +386,14 @@ export function ReturnIntakeDialog({
     for (const item of intake.items) {
       const group = rows.find(
         (row) =>
+          !item.saleStatus &&
+          !unitsById.get(row.itemIds?.[0] ?? 0)?.saleStatus &&
           row.quantity < 100 &&
           row.variantId === item.variantId &&
           row.condition === item.condition &&
           row.comment === item.comment &&
           (row.discountPercent || 0) === (item.discountPercent || 0) &&
-          intake.items.find((unit) => unit.id === row.itemIds?.[0])?.receiptStatus ===
-            item.receiptStatus,
+          unitsById.get(row.itemIds?.[0] ?? 0)?.receiptStatus === item.receiptStatus,
       );
       if (group) {
         group.quantity++;
@@ -468,6 +481,11 @@ export function ReturnIntakeDialog({
       setBusy(false);
     }
   };
+  const hasOrderedItems = intake?.items.some((item) => item.saleStatus);
+  const saleLabelForRow = (row: ReturnIntakeRow) => {
+    const unit = unitsById.get(row.itemIds?.[0] ?? 0);
+    return unit ? returnSaleLabel(unit) : "";
+  };
   const rowLinked = (row: ReturnIntakeRow) =>
     Boolean(
       row.itemIds?.some((id) =>
@@ -475,11 +493,16 @@ export function ReturnIntakeDialog({
       ),
     );
   const rowFixed = (row: ReturnIntakeRow) =>
-    rowLinked(row) || (editing && Boolean(row.itemIds?.length) && !canDelete);
+    Boolean(saleLabelForRow(row)) ||
+    rowLinked(row) ||
+    (editing && Boolean(row.itemIds?.length) && !canDelete);
   const eligibleNames =
     intake?.status === "saved"
       ? intake.items
-          .filter((item) => item.condition === "ready" && item.receiptStatus === "none")
+          .filter(
+            (item) =>
+              !item.saleStatus && item.condition === "ready" && item.receiptStatus === "none",
+          )
           .reduce((result, item) => {
             const name = [item.productName, item.label].filter(Boolean).join(" · ");
             result.set(name, (result.get(name) || 0) + 1);
@@ -488,8 +511,9 @@ export function ReturnIntakeDialog({
       : undefined;
   const readyQuantity =
     intake?.status === "saved"
-      ? intake.items.filter((item) => item.condition === "ready" && item.receiptStatus === "none")
-          .length
+      ? intake.items.filter(
+          (item) => !item.saleStatus && item.condition === "ready" && item.receiptStatus === "none",
+        ).length
       : data?.rows
           .filter((row) => row.condition === "ready" && row.variantId)
           .reduce((sum, row) => sum + row.quantity, 0) || 0;
@@ -499,7 +523,7 @@ export function ReturnIntakeDialog({
     data?.rows.filter((row) => row.variantId > 0).reduce((sum, row) => sum + row.quantity, 0) || 0;
   const unfilled = data?.rows.filter((row) => !row.variantId).length || 0;
   const printable = isSaved
-    ? intake.items.some((item) => item.condition === "restoring")
+    ? intake.items.some((item) => !item.saleStatus && item.condition === "restoring")
     : Boolean(data?.rows.some((row) => row.condition === "restoring" && row.variantId));
   const readOnly = isSaved && !editing;
   return (
@@ -546,7 +570,7 @@ export function ReturnIntakeDialog({
                       <select
                         aria-label="Канал"
                         value={data.channel}
-                        disabled={busy}
+                        disabled={busy || hasOrderedItems}
                         onChange={(event) =>
                           update({
                             ...data,
@@ -587,7 +611,7 @@ export function ReturnIntakeDialog({
                         maxLength={4000}
                         placeholder="Например: возврат покупателя в магазине"
                         value={data.channelComment}
-                        disabled={busy}
+                        disabled={busy || hasOrderedItems}
                         onChange={(event) =>
                           update({ ...data, channelComment: event.target.value })
                         }
@@ -657,7 +681,9 @@ export function ReturnIntakeDialog({
                             {item.productName} {item.label}
                           </strong>
                           <small>{item.article}</small>
-                          <span>{returnConditions[item.condition].label}</span>
+                          <span>
+                            {returnSaleLabel(item) || returnConditions[item.condition].label}
+                          </span>
                           {item.condition === "ready" && <ReturnReceiptBadge item={item} />}
                         </div>
                         <button type="button" onClick={() => onItem?.(item)}>
@@ -687,7 +713,9 @@ export function ReturnIntakeDialog({
                         >
                           <td data-label="Название">
                             <fieldset
-                              disabled={busy || (editing && rowLinked(row))}
+                              disabled={
+                                busy || Boolean(saleLabelForRow(row)) || (editing && rowLinked(row))
+                              }
                               aria-invalid={invalidRows.includes(row.key) && !row.variantId}
                               aria-describedby={
                                 invalidRows.includes(row.key)
@@ -734,6 +762,7 @@ export function ReturnIntakeDialog({
                                 )}
                               </small>
                             )}
+                            {saleLabelForRow(row) && <small>{saleLabelForRow(row)}</small>}
                             {invalidRows.includes(row.key) && (
                               <small
                                 className="return-inline-error"
@@ -766,7 +795,7 @@ export function ReturnIntakeDialog({
                             <select
                               aria-label={`Состояние ${index + 1}`}
                               value={row.condition}
-                              disabled={busy}
+                              disabled={busy || Boolean(saleLabelForRow(row))}
                               onChange={(event) =>
                                 updateRow(row.key, {
                                   condition: event.target.value as ReturnIntakeRow["condition"],
@@ -799,7 +828,7 @@ export function ReturnIntakeDialog({
                                       : undefined
                                   }
                                   value={row.discountPercent || 0}
-                                  disabled={busy}
+                                  disabled={busy || Boolean(saleLabelForRow(row))}
                                   onFocus={(event) => event.target.select()}
                                   onValue={(discountPercent) =>
                                     updateRow(row.key, { discountPercent })
@@ -828,7 +857,7 @@ export function ReturnIntakeDialog({
                               maxLength={4000}
                               value={row.comment}
                               placeholder="По растению"
-                              disabled={busy}
+                              disabled={busy || Boolean(saleLabelForRow(row))}
                               onChange={(event) =>
                                 updateRow(row.key, { comment: event.target.value })
                               }

@@ -64,7 +64,7 @@ func TestRealizationIntentsPostgres(t *testing.T) {
  CREATE TABLE products(id BIGINT PRIMARY KEY,saby_fields TEXT[]);INSERT INTO products VALUES(1,ARRAY['stock']);
  CREATE TABLE saby_nomenclature(saby_id TEXT PRIMARY KEY,missing_since TIMESTAMPTZ);INSERT INTO saby_nomenclature VALUES('3980',NULL),('3981',NULL),('4000',NULL);
  CREATE TABLE product_variants(id BIGINT PRIMARY KEY,saby_id TEXT,product_id BIGINT DEFAULT 1);INSERT INTO product_variants VALUES(1,'3980'),(2,NULL);
- CREATE TABLE order_items(id BIGINT PRIMARY KEY,order_id BIGINT,variant_id BIGINT,product_name TEXT,sku TEXT,quantity INTEGER,unit_price NUMERIC(12,2));
+ CREATE TABLE order_items(id BIGINT PRIMARY KEY,order_id BIGINT,variant_id BIGINT,product_name TEXT,sku TEXT,quantity INTEGER,unit_price NUMERIC(12,2),discount_return_id BIGINT);
  CREATE TABLE shipment_offers(id BIGINT PRIMARY KEY,order_id BIGINT,status TEXT,delivery_method TEXT,cdek_status TEXT,created_at TIMESTAMPTZ DEFAULT now(),cdek_uuid TEXT DEFAULT '',cdek_create_state TEXT DEFAULT '');
  CREATE TABLE shipment_offer_items(order_item_id BIGINT,shipment_offer_id BIGINT,variant_id BIGINT,product_name TEXT,sku TEXT,quantity INTEGER,unit_price NUMERIC(12,2));`)
 	migration, err := os.ReadFile("../../../timeweb/migrations/20261113_order_sale_intents.sql")

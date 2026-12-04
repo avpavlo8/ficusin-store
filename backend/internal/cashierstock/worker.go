@@ -93,7 +93,7 @@ func ReadRequest(ctx context.Context, tx pgx.Tx, id int64, config Config, buyerI
 	rows, err := tx.Query(ctx, `SELECT COALESCE((SELECT CASE WHEN COUNT(DISTINCT external_id)=1 THEN MIN(external_id) ELSE '' END
  FROM product_external_ids WHERE variant_id=oi.variant_id AND provider='saby' AND id_type='id' AND status='active' HAVING COUNT(*)>0),
  (SELECT saby_id FROM product_variants WHERE id=oi.variant_id),''),oi.quantity,oi.unit_price::TEXT
- FROM order_items oi WHERE oi.order_id=$1 ORDER BY oi.id`, r.OrderID)
+ FROM order_items oi WHERE oi.order_id=$1 AND oi.discount_return_id IS NULL ORDER BY oi.id`, r.OrderID)
 	if err != nil {
 		return r, err
 	}
@@ -137,6 +137,17 @@ func ReadRequest(ctx context.Context, tx pgx.Tx, id int64, config Config, buyerI
 		}
 		return r.Lines[i].NomenclatureID < r.Lines[j].NomenclatureID
 	})
+	if len(r.Lines) == 0 {
+		var hasReturn bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM order_items WHERE order_id=$1 AND discount_return_id IS NOT NULL)`, r.OrderID).Scan(&hasReturn); err != nil {
+			return r, err
+		}
+		if hasReturn {
+			// A previous ordinary reservation, if any, must be released.
+			r.Terminal = "cancelled"
+			return r, nil
+		}
+	}
 	if len(r.Lines) == 0 || len(r.Lines) > 1000 {
 		return r, errors.New("Состав заказа для резерва СБИС пуст или слишком велик")
 	}

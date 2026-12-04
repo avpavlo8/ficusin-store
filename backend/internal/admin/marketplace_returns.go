@@ -18,9 +18,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type MarketplaceReturn struct {
+	OrderNumber        string          `json:"orderNumber,omitempty"`
+	SaleStatus         string          `json:"saleStatus,omitempty"`
 	Barcode            string          `json:"barcode,omitempty"`
 	Version            string          `json:"version"`
 	PublicComment      string          `json:"publicComment"`
@@ -183,6 +186,28 @@ func (repository *PostgresRepository) CreateMarketplaceReturns(ctx context.Conte
 	return result, nil
 }
 
+// The caller holds the return row lock shared with checkout. Check the claim
+// in a fresh statement, including one that committed while acquiring that lock.
+func ensureUnclaimedReturn(ctx context.Context, tx pgx.Tx, id int64) error {
+	var number string
+	err := tx.QueryRow(ctx, `SELECT order_number FROM discount_plant_claims WHERE return_id=$1`, id).Scan(&number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("экземпляр находится в заказе %s", number)
+}
+
+func returnWriteError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "discount_return_in_order" {
+		return errors.New(pgErr.Message)
+	}
+	return err
+}
+
 func (repository *PostgresRepository) UpdateMarketplaceReturn(ctx context.Context, actor Actor, id int64, input ReturnUpdate) (MarketplaceReturn, error) {
 	if !Can(actor.Role, PermissionReturnsEdit) {
 		return MarketplaceReturn{}, ErrForbidden
@@ -200,6 +225,9 @@ func (repository *PostgresRepository) UpdateMarketplaceReturn(ctx context.Contex
 	defer func() { _ = tx.Rollback(ctx) }()
 	var before, receipt string
 	if err := tx.QueryRow(ctx, `SELECT condition,receipt_status FROM marketplace_returns WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before, &receipt); err != nil {
+		return MarketplaceReturn{}, err
+	}
+	if err := ensureUnclaimedReturn(ctx, tx, id); err != nil {
 		return MarketplaceReturn{}, err
 	}
 	if input.DiscountPercent != nil && (*input.DiscountPercent < 0 || *input.DiscountPercent > 100) {
@@ -265,6 +293,9 @@ func (repository *PostgresRepository) writeReturnPhoto(ctx context.Context, acto
 	if err = tx.QueryRow(ctx, `SELECT id FROM marketplace_returns WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&locked); err != nil {
 		return MarketplaceReturn{}, err
 	}
+	if err := ensureUnclaimedReturn(ctx, tx, id); err != nil {
+		return MarketplaceReturn{}, err
+	}
 	if replacePhotoID > 0 {
 		command, err := tx.Exec(ctx, `UPDATE marketplace_return_photos SET deleted_at=CURRENT_TIMESTAMP WHERE id=$1 AND marketplace_return_id=$2 AND deleted_at IS NULL`, replacePhotoID, id)
 		if err != nil {
@@ -317,7 +348,10 @@ func (repository *PostgresRepository) ReturnProducts(ctx context.Context, query 
 }
 
 func (repository *PostgresRepository) MarketplaceReturns(ctx context.Context, status, channel, query string) ([]MarketplaceReturn, error) {
-	rows, err := repository.pool.Query(ctx, `SELECT r.id FROM marketplace_returns r JOIN product_variants v ON v.id=r.canonical_variant_id JOIN products p ON p.id=v.product_id WHERE r.deleted_at IS NULL AND ($1='' OR r.condition=$1) AND ($2='' OR r.channel=$2) AND ($3='' OR p.name ILIKE '%'||$3||'%' OR r.source_shipment_id ILIKE '%'||$3||'%' OR r.source_return_id ILIKE '%'||$3||'%') ORDER BY r.returned_at DESC,r.id DESC LIMIT 500`, status, channel, strings.TrimSpace(query))
+	rows, err := repository.pool.Query(ctx, `SELECT r.id FROM marketplace_returns r JOIN product_variants v ON v.id=r.canonical_variant_id JOIN products p ON p.id=v.product_id LEFT JOIN discount_plant_claims claim ON claim.return_id=r.id
+ WHERE r.deleted_at IS NULL AND (
+   (claim.return_id IS NULL AND ($1='' OR r.condition=$1)) OR (claim.return_id IS NOT NULL AND $1=CASE WHEN claim.sold THEN 'sold' ELSE 'ordered' END))
+ AND ($2='' OR r.channel=$2) AND ($3='' OR p.name ILIKE '%'||$3||'%' OR r.source_shipment_id ILIKE '%'||$3||'%' OR r.source_return_id ILIKE '%'||$3||'%') ORDER BY r.returned_at DESC,r.id DESC LIMIT 500`, status, channel, strings.TrimSpace(query))
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +383,9 @@ func (repository *PostgresRepository) MarketplaceReturn(ctx context.Context, id 
 func (repository *PostgresRepository) marketplaceReturn(ctx context.Context, id int64, archived bool) (MarketplaceReturn, error) {
 	item := MarketplaceReturn{PhotoIDs: []int64{}, History: []ReturnHistory{}}
 	var unitCost sql.NullFloat64
-	err := repository.pool.QueryRow(ctx, `SELECT r.id,r.channel,r.source_return_id,r.source_shipment_id,r.source_unit_index,r.sales_event_id,r.canonical_variant_id,p.name,COALESCE(v.sku,''),r.returned_at::TEXT,r.condition,r.comment,r.unit_cost_rub_snapshot::DOUBLE PRECISION,r.cost_outcome,r.financial_status,r.receipt_status,r.receipt_external_url,r.channel_comment,COALESCE(v.label,''),COALESCE(r.retail_price_minor_snapshot,v.base_price_minor)::DOUBLE PRECISION/100,r.discount_percent,COALESCE(r.intake_id::TEXT,''),r.public_comment,r.deleted_at,r.updated_at::TEXT FROM marketplace_returns r JOIN product_variants v ON v.id=r.canonical_variant_id JOIN products p ON p.id=v.product_id WHERE r.id=$1 AND (r.deleted_at IS NULL OR $2)`, id, archived).Scan(&item.ID, &item.Channel, &item.SourceReturnID, &item.SourceShipmentID, &item.SourceUnitIndex, &item.SalesEventID, &item.VariantID, &item.ProductName, &item.SKU, &item.ReturnedAt, &item.Condition, &item.Comment, &unitCost, &item.CostOutcome, &item.FinancialStatus, &item.ReceiptStatus, &item.ReceiptExternalURL, &item.ChannelComment, &item.Label, &item.Price, &item.DiscountPercent, &item.IntakeID, &item.PublicComment, &item.DeletedAt, &item.Version)
+	err := repository.pool.QueryRow(ctx, `SELECT r.id,r.channel,r.source_return_id,r.source_shipment_id,r.source_unit_index,r.sales_event_id,r.canonical_variant_id,p.name,COALESCE(v.sku,''),r.returned_at::TEXT,r.condition,r.comment,r.unit_cost_rub_snapshot::DOUBLE PRECISION,r.cost_outcome,r.financial_status,r.receipt_status,r.receipt_external_url,r.channel_comment,COALESCE(v.label,''),COALESCE(r.retail_price_minor_snapshot,v.base_price_minor)::DOUBLE PRECISION/100,r.discount_percent,COALESCE(r.intake_id::TEXT,''),r.public_comment,r.deleted_at,r.updated_at::TEXT,COALESCE(claim.order_number,''),
+ CASE WHEN claim.return_id IS NULL THEN '' WHEN claim.sold THEN 'sold' ELSE 'ordered' END
+ FROM marketplace_returns r LEFT JOIN discount_plant_claims claim ON claim.return_id=r.id JOIN product_variants v ON v.id=r.canonical_variant_id JOIN products p ON p.id=v.product_id WHERE r.id=$1 AND (r.deleted_at IS NULL OR $2)`, id, archived).Scan(&item.ID, &item.Channel, &item.SourceReturnID, &item.SourceShipmentID, &item.SourceUnitIndex, &item.SalesEventID, &item.VariantID, &item.ProductName, &item.SKU, &item.ReturnedAt, &item.Condition, &item.Comment, &unitCost, &item.CostOutcome, &item.FinancialStatus, &item.ReceiptStatus, &item.ReceiptExternalURL, &item.ChannelComment, &item.Label, &item.Price, &item.DiscountPercent, &item.IntakeID, &item.PublicComment, &item.DeletedAt, &item.Version, &item.OrderNumber, &item.SaleStatus)
 	if err != nil {
 		return item, err
 	}

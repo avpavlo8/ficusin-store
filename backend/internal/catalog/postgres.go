@@ -46,7 +46,11 @@ func (repository *PostgresRepository) CartProducts(ctx context.Context, skus []s
 		FROM product_variants variant
 		JOIN products product ON product.id=variant.product_id
 		WHERE variant.sku=ANY($1)
-		ORDER BY product.product_code, variant.id
+		UNION ALL
+		SELECT cart_key, cart_key, product_name, CONCAT_WS(' · ',NULLIF(label,''),article), discounted_price_minor, image, 1, TRUE
+		FROM available_discount_plants
+		WHERE cart_key=ANY($1)
+		ORDER BY 1, 2
 	`, skus)
 	if err != nil {
 		return nil, fmt.Errorf("query cart products: %w", err)

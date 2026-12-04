@@ -21,6 +21,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/payment"
 	"github.com/avpavlo8/ficusin-store/backend/internal/settings"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -77,8 +78,9 @@ type CustomerInput struct {
 }
 
 type ItemInput struct {
-	ID       string
-	Quantity int
+	ExpectedUnitPriceMinor *int64
+	ID                     string
+	Quantity               int
 }
 
 type CDEKInput struct {
@@ -124,16 +126,17 @@ func boolToInt(value bool) int {
 }
 
 type purchasableItem struct {
-	ID            string // immutable SKU snapshot
-	ProductID     int64
-	VariantID     int64
-	VariantLabel  string
-	HeightCM      *int
-	PotDiameterCM *int
-	Name          string
-	PriceMinor    int64
-	Quantity      int
-	Parcel        integration.Parcel
+	ID               string // immutable SKU snapshot
+	ProductID        int64
+	VariantID        int64
+	DiscountReturnID *int64
+	VariantLabel     string
+	HeightCM         *int
+	PotDiameterCM    *int
+	Name             string
+	PriceMinor       int64
+	Quantity         int
+	Parcel           integration.Parcel
 	// Preorder means the shelf could not cover this line. The order still
 	// goes through; the manager names the date.
 	Preorder bool
@@ -169,7 +172,8 @@ func mergeItems(requested []ItemInput) []ItemInput {
 			continue
 		}
 		position[id] = len(merged)
-		merged = append(merged, ItemInput{ID: id, Quantity: item.Quantity})
+		item.ID = id
+		merged = append(merged, item)
 	}
 	return merged
 }
@@ -384,6 +388,9 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	}
 	hasPreorder := false
 	for index := range items {
+		if items[index].DiscountReturnID != nil {
+			continue
+		}
 		preorder, err := needsPreorder(ctx, transaction, items[index])
 		if err != nil {
 			return Created{}, err
@@ -460,15 +467,19 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO order_items (
 				order_id, product_id, variant_id, sku, product_name, variant_label, variant_snapshot,
-				unit_price, quantity, is_preorder
+				unit_price, quantity, is_preorder, discount_return_id
 			) VALUES ($1, $2, $3, $4, $5, $6,
 				jsonb_strip_nulls(jsonb_build_object('heightCm',$7::INTEGER,'potDiameterCm',$8::INTEGER,
 					'packageLengthCm',$12::INTEGER,'packageWidthCm',$13::INTEGER,
 					'packageHeightCm',$14::INTEGER,'packageWeightGrams',$15::INTEGER)),
-				$9, $10, $11)
+				$9, $10, $11, $16)
 		`, orderID, item.ProductID, item.VariantID, item.ID, item.Name, item.VariantLabel,
 			item.HeightCM, item.PotDiameterCM, money.Rubles(item.PriceMinor), item.Quantity,
-			boolToInt(item.Preorder), item.Parcel.LengthCM, item.Parcel.WidthCM, item.Parcel.HeightCM, item.Parcel.WeightGrams); err != nil {
+			boolToInt(item.Preorder), item.Parcel.LengthCM, item.Parcel.WidthCM, item.Parcel.HeightCM, item.Parcel.WeightGrams, item.DiscountReturnID); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && (pgErr.ConstraintName == "discount_plant_unavailable" || pgErr.ConstraintName == "order_items_discount_return_claim_idx") {
+				return Created{}, invalid("Уценённое растение уже занято или его цена изменилась. Обновите корзину")
+			}
 			return Created{}, fmt.Errorf("insert order item: %w", err)
 		}
 	}
@@ -627,17 +638,27 @@ func loadCheckoutItems(ctx context.Context, reader checkoutItemReader, requested
 	for _, requested := range requestedItems {
 		var item purchasableItem
 		var priceMinor int64
+		offerSQL := `
+			SELECT NULL::BIGINT AS return_id, pv.sku AS cart_key, p.name AS order_name, pv.id AS variant_id,
+			       pv.base_price_minor AS price_minor
+			FROM product_variants pv JOIN products p ON p.id=pv.product_id
+			WHERE pv.sku=$1 AND pv.is_active=1 AND pv.archived_at IS NULL AND p.status='published'
+			  AND NOT EXISTS (SELECT 1 FROM launch_hidden_extra_plant_variants hidden WHERE hidden.variant_id=pv.id)`
+		if strings.HasPrefix(requested.ID, "discount:") {
+			if requested.Quantity != 1 {
+				return nil, invalid("Каждое уценённое растение доступно в одном экземпляре")
+			}
+			offerSQL = `SELECT return_id,cart_key,order_name,variant_id,discounted_price_minor AS price_minor
+				FROM available_discount_plants WHERE cart_key=$1`
+		}
 		err := reader.QueryRow(ctx, `
-			SELECT pv.sku, p.id, p.name, pv.id, pv.label, variant_numeric_attribute(pv.id, 'height_cm')::INTEGER, variant_numeric_attribute(pv.id, 'pot_diameter_cm')::INTEGER, pv.base_price_minor,
-				COALESCE(shipping_package_dimension(pv.id, 'package_length_cm'), 0)::INTEGER, COALESCE(shipping_package_dimension(pv.id, 'package_width_cm'), 0)::INTEGER,
-				COALESCE(shipping_package_dimension(pv.id, 'package_height_cm'), 0)::INTEGER, COALESCE(variant_numeric_attribute(pv.id, 'package_weight_grams'), 0)::INTEGER
-			FROM products p
-			JOIN product_variants pv ON pv.product_id = p.id AND pv.is_active = 1 AND pv.archived_at IS NULL
-                AND NOT EXISTS (SELECT 1 FROM launch_hidden_extra_plant_variants hidden WHERE hidden.variant_id=pv.id)
-			WHERE pv.sku = $1 AND p.status = 'published'
-			LIMIT 1
+			SELECT offer.return_id,offer.cart_key,pv.product_id,offer.order_name,pv.id,pv.label,
+				variant_numeric_attribute(pv.id,'height_cm')::INTEGER,variant_numeric_attribute(pv.id,'pot_diameter_cm')::INTEGER,offer.price_minor,
+				COALESCE(shipping_package_dimension(pv.id,'package_length_cm'),0)::INTEGER,COALESCE(shipping_package_dimension(pv.id,'package_width_cm'),0)::INTEGER,
+				COALESCE(shipping_package_dimension(pv.id,'package_height_cm'),0)::INTEGER,COALESCE(variant_numeric_attribute(pv.id,'package_weight_grams'),0)::INTEGER
+			FROM (`+offerSQL+`) offer JOIN product_variants pv ON pv.id=offer.variant_id
 		`, requested.ID).Scan(
-			&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.VariantLabel,
+			&item.DiscountReturnID, &item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.VariantLabel,
 			&item.HeightCM, &item.PotDiameterCM, &priceMinor,
 			&item.Parcel.LengthCM, &item.Parcel.WidthCM,
 			&item.Parcel.HeightCM, &item.Parcel.WeightGrams,
@@ -652,7 +673,12 @@ func loadCheckoutItems(ctx context.Context, reader checkoutItemReader, requested
 		if priceMinor < 0 || priceMinor > money.MaxMinor/int64(item.Quantity) {
 			return nil, invalid("Проверьте цену товара")
 		}
-		item.PriceMinor = discountedMinor(priceMinor, discountBPS)
+		item.PriceMinor = priceMinor
+		if item.DiscountReturnID == nil {
+			item.PriceMinor = discountedMinor(priceMinor, discountBPS)
+		} else if requested.ExpectedUnitPriceMinor != nil && *requested.ExpectedUnitPriceMinor != priceMinor {
+			return nil, invalid("Цена уценённого растения изменилась. Обновите корзину и проверьте новую цену")
+		}
 		items = append(items, item)
 	}
 	if len(items) == 0 {

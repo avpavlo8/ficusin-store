@@ -6984,7 +6984,14 @@ paths:
                 items:
                   type: array
                   items:
-                    $ref: "#/components/schemas/OrderItemInput"
+                    allOf:
+                      - $ref: "#/components/schemas/OrderItemInput"
+                      - type: object
+                        properties:
+                          expectedUnitPriceMinor:
+                            type: integer
+                            minimum: 0
+                            description: Displayed discount specimen price in kopecks. Checkout rejects a changed price.
                 offerAccepted:
                   type: boolean
                   enum:
@@ -7740,7 +7747,7 @@ components:
       properties:
         id:
           type: string
-          description: Exact Ficusin SKU
+          description: Exact Ficusin SKU or the discount specimen cartKey
         quantity:
           type: integer
           minimum: 1
@@ -8161,10 +8168,14 @@ components:
           type: integer
           minimum: 1
           maximum: 100
+        expectedUnitPriceMinor:
+          type: integer
+          minimum: 0
+          description: For a newly added discounted specimen, require its current price in kopecks to match the price the manager saw.
         sku:
           type: string
           minLength: 1
-          description: Exact Ficusin SKU, including the selected size. Product-card identifiers are not accepted.
+          description: Exact Ficusin variant SKU or the cart key of an individual discounted specimen.
       type: object
     admin.OrderCDEKInput:
       type: object
@@ -8786,6 +8797,9 @@ components:
             properties:
               id:
                 type: string
+              expectedUnitPriceMinor:
+                type: integer
+                minimum: 0
               quantity:
                 type: integer
             type: object

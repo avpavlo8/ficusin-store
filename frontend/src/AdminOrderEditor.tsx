@@ -1,5 +1,6 @@
 import { OrderProductImage } from "./OrderProductImage";
-import { AdminOrderProductSearch } from "./AdminOrderProductSearch";
+import type { DiscountPlant } from "./lib/discountPlants";
+import { AdminOrderProductSearch, type OrderProductChoice } from "./AdminOrderProductSearch";
 import { OrderProductLink } from "./OrderProductLink";
 import { NumericInput } from "./NumericInput";
 import {
@@ -196,7 +197,7 @@ export function AdminOrderEditor({
 }) {
   const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
   const [payment, setPayment] = useState<PaymentBalance>(emptyPayment);
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<OrderProductChoice[]>([]);
   const [lines, setLines] = useState<Adjustment["items"]>([]);
   const [deliveryFee, setDeliveryFee] = useState(0);
   const [discountType, setDiscountType] = useState<"fixed" | "percent">("fixed");
@@ -363,11 +364,15 @@ export function AdminOrderEditor({
   const load = async () => {
     setLoadError("");
     try {
-      const [state, catalog] = await Promise.all([
+      const [state, catalog, discounts] = await Promise.all([
         api<{ order: Adjustment; payment: PaymentBalance }>(
           `/api/v1/admin/orders/${order.id}/adjustment`,
         ),
         api<{ products: Product[] }>("/api/v1/admin/products"),
+        api<{ items: DiscountPlant[] }>("/api/v1/discount-plants").catch(() => {
+          onError("Не удалось загрузить уценённые растения для добавления в заказ.");
+          return { items: [] };
+        }),
       ]);
       setAdjustment(state.order);
       setPayment(state.payment ?? emptyPayment);
@@ -375,7 +380,17 @@ export function AdminOrderEditor({
       setDeliveryFee(state.order.deliveryFee);
       setDiscountType(state.order.discountType ?? "fixed");
       setDiscountValue(state.order.discountValue ?? 0);
-      setProducts(catalog.products.filter((product) => product.status === "published"));
+      setProducts([
+        ...catalog.products.filter((product) => product.status === "published"),
+        ...(discounts.items ?? []).map((plant) => ({
+          sku: plant.cartKey,
+          name: `${plant.name} (уценка, ${plant.article})`,
+          variantLabel: plant.label,
+          price: plant.discountedPrice,
+          article: plant.article,
+          stock: 1,
+        })),
+      ]);
     } catch (error) {
       setLoadError((error as Error).message);
       onError((error as Error).message);
@@ -537,7 +552,7 @@ export function AdminOrderEditor({
       ...current,
       {
         id: 0,
-        productId: product.id,
+        productId: product.id ?? 0,
         productCode: product.productCode,
         sku: product.sku,
         variantLabel: product.variantLabel,
@@ -569,6 +584,9 @@ export function AdminOrderEditor({
               items: lines.map((line) => ({
                 sku: line.sku,
                 quantity: line.quantity,
+                ...(line.sku.startsWith("discount:") && !line.id
+                  ? { expectedUnitPriceMinor: Math.round(line.unitPrice * 100) }
+                  : {}),
               })),
               ...(order.deliveryMethod === "cdek" ? {} : { deliveryFee }),
               discount: { type: discountType, value: discountValue },
@@ -1169,9 +1187,9 @@ export function AdminOrderEditor({
               <NumericInput
                 aria-label={`Количество ${line.productName}`}
                 min="1"
-                max="100"
+                max={line.sku.startsWith("discount:") ? 1 : 100}
                 value={line.quantity}
-                disabled={formDisabled}
+                disabled={formDisabled || line.sku.startsWith("discount:")}
                 onChange={(event) => changeQuantity(index, Number(event.target.value))}
               />
               <strong>{money.format(line.unitPrice * line.quantity)}</strong>

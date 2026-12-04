@@ -144,7 +144,7 @@ func (service *Service) checkOrderStock(ctx context.Context, orderID int64) erro
 					JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL
 					WHERE i.variant_id=oi.variant_id AND 'stock'=ANY(p.saby_fields)
 						AND i.synced_at>=CURRENT_TIMESTAMP-INTERVAL '2 hours'),0) AS available
-			FROM order_items oi WHERE oi.order_id=$1 GROUP BY oi.variant_id
+			FROM order_items oi WHERE oi.order_id=$1 AND oi.discount_return_id IS NULL GROUP BY oi.variant_id
 		) stock WHERE stock.variant_id IS NULL OR stock.available < stock.wanted
 	`, orderID).Scan(&unavailable)
 	if err != nil {
@@ -171,7 +171,9 @@ func (service *Service) checkOfferStock(ctx context.Context, offerID int64) erro
 					JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL
 					WHERE i.variant_id=soi.variant_id AND 'stock'=ANY(p.saby_fields)
 						AND i.synced_at>=CURRENT_TIMESTAMP-INTERVAL '2 hours'),0) AS available
-			FROM shipment_offer_items soi WHERE soi.shipment_offer_id=$1 GROUP BY soi.variant_id
+			FROM shipment_offer_items soi WHERE soi.shipment_offer_id=$1
+			  AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.id=soi.order_item_id AND oi.discount_return_id IS NOT NULL)
+			GROUP BY soi.variant_id
 		) stock WHERE stock.variant_id IS NULL OR stock.available < stock.wanted
 	`, offerID).Scan(&unavailable); err != nil {
 		return fmt.Errorf("проверка наличия перед оплатой отправки: %w", err)
@@ -510,7 +512,9 @@ func (service *Service) reserveOfferAndCreatePayment(ctx context.Context, offerI
 					JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL
 					WHERE i.variant_id=soi.variant_id AND 'stock'=ANY(p.saby_fields)
 						AND i.synced_at>=CURRENT_TIMESTAMP-INTERVAL '2 hours'),0) AS available
-			FROM shipment_offer_items soi WHERE soi.shipment_offer_id=$1 GROUP BY soi.variant_id
+			FROM shipment_offer_items soi WHERE soi.shipment_offer_id=$1
+			  AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.id=soi.order_item_id AND oi.discount_return_id IS NOT NULL)
+			GROUP BY soi.variant_id
 		) stock WHERE stock.variant_id IS NULL OR stock.available < stock.wanted
 	`, offerID, orderID).Scan(&unavailable)
 	if err != nil {

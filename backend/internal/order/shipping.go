@@ -152,7 +152,7 @@ func (worker *ShippingWorker) markStockShortages(ctx context.Context) {
 			AND (o.payment_status IN ('paid','on_delivery') OR (o.payment_status IN ('pending','partially_paid') AND o.cdek_checkout_requested=1))
 			AND NOT EXISTS (SELECT 1 FROM shipment_offers so WHERE so.order_id=o.id AND so.status NOT IN ('cancelled','expired','stale'))
 			AND (EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=o.id AND oi.variant_id IS NULL)
-				OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=o.id AND oi.variant_id IS NOT NULL
+				OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=o.id AND oi.variant_id IS NOT NULL AND oi.discount_return_id IS NULL
 					GROUP BY oi.variant_id HAVING SUM(oi.quantity)>COALESCE((
 						SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity(o.id,i.warehouse_id,i.variant_id),0)) FROM order_sale_inventory i
 						JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
@@ -174,6 +174,7 @@ func (worker *ShippingWorker) markStockShortages(ctx context.Context) {
 			AND so.cdek_uuid='' AND so.cdek_create_state NOT IN ('unknown','manual_review','registered')
 			AND (EXISTS (SELECT 1 FROM shipment_offer_items soi WHERE soi.shipment_offer_id=so.id AND soi.variant_id IS NULL)
 				OR EXISTS (SELECT 1 FROM shipment_offer_items soi WHERE soi.shipment_offer_id=so.id AND soi.variant_id IS NOT NULL
+					AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.id=soi.order_item_id AND oi.discount_return_id IS NOT NULL)
 					GROUP BY soi.variant_id HAVING SUM(soi.quantity)>COALESCE((
 						SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity(so.order_id,i.warehouse_id,i.variant_id),0)) FROM order_sale_inventory i
 						JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
@@ -192,7 +193,7 @@ func (worker *ShippingWorker) orderStockShort(ctx context.Context, orderID int64
 	var short bool
 	err := worker.pool.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=$1 AND oi.variant_id IS NULL)
-		OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=$1 AND oi.variant_id IS NOT NULL
+		OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=$1 AND oi.variant_id IS NOT NULL AND oi.discount_return_id IS NULL
 			GROUP BY oi.variant_id HAVING SUM(oi.quantity)>COALESCE((
 				SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity($1,i.warehouse_id,i.variant_id),0)) FROM order_sale_inventory i
 				JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
@@ -209,6 +210,7 @@ func (worker *ShippingWorker) offerStockShort(ctx context.Context, offerID int64
 	err := worker.pool.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM shipment_offer_items soi WHERE soi.shipment_offer_id=$1 AND soi.variant_id IS NULL)
 		OR EXISTS (SELECT 1 FROM shipment_offer_items soi WHERE soi.shipment_offer_id=$1 AND soi.variant_id IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.id=soi.order_item_id AND oi.discount_return_id IS NOT NULL)
 			GROUP BY soi.variant_id HAVING SUM(soi.quantity)>COALESCE((
 				SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity((SELECT order_id FROM shipment_offers WHERE id=$1),i.warehouse_id,i.variant_id),0)) FROM order_sale_inventory i
 				JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
@@ -234,6 +236,7 @@ func (worker *ShippingWorker) createOfferShipments(ctx context.Context) {
 					AND NOT EXISTS (SELECT 1 FROM shipment_offer_items soi WHERE soi.shipment_offer_id=so.id AND soi.variant_id IS NULL)
 					AND NOT EXISTS (
 						SELECT 1 FROM shipment_offer_items soi WHERE soi.shipment_offer_id=so.id AND soi.variant_id IS NOT NULL
+							AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.id=soi.order_item_id AND oi.discount_return_id IS NOT NULL)
 						GROUP BY soi.variant_id HAVING SUM(soi.quantity)>COALESCE((
 							SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity(so.order_id,i.warehouse_id,i.variant_id),0)) FROM order_sale_inventory i
 							JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
@@ -667,7 +670,7 @@ func (worker *ShippingWorker) createShipments(ctx context.Context) {
 				)
 				AND NOT EXISTS (
 					SELECT 1 FROM order_items oi
-					WHERE oi.order_id = o.id AND oi.variant_id IS NOT NULL
+					WHERE oi.order_id = o.id AND oi.variant_id IS NOT NULL AND oi.discount_return_id IS NULL
 					GROUP BY oi.variant_id
 					HAVING SUM(oi.quantity) > COALESCE((
 						SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity(o.id,i.warehouse_id,i.variant_id), 0))

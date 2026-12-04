@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type existingOrderEditLine struct {
@@ -21,7 +22,10 @@ func lockOrderEditStock(ctx context.Context, tx pgx.Tx, orderID int64, requested
 	for _, line := range requested {
 		skus = append(skus, strings.TrimSpace(line.SKU))
 	}
-	rows, err := tx.Query(ctx, `SELECT variant_id FROM order_items WHERE order_id=$1 AND variant_id IS NOT NULL UNION SELECT id FROM product_variants WHERE sku=ANY($2::TEXT[]) ORDER BY variant_id`, orderID, skus)
+	rows, err := tx.Query(ctx, `SELECT variant_id FROM order_items WHERE order_id=$1 AND variant_id IS NOT NULL
+ UNION SELECT id FROM product_variants WHERE sku=ANY($2::TEXT[])
+ UNION SELECT variant_id FROM available_discount_plants WHERE cart_key=ANY($2::TEXT[])
+ ORDER BY variant_id`, orderID, skus)
 	if err != nil {
 		return err
 	}
@@ -83,6 +87,15 @@ func replaceOrderEditLines(ctx context.Context, tx pgx.Tx, orderID int64, custom
 	keep := map[int64]bool{}
 	hasPreorder := false
 	for _, want := range requested {
+		if strings.HasPrefix(want.SKU, "discount:") {
+			if prior := bySKU[want.SKU]; len(prior) > 0 {
+				// A claimed specimen is absent from the catalogue. Keep its original price and reservation.
+				keep[prior[0].id] = true
+			} else if err := addDiscountOrderLine(ctx, tx, orderID, want); err != nil {
+				return err
+			}
+			continue
+		}
 		var line editableOrderLine
 		var priceMinor int64
 		var packing []byte
@@ -155,4 +168,30 @@ func replaceOrderEditLines(ctx context.Context, tx pgx.Tx, orderID int64, custom
 	}
 	_, err = tx.Exec(ctx, `UPDATE orders SET has_preorder=$2 WHERE id=$1`, orderID, boolToSmallInt(hasPreorder))
 	return err
+}
+
+func addDiscountOrderLine(ctx context.Context, tx pgx.Tx, orderID int64, want OrderEditLine) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO order_items(order_id, product_id, variant_id, sku, product_name,
+      variant_label, variant_snapshot, unit_price, quantity, is_preorder, reserved_qty, discount_return_id)
+    SELECT $1, v.product_id, v.id, d.cart_key, d.order_name, d.label,
+      jsonb_strip_nulls(jsonb_build_object(
+        'heightCm', variant_numeric_attribute(v.id,'height_cm')::INTEGER,
+        'potDiameterCm', variant_numeric_attribute(v.id,'pot_diameter_cm')::INTEGER,
+        'packageLengthCm', COALESCE(shipping_package_dimension(v.id,'package_length_cm'),0)::INTEGER,
+        'packageWidthCm', COALESCE(shipping_package_dimension(v.id,'package_width_cm'),0)::INTEGER,
+        'packageHeightCm', COALESCE(shipping_package_dimension(v.id,'package_height_cm'),0)::INTEGER,
+        'packageWeightGrams',COALESCE(variant_numeric_attribute(v.id,'package_weight_grams'),0)::INTEGER)),
+      d.discounted_price_minor::NUMERIC/100, 1, 0, 0, d.return_id
+    FROM available_discount_plants d JOIN product_variants v ON v.id=d.variant_id
+    WHERE d.cart_key=$2 AND ($3::BIGINT IS NULL OR d.discounted_price_minor=$3)`, orderID, want.SKU, want.ExpectedUnitPriceMinor)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || (pgErr.ConstraintName != "discount_plant_unavailable" && pgErr.ConstraintName != "order_items_discount_return_claim_idx") {
+			return err
+		}
+	}
+	if tag.RowsAffected() != 1 || err != nil {
+		return errors.New("Уценённое растение уже занято или его цена изменилась. Обновите заказ и выберите растение снова.")
+	}
+	return nil
 }

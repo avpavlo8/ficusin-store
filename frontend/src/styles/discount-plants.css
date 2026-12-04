@@ -164,3 +164,13 @@
 .discount-plants-grid del {
   color: #536052;
 }
+.discount-plant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.discount-plant-actions a.primary-button {
+  color: white;
+  text-decoration: none;
+}

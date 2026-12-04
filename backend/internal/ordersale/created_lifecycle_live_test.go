@@ -95,6 +95,31 @@ func testCreatedLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if count != 0 {
 		t.Fatal("enabled mode backfilled")
 	}
+	t.Run("online stock document contains only ordinary plants", func(t *testing.T) {
+		control(true)
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		_, err = tx.Exec(ctx, `INSERT INTO orders(id,order_number,status,delivery_method,subtotal) VALUES(27001,'DISCOUNT-ONLY','new','pickup',5),(27002,'DISCOUNT-MIXED','new','pickup',16);
+			INSERT INTO order_items VALUES (27001,27001,1,'Plant RET-1','discount:1',1,5,1),(27002,27002,1,'Plant','regular',1,10,NULL),(27003,27002,1,'Plant RET-2','discount:2',1,6,2)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := EnqueueCreated(ctx, tx, 27001)
+		if err != nil || e.IntentID != 0 {
+			t.Fatalf("discount-only intent=%d error=%v", e.IntentID, err)
+		}
+		e, err = EnqueueCreated(ctx, tx, 27002)
+		if err != nil || e.IntentID == 0 || len(e.Lines) != 1 || e.Lines[0].SKU != "regular" || e.Lines[0].Quantity != 1 || e.Lines[0].UnitPrice != "10.00" {
+			t.Fatalf("mixed intent=%+v error=%v", e, err)
+		}
+		var qty int
+		if err := tx.QueryRow(ctx, `SELECT SUM(quantity) FROM order_sale_hold_layers WHERE intent_id=$1`, e.IntentID).Scan(&qty); err != nil || qty != 1 {
+			t.Fatalf("regular shelf held=%d error=%v", qty, err)
+		}
+	})
 	t.Run("unpaid freezes whole order and suppresses later handover", func(t *testing.T) {
 		e := create(9001)
 		if e.Trigger != "created" || !e.CanPrepare || e.WarehouseID != 1 || len(e.Lines) != 1 {

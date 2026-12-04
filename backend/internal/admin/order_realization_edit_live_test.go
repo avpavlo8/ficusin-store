@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +82,9 @@ func TestOrderRealizationEditsPostgres(t *testing.T) {
  delivery_method TEXT DEFAULT 'pickup',delivery_fee NUMERIC DEFAULT 0,delivery_fee_pending INTEGER DEFAULT 0,delivery_repack_requested INTEGER DEFAULT 0,cdek_city_code INTEGER,cdek_office_code TEXT,cdek_tariff_code INTEGER,cdek_courier_address TEXT NOT NULL DEFAULT '',subtotal NUMERIC(12,2) DEFAULT 200,total NUMERIC(12,2) DEFAULT 200,
  payment_method TEXT DEFAULT 'online',payment_status TEXT DEFAULT 'pending',has_preorder INTEGER DEFAULT 0,status TEXT DEFAULT 'new',delivery_payee TEXT DEFAULT 'shop',cdek_status TEXT DEFAULT '',cdek_create_state TEXT DEFAULT '',cdek_cancel_state TEXT DEFAULT '',cdek_uuid TEXT DEFAULT '',cdek_track_number TEXT DEFAULT '',created_at TIMESTAMPTZ DEFAULT now(),stock_released_at TIMESTAMPTZ,
  manager_discount_type TEXT DEFAULT 'fixed',manager_discount_value NUMERIC DEFAULT 0,manager_discount_amount NUMERIC DEFAULT 0,shipment_revision INTEGER DEFAULT 1);
+ CREATE TABLE marketplace_returns(id BIGINT PRIMARY KEY,canonical_variant_id BIGINT,condition TEXT,discount_percent INTEGER,deleted_at TIMESTAMPTZ,retail_price_minor_snapshot BIGINT,public_comment TEXT,channel TEXT,channel_comment TEXT,comment TEXT);
+ CREATE TABLE marketplace_return_history(marketplace_return_id BIGINT,from_condition TEXT,to_condition TEXT,comment TEXT);
+ CREATE TABLE marketplace_return_photos(id BIGINT PRIMARY KEY,marketplace_return_id BIGINT,deleted_at TIMESTAMPTZ);
  CREATE TABLE order_items(id BIGSERIAL PRIMARY KEY,order_id BIGINT REFERENCES orders(id),product_id BIGINT,variant_id BIGINT,sku TEXT,product_name TEXT,variant_label TEXT,variant_snapshot JSONB,unit_price NUMERIC(12,2),quantity INTEGER,is_preorder INTEGER DEFAULT 0,reserved_qty INTEGER DEFAULT 0);
  CREATE TABLE shipment_offers(id BIGINT PRIMARY KEY,order_id BIGINT,status TEXT,delivery_method TEXT,cdek_status TEXT DEFAULT '',created_at TIMESTAMPTZ DEFAULT now(),checkout_locked_until TIMESTAMPTZ,updated_at TIMESTAMPTZ,cdek_uuid TEXT DEFAULT '',cdek_create_state TEXT DEFAULT '');
  CREATE TABLE shipment_offer_items(order_item_id BIGINT,shipment_offer_id BIGINT,variant_id BIGINT,product_name TEXT,sku TEXT,quantity INTEGER,unit_price NUMERIC(12,2));
@@ -92,6 +96,11 @@ func TestOrderRealizationEditsPostgres(t *testing.T) {
  CREATE TABLE product_media(id BIGINT,product_id BIGINT,variant_id BIGINT,object_key TEXT,is_primary INTEGER,sort_order INTEGER);
  CREATE TABLE media_mirror(source_url TEXT,card_url TEXT,large_url TEXT);
  CREATE TABLE catalog_supplementary_media(product_id BIGINT,object_key TEXT);`)
+	discountMigration, err := os.ReadFile("../../../timeweb/migrations/20261209_discount_plant_orders.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(string(discountMigration))
 	paths, err := filepath.Glob("../../../timeweb/migrations/*order_sale*.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +113,11 @@ func TestOrderRealizationEditsPostgres(t *testing.T) {
 		}
 		exec(string(raw))
 	}
+	discountStockMigration, err := os.ReadFile("../../../timeweb/migrations/20261209_z_discount_stock.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(string(discountStockMigration))
 	if err = ordersale.RefreshDispatchControl(ctx, pool, ordersale.DispatchControl{Mode: "mock", Enabled: true, SiteWarehouseID: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +174,100 @@ func TestOrderRealizationEditsPostgres(t *testing.T) {
 		}
 		return value
 	}
+	t.Run("discount specimen retains its own price, identity and claim across edits", func(t *testing.T) {
+		id, _, _ := create(t)
+		exec(`INSERT INTO marketplace_returns(id,canonical_variant_id,condition,discount_percent,retail_price_minor_snapshot) VALUES(17,1,'restoring',30,10000)`)
+		stale := int64(6999)
+		rows := []OrderEditLine{{SKU: "13", Quantity: 2}, {SKU: "discount:17", Quantity: 1, ExpectedUnitPriceMinor: &stale}}
+		if _, e := repository.EditOrder(ctx, actor, id, OrderEdit{Items: &rows}); e == nil {
+			t.Fatal("accepted a different price from the manager's selection")
+		}
+		correct := int64(7000)
+		rows[1].ExpectedUnitPriceMinor = &correct
+		edit(t, id, rows, nil)
+		// The singleton is now absent from the catalogue. Editing an ordinary
+		// line with the same base variant must retain its agreed price and ID.
+		exec(`UPDATE product_variants SET base_price_minor=55500 WHERE id=1`)
+		t.Cleanup(func() { exec(`UPDATE product_variants SET base_price_minor=99900 WHERE id=1`) })
+		rows[0].Quantity = 3
+		edit(t, id, rows, nil)
+		var price, regularReserved, specimenQty, claimed int
+		var sku, name string
+		if e := pool.QueryRow(ctx, `SELECT (i.unit_price*100)::INTEGER,i.sku,i.product_name,i.reserved_qty,i.quantity,
+           (SELECT COUNT(*) FROM discount_plant_claims c WHERE c.order_item_id=i.id)
+           FROM order_items i WHERE i.order_id=$1 AND discount_return_id=17`, id).Scan(&price, &sku, &name, &regularReserved, &specimenQty, &claimed); e != nil {
+			t.Fatal(e)
+		}
+		if price != 7000 || sku != "discount:17" || !strings.Contains(name, "RET-000017") || regularReserved != 0 || specimenQty != 1 || claimed != 1 {
+			t.Fatalf("discount line: %d %q %q %d %d %d", price, sku, name, regularReserved, specimenQty, claimed)
+		}
+		rows[1].Quantity = 2
+		if _, e := repository.EditOrder(ctx, actor, id, OrderEdit{Items: &rows}); e == nil {
+			t.Fatal("sold the same specimen twice")
+		}
+		edit(t, id, rows[:1], nil)
+		var available bool
+		if e := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM available_discount_plants WHERE return_id=17)`).Scan(&available); e != nil || !available {
+			t.Fatal("removed plant stayed claimed", e)
+		}
+	})
+	t.Run("changing the last stock item cancels its original realization and leaves the paid items in the order", func(t *testing.T) {
+		id, _, intent := create(t)
+		drain(t)
+		edit(t, id, []OrderEditLine{{SKU: "13", Quantity: 3}}, nil)
+		if pending, e := ordersale.RevisionPending(ctx, pool, id); e != nil || !pending {
+			t.Fatalf("ordinary revision should be pending: %v %v", pending, e)
+		}
+		exec(`INSERT INTO marketplace_returns(id,canonical_variant_id,condition,discount_percent,retail_price_minor_snapshot) VALUES(18,1,'restoring',30,10000)`)
+		value := edit(t, id, []OrderEditLine{{SKU: "discount:18", Quantity: 1}}, nil)
+		if value.Total != 70 || len(value.Items) != 1 || value.Items[0].SKU != "discount:18" || value.Status == "cancelled" {
+			t.Fatalf("customer order %#v", value)
+		}
+		if pending, e := ordersale.RevisionPending(ctx, pool, id); e != nil || pending {
+			t.Fatalf("return-only customer order blocked by the superseded revision: %v %v", pending, e)
+		}
+		drain(t)
+		var cancelled bool
+		if e := pool.QueryRow(ctx, `SELECT cancellation_verified FROM order_sale_publications WHERE intent_id=$1`, intent).Scan(&cancelled); e != nil || !cancelled {
+			t.Fatalf("original realization remains posted: %v %v", cancelled, e)
+		}
+		stock := []OrderEditLine{{SKU: "13", Quantity: 1}}
+		if _, e := repository.EditOrder(ctx, actor, id, OrderEdit{Items: &stock}); e == nil || !strings.Contains(e.Error(), "отмена реализации") {
+			t.Fatalf("unexpected reopen result %v", e)
+		}
+		var current string
+		if e := pool.QueryRow(ctx, `SELECT sku FROM order_items WHERE order_id=$1`, id).Scan(&current); e != nil || current != "discount:18" {
+			t.Fatalf("rejected edit changed contents %s %v", current, e)
+		}
+	})
+	t.Run("first ordinary item of an initially discounted order starts realization", func(t *testing.T) {
+		var id int64
+		if e := pool.QueryRow(ctx, `INSERT INTO orders(order_number)VALUES('NEW-DISCOUNT') RETURNING id`).Scan(&id); e != nil {
+			t.Fatal(e)
+		}
+		exec(`INSERT INTO marketplace_returns(id,canonical_variant_id,condition,discount_percent,retail_price_minor_snapshot) VALUES(19,1,'restoring',30,10000)`)
+		tx, e := pool.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer tx.Rollback(ctx)
+		if e = addDiscountOrderLine(ctx, tx, id, OrderEditLine{SKU: "discount:19", Quantity: 1}); e != nil {
+			t.Fatal(e)
+		}
+		event, e := ordersale.EnqueueCreated(ctx, tx, id)
+		if e != nil || event.IntentID != 0 {
+			t.Fatal(event, e)
+		}
+		if e = tx.Commit(ctx); e != nil {
+			t.Fatal(e)
+		}
+		edit(t, id, []OrderEditLine{{SKU: "13", Quantity: 1}}, nil)
+		drain(t)
+		var posted bool
+		if e = pool.QueryRow(ctx, `SELECT p.stock_verified FROM order_sale_publications p JOIN order_sale_intents i ON i.id=p.intent_id WHERE i.order_id=$1`, id).Scan(&posted); e != nil || !posted {
+			t.Fatal("first stock item not posted", posted, e)
+		}
+	})
 	for _, phase := range []string{"new", "pending", "posted"} {
 		t.Run(phase+" composition revision preserves document and item identity", func(t *testing.T) {
 			id, itemID, intent := create(t)

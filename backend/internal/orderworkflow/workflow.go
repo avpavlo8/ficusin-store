@@ -145,13 +145,13 @@ const factsSQL = `
  SELECT o.id,o.status,o.payment_status,o.payment_method,o.delivery_method,(o.delivery_fee_pending=1 OR o.delivery_repack_requested=1),
   o.cdek_create_state,(COALESCE(o.cdek_tariff_code,0)>0 AND (COALESCE(o.cdek_office_code,'')<>'' OR o.cdek_courier_address<>'')),
   EXISTS(SELECT 1 FROM payments pay WHERE pay.order_id=o.id AND (pay.status='waiting_for_capture' OR (pay.status='pending' AND pay.provider_payment_id=''))),
-  COALESCE((SELECT jsonb_agg(jsonb_build_object('orderItemIds',lines.order_item_ids,'name',lines.name,'wanted',lines.wanted,'available',COALESCE(stock.available,0),'stockKnown',COALESCE(stock.known,false),'dimensions',lines.dimensions))
-   FROM (SELECT oi.variant_id,array_agg(oi.id ORDER BY oi.id) order_item_ids,MIN(oi.product_name) name,SUM(oi.quantity)::int wanted,
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('orderItemIds',lines.order_item_ids,'name',lines.name,'wanted',lines.wanted,'available',CASE WHEN lines.discount_return_id IS NOT NULL THEN lines.wanted ELSE COALESCE(stock.available,0) END,'stockKnown',lines.discount_return_id IS NOT NULL OR COALESCE(stock.known,false),'dimensions',lines.dimensions))
+   FROM (SELECT oi.variant_id,oi.discount_return_id,array_agg(oi.id ORDER BY oi.id) order_item_ids,MIN(oi.product_name) name,SUM(oi.quantity)::int wanted,
     BOOL_AND(COALESCE(NULLIF((oi.variant_snapshot->>'packageLengthCm')::numeric,0),shipping_package_dimension(oi.variant_id,'package_length_cm'),0)>0 AND
      COALESCE(NULLIF((oi.variant_snapshot->>'packageWidthCm')::numeric,0),shipping_package_dimension(oi.variant_id,'package_width_cm'),0)>0 AND
      COALESCE(NULLIF((oi.variant_snapshot->>'packageHeightCm')::numeric,0),shipping_package_dimension(oi.variant_id,'package_height_cm'),0)>0 AND
      COALESCE(NULLIF((oi.variant_snapshot->>'packageWeightGrams')::numeric,0),variant_numeric_attribute(oi.variant_id,'package_weight_grams'),0)>0) dimensions
-    FROM order_items oi WHERE oi.order_id=o.id GROUP BY oi.variant_id) lines
+    FROM order_items oi WHERE oi.order_id=o.id GROUP BY oi.variant_id,oi.discount_return_id) lines
    LEFT JOIN LATERAL (SELECT SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity(o.id,i.warehouse_id,i.variant_id),0))::int available,COUNT(*)>0 known
     FROM order_sale_inventory i JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
     JOIN product_variants v ON v.id=i.variant_id JOIN products p ON p.id=v.product_id AND 'stock'=ANY(p.saby_fields)

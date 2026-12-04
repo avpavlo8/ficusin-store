@@ -190,6 +190,9 @@ async function mockOrderEditor(page: import("@playwright/test").Page, stockShort
         order: adjustment,
         payment: { total: order.total, paid: refundRole ? 1480 : 0, refunded: refundRole ? 100 : 0, netPaid: refundRole ? 1380 : 0, due: order.total, overpaid: 0, ready: false, paymentStatus: "pending", refunds },
       });
+      if (path === "/api/v1/discount-plants") return json({ items: [
+        { id: 17, cartKey: "discount:17", article: "RET-000017", name: "Азалия D9", label: "D9", price: 790, discountedPrice: 553, discountPercent: 30, image: "" },
+      ] });
       if (path === "/api/v1/admin/products") return json({ products: [
         { id: 1, slug: "azaliya-d9", sku: "1001", variantLabel: "D9", name: "Азалия D9", price: 790, stock: 4, status: "published" },
         { id: 2, slug: "alokaziya-d6", sku: "1002", variantLabel: "D6", name: "Алоказия D6", price: 690, stock: 3, status: "published" },
@@ -208,6 +211,7 @@ async function mockOrderEditor(page: import("@playwright/test").Page, stockShort
           return json({order, adjustment, payment: {total: order.total, paid:0, due:order.total, ready:false, paymentStatus:"pending", issues:[]}});
         }
         adjustment.items = body.items.map((line) => {
+          if (line.sku === "discount:17") return { id: 14, productId: 1, sku: line.sku, variantLabel: "D9", productName: "Азалия D9 (уценка, RET-000017)", unitPrice: 553, quantity: line.quantity };
           if (line.sku === "1001") return { id: 11, productId: 1, sku: line.sku, variantLabel: "D9", productName: "Азалия D9", unitPrice: 790, quantity: line.quantity };
           if (line.sku === "1002") return { id: 12, productId: 2, sku: line.sku, variantLabel: "D6", productName: "Алоказия D6", unitPrice: 690, quantity: line.quantity };
           return { id: 13, productId: 3, sku: line.sku, variantLabel: "D12", productName: "Аглаонема Мария Кристина D12", unitPrice: 1490, quantity: line.quantity };
@@ -259,6 +263,25 @@ async function mockOrderEditor(page: import("@playwright/test").Page, stockShort
     packingPolls: async () => page.evaluate(() => (window as typeof window & { __packingPolls?: number }).__packingPolls || 0),
   };
 }
+
+test("@desktop менеджер добавляет уценённый экземпляр по его артикулу и цене", async ({ page }) => {
+  const state = await mockOrderEditor(page);
+  await page.goto("/admin?section=orders&order=30&edit=items");
+  const editor = page.locator(".admin-order-editor");
+  const search = editor.getByRole("combobox", { name: "Добавить товар в заказ" });
+  await search.fill("RET-000017");
+  await editor.getByRole("option", {name: /Азалия.*RET-000017.*553/}).click();
+  await editor.getByRole("button", {name: "Добавить", exact: true}).click();
+  const quantity = editor.getByRole("textbox", {name: /Количество Азалия.*RET-000017/});
+  await expect(quantity).toBeDisabled();
+  await expect(quantity).toHaveValue("1");
+  await editor.getByRole("button", {name: "Сохранить изменения", exact: true}).click();
+  await expect(page).not.toHaveURL(/edit=/);
+  expect(await state.savedEdit()).toMatchObject({items: expect.arrayContaining([
+    {sku: "discount:17", quantity: 1, expectedUnitPriceMinor: 55300},
+    {sku: "1001", quantity: 1},
+  ])});
+});
 
 test("@desktop скидка в рублях и процентах сохраняется в итог заказа", async ({page}) => {
  const state=await mockOrderEditor(page);

@@ -69,11 +69,11 @@ func TestPendingRevisionShippingPostgres(t *testing.T) {
  cdek_courier_address TEXT NOT NULL DEFAULT '',cdek_shipment_point TEXT NOT NULL DEFAULT '',
  delivery_fee_pending INTEGER DEFAULT 0,has_preorder INTEGER DEFAULT 0,status TEXT DEFAULT 'ready',payment_status TEXT DEFAULT 'paid',
  cdek_checkout_requested INTEGER DEFAULT 0,total NUMERIC DEFAULT 100,delivery_fee NUMERIC DEFAULT 0);
- CREATE TABLE order_items(order_id BIGINT,variant_id BIGINT,quantity INTEGER);
+ CREATE TABLE order_items(order_id BIGINT,variant_id BIGINT,quantity INTEGER,id BIGSERIAL PRIMARY KEY,discount_return_id BIGINT);
  CREATE TABLE shipment_offers(id BIGINT PRIMARY KEY,order_id BIGINT,status TEXT DEFAULT 'paid',delivery_method TEXT DEFAULT 'cdek',
  delivery_payee TEXT DEFAULT 'shop',cdek_uuid TEXT DEFAULT '',cdek_create_state TEXT DEFAULT 'new',cdek_last_error TEXT DEFAULT '',
  cdek_next_attempt_at TIMESTAMPTZ,cdek_attempts INTEGER DEFAULT 0,cdek_tariff_code INTEGER DEFAULT 136,updated_at TIMESTAMPTZ);
- CREATE TABLE shipment_offer_items(shipment_offer_id BIGINT,variant_id BIGINT,quantity INTEGER);
+ CREATE TABLE shipment_offer_items(shipment_offer_id BIGINT,variant_id BIGINT,quantity INTEGER,order_item_id BIGINT);
  INSERT INTO warehouses VALUES(1,'saby-ryazan-main',1);
  INSERT INTO products VALUES(1,ARRAY['stock']);INSERT INTO product_variants VALUES(1,1,'3980');INSERT INTO saby_nomenclature VALUES('3980',NULL);
  INSERT INTO order_sale_inventory VALUES(1,1,0,0,now());
@@ -111,4 +111,17 @@ func TestPendingRevisionShippingPostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT cdek_create_state FROM shipment_offers WHERE id=21`).Scan(&state); err != nil || state != "manual_review" {
 		t.Fatalf("settled offer shortage disappeared: %s %v", state, err)
 	}
+	// A privately reserved return can ship even when the regular shelf is empty.
+	exec(`UPDATE order_items SET discount_return_id=100+id; UPDATE shipment_offer_items SET order_item_id=(SELECT id FROM order_items WHERE order_id=2)`)
+	if short, err := worker.orderStockShort(ctx, 1); err != nil || short {
+		t.Fatalf("discount order stock shortage = %v, %v", short, err)
+	}
+	if short, err := worker.offerStockShort(ctx, 21); err != nil || short {
+		t.Fatalf("discount offer stock shortage = %v, %v", short, err)
+	}
+	exec(`INSERT INTO order_items(order_id,variant_id,quantity) VALUES(1,1,1)`)
+	if short, err := worker.orderStockShort(ctx, 1); err != nil || !short {
+		t.Fatalf("mixed order lost the regular stock check: %v, %v", short, err)
+	}
+
 }

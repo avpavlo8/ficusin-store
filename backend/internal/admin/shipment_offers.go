@@ -183,7 +183,7 @@ func (repository *PostgresRepository) QuoteShipmentOffer(ctx context.Context, ac
 	var declaredMinor int64
 	for _, item := range input.Items {
 		var price float64
-		if err := repository.pool.QueryRow(ctx, `SELECT CASE WHEN pv.base_price_minor>0 THEN ((pv.base_price_minor*(10000-LEAST(9000,GREATEST(0,COALESCE(c.retail_discount_bps,0))))+5000)/10000)::numeric/100 ELSE oi.unit_price END::double precision FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN customers c ON c.id=o.customer_id LEFT JOIN product_variants pv ON pv.id=oi.variant_id WHERE oi.id=$1 AND oi.order_id=$2`, item.OrderItemID, orderID).Scan(&price); err != nil {
+		if err := repository.pool.QueryRow(ctx, `SELECT CASE WHEN oi.discount_return_id IS NULL AND pv.base_price_minor>0 THEN ((pv.base_price_minor*(10000-LEAST(9000,GREATEST(0,COALESCE(c.retail_discount_bps,0))))+5000)/10000)::numeric/100 ELSE oi.unit_price END::double precision FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN customers c ON c.id=o.customer_id LEFT JOIN product_variants pv ON pv.id=oi.variant_id WHERE oi.id=$1 AND oi.order_id=$2`, item.OrderItemID, orderID).Scan(&price); err != nil {
 			return ShipmentOfferQuote{}, err
 		}
 		declaredMinor += money.Kopecks(price) * int64(item.Quantity)
@@ -279,7 +279,7 @@ func (repository *PostgresRepository) CreateShipmentOffer(ctx context.Context, a
 		var originalPrice float64
 		var currentPriceMinor *int64
 		var ordered, already int
-		if err := tx.QueryRow(ctx, `SELECT oi.variant_id,COALESCE(oi.sku,''),oi.product_name,oi.unit_price::DOUBLE PRECISION,pv.base_price_minor,oi.quantity,COALESCE((SELECT SUM(soi.quantity) FROM shipment_offer_items soi JOIN shipment_offers so ON so.id=soi.shipment_offer_id WHERE soi.order_item_id=oi.id AND so.status IN ('paid','shipping','shipped','ready','completed')),0)::INTEGER FROM order_items oi LEFT JOIN product_variants pv ON pv.id=oi.variant_id WHERE oi.id=$1 AND oi.order_id=$2`, requested.OrderItemID, orderID).Scan(&variantID, &sku, &name, &originalPrice, &currentPriceMinor, &ordered, &already); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT oi.variant_id,COALESCE(oi.sku,''),oi.product_name,oi.unit_price::DOUBLE PRECISION,CASE WHEN oi.discount_return_id IS NULL THEN pv.base_price_minor END,oi.quantity,COALESCE((SELECT SUM(soi.quantity) FROM shipment_offer_items soi JOIN shipment_offers so ON so.id=soi.shipment_offer_id WHERE soi.order_item_id=oi.id AND so.status IN ('paid','shipping','shipped','ready','completed')),0)::INTEGER FROM order_items oi LEFT JOIN product_variants pv ON pv.id=oi.variant_id WHERE oi.id=$1 AND oi.order_id=$2`, requested.OrderItemID, orderID).Scan(&variantID, &sku, &name, &originalPrice, &currentPriceMinor, &ordered, &already); err != nil {
 			return ShipmentOffer{}, errors.New("позиция заказа не найдена")
 		}
 		if requested.Quantity > ordered-already {

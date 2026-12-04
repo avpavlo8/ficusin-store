@@ -96,6 +96,9 @@ func (r *PostgresRepository) SetReturnPhotoArchived(ctx context.Context, actor A
 	if err = tx.QueryRow(ctx, `SELECT id FROM marketplace_returns WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&locked); err != nil {
 		return MarketplaceReturn{}, err
 	}
+	if err = ensureUnclaimedReturn(ctx, tx, id); err != nil {
+		return MarketplaceReturn{}, err
+	}
 	if !archived {
 		var count int
 		if err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM marketplace_return_photos WHERE marketplace_return_id=$1 AND deleted_at IS NULL`, id).Scan(&count); err != nil {

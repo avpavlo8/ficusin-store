@@ -26,8 +26,9 @@ type createOrderBody struct {
 	} `json:"customer"`
 	Delivery string `json:"delivery"`
 	Items    []struct {
-		ID       string `json:"id"`
-		Quantity int    `json:"quantity"`
+		ID                     string `json:"id"`
+		Quantity               int    `json:"quantity"`
+		ExpectedUnitPriceMinor *int64 `json:"expectedUnitPriceMinor,omitempty"`
 	} `json:"items"`
 	CDEK struct {
 		CityCode       int    `json:"cityCode"`
@@ -128,7 +129,7 @@ func createOrderHandler(
 		items := make([]order.ItemInput, 0, len(body.Items))
 		for _, item := range body.Items {
 			items = append(items, order.ItemInput{
-				ID: strings.TrimSpace(item.ID), Quantity: item.Quantity,
+				ID: strings.TrimSpace(item.ID), Quantity: item.Quantity, ExpectedUnitPriceMinor: item.ExpectedUnitPriceMinor,
 			})
 		}
 		created, err := creator.Create(request.Context(), order.CreateInput{

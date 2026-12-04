@@ -8,6 +8,7 @@ import (
 	"errors"
 	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 	"github.com/jackc/pgx/v5"
+	"slices"
 	"time"
 )
 
@@ -43,15 +44,20 @@ func revisionLiveEvent(ctx context.Context, q queryer, orderID int64, base Event
 	if err != nil {
 		return e, nil, err
 	}
-	rows, err := q.Query(ctx, `SELECT oi.id,COALESCE(oi.variant_id,0),oi.product_name,COALESCE(oi.sku,''),COALESCE((SELECT CASE WHEN COUNT(DISTINCT external_id)=1 THEN MIN(external_id) ELSE '' END FROM product_external_ids WHERE variant_id=oi.variant_id AND provider='saby' AND id_type='id' AND status='active' HAVING COUNT(*)>0),(SELECT saby_id FROM product_variants WHERE id=oi.variant_id),''),oi.quantity,oi.unit_price::TEXT FROM order_items oi WHERE order_id=$1 ORDER BY oi.id`, orderID)
+	rows, err := q.Query(ctx, `SELECT oi.id,COALESCE(oi.variant_id,0),oi.product_name,COALESCE(oi.sku,''),COALESCE((SELECT CASE WHEN COUNT(DISTINCT external_id)=1 THEN MIN(external_id) ELSE '' END FROM product_external_ids WHERE variant_id=oi.variant_id AND provider='saby' AND id_type='id' AND status='active' HAVING COUNT(*)>0),(SELECT saby_id FROM product_variants WHERE id=oi.variant_id),''),oi.quantity,oi.unit_price::TEXT,oi.discount_return_id IS NOT NULL FROM order_items oi WHERE order_id=$1 ORDER BY oi.id`, orderID)
 	if err != nil {
 		return e, nil, err
 	}
 	defer rows.Close()
+	discountRows := make(map[int64]bool)
 	for rows.Next() {
 		var l Line
-		if err = rows.Scan(&l.OrderItemID, &l.VariantID, &l.Name, &l.SKU, &l.SabyID, &l.Quantity, &l.UnitPrice); err != nil {
+		var discount bool
+		if err = rows.Scan(&l.OrderItemID, &l.VariantID, &l.Name, &l.SKU, &l.SabyID, &l.Quantity, &l.UnitPrice, &discount); err != nil {
 			return e, nil, err
+		}
+		if discount {
+			discountRows[l.OrderItemID] = true
 		}
 		e.Lines = append(e.Lines, l)
 	}
@@ -66,6 +72,10 @@ func revisionLiveEvent(ctx context.Context, q queryer, orderID int64, base Event
 	if err != nil {
 		return e, nil, err
 	}
+	// Allocate any order-wide adjustment across the full customer order first.
+	// A return is held by its own claim and has no ordinary Saby stock movement.
+	e.Lines = slices.DeleteFunc(e.Lines, func(l Line) bool { return discountRows[l.OrderItemID] })
+	e.discountOnly = len(discountRows) > 0 && len(e.Lines) == 0
 	finish(&e)
 	return e, audit, nil
 }
@@ -172,6 +182,10 @@ func QueueRevision(ctx context.Context, tx pgx.Tx, orderID int64) error {
 	event, audit, err := revisionLiveEvent(ctx, tx, orderID, origin.Event)
 	if err != nil {
 		return err
+	}
+	if event.discountOnly {
+		// Commercial edits still affect the receipt, but a return-only order has no stock document to revise.
+		return nil
 	}
 	event.IntentID = intent
 	event.Trigger = "created"

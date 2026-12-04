@@ -10,11 +10,12 @@ import {
   returnChannels,
   returnConditions,
   returnDate,
+  returnSaleLabel,
 } from "./returnWorkspace";
 import type { MarketplaceReturn, ReturnIntake } from "./adminTypes";
 import "./styles/admin-returns.css";
 
-type Status = MarketplaceReturn["condition"] | "all";
+type Status = MarketplaceReturn["condition"] | NonNullable<MarketplaceReturn["saleStatus"]> | "all";
 type View = "plants" | "documents" | "archive";
 type Archive = { items: MarketplaceReturn[]; documents: ReturnIntake[] };
 type DeleteRequest = {
@@ -34,6 +35,7 @@ export function AdminReturns({
   registerBeforeLeave?: (flush: () => Promise<boolean>) => () => void;
 }) {
   const [items, setItems] = useState<MarketplaceReturn[]>([]),
+    [saleItems, setSaleItems] = useState<MarketplaceReturn[]>([]),
     [documents, setDocuments] = useState<ReturnIntake[]>([]),
     [archive, setArchive] = useState<Archive>({ items: [], documents: [] });
   const [view, setView] = useState<View>("documents"),
@@ -190,12 +192,31 @@ export function AdminReturns({
         : receiptFilter === "attention"
           ? ["failed", "correction_required"].includes(item.receiptStatus)
           : item.receiptStatus !== "none" && item.receiptStatus !== "posted");
-  const visible = items.filter(
+  const salesView = status === "ordered" || status === "sold";
+  useEffect(() => {
+    if (!salesView) return;
+    let active = true;
+    api<{ items: MarketplaceReturn[] }>(`/api/v1/admin/returns?status=${status}`)
+      .then(({ items }) => {
+        if (active) setSaleItems(items || []);
+      })
+      .catch((cause) => {
+        if (active) onError(cause.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [status, salesView, onError]);
+  const visible = (salesView ? saleItems : items).filter(
     (item) =>
-      (status === "all" || item.condition === status) &&
+      (salesView
+        ? item.saleStatus === status
+        : !item.saleStatus && (status === "all" || item.condition === status)) &&
       (!channel || item.channel === channel) &&
       matchesDate(item.returnedAt) &&
-      matches(`${item.productName} ${item.label || ""} ${item.article || ""}`) &&
+      matches(
+        `${item.productName} ${item.label || ""} ${item.article || ""} ${item.orderNumber || ""}`,
+      ) &&
       receiptMatches(item),
   );
   const selected = visible.find((item) => item.id === selectedID) || visible[0];
@@ -314,7 +335,11 @@ export function AdminReturns({
                 <div>
                   <button
                     type="button"
-                    disabled={busy || (!items.length && !documents.length)}
+                    disabled={
+                      busy ||
+                      documents.some((doc) => doc.items.some((item) => item.saleStatus)) ||
+                      (!items.length && !documents.length)
+                    }
                     onClick={() =>
                       void change(() => {
                         setMenu(false);
@@ -402,6 +427,22 @@ export function AdminReturns({
             >
               {meta.tab}
               <span>{items.filter((item) => item.condition === next).length}</span>
+            </button>
+          ))}
+          {(["ordered", "sold"] as const).map((next) => (
+            <button
+              type="button"
+              key={next}
+              aria-pressed={status === next}
+              className={status === next ? "active" : ""}
+              onClick={() =>
+                void change(() => {
+                  setStatus(next);
+                  setMobileOpen(false);
+                })
+              }
+            >
+              {next === "ordered" ? "Заказаны" : "Проданы"}
             </button>
           ))}
         </nav>
@@ -524,7 +565,7 @@ export function AdminReturns({
               </button>
             )}
           </div>
-          {visible.length > 0 && (
+          {visible.length > 0 && !salesView && (
             <div className="return-bulk-actions">
               <label className="return-check">
                 <input
@@ -627,6 +668,7 @@ export function AdminReturns({
                     <input
                       type="checkbox"
                       aria-label={`Выбрать ${item.article || item.id}`}
+                      disabled={Boolean(item.saleStatus)}
                       checked={checked.includes(item.id)}
                       onChange={(event) =>
                         setChecked((current) =>
@@ -659,7 +701,7 @@ export function AdminReturns({
                         <span
                           className={`return-condition-badge ${returnConditions[item.condition].className}`}
                         >
-                          {returnConditions[item.condition].label}
+                          {returnSaleLabel(item) || returnConditions[item.condition].label}
                         </span>
                         {item.condition === "ready" && <ReturnReceiptBadge item={item} />}
                       </span>
@@ -740,6 +782,11 @@ export function AdminReturns({
                   {doc.data.rows.length > 3 ? ` · ещё ${doc.data.rows.length - 3}` : ""}
                 </small>
                 <span className="return-document-statuses">
+                  {Array.from(
+                    new Set(doc.items.filter((item) => item.saleStatus).map(returnSaleLabel)),
+                  ).map((label) => (
+                    <span key={label}>{label}</span>
+                  ))}
                   {doc.items.some(
                     (item) => item.receiptStatus === "none" && item.condition === "ready",
                   ) && <span>Есть растения без поступления</span>}
@@ -748,7 +795,7 @@ export function AdminReturns({
                   )}
                 </span>
               </button>
-              {canDelete && (
+              {canDelete && !doc.items.some((item) => item.saleStatus) && (
                 <button
                   type="button"
                   className="return-icon-button"
@@ -835,7 +882,8 @@ export function AdminReturns({
           onItem={(item) => {
             setCreating(false);
             setView("plants");
-            setStatus("all");
+            if (item.saleStatus) setSaleItems([item]);
+            setStatus(item.saleStatus || "all");
             setQuery("");
             setChannel("");
             setFrom("");

@@ -72,6 +72,8 @@ export type AdminData = {
 };
 
 export type MarketplaceReturn = {
+  saleStatus?: "ordered" | "sold";
+  orderNumber?: string;
   version?: string;
   publicComment?: string;
   deletedAt?: string;

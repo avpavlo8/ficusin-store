@@ -410,7 +410,7 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 		if err := tx.QueryRow(ctx, `
 			WITH lines AS (
 				SELECT variant_id, SUM(quantity)::int AS quantity
-				FROM order_items WHERE order_id=$1 GROUP BY variant_id
+				FROM order_items WHERE order_id=$1 AND discount_return_id IS NULL GROUP BY variant_id
 			), available AS (
 				SELECT i.variant_id,
 					SUM(GREATEST(i.available_qty-i.reserved_qty+order_sale_owned_quantity($1,i.warehouse_id,i.variant_id),0))::int AS quantity
@@ -422,7 +422,7 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 				WHERE i.synced_at>=CURRENT_TIMESTAMP-INTERVAL '2 hours'
 				GROUP BY i.variant_id
 			)
-			SELECT EXISTS(SELECT 1 FROM lines)
+			SELECT EXISTS(SELECT 1 FROM order_items WHERE order_id=$1)
 				AND NOT EXISTS(SELECT 1 FROM lines l LEFT JOIN available a ON a.variant_id=l.variant_id
 					WHERE l.variant_id IS NULL OR COALESCE(a.quantity,0)<l.quantity)
 		`, id).Scan(&stockReady); err != nil {
