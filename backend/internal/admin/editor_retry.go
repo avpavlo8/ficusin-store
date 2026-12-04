@@ -53,6 +53,24 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 // Caller holds the publication row lock. Preserve native receipts and unknown
 // write boundaries, including a newer payload waiting behind this operation.
 func resumeEditorPublication(ctx context.Context, tx pgx.Tx, variantID int64, channel, status string, progress ce.Progress, payload []byte) error {
+	if channel == "saby" && status == "needs_attention" && progress.Stage == "send-save" {
+		// This step can write to the saved card. A retry must still own that
+		// destination, even when a newer edit is already waiting behind it.
+		var linked bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM catalog_editor_publications pub
+			JOIN catalog_editor_remote_links l USING (variant_id, channel, execution_mode)
+			JOIN product_variants v ON v.id=pub.variant_id
+			WHERE pub.variant_id=$1 AND pub.channel='saby'
+			  AND l.remote_id=$2 AND l.offer_id=$3 AND l.offer_id<>''
+			  AND (NULLIF(v.saby_id,'') IS NULL OR v.saby_id=l.remote_id)
+		)`, variantID, progress.IDs.ProductID, progress.IDs.OfferID).Scan(&linked); err != nil {
+			return err
+		}
+		if !linked {
+			return fmt.Errorf("%w: проверьте связь с карточкой СБИС перед повторной отправкой", ErrInvalidInput)
+		}
+	}
 	if progress.CreateAttempted && progress.IDs.ProductID == "" && progress.TaskID == 0 && (progress.Stage == "" || progress.Stage == "check" || progress.Stage == "create") {
 		progress.Stage = "reconcile"
 	}

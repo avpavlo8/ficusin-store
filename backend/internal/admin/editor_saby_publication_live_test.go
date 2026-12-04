@@ -260,6 +260,40 @@ func TestSabyEditorPublicationLocalDatabase(t *testing.T) {
 			t.Fatal("Save bypassed an unknown native write")
 		}
 	})
+	t.Run("retry an unsent save only on its current linked card", func(t *testing.T) {
+		repo, product, plan := newCard("live")
+		_, e := repo.SaveEditorPlan(ctx, actor, product.ID, plan, true)
+		must(e)
+		variant := plan.Variants[0].VariantID
+		ids := ce.RemoteIDs{ProductID: tag, OfferID: "TEST-SABY-" + tag}
+		receipt := ce.Progress{Stage: "send-save", IDs: ids, CreateAttempted: true, Native: json.RawMessage(`{"created":false,"preparedId":"` + tag + `"}`)}
+		exec(`UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,
+			pending_payload=payload || '{"name":"следующая редакция"}'::jsonb,pending_fingerprint='next'
+			WHERE variant_id=$1 AND channel='saby'`, variant, receipt)
+		retry := func() error { return repo.RetryEditorPublication(ctx, actor, product.ID, variant, "saby") }
+		if err := retry(); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("retry without remote link = %v", err)
+		}
+		exec(`INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id)
+			VALUES($1,'saby','live',$2,$3)`, variant, ids.ProductID, ids.OfferID)
+		exec(`UPDATE product_variants SET saby_id=$2 WHERE id=$1`, variant, ids.ProductID+"1")
+		if err := retry(); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("retry after variant was linked to another card = %v", err)
+		}
+		exec(`UPDATE product_variants SET saby_id=$2 WHERE id=$1`, variant, ids.ProductID)
+		must(retry())
+		var kept bool
+		must(pool.QueryRow(ctx, `SELECT status='queued' AND progress=$2::jsonb AND pending_payload->>'name'='следующая редакция'
+			AND pending_fingerprint='next' AND attempts=0 FROM catalog_editor_publications
+			WHERE variant_id=$1 AND channel='saby'`, variant, receipt).Scan(&kept))
+		if !kept {
+			t.Fatal("retry replaced the frozen receipt or the pending edit")
+		}
+		if err := retry(); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("second retry of queued revision = %v", err)
+		}
+		exec(`UPDATE catalog_editor_publications SET status='cancelled' WHERE variant_id=$1 AND channel='saby'`, variant)
+	})
 	t.Run("unknown create and changed mode keep the irreversible receipt", func(t *testing.T) {
 		repo, product, plan := newCard("live")
 		_, e := repo.SaveEditorPlan(ctx, actor, product.ID, plan, true)

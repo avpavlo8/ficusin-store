@@ -132,6 +132,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 	if err != nil || id <= 0 {
 		return result("needs_attention", "Нет сохранённого идентификатора карточки СБИС. Создание не повторялось.")
 	}
+	if (r.SabyID != "" && r.SabyID != s.IDs.ProductID) || (r.ExistingID != "" && r.ExistingID != s.IDs.ProductID) {
+		return result("needs_attention", "Идентификатор карточки СБИС отличается от сохранённой связи. Отправка остановлена.")
+	}
 	if s.Stage == "hydrate" || s.Stage == "update" || s.Stage == "reconcile" {
 		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
 		if err != nil {
@@ -157,7 +160,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err = validateSabyEditorPublishRequest(r); err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if r.Action == "update" && !native.Created {
+		// A queued create can inherit a verified card ID from the previous
+		// revision. Its gallery then follows the same rules as any linked card.
+		if !native.Created {
 			gallery, err := p.sabyEditorGalleryChanges(ctx, card.value("ImageData"), s.SitePhotos, r.Images)
 			if err != nil {
 				return ce.Result{Progress: s}, err
@@ -275,8 +280,10 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		return result("queued", "Данные сохранения СБИС подготовлены. Отправляем после сохранения подтверждения операции.")
 	}
 	if s.Stage == "send-save" {
-		if !sabyEditorPreparedValid(native, r, s.IDs.ProductID) || native.BasePriceIncluded && !sabyEditorPreparedPricePair(native.PreparedData, p.Client.priceListID, r.PriceMinor) {
-			return result("needs_attention", "Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен.")
+		problem := sabyEditorPreparedProblem(native, r, s.IDs.ProductID, p.Client.priceListID)
+		reprepare := problem == sabyEditorGalleryMismatch && sabyEditorLegacyEmptyGallery(native, r, s)
+		if problem != "" && !reprepare {
+			return result("needs_attention", problem+" Запрос в СБИС не отправлен.")
 		}
 		card, err := p.readSabyEditorPublishCard(ctx, id, native.BasePriceIncluded)
 		if err != nil {
@@ -288,6 +295,12 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		baseline, err := sabyEditorBaselineHash(card, native.PreparedData)
 		if err != nil || baseline != native.PreparedBaseHash {
 			return result("needs_attention", "Карточка СБИС изменилась после подготовки. Сначала проверьте изменения на площадке.")
+		}
+		if reprepare {
+			// This receipt was stopped before Update. Keep the verified native
+			// identity and rebuild the request without replacing its gallery.
+			s.Stage, s.Native = "hydrate", nil
+			return result("queued", "Связь с карточкой СБИС проверена. Заново готовим изменения с сохранением её фотографий.")
 		}
 		s.Stage = "verify"
 		// The committed send-save receipt already includes every expected
@@ -306,8 +319,8 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// Requalify the handoff on every read. Any failed receipt, identity or
 		// content check must restore exclusive ownership of the content lane.
 		s.Stage = "verify"
-		if !sabyEditorPreparedValid(native, r, s.IDs.ProductID) || native.BasePriceIncluded && !sabyEditorPreparedPricePair(native.PreparedData, p.Client.priceListID, r.PriceMinor) {
-			return result("needs_attention", "Нет полного сохранённого подтверждения отправки СБИС. Повторный запрос не выполнялся.")
+		if problem := sabyEditorPreparedProblem(native, r, s.IDs.ProductID, p.Client.priceListID); problem != "" {
+			return result("needs_attention", problem+" Повторный запрос в СБИС не отправлен.")
 		}
 		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
 		if err != nil {
@@ -414,11 +427,30 @@ func sabyEditorPayloadHash(data []byte) string {
 	// rejected until explicitly re-prepared from a fresh verified native read.
 	return "json-v1:" + hex.EncodeToString(sum[:])
 }
-func sabyEditorPreparedValid(native sabyEditorPublishState, r ce.Request, id string) bool {
-	if !native.BasePriceIncluded && sabyEditorPreparedContainsBasePrice(native.PreparedData) {
-		return false
+
+const sabyEditorGalleryMismatch = "Состав фотографий в подготовленном обновлении отличается от сохранённого задания."
+
+func sabyEditorPreparedProblem(native sabyEditorPublishState, r ce.Request, id string, priceListID int64) string {
+	switch {
+	case native.PreparedID == "" || native.PreparedID != id:
+		return "Идентификатор карточки в подготовленном обновлении отличается от сохранённой связи."
+	case len(native.PreparedData) == 0 || native.PreparedHash == "" || native.PreparedRequestHash == "":
+		return "В задании обмена отсутствует сохранённое подтверждение подготовки данных."
+	case sabyEditorPayloadHash(native.PreparedData) != native.PreparedHash:
+		return "Данные, подготовленные для СБИС, отличаются от сохранённой копии."
 	}
 	requestData, _ := json.Marshal(r)
+	if sabyEditorPayloadHash(requestData) != native.PreparedRequestHash {
+		return "Задание сайта изменилось после подготовки обновления СБИС."
+	}
+	if !native.BasePriceIncluded && sabyEditorPreparedContainsBasePrice(native.PreparedData) {
+		return "В обновление попала основная цена СБИС без подтверждения её отправки."
+	}
+	if native.BasePriceIncluded {
+		if problem := sabyEditorPreparedPriceProblem(native.PreparedData, priceListID, r.PriceMinor); problem != "" {
+			return problem
+		}
+	}
 	photosPrepared := len(r.Images) > 0 && len(native.ImageIDs) >= len(r.Images)
 	if native.Created && len(r.Images) == 0 {
 		prepared, err := parseSabyEditorNativeRecord(native.PreparedData)
@@ -430,13 +462,37 @@ func sabyEditorPreparedValid(native sabyEditorPublishState, r ce.Request, id str
 	if r.ProcurementMeasurements {
 		prepared, err := parseSabyEditorNativeRecord(native.PreparedData)
 		if err != nil || len(prepared.fields) != 2 || native.Created || native.BasePriceIncluded {
-			return false
+			return "Набор полей в подготовленном обновлении размеров СБИС изменился."
 		}
 		name, nameErr := prepared.scalarString("Name")
 		base, baseErr := prepared.scalarString("NameBase")
-		photosPrepared = nameErr == nil && baseErr == nil && name == strings.TrimSpace(r.Name) && base == name
+		if nameErr != nil || baseErr != nil || name != strings.TrimSpace(r.Name) || base != name {
+			return "Название с размерами отличается от подготовленного для СБИС."
+		}
+		return ""
 	}
-	return len(native.PreparedData) > 0 && native.PreparedHash != "" && native.PreparedRequestHash != "" && native.PreparedID == id && sabyEditorPayloadHash(native.PreparedData) == native.PreparedHash && sabyEditorPayloadHash(requestData) == native.PreparedRequestHash && photosPrepared
+	if !photosPrepared {
+		return sabyEditorGalleryMismatch
+	}
+	return ""
+}
+
+// A create intent could inherit an existing card and freeze an empty ImageData
+// replacement despite having no site photos. Recognize only that unsent form.
+// The caller checks both hashes, destination, live identity and baseline before
+// discarding the prepared data. Readback of a possibly sent save never uses it.
+func sabyEditorLegacyEmptyGallery(native sabyEditorPublishState, r ce.Request, s ce.Progress) bool {
+	if r.Action != "create" || r.Saby.Mode != "create" || r.ProcurementMeasurements || len(r.Images) != 0 ||
+		native.Created || native.BasePriceIncluded || native.Gallery != nil || len(native.Images) != 0 || len(native.ImageIDs) != 0 ||
+		s.Ambiguous || !s.CreateAttempted || s.IDs.OfferID == "" || !sabyEditorUUID.MatchString(s.IDs.UUID) {
+		return false
+	}
+	prepared, err := parseSabyEditorNativeRecord(native.PreparedData)
+	if err != nil || prepared.value("PriceData") != nil {
+		return false
+	}
+	gallery, err := parseSabyEditorNativeRecordSet(prepared.value("ImageData"))
+	return err == nil && len(gallery.rows) == 0
 }
 
 // Only semantically stable owned values participate. Saby may rotate gallery

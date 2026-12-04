@@ -1078,6 +1078,38 @@ test('@desktop @phone D13 и D17 сохраняют собственные пр�
  expect(saved.find((row:any)=>row.variantId===12).marketplace.wb.enabled).toBe(false);expect(saved.find((row:any)=>row.variantId===12).saby.existingCode).toBe('');
 });
 
+test('@desktop @phone повтор обмена обновляет только выбранную связанную карточку СБИС', async ({page}) => {
+ const f = await fixture(page);
+ const writes: Array<{method: string; body: unknown}> = [];
+ const planPath = '**/api/v1/admin/products/1/editor-plan';
+ const retryPath = '**/api/v1/admin/products/1/editor-publications/saby/retry';
+ const waiting = 'Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен.';
+ const synced = 'СБИС подтвердил изменения карточки.';
+ await page.route(planPath, route => route.fulfill({json: {
+   config: {variants: []}, links: {}, articles: {}, barcodes: {}, publicationMode: 'live',
+   sabyLinks: {10: {id: '4022', code: 'X-4022', name: 'Связанная карточка D11'}},
+   publications: [
+     {variantId: 10, channel: 'saby', externalIds: {productId: '4022'}, status: writes.length ? 'synced' : 'needs_attention', message: writes.length ? synced : waiting},
+     {variantId: 10, channel: 'wb', status: 'needs_attention', message: 'Проверить цену Wildberries'},
+   ],
+ }}));
+ await page.route(retryPath, route => {
+   writes.push({method: route.request().method(), body: route.request().postDataJSON()});
+   return route.fulfill({json: {ok: true}});
+ });
+ await open(page);
+ const editor = await edit(page);
+ await editor.getByRole('tab', {name: 'Маркетплейсы', exact: true}).click();
+ const retry = editor.getByRole('button', {name: 'Повторить обмен с СБИС', exact: true});
+ await expect(editor.getByText(waiting, {exact: false})).toBeVisible();
+ await retry.click();
+ await expect(editor.getByText(synced, {exact: false})).toBeVisible();
+ await expect(retry).toHaveCount(0);
+ await expect(editor.getByText('Проверить цену Wildberries', {exact: false})).toBeVisible();
+ expect(writes).toEqual([{method: 'POST', body: {variantId: 10}}]);
+ expect(f.mutations).toEqual([]);
+});
+
 test('@desktop @phone точный код СБИС подставляет данные только своего варианта',async({page})=>{
  const f=await fixture(page);const rows=f.variants.get(1)!;rows[0].label='D13';rows[0].attributes.pot_diameter_cm=13;
  rows.forEach(v=>{v.sabyId='';v.externalIds=[]});let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve});let first=true,started=false;

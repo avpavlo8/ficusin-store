@@ -58,8 +58,8 @@ func TestSabyEditorPreparedReceiptPostgresJSONBRoundTrip(t *testing.T) {
 	if err = json.Unmarshal(restored.Native, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if !sabyEditorPreparedValid(receipt, request, restored.IDs.ProductID) {
-		t.Fatal("valid prepared receipt was rejected after real PostgreSQL JSONB normalization")
+	if problem := sabyEditorPreparedProblem(receipt, request, restored.IDs.ProductID, p.Client.priceListID); problem != "" {
+		t.Fatal("valid prepared receipt was rejected after real PostgreSQL JSONB normalization", problem)
 	}
 	sent, err := p.Advance(ctx, "saby", request, restored)
 	if err != nil || sent.Progress.Stage != "verify" || f.updates != 1 {
