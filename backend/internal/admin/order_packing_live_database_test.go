@@ -96,6 +96,51 @@ func TestOrderPackingFinalizeOnLiveDatabase(t *testing.T) {
 		fee := 846.0
 		return orderID, OrderPackingInput{Revision: 1, TariffCode: 136, QuotedDeliveryFee: &fee, IdempotencyKey: "prepare-" + unique + suffix, Boxes: []ShipmentBoxInput{{LengthCM: 42, WidthCM: 25, HeightCM: 35, WeightGrams: 2000, Contents: []ShipmentBoxContent{{OrderItemID: itemID, Quantity: 1}}}}}
 	}
+	t.Run("packing fields resolve independently for ordinary and discounted items in winter", func(t *testing.T) {
+		id, _ := create("-fields")
+		config, e := pgxpool.ParseConfig(dsn)
+		if e != nil {
+			t.Fatal(e)
+		}
+		config.MaxConns = 1
+		local, e := pgxpool.NewWithConfig(ctx, config)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer local.Close()
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, e := local.Exec(ctx, q, args...); e != nil {
+				t.Fatal(e)
+			}
+		}
+		exec(`CREATE TEMP TABLE settings AS TABLE public.settings; UPDATE settings SET value='winter' WHERE key='cdek.packaging_season'`)
+		exec(`INSERT INTO variant_attribute_values(variant_id,attribute_id,value)
+          SELECT $1,d.id,to_jsonb(a.n) FROM attribute_definitions d
+          JOIN (VALUES('package_length_cm',45),('package_width_cm',18),('package_height_cm',35),('package_winter_width_cm',22),('package_weight_grams',775)) a(code,n) ON a.code=d.code`, variantID)
+		defer exec(`DELETE FROM variant_attribute_values WHERE variant_id=$1`, variantID)
+		var returnID int64
+		if e = local.QueryRow(ctx, `INSERT INTO marketplace_returns(channel,source_return_id,canonical_variant_id,returned_at,condition,discount_percent,retail_price_minor_snapshot)
+          VALUES('saby',$1,$2,CURRENT_DATE,'restoring',50,10000) RETURNING id`, unique, variantID).Scan(&returnID); e != nil {
+			t.Fatal(e)
+		}
+		defer exec(`DELETE FROM marketplace_returns WHERE id=$1`, returnID)
+		defer exec(`DELETE FROM orders WHERE id=$1`, id)
+		exec(`UPDATE order_items SET variant_snapshot='{"packageLengthCm":61,"packageWidthCm":0,"packageWeightGrams":0}' WHERE order_id=$1`, id)
+		exec(`INSERT INTO order_items(order_id,product_id,variant_id,sku,product_name,variant_label,unit_price,quantity,variant_snapshot,discount_return_id)
+          SELECT $1,$2,d.variant_id,d.cart_key,d.order_name,d.label,d.discounted_price_minor::numeric/100,1,'{"packageLengthCm":0,"packageWidthCm":13,"packageHeightCm":39,"packageWeightGrams":900}',d.return_id
+          FROM available_discount_plants d WHERE d.return_id=$3`, id, productID, returnID)
+		state, e := NewPostgresRepository(local).OrderAdjustment(ctx, id)
+		if e != nil || len(state.Items) != 2 {
+			t.Fatalf("expected two order items: %v, %v", state.Items, e)
+		}
+		for i, want := range [][4]int{{61, 22, 0, 775}, {0, 13, 39, 900}} {
+			row := state.Items[i]
+			if got := [4]int{row.PackageLengthCM, row.PackageWidthCM, row.PackageHeightCM, row.PackageWeightGrams}; got != want {
+				t.Fatalf("order item %s dimensions %v, want %v", row.SKU, got, want)
+			}
+		}
+	})
 	t.Run("quote and confirmation do not depend on mail", func(t *testing.T) {
 		id, input := create("no-mail")
 		defer func() { _, _ = pool.Exec(ctx, `DELETE FROM orders WHERE id=$1`, id) }()

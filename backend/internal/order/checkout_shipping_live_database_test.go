@@ -406,6 +406,15 @@ func TestCheckoutCDEKBeforePaymentOnLiveDatabase(t *testing.T) {
 		if pending != 1 || fee != 0 {
 			t.Fatalf("season changed during quote: pending=%d, fee=%v", pending, fee)
 		}
+		// A legacy snapshot can contain individual zeroes or omit dimensions altogether.
+		if _, err := pool.Exec(ctx, `UPDATE order_items SET variant_snapshot='{"packageLengthCm":48,"packageWidthCm":0,"packageWeightGrams":0}' WHERE order_id=$1`, changedID); err != nil {
+			t.Fatal(err)
+		}
+		items, partial, err := worker.shipmentContents(ctx, changedID)
+		wantPartial := integration.Parcel{LengthCM: 48, WidthCM: 20, HeightCM: 20, WeightGrams: 1500}
+		if err != nil || partial != wantPartial || len(items) != 1 || items[0].WeightGrams != 1500 {
+			t.Fatalf("partial winter packing: %v %v %v", partial, items, err)
+		}
 		// An incomplete winter set must not mix a summer side into the box.
 		if _, err := pool.Exec(ctx, `DELETE FROM variant_attribute_values WHERE variant_id=$1 AND attribute_id=(SELECT id FROM attribute_definitions WHERE code='package_winter_width_cm')`, variantID); err != nil {
 			t.Fatal(err)

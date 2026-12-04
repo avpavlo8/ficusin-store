@@ -80,6 +80,21 @@ const emptyBox = (items: Item[] = []): Box => ({
   contents: items.map((item) => ({ orderItemId: item.id, quantity: item.quantity })),
 });
 
+function initialBoxes(items: Item[]): Box[] {
+  if (items.length > 20) return [emptyBox(items)];
+  return items.map((item) => {
+    const box = emptyBox([item]);
+    // The catalog measures a single packed plant, not a group of the same SKU.
+    if (item.quantity === 1) {
+      box.lengthCm = item.packageLengthCm ?? 0;
+      box.widthCm = item.packageWidthCm ?? 0;
+      box.heightCm = item.packageHeightCm ?? 0;
+      box.weightGrams = item.packageWeightGrams ?? 0;
+    }
+    return box;
+  });
+}
+
 export function AdminOrderPacking({
   orderId,
   items,
@@ -114,7 +129,7 @@ export function AdminOrderPacking({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"" | "quote" | "finalize" | "reopen">("");
   const [dirty, setDirty] = useState(false);
-  const [attributePrefill, setAttributePrefill] = useState(false);
+  const customBoxes = useRef(false);
   const [editingDestination, setEditingDestination] = useState(false);
   const [cityQuery, setCityQuery] = useState("");
   const [city, setCity] = useState<City | null>(null);
@@ -135,18 +150,22 @@ export function AdminOrderPacking({
   }, [onStateChange, onOrderUpdated]);
 
   const load = useCallback(
-    async (reset: boolean) => {
+    async (reset: boolean, signal?: AbortSignal) => {
       const result = await api<{ packing: OrderPackingState; order?: Order }>(
         `/api/v1/admin/orders/${orderId}/packing`,
+        { signal },
       );
       const next = result.packing;
+      if (signal?.aborted) return next;
       setPacking(next);
       if (reset) {
         const priorItems = previousItems.current;
         previousItems.current = items;
+        if (next.boxes?.length) customBoxes.current = true;
+        const preserveDraft = customBoxes.current;
         setBoxes((current) => {
           if (next.boxes?.length) return next.boxes;
-          if (!current.length) return [emptyBox(items)];
+          if (!preserveDraft || !current.length) return initialBoxes(items);
           if (current.length === 1 || items.length === 1)
             return [{ ...current[0], contents: emptyBox(items).contents }];
           // Saving the composition can recreate order-item IDs. Keep measured
@@ -179,13 +198,11 @@ export function AdminOrderPacking({
   );
 
   useEffect(() => {
-    let live = true;
-    void load(true).catch((reason: Error) => {
-      if (live) setError(reason.message);
+    const controller = new AbortController();
+    void load(true, controller.signal).catch((reason: Error) => {
+      if (!controller.signal.aborted) setError(reason.message);
     });
-    return () => {
-      live = false;
-    };
+    return () => controller.abort();
   }, [load]);
 
   useEffect(() => {
@@ -290,9 +307,6 @@ export function AdminOrderPacking({
         box.weightGrams <= 200000 &&
         box.contents.some((line) => line.quantity > 0),
     );
-  useEffect(() => {
-    onBoxesReadyChange?.(validBoxes);
-  }, [validBoxes, onBoxesReadyChange]);
   const allocationComplete = items.every(
     (item) =>
       boxes.reduce(
@@ -301,6 +315,9 @@ export function AdminOrderPacking({
         0,
       ) === item.quantity,
   );
+  useEffect(() => {
+    onBoxesReadyChange?.(validBoxes && allocationComplete);
+  }, [validBoxes, allocationComplete, onBoxesReadyChange]);
   const formDisabled = disabled || !!busy || !editable;
   const canQuote =
     validBoxes &&
@@ -321,6 +338,7 @@ export function AdminOrderPacking({
     setError("");
   };
   const updateBox = (index: number, update: Partial<Box>) => {
+    customBoxes.current = true;
     setBoxes((current) =>
       current.map((box, position) => (position === index ? { ...box, ...update } : box)),
     );
@@ -645,135 +663,143 @@ export function AdminOrderPacking({
                   className="admin-action"
                   disabled={formDisabled || compositionDirty || !items.length || items.length > 20}
                   onClick={() => {
-                    setBoxes(
-                      items.map((item) => ({
-                        lengthCm: item.quantity === 1 ? (item.packageLengthCm ?? 0) : 0,
-                        widthCm: item.quantity === 1 ? (item.packageWidthCm ?? 0) : 0,
-                        heightCm: item.quantity === 1 ? (item.packageHeightCm ?? 0) : 0,
-                        weightGrams: item.quantity === 1 ? (item.packageWeightGrams ?? 0) : 0,
-                        contents: [{ orderItemId: item.id, quantity: item.quantity }],
-                      })),
-                    );
-                    setAttributePrefill(true);
+                    customBoxes.current = false;
+                    setBoxes(initialBoxes(items));
                     changed();
                   }}
                 >
                   Заполнить из атрибутов растений
                 </button>
               </div>
-              {attributePrefill && (
-                <p className="order-packing-instruction" role="status">
-                  Каждая позиция — в отдельной коробке. Проверьте размеры и вес с упаковкой.
-                  Недостающие данные и размеры для нескольких одинаковых растений заполните вручную.
-                </p>
-              )}
-              {boxes.map((box, index) => (
-                <fieldset className="order-packing-box" disabled={formDisabled} key={index}>
-                  <legend>Коробка {index + 1}</legend>
-                  <div className="order-packing-dimensions">
-                    {(
-                      [
-                        ["lengthCm", "Длина", "см"],
-                        ["widthCm", "Ширина", "см"],
-                        ["heightCm", "Высота", "см"],
-                        ["weightGrams", "Вес с упаковкой", "кг"],
-                      ] as const
-                    ).map(([field, label, unit]) => (
-                      <label key={field}>
-                        {label}, {unit}
-                        <input
-                          aria-label={
-                            boxes.length === 1
-                              ? `${label}${field !== "weightGrams" ? " коробки" : ""}, ${unit}`
-                              : `${label} коробки ${index + 1}, ${unit}`
-                          }
-                          type="text"
-                          autoComplete="off"
-                          maxLength={field === "weightGrams" ? 7 : 3}
-                          inputMode={field === "weightGrams" ? "decimal" : "numeric"}
-                          value={
-                            field === "weightGrams"
-                              ? (box.weightInput ??
-                                (box.weightGrams ? String(box.weightGrams / 1000) : ""))
-                              : box[field] || ""
-                          }
-                          placeholder="0"
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            if (
-                              !(field === "weightGrams" ? /^\d*(?:[.,]\d{0,3})?$/ : /^\d*$/).test(
-                                value,
-                              )
-                            )
-                              return;
-                            updateBox(index, {
-                              [field]: Math.round(
-                                (Number(value.replace(",", ".")) || 0) *
-                                  (field === "weightGrams" ? 1000 : 1),
-                              ),
-                              ...(field === "weightGrams" ? { weightInput: value } : {}),
-                            });
-                          }}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  {boxes.length === 1 ? (
-                    <p className="order-packing-contents">
-                      В коробке: {items.reduce((sum, item) => sum + item.quantity, 0)} шт.
-                    </p>
-                  ) : (
-                    <div className="order-packing-allocation">
-                      {items.map((item) => (
-                        <label key={item.id}>
-                          <span>
-                            {item.productName}
-                            <small>Всего в заказе: {item.quantity} шт.</small>
-                          </span>
-                          <NumericInput
-                            aria-label={`${item.productName} в коробке ${index + 1}`}
-                            min="0"
-                            max={item.quantity}
+              {boxes.map((box, index) => {
+                const contents = box.contents.filter((line) => line.quantity > 0);
+                const plant =
+                  contents.length === 1
+                    ? items.find((item) => item.id === contents[0].orderItemId)
+                    : undefined;
+                return (
+                  <fieldset className="order-packing-box" disabled={formDisabled} key={index}>
+                    <legend>
+                      Коробка {index + 1}
+                      {plant && ` · ${plant.productName}`}
+                      {plant && contents[0].quantity > 1 && ` × ${contents[0].quantity}`}
+                    </legend>
+                    <div className="order-packing-dimensions">
+                      {(
+                        [
+                          ["lengthCm", "Длина", "см"],
+                          ["widthCm", "Ширина", "см"],
+                          ["heightCm", "Высота", "см"],
+                          ["weightGrams", "Вес с упаковкой", "кг"],
+                        ] as const
+                      ).map(([field, label, unit]) => (
+                        <label key={field}>
+                          {label}, {unit}
+                          <input
+                            aria-label={
+                              boxes.length === 1
+                                ? `${label}${field !== "weightGrams" ? " коробки" : ""}, ${unit}`
+                                : `${label} коробки ${index + 1}, ${unit}`
+                            }
+                            type="text"
+                            autoComplete="off"
+                            maxLength={field === "weightGrams" ? 7 : 3}
+                            inputMode={field === "weightGrams" ? "decimal" : "numeric"}
                             value={
-                              box.contents.find((line) => line.orderItemId === item.id)?.quantity ??
-                              0
+                              field === "weightGrams"
+                                ? (box.weightInput ??
+                                  (box.weightGrams ? String(box.weightGrams / 1000) : ""))
+                                : box[field] || ""
                             }
-                            onChange={(event) =>
+                            placeholder="—"
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              if (
+                                !(field === "weightGrams" ? /^\d*(?:[.,]\d{0,3})?$/ : /^\d*$/).test(
+                                  value,
+                                )
+                              )
+                                return;
                               updateBox(index, {
-                                contents: [
-                                  ...box.contents.filter((line) => line.orderItemId !== item.id),
-                                  {
-                                    orderItemId: item.id,
-                                    quantity: Math.max(
-                                      0,
-                                      Math.min(item.quantity, Number(event.target.value) || 0),
-                                    ),
-                                  },
-                                ],
-                              })
-                            }
+                                [field]: Math.round(
+                                  (Number(value.replace(",", ".")) || 0) *
+                                    (field === "weightGrams" ? 1000 : 1),
+                                ),
+                                ...(field === "weightGrams" ? { weightInput: value } : {}),
+                              });
+                            }}
                           />
                         </label>
                       ))}
-                      <button
-                        type="button"
-                        className="admin-action"
-                        onClick={() => {
-                          setBoxes((current) => {
-                            const next = current.filter((_, position) => position !== index);
-                            return next.length === 1
-                              ? [{ ...next[0], contents: emptyBox(items).contents }]
-                              : next;
-                          });
-                          changed();
-                        }}
-                      >
-                        Удалить коробку
-                      </button>
                     </div>
-                  )}
-                </fieldset>
-              ))}
+                    {boxes.length === 1 ? (
+                      <p className="order-packing-contents">
+                        В коробке: {items.reduce((sum, item) => sum + item.quantity, 0)} шт.
+                      </p>
+                    ) : (
+                      <>
+                        <details>
+                          <summary>Изменить состав коробки</summary>
+                          <div className="order-packing-allocation">
+                            {items.map((item) => (
+                              <label key={item.id}>
+                                <span>
+                                  {item.productName}
+                                  <small>Всего в заказе: {item.quantity} шт.</small>
+                                </span>
+                                <NumericInput
+                                  aria-label={`${item.productName} в коробке ${index + 1}`}
+                                  min="0"
+                                  max={item.quantity}
+                                  value={
+                                    box.contents.find((line) => line.orderItemId === item.id)
+                                      ?.quantity ?? 0
+                                  }
+                                  onChange={(event) =>
+                                    updateBox(index, {
+                                      contents: [
+                                        ...box.contents.filter(
+                                          (line) => line.orderItemId !== item.id,
+                                        ),
+                                        {
+                                          orderItemId: item.id,
+                                          quantity: Math.max(
+                                            0,
+                                            Math.min(
+                                              item.quantity,
+                                              Number(event.target.value) || 0,
+                                            ),
+                                          ),
+                                        },
+                                      ],
+                                    })
+                                  }
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        </details>
+                        <button
+                          type="button"
+                          className="admin-action"
+                          onClick={() => {
+                            customBoxes.current = true;
+                            setBoxes((current) => {
+                              const next = current.filter((_, position) => position !== index);
+                              return next.length === 1
+                                ? [{ ...next[0], contents: emptyBox(items).contents }]
+                                : next;
+                            });
+                            changed();
+                          }}
+                        >
+                          Удалить коробку
+                        </button>
+                      </>
+                    )}
+                  </fieldset>
+                );
+              })}
               <div className="order-packing-tools">
                 {boxes.length < maxBoxes && (
                   <button
@@ -781,6 +807,7 @@ export function AdminOrderPacking({
                     className="admin-action"
                     disabled={formDisabled}
                     onClick={() => {
+                      customBoxes.current = true;
                       setBoxes((current) =>
                         current.length < maxBoxes ? [...current, emptyBox()] : current,
                       );

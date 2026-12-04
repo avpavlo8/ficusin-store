@@ -302,6 +302,12 @@
   font-size: 13px;
   font-weight: 600;
 }
+.order-packing-box details {
+  margin: 12px 0;
+}
+.order-packing-box summary {
+  cursor: pointer;
+}
 .order-packing-dimensions {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -324,6 +330,9 @@
   font: inherit;
   font-size: 15px;
   font-variant-numeric: tabular-nums;
+}
+.admin-page .order-packing-dimensions input:placeholder-shown {
+  border-color: var(--ws-warn);
 }
 .admin-page .order-packing-dimensions input::placeholder {
   color: #6d7481;
