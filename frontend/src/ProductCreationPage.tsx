@@ -2650,9 +2650,10 @@ export function ProductCreationPage({
                           </button>
                         </>
                       )}
-                    {status.channel === "saby" && sabyRetryError?.variantId === status.variantId && (
-                      <span role="alert"> {sabyRetryError.message}</span>
-                    )}
+                    {status.channel === "saby" &&
+                      sabyRetryError?.variantId === status.variantId && (
+                        <span role="alert"> {sabyRetryError.message}</span>
+                      )}
                   </p>
                 ))}
             </>

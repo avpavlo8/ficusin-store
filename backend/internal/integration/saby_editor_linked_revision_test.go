@@ -18,6 +18,10 @@ func TestSabyEditorCreateIntentOnLinkedCardPreservesGallery(t *testing.T) {
 			r := sabyEditorRequestFixture()
 			r.Action, r.ProductID, r.VariantID = "create", 11, 12
 			r.Images = nil
+			if scenario == "queued revision" {
+				r.Description = ""
+			}
+			descriptionBefore, _ := json.Marshal(sabyRecordField(f.card, "Description"))
 			old := r
 			old.Name = "Старое название"
 			ids := ce.RemoteIDs{ProductID: "1101", OfferID: "Xfixture", UUID: "0f56c2bd-2669-473f-9b94-875d521998a7"}
@@ -80,6 +84,12 @@ func TestSabyEditorCreateIntentOnLinkedCardPreservesGallery(t *testing.T) {
 			}
 			result := driveSabyEditorFixture(t, p, r, progress)
 			after, _ := json.Marshal(sabyRecordField(f.card, "ImageData"))
+			if r.Description == "" {
+				descriptionAfter, _ := json.Marshal(sabyRecordField(f.card, "Description"))
+				if f.wroteDescription || !bytes.Equal(descriptionBefore, descriptionAfter) {
+					t.Fatal("empty draft description overwrote existing Saby text")
+				}
+			}
 			if result.Status != "synced" || result.Progress.IDs.ProductID != ids.ProductID ||
 				f.creates != 0 || f.updates != 1 || f.uploads != 0 || !bytes.Equal(before, after) ||
 				sabyRecordField(f.card, "Name") != r.Name {
