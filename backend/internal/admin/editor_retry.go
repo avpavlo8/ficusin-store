@@ -30,16 +30,31 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 	if e = ce.GuardContentPriceConflict(ctx, tx, variantID, r.editorPublicationMode); e != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, e)
 	}
-	var status string
+	var status, message string
 	var progress ce.Progress
 	var payload []byte
-	if e = tx.QueryRow(ctx, `SELECT status,progress,payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variantID, channel).Scan(&status, &progress, &payload); e == pgx.ErrNoRows {
+	if e = tx.QueryRow(ctx, `SELECT status,message,progress,payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variantID, channel).Scan(&status, &message, &progress, &payload); e == pgx.ErrNoRows {
 		return ErrInvalidInput
 	} else if e != nil {
 		return e
 	}
 	if status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
+	}
+	if channel == "ozon" && progress.IDs.OfferID == "" && message == "для ozon допустимо максимум 15 фото" {
+		// Older gallery failures discarded the receipt. Use the immutable
+		// update's target, verified against the variant's current association.
+		var request ce.Request
+		if err := json.Unmarshal(payload, &request); err != nil {
+			return err
+		}
+		links, err := editorLinkedChannels(ctx, tx, variantID, r.editorPublicationMode)
+		if err != nil {
+			return err
+		}
+		if request.Action != "update" || request.ExistingID == "" || request.ExistingID != links[channel] {
+			return fmt.Errorf("%w: проверьте связь с карточкой Ozon перед повторной отправкой", ErrInvalidInput)
+		}
 	}
 	if e = resumeEditorPublication(ctx, tx, variantID, channel, status, progress, payload); e != nil {
 		return e

@@ -2666,7 +2666,9 @@ export function ProductCreationPage({
                         (status.channel === "ozon" &&
                           (status.status === "failed" || status.status === "needs_attention") &&
                           linkedMarketplaces.ozon &&
-                          status.externalIds?.offerId === linkedMarketplaces.ozon)) && (
+                          (status.externalIds?.offerId === linkedMarketplaces.ozon ||
+                            (!status.externalIds?.offerId &&
+                              status.message === "для ozon допустимо максимум 15 фото")))) && (
                         <>
                           {" "}
                           <button
