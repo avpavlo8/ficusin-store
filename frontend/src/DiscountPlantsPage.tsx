@@ -1,38 +1,46 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { StoreHeader } from "./StoreHeader";
-import { sharedAPIJSON } from "./lib/api";
+import { apiJSON } from "./lib/api";
+import { useSharedCart } from "./lib/cart";
+import type { DiscountPlant } from "./lib/discountPlants";
 import { usePageTitle } from "./lib/usePageTitle";
 import "./styles/discount-plants.css";
 import "./styles/customer-pages.css";
 
-type Plant = {
-  description?: string;
-  id: number;
-  article: string;
-  name: string;
-  label: string;
-  price: number;
-  discountedPrice: number;
-  discountPercent: number;
-  image: string;
-};
 const money = (price: number) => price.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + " ₽";
 
 export default function DiscountPlantsPage() {
   usePageTitle("Растения со скидкой");
-  const [items, setItems] = useState<Plant[]>([]);
+  const [items, setItems] = useState<DiscountPlant[]>([]);
+  const [cart, setCart, cartMeta] = useSharedCart();
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [failedImages, setFailedImages] = useState<Set<number>>(new Set());
-  const load = useCallback((force = false) => {
-    void sharedAPIJSON<{ items?: Plant[] }>("/api/v1/discount-plants", force)
+  const request = useRef<AbortController | null>(null);
+  const load = useCallback(() => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    void apiJSON<{ items?: DiscountPlant[] }>("/api/v1/discount-plants", {
+      signal: controller.signal,
+    })
       .then((data) => {
         setItems(data.items || []);
         setStatus("ready");
       })
-      .catch(() => setStatus("error"));
+      .catch(() => {
+        if (!controller.signal.aborted) setStatus("error");
+      });
   }, []);
   useEffect(() => {
     load();
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) load();
+    };
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pageshow", restore);
+      request.current?.abort();
+    };
   }, [load]);
   return (
     <>
@@ -49,13 +57,17 @@ export default function DiscountPlantsPage() {
             Эти растения вернулись к нам после поездки и сейчас восстанавливаются. У каждого — своя
             история и цена с учётом состояния. Скидка относится к конкретному экземпляру.
           </p>
-          <p>
-            Посмотрите растение в магазине перед покупкой. Назовите менеджеру артикул с карточки —
-            он покажет именно этот экземпляр.
-          </p>
           <a href="/contacts">Адрес и контакты магазина ↗</a>
         </header>
         {status === "loading" && <p role="status">Загружаем растения…</p>}
+        {items.length > 0 && cartMeta.status === "error" && (
+          <div className="discount-state" role="alert">
+            <p>{cartMeta.error}</p>
+            <button type="button" className="secondary-button" onClick={cartMeta.retry}>
+              Обновить корзину
+            </button>
+          </div>
+        )}
         {status === "error" && (
           <div className="discount-state" role="alert">
             <h2>Не удалось загрузить растения</h2>
@@ -65,7 +77,7 @@ export default function DiscountPlantsPage() {
               className="primary-button"
               onClick={() => {
                 setStatus("loading");
-                load(true);
+                load();
               }}
             >
               Повторить загрузку
@@ -124,7 +136,25 @@ export default function DiscountPlantsPage() {
                         {money(item.price)}
                       </del>
                     </p>
-                    <a href="/contacts">Посмотреть в магазине ↗</a>
+                    <div className="discount-plant-actions">
+                      {cart[item.cartKey] && cartMeta.status === "ready" ? (
+                        <a className="primary-button" href="/cart">
+                          Перейти в корзину
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          className="primary-button"
+                          disabled={cartMeta.status !== "ready" || !item.cartKey}
+                          onClick={() => setCart((current) => ({ ...current, [item.cartKey]: 1 }))}
+                        >
+                          {cart[item.cartKey] && cartMeta.status === "saving"
+                            ? "Добавляем…"
+                            : "В корзину"}
+                        </button>
+                      )}
+                      <a href="/contacts">Посмотреть в магазине ↗</a>
+                    </div>
                   </div>
                 </article>
               ))}

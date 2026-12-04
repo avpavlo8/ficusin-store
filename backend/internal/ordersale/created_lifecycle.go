@@ -33,7 +33,7 @@ func EnqueueCreated(ctx context.Context, tx pgx.Tx, orderID int64) (Event, error
 	if err != nil {
 		return e, err
 	}
-	if e.IntentID > 0 {
+	if e.IntentID > 0 || e.discountOnly {
 		return e, nil
 	}
 	if e.Status == "cancelled" {
@@ -93,6 +93,21 @@ func EnqueueCreated(ctx context.Context, tx pgx.Tx, orderID int64) (Event, error
 		return e, err
 	}
 	return e, nil
+}
+
+// EnqueueFirstStockItem starts the normal creation flow when an order that
+// held only returned specimens acquires its first ordinary stock item.
+func EnqueueFirstStockItem(ctx context.Context, tx pgx.Tx, orderID int64) error {
+	var cancelled bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM order_sale_intents
+      WHERE order_id=$1 AND event_trigger='created' AND cancellation_requested_at IS NOT NULL)`, orderID).Scan(&cancelled); err != nil {
+		return err
+	}
+	if cancelled {
+		return errors.New("Для прежнего состава уже запрошена отмена реализации СБИС. Оформите обычный товар отдельным заказом.")
+	}
+	_, err := EnqueueCreated(ctx, tx, orderID)
+	return err
 }
 
 // RequestCancellation records a desired state only. It shares the transaction

@@ -88,18 +88,25 @@ func readEvent(ctx context.Context, q queryer, orderID, offerID int64) (Event, e
  UNION ALL
  SELECT soi.order_item_id,COALESCE(soi.variant_id,0),soi.product_name,soi.sku,soi.quantity,soi.unit_price::TEXT FROM shipment_offer_items soi JOIN shipment_offers so ON so.id=soi.shipment_offer_id WHERE so.order_id=$1 AND soi.shipment_offer_id=$2
  ) SELECT s.item_id,s.variant_id,s.product_name,s.sku,COALESCE((SELECT CASE WHEN COUNT(DISTINCT external_id)=1 THEN MIN(external_id) ELSE '' END FROM product_external_ids WHERE variant_id=s.variant_id AND provider='saby' AND id_type='id' AND status='active' HAVING COUNT(*)>0),(SELECT saby_id FROM product_variants WHERE id=s.variant_id),''),
- LEAST(s.quantity,GREATEST(0,oi.quantity-COALESCE((SELECT SUM(l.quantity) FROM order_sale_intent_lines l WHERE l.order_item_id=s.item_id),0)))::INTEGER,s.price,s.quantity
+ LEAST(s.quantity,GREATEST(0,oi.quantity-COALESCE((SELECT SUM(l.quantity) FROM order_sale_intent_lines l WHERE l.order_item_id=s.item_id),0)))::INTEGER,s.price,s.quantity,oi.discount_return_id IS NOT NULL
  FROM source s JOIN order_items oi ON oi.id=s.item_id ORDER BY s.item_id`, orderID, offerID)
 	if err != nil {
 		return e, err
 	}
 	defer rows.Close()
+	var discountRows, regularRows int
 	for rows.Next() {
 		var l Line
+		var discount bool
 		var actual int
-		if err = rows.Scan(&l.OrderItemID, &l.VariantID, &l.Name, &l.SKU, &l.SabyID, &l.Quantity, &l.UnitPrice, &actual); err != nil {
+		if err = rows.Scan(&l.OrderItemID, &l.VariantID, &l.Name, &l.SKU, &l.SabyID, &l.Quantity, &l.UnitPrice, &actual, &discount); err != nil {
 			return e, err
 		}
+		if discount {
+			discountRows++
+			continue
+		}
+		regularRows++
 		if offerID > 0 && actual > l.Quantity {
 			e.QuantityConflict = true
 			l.Quantity = actual
@@ -111,6 +118,7 @@ func readEvent(ctx context.Context, q queryer, orderID, offerID int64) (Event, e
 	if err = rows.Err(); err != nil {
 		return e, err
 	}
+	e.discountOnly = discountRows > 0 && regularRows == 0
 	finish(&e)
 	return e, nil
 }
@@ -155,7 +163,7 @@ func Enqueue(ctx context.Context, tx pgx.Tx, orderID, offerID int64, source stri
 	if err != nil {
 		return e, err
 	}
-	if e.IntentID > 0 {
+	if e.IntentID > 0 || e.discountOnly {
 		return e, nil
 	}
 	if !HandedOver(e.DeliveryMethod, e.Status, e.CDEKStatus) || (source == "automatic" && e.DeliveryMethod == "cdek" && e.Status != "shipped") {
@@ -253,7 +261,9 @@ func List(ctx context.Context, pool *pgxpool.Pool, search string, offset int) (V
 		if e != nil {
 			return view, e
 		}
-		view.Events = append(view.Events, event)
+		if !event.discountOnly {
+			view.Events = append(view.Events, event)
+		}
 	}
 	return view, nil
 }

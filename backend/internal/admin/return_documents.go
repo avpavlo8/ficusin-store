@@ -18,7 +18,8 @@ func (r *PostgresRepository) ReturnDocuments(ctx context.Context, actor Actor) (
 }
 
 func (r *PostgresRepository) returnDocuments(ctx context.Context, archived bool) ([]ReturnIntake, error) {
-	rows, err := r.pool.Query(ctx, `SELECT i.id::TEXT,i.revision,i.data,i.status,i.document_number,i.created_at,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'condition',r.condition,'receiptStatus',r.receipt_status,'receiptExternalUrl',r.receipt_external_url) ORDER BY r.id) FROM marketplace_returns r WHERE r.intake_id=i.id AND (r.deleted_at IS NOT NULL)=$1),'[]'::JSONB) FROM return_intakes i WHERE i.status='saved' AND (i.deleted_at IS NOT NULL)=$1 ORDER BY i.created_at DESC,i.id DESC`, archived)
+	rows, err := r.pool.Query(ctx, `SELECT i.id::TEXT,i.revision,i.data,i.status,i.document_number,i.created_at,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'condition',r.condition,'receiptStatus',r.receipt_status,'receiptExternalUrl',r.receipt_external_url,'orderNumber',COALESCE(claim.order_number,''),
+ 'saleStatus',CASE WHEN claim.return_id IS NULL THEN '' WHEN claim.sold THEN 'sold' ELSE 'ordered' END) ORDER BY r.id) FROM marketplace_returns r LEFT JOIN discount_plant_claims claim ON claim.return_id=r.id WHERE r.intake_id=i.id AND (r.deleted_at IS NOT NULL)=$1),'[]'::JSONB) FROM return_intakes i WHERE i.status='saved' AND (i.deleted_at IS NOT NULL)=$1 ORDER BY i.created_at DESC,i.id DESC`, archived)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +91,9 @@ func (r *PostgresRepository) CreateReturnReceiptBatch(ctx context.Context, actor
 		var action *int64
 		err = tx.QueryRow(ctx, `SELECT r.condition,r.receipt_status,COALESCE(d.saby_id,''),COALESCE(NULLIF(d.master_code,''),d.display_sku),d.name,r.receipt_action_id FROM marketplace_returns r JOIN canonical_product_directory d ON d.variant_id=r.canonical_variant_id WHERE r.id=$1 AND r.deleted_at IS NULL FOR UPDATE OF r`, id).Scan(&condition, &status, &saby, &code, &name, &action)
 		if err != nil {
+			return nil, err
+		}
+		if err = ensureUnclaimedReturn(ctx, tx, id); err != nil {
 			return nil, err
 		}
 		if condition != "ready" && !(sell && condition == "restoring") {
@@ -174,13 +178,13 @@ func (r *PostgresRepository) DeleteReturns(ctx context.Context, actor Actor, ids
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `UPDATE marketplace_returns SET deleted_at=CURRENT_TIMESTAMP,deleted_by=$4 WHERE deleted_at IS NULL AND ($1 OR id=ANY($2::BIGINT[]) OR intake_id::TEXT=$3)`, all, ids, documentID, actor.CustomerID)
+	_, err = tx.Exec(ctx, `UPDATE marketplace_returns SET deleted_at=CURRENT_TIMESTAMP,deleted_by=$4 WHERE deleted_at IS NULL AND ($1 OR id=ANY($2::BIGINT[]) OR intake_id::TEXT=$3) AND (NOT $1 OR NOT EXISTS(SELECT 1 FROM discount_plant_claims claim WHERE claim.return_id=marketplace_returns.id))`, all, ids, documentID, actor.CustomerID)
 	if err != nil {
-		return err
+		return returnWriteError(err)
 	}
-	_, err = tx.Exec(ctx, `UPDATE return_intakes SET deleted_at=CURRENT_TIMESTAMP,deleted_by=$3 WHERE deleted_at IS NULL AND ($1 OR id::TEXT=$2 OR (status='saved' AND NOT EXISTS(SELECT 1 FROM marketplace_returns r WHERE r.intake_id=return_intakes.id AND r.deleted_at IS NULL)))`, all, documentID, actor.CustomerID)
+	_, err = tx.Exec(ctx, `UPDATE return_intakes SET deleted_at=CURRENT_TIMESTAMP,deleted_by=$3 WHERE deleted_at IS NULL AND (($1 AND status='draft') OR id::TEXT=$2 OR (status='saved' AND NOT EXISTS(SELECT 1 FROM marketplace_returns r WHERE r.intake_id=return_intakes.id AND r.deleted_at IS NULL)))`, all, documentID, actor.CustomerID)
 	if err != nil {
-		return err
+		return returnWriteError(err)
 	}
 	// Cancel only work that has never been claimed or sent to Saby.
 	_, err = tx.Exec(ctx, `UPDATE procurement_action_items a SET status='skipped',error_message='Записи возврата удалены',updated_at=CURRENT_TIMESTAMP WHERE channel='saby_receipt' AND status='queued' AND attempts=0 AND external_operation_id='' AND NOT EXISTS(SELECT 1 FROM marketplace_returns r WHERE (r.receipt_action_id=a.id OR r.id=a.marketplace_return_id) AND r.deleted_at IS NULL)`)
@@ -205,7 +209,7 @@ func (r *PostgresRepository) ReturnLabelItems(ctx context.Context, actor Actor, 
 	// Eligibility is checked on the current server state, including mixed selections.
 	eligible := items[:0]
 	for _, item := range items {
-		if item.Condition == "restoring" {
+		if item.Condition == "restoring" && item.SaleStatus == "" {
 			eligible = append(eligible, item)
 		}
 	}

@@ -33,6 +33,11 @@ export const returnChannels: Record<string, string> = {
   avito: "Авито",
   saby: "Розница СБИС",
 };
+export function returnSaleLabel(item: Pick<MarketplaceReturn, "saleStatus" | "orderNumber">) {
+  if (!item.saleStatus) return "";
+  const status = item.saleStatus === "sold" ? "Продан" : "Заказан";
+  return item.orderNumber ? `${status} · заказ № ${item.orderNumber}` : status;
+}
 export function receiptLabel(
   item: Pick<MarketplaceReturn, "receiptStatus" | "receiptExternalUrl">,
 ) {

@@ -1,4 +1,4 @@
-import { sumMoney, addMoney } from "./lib/money";
+import { sumMoney, addMoney, toKopecks } from "./lib/money";
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { useEffect, useMemo, useState } from "react";
 import type { CartLine } from "./CartCheckout";
@@ -213,7 +213,9 @@ export function useCheckout({
   const originalSubtotal = sumMoney(cartLines);
   const subtotal = sumMoney(
     cartLines.map((item) => ({
-      price: discountedPrice(item.price, discountBps),
+      price: item.id.startsWith("discount:")
+        ? item.price
+        : discountedPrice(item.price, discountBps),
       quantity: item.quantity,
     })),
   );
@@ -313,7 +315,11 @@ export function useCheckout({
               tariffCode: cdekQuote?.tariffCode ?? 0,
             }
           : undefined,
-      items: cartLines.map((item) => ({ id: item.id, quantity: item.quantity })),
+      items: cartLines.map((item) => ({
+        id: item.id,
+        quantity: item.quantity,
+        ...(item.id.startsWith("discount:") && { expectedUnitPriceMinor: toKopecks(item.price) }),
+      })),
       consent: form.get("consent") === "on",
       offerAccepted: form.get("offerAccepted") === "on",
       paymentMethod:

@@ -105,7 +105,11 @@ func cartHandler(logger *slog.Logger, authentication authService, store cartStor
 				continue
 			}
 			if quantity > 0 {
-				items[id] = min(20, quantity)
+				if strings.HasPrefix(id, "discount:") {
+					items[id] = 1
+				} else {
+					items[id] = min(20, quantity)
+				}
 			}
 		}
 		var saveErr error

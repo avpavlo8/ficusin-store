@@ -13,8 +13,9 @@ import (
 type OrderEditLine struct {
 	// SKU опознаёт строку заказа. Продаётся конкретный размер, поэтому одна
 	// карточка товара ещё не говорит, что именно уходит покупателю.
-	SKU      string `json:"sku"`
-	Quantity int    `json:"quantity"`
+	SKU                    string `json:"sku"`
+	Quantity               int    `json:"quantity"`
+	ExpectedUnitPriceMinor *int64 `json:"expectedUnitPriceMinor,omitempty"`
 }
 
 type OrderEdit struct {
@@ -46,7 +47,11 @@ func normalizeOrderEditLines(lines []OrderEditLine) ([]OrderEditLine, error) {
 		if sku == "" || line.Quantity <= 0 || line.Quantity > 100 {
 			return nil, fmt.Errorf("некорректный товар или количество")
 		}
-		if index, ok := positions[sku]; ok {
+		index, duplicate := positions[sku]
+		if strings.HasPrefix(sku, "discount:") && (duplicate || line.Quantity != 1) {
+			return nil, errors.New("уценённое растение можно добавить только в одном экземпляре")
+		}
+		if duplicate {
 			result[index].Quantity += line.Quantity
 			if result[index].Quantity > 100 {
 				return nil, fmt.Errorf("слишком большое количество товара")
@@ -54,7 +59,8 @@ func normalizeOrderEditLines(lines []OrderEditLine) ([]OrderEditLine, error) {
 			continue
 		}
 		positions[sku] = len(result)
-		result = append(result, OrderEditLine{SKU: sku, Quantity: line.Quantity})
+		line.SKU = sku
+		result = append(result, line)
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("заказ не может быть пустым — отмените его")
@@ -181,19 +187,20 @@ func (repository *PostgresRepository) EditOrder(ctx context.Context, actor Actor
 		return Order{}, err
 	}
 	if edit.RecheckAvailability {
-		rows, err := tx.Query(ctx, `SELECT id,variant_id,quantity FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE`, id)
+		rows, err := tx.Query(ctx, `SELECT id,variant_id,quantity,discount_return_id IS NOT NULL FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE`, id)
 		if err != nil {
 			return Order{}, err
 		}
 		type stockLine struct {
-			id       int64
-			variant  *int64
-			quantity int
+			discountPlant bool
+			id            int64
+			variant       *int64
+			quantity      int
 		}
 		var lines []stockLine
 		for rows.Next() {
 			var line stockLine
-			if err := rows.Scan(&line.id, &line.variant, &line.quantity); err != nil {
+			if err := rows.Scan(&line.id, &line.variant, &line.quantity, &line.discountPlant); err != nil {
 				rows.Close()
 				return Order{}, err
 			}
@@ -208,8 +215,8 @@ func (repository *PostgresRepository) EditOrder(ctx context.Context, actor Actor
 		}
 		hasPreorder := false
 		for _, line := range lines {
-			preorder := true
-			if line.variant != nil {
+			preorder := !line.discountPlant
+			if preorder && line.variant != nil {
 				preorder, err = needsPreorderForEdit(ctx, tx, id, *line.variant, line.quantity)
 				if err != nil {
 					return Order{}, err
@@ -250,10 +257,21 @@ func (repository *PostgresRepository) EditOrder(ctx context.Context, actor Actor
 		}
 	}
 	var requestedLines []OrderEditLine
+	var wasDiscountOnly, nowDiscountOnly bool
 	if edit.Items != nil {
 		requestedLines, err = normalizeOrderEditLines(*edit.Items)
 		if err != nil {
 			return Order{}, err
+		}
+		if err = tx.QueryRow(ctx, `SELECT COALESCE(BOOL_AND(discount_return_id IS NOT NULL),FALSE) FROM order_items WHERE order_id=$1`, id).Scan(&wasDiscountOnly); err != nil {
+			return Order{}, err
+		}
+		nowDiscountOnly = true
+		for _, line := range requestedLines {
+			if !strings.HasPrefix(line.SKU, "discount:") {
+				nowDiscountOnly = false
+				break
+			}
 		}
 		if err = lockOrderEditStock(ctx, tx, id, requestedLines); err != nil {
 			return Order{}, err
@@ -323,7 +341,16 @@ func (repository *PostgresRepository) EditOrder(ctx context.Context, actor Actor
 	}
 
 	if commercialEdit {
-		if err := ordersale.QueueRevision(ctx, tx, id); err != nil {
+		switch {
+		case edit.Items != nil && wasDiscountOnly && !nowDiscountOnly:
+			err = ordersale.EnqueueFirstStockItem(ctx, tx, id)
+		case edit.Items != nil && !wasDiscountOnly && nowDiscountOnly:
+			// Only the original document's verified cancellation can release a posted stock movement.
+			err = ordersale.RequestCancellation(ctx, tx, id)
+		default:
+			err = ordersale.QueueRevision(ctx, tx, id)
+		}
+		if err != nil {
 			return Order{}, err
 		}
 	}

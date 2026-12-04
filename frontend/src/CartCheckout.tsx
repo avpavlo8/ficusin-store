@@ -1203,7 +1203,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 {discountAmount > 0 && (
                   <>
                     <div>
-                      <dt>Растения без скидки</dt>
+                      <dt>До персональной скидки</dt>
                       <dd>{money(originalSubtotal)}</dd>
                     </div>
                     <div>

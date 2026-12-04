@@ -27,6 +27,7 @@ type Line struct {
 }
 type Event struct {
 	cashierSale           bool
+	discountOnly          bool
 	Trigger               string           `json:"trigger,omitempty"`
 	CancellationRequested bool             `json:"cancellationRequested,omitempty"`
 	CancellationBlocked   bool             `json:"cancellationBlocked,omitempty"`

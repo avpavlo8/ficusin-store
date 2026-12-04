@@ -128,7 +128,7 @@ func (r *PostgresRepository) UpdateReturnIntake(ctx context.Context, actor Actor
 				return nil, errors.New("у растения уже есть поступление в СБИС: замену товара оформите после корректировки поступления")
 			}
 			if _, err = tx.Exec(ctx, `UPDATE marketplace_returns SET channel=$2,channel_comment=$3,canonical_variant_id=$4,condition=$5,comment=$6,discount_percent=$7,unit_cost_rub_snapshot=CASE WHEN canonical_variant_id<>$4 THEN (SELECT current_unit_cost_rub FROM product_variants WHERE id=$4) ELSE unit_cost_rub_snapshot END,retail_price_minor_snapshot=CASE WHEN canonical_variant_id<>$4 THEN (SELECT base_price_minor FROM product_variants WHERE id=$4) ELSE retail_price_minor_snapshot END,receipt_status=CASE WHEN condition<>$5 AND receipt_status<>'none' THEN 'correction_required' ELSE receipt_status END,cost_outcome=CASE WHEN $5='ready' THEN 'restored' WHEN $5='dead' THEN 'lost' ELSE 'unknown' END,updated_by=$8,updated_at=CURRENT_TIMESTAMP WHERE id=$1`, uid, input.Data.Channel, channelComment, row.VariantID, row.Condition, strings.TrimSpace(row.Comment), row.DiscountPercent, actor.CustomerID); err != nil {
-				return nil, err
+				return nil, returnWriteError(err)
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO marketplace_return_history(marketplace_return_id,from_condition,to_condition,comment,created_by) VALUES($1,$2,$3,$4,$5)`, uid, u.condition, row.Condition, "Редактирование документа приёмки. "+strings.TrimSpace(row.Comment), actor.CustomerID); err != nil {
 				return nil, err
@@ -165,7 +165,7 @@ func (r *PostgresRepository) UpdateReturnIntake(ctx context.Context, actor Actor
 				return nil, errors.New("нельзя убрать растение с поступлением в СБИС — сначала исправьте связанный документ")
 			}
 			if _, err = tx.Exec(ctx, `UPDATE marketplace_returns SET deleted_at=CURRENT_TIMESTAMP,deleted_by=$2,updated_by=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1`, uid, actor.CustomerID); err != nil {
-				return nil, err
+				return nil, returnWriteError(err)
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO marketplace_return_history(marketplace_return_id,from_condition,to_condition,comment,created_by) VALUES($1,$2,$2,'Убрано при редактировании приёмки; сохранено в удалённых',$3)`, uid, u.condition, actor.CustomerID); err != nil {
 				return nil, err

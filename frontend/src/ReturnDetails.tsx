@@ -5,12 +5,18 @@ import { api, Dialog } from "./adminShared";
 import { downloadReturnLabels, returnMoney, returnPhotoBase64 } from "./returnHelpers";
 import type { MarketplaceReturn } from "./adminTypes";
 import { useReturnAssessment } from "./useReturnAssessment";
-import { discountPrice, returnChannels, returnConditions, returnDate } from "./returnWorkspace";
+import {
+  discountPrice,
+  returnChannels,
+  returnConditions,
+  returnDate,
+  returnSaleLabel,
+} from "./returnWorkspace";
 
 export function ReturnDetails({
   item,
-  canEdit,
-  canReceipt,
+  canEdit: editAllowed,
+  canReceipt: receiptAllowed,
   onSaved,
   onSell,
   onDocument,
@@ -26,6 +32,8 @@ export function ReturnDetails({
   onBack: () => void;
   registerFlush: (flush: () => Promise<void>) => () => void;
 }) {
+  const canEdit = editAllowed && !item.saleStatus;
+  const canReceipt = receiptAllowed && !item.saleStatus;
   const { draft, update, flush, state, error } = useReturnAssessment(item, canEdit, onSaved);
   const [busy, setBusy] = useState(false),
     [actionError, setActionError] = useState(""),
@@ -132,6 +140,7 @@ export function ReturnDetails({
         <div>
           <p className="return-eyebrow">Экземпляр {item.article}</p>
           <h2>{item.productName}</h2>
+          {item.saleStatus && <strong>{returnSaleLabel(item)}</strong>}
           <div className="return-detail-meta">
             {item.label && <span className="return-size">{item.label}</span>}
             <span>
@@ -284,7 +293,7 @@ export function ReturnDetails({
           type="file"
           accept="image/jpeg,image/png,image/webp"
           aria-label="Загрузить фото осмотра"
-          disabled={busy}
+          disabled={!canEdit || busy}
           onChange={(event) => {
             photo(event.target.files?.[0]);
             event.target.value = "";
@@ -297,7 +306,7 @@ export function ReturnDetails({
         {removedPhoto && (
           <p className="return-photo-undo">
             Фото удалено.{" "}
-            <button type="button" disabled={busy} onClick={() => void restorePhoto()}>
+            <button type="button" disabled={!canEdit || busy} onClick={() => void restorePhoto()}>
               Восстановить фото
             </button>
           </p>
@@ -316,7 +325,7 @@ export function ReturnDetails({
           />
         </label>
       </section>
-      {draft.condition === "restoring" && (
+      {!item.saleStatus && draft.condition === "restoring" && (
         <section className="return-publication">
           <div className="return-section-heading">
             <h3>На сайте со скидкой</h3>
@@ -496,7 +505,7 @@ export function ReturnDetails({
             {state === "error" ? "Повторить сохранение" : "Сохранить сейчас"}
           </button>
         )}
-        {draft.condition === "restoring" && (
+        {!item.saleStatus && draft.condition === "restoring" && (
           <button
             type="button"
             disabled={busy}
