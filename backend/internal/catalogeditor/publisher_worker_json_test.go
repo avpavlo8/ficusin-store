@@ -23,7 +23,7 @@ func TestSabyPublicationDecodeKeepsExactNumbersAfterJSONB(t *testing.T) {
 		}
 	}
 	var request Request
-	if err := decodePublicationRequest("saby", raw, &request); err != nil {
+	if err := DecodePublicationRequest("saby", raw, &request); err != nil {
 		t.Fatal(err)
 	}
 	for key, expected := range map[string]string{"large": "9007199254740993", "money": "0.123456789012345678901"} {
@@ -33,14 +33,14 @@ func TestSabyPublicationDecodeKeepsExactNumbersAfterJSONB(t *testing.T) {
 		}
 	}
 	for _, channel := range []string{"wb", "ozon"} {
-		if err := decodePublicationRequest(channel, raw, &request); err != nil {
+		if err := DecodePublicationRequest(channel, raw, &request); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := request.SiteAttributes["large"].(float64); !ok {
 			t.Fatalf("unrelated %s decoding changed", channel)
 		}
 	}
-	if decodePublicationRequest("saby", []byte(`{} {}`), &request) == nil {
+	if DecodePublicationRequest("saby", []byte(`{} {}`), &request) == nil {
 		t.Fatal("trailing data accepted")
 	}
 }

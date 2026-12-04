@@ -60,6 +60,19 @@ func TestSabyEditorCreateIntentOnLinkedCardPreservesGallery(t *testing.T) {
 				case "ambiguous send":
 					progress.Stage, progress.Ambiguous = "verify", true
 				}
+				requestRaw, _ := json.Marshal(r)
+				progressRaw, _ := json.Marshal(progress)
+				storedProblem := StoredSabySaveProblem(requestRaw, progressRaw, p.Client.priceListID)
+				switch scenario {
+				case "retry unsent save":
+					if !strings.Contains(storedProblem, "замена галереи пустым списком") {
+						t.Fatalf("read-only diagnosis missed the legacy empty-gallery receipt: %q", storedProblem)
+					}
+				case "ambiguous send":
+					if storedProblem != "" {
+						t.Fatalf("diagnosed a readback as an unsent save: %q", storedProblem)
+					}
+				}
 				retry, err := p.Advance(context.Background(), "saby", r, progress)
 				if err != nil || f.updates+f.creates+f.uploads != 0 {
 					t.Fatalf("legacy save wrote to Saby: %+v / %v", retry, err)
@@ -72,6 +85,9 @@ func TestSabyEditorCreateIntentOnLinkedCardPreservesGallery(t *testing.T) {
 						"different ID":         "Идентификатор карточки СБИС отличается",
 						"ambiguous send":       sabyEditorGalleryMismatch,
 					}[scenario]
+					if scenario != "ambiguous send" && scenario != "changed remote field" && !strings.Contains(storedProblem, reason) {
+						t.Fatalf("read-only diagnosis missed mismatch: %q", storedProblem)
+					}
 					if retry.Status != "needs_attention" || !strings.Contains(retry.Message, reason) {
 						t.Fatalf("mismatch was not identified: %+v", retry)
 					}

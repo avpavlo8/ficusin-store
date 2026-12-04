@@ -268,8 +268,20 @@ func TestSabyEditorPublicationLocalDatabase(t *testing.T) {
 		ids := ce.RemoteIDs{ProductID: tag, OfferID: "TEST-SABY-" + tag}
 		receipt := ce.Progress{Stage: "send-save", IDs: ids, CreateAttempted: true, Native: json.RawMessage(`{"created":false,"preparedId":"` + tag + `"}`)}
 		exec(`UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,
+			message='Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен.',
 			pending_payload=payload || '{"name":"следующая редакция"}'::jsonb,pending_fingerprint='next'
 			WHERE variant_id=$1 AND channel='saby'`, variant, receipt)
+		view, e := repo.ReadEditorPlan(ctx, product.ID)
+		must(e)
+		var diagnostic string
+		for _, publication := range view.Publications {
+			if publication.Channel == "saby" && publication.VariantID == variant {
+				diagnostic = publication.Message
+			}
+		}
+		if diagnostic != "В задании обмена отсутствует сохранённое подтверждение подготовки данных." {
+			t.Fatalf("read-only diagnostic: %q", diagnostic)
+		}
 		retry := func() error { return repo.RetryEditorPublication(ctx, actor, product.ID, variant, "saby") }
 		if err := retry(); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("retry without remote link = %v", err)

@@ -132,8 +132,8 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 	if err != nil || id <= 0 {
 		return result("needs_attention", "Нет сохранённого идентификатора карточки СБИС. Создание не повторялось.")
 	}
-	if (r.SabyID != "" && r.SabyID != s.IDs.ProductID) || (r.ExistingID != "" && r.ExistingID != s.IDs.ProductID) {
-		return result("needs_attention", "Идентификатор карточки СБИС отличается от сохранённой связи. Отправка остановлена.")
+	if problem := sabyEditorTargetMismatch(r, s.IDs.ProductID); problem != "" {
+		return result("needs_attention", problem)
 	}
 	if s.Stage == "hydrate" || s.Stage == "update" || s.Stage == "reconcile" {
 		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
@@ -280,8 +280,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		return result("queued", "Данные сохранения СБИС подготовлены. Отправляем после сохранения подтверждения операции.")
 	}
 	if s.Stage == "send-save" {
-		problem := sabyEditorPreparedProblem(native, r, s.IDs.ProductID, p.Client.priceListID)
-		reprepare := problem == sabyEditorGalleryMismatch && sabyEditorLegacyEmptyGallery(native, r, s)
+		problem, reprepare := sabyEditorSaveReview(native, r, s, p.Client.priceListID)
 		if problem != "" && !reprepare {
 			return result("needs_attention", problem+" Запрос в СБИС не отправлен.")
 		}
@@ -426,6 +425,49 @@ func sabyEditorPayloadHash(data []byte) string {
 	// Existing byte hashes cannot prove a normalized receipt. They remain
 	// rejected until explicitly re-prepared from a fresh verified native read.
 	return "json-v1:" + hex.EncodeToString(sum[:])
+}
+
+// StoredSabySaveProblem explains a stopped send-save using only its durable
+// request and receipt. It never leases the job or contacts Saby.
+func StoredSabySaveProblem(payloadRaw, progressRaw []byte, priceListID int64) string {
+	var s ce.Progress
+	if json.Unmarshal(progressRaw, &s) != nil || s.Stage != "send-save" {
+		return ""
+	}
+	var r ce.Request
+	if err := ce.DecodePublicationRequest("saby", payloadRaw, &r); err != nil {
+		return "Не удалось прочитать сохранённое задание обмена СБИС."
+	}
+	var native sabyEditorPublishState
+	if err := json.Unmarshal(s.Native, &native); err != nil {
+		return "Не удалось прочитать подтверждение подготовки данных СБИС."
+	}
+	if problem := sabyEditorTargetMismatch(r, s.IDs.ProductID); problem != "" {
+		return problem
+	}
+	if native.BasePriceIncluded && !native.Created {
+		return "Подтверждение начальной цены СБИС не относится к созданию карточки."
+	}
+	if native.BasePriceIncluded && priceListID <= 0 {
+		return ""
+	}
+	problem, reprepare := sabyEditorSaveReview(native, r, s, priceListID)
+	if reprepare {
+		return "Для уже связанной карточки была подготовлена замена галереи пустым списком. Повторите обмен, чтобы обновить эту карточку с сохранением фотографий."
+	}
+	return problem
+}
+
+func sabyEditorTargetMismatch(r ce.Request, id string) string {
+	if (r.SabyID != "" && r.SabyID != id) || (r.ExistingID != "" && r.ExistingID != id) {
+		return "Идентификатор карточки СБИС отличается от сохранённой связи. Отправка остановлена."
+	}
+	return ""
+}
+
+func sabyEditorSaveReview(native sabyEditorPublishState, r ce.Request, s ce.Progress, priceListID int64) (problem string, reprepare bool) {
+	problem = sabyEditorPreparedProblem(native, r, s.IDs.ProductID, priceListID)
+	return problem, problem == sabyEditorGalleryMismatch && sabyEditorLegacyEmptyGallery(native, r, s)
 }
 
 const sabyEditorGalleryMismatch = "Состав фотографий в подготовленном обновлении отличается от сохранённого задания."

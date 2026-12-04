@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5"
@@ -99,15 +100,31 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil && err != pgx.ErrNoRows {
 		return view, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT p.variant_id,p.channel,p.status,p.message,COALESCE(p.progress->'ids','{}'::jsonb),p.execution_mode FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id WHERE v.product_id=$1 AND v.archived_at IS NULL ORDER BY p.variant_id,p.channel`, productID)
+	// Diagnose old stopped jobs from their stored data. Opening the editor
+	// must never lease a job or send a request to the channel.
+	const legacySabyMessage = "Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен."
+	rows, err := r.pool.Query(ctx, `SELECT variant_id,channel,status,message,ids,execution_mode,
+		CASE WHEN inspect THEN payload END, CASE WHEN inspect THEN progress END
+	FROM (
+		SELECT p.*, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
+			p.channel='saby' AND p.status='needs_attention' AND p.message=$2 AS inspect
+		FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id
+		WHERE v.product_id=$1 AND v.archived_at IS NULL
+	) pub ORDER BY variant_id,channel`, productID, legacySabyMessage)
 	if err != nil {
 		return view, err
 	}
 	for rows.Next() {
 		var p EditorPublication
-		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode); err != nil {
+		var payload, progress []byte
+		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode, &payload, &progress); err != nil {
 			rows.Close()
 			return view, err
+		}
+		if len(payload) > 0 {
+			if problem := integration.StoredSabySaveProblem(payload, progress, r.editorSabyPriceListID); problem != "" {
+				p.Message = problem
+			}
 		}
 		view.Publications = append(view.Publications, p)
 	}
