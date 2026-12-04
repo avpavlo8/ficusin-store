@@ -1496,7 +1496,7 @@ test("@desktop @phone arithmetic mismatch blocks costing while receipt sizes sta
  const dialog=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await openPurchaseCosts(dialog);
  const list=dialog.getByRole('table',{name:'Изменения цен и размеров по каналам'});
- await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries']);
+ await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries','Flowwow']);
  await expect(list.getByRole('row').filter({hasText:'Unified plant D12'})).toContainText('2 191');
  await dialog.getByRole('button',{name:'Выгрузить на Ozon',exact:true}).click();
  await expect(dialog.getByRole('region',{name:'Последняя выгрузка в Ozon'})).toContainText('Выгружено · 1');
