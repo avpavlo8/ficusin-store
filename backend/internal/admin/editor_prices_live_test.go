@@ -94,6 +94,75 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 		return rows[0]
 	}
 
+	t.Run("site save queues the current linked Saby price without a separate approval", func(t *testing.T) {
+		product, variant, _ := fixture()
+		exec(`DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='wb'`, variant)
+		sabyID := fmt.Sprint(891000000 + variant)
+		code := "saby-save-" + tag
+		exec(`INSERT INTO saby_nomenclature(saby_id,code,name) VALUES($1,$2,'Saby price fixture')`, sabyID, code)
+		exec(`UPDATE product_variants SET saby_id=$2 WHERE id=$1`, variant, sabyID)
+		t.Cleanup(func() {
+			pool.Exec(ctx, `UPDATE product_variants SET saby_id=NULL WHERE id=$1`, variant)
+			pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
+		})
+		commit := func(price *int64) EditorCommit {
+			t.Helper()
+			var revision int64
+			var id string
+			must(pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product).Scan(&revision, &id))
+			cmd := EditorCommit{Base: &revision, SaveID: id}
+			if price != nil {
+				cmd.Product.Variants = []VariantEdit{{ID: variant, PriceMinor: price}}
+			}
+			_, e := repo.CommitEditor(ctx, actor, product, cmd)
+			must(e)
+			return cmd
+		}
+		active := func() (int64, int64) {
+			t.Helper()
+			var id, amount int64
+			must(pool.QueryRow(ctx, `SELECT id,price_minor FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='saby'
+              AND status='queued' AND execution_mode='mock' AND approved_by=$2 AND payload#>>'{price,afterContent}'='true'
+              AND target_id=$3 AND payload->>'sabyId'=$4`, variant, actorID, code, sabyID).Scan(&id, &amount))
+			return id, amount
+		}
+		tx, e := pool.Begin(ctx)
+		must(e)
+		must(stageEditorPrice(ctx, tx, actor, product, variant, "saby", code, 10000, 10000, nil, "explicit"))
+		must(tx.Commit(ctx))
+		// Saving untouched site prices adopts a valid draft from the old UI.
+		first := commit(nil)
+		id, price := active()
+		if price != 10000 {
+			t.Fatal(price)
+		}
+		_, e = repo.CommitEditor(ctx, actor, product, first)
+		must(e)
+		commit(nil)
+		if again, _ := active(); again != id {
+			t.Fatal("duplicate price after retrying a save")
+		}
+		next := int64(12550)
+		commit(&next)
+		second, price := active()
+		if id == second || price != next {
+			t.Fatal("unclaimed price did not yield to newer save", second, price)
+		}
+		exec(`UPDATE catalog_editor_price_publications SET status='needs_attention',progress='{"stage":"price-verify","ambiguous":true,"checks":90}' WHERE id=$1`, second)
+		commit(nil)
+		var stage string
+		must(pool.QueryRow(ctx, `SELECT progress->>'stage' FROM catalog_editor_price_publications WHERE id=$1 AND status='queued'`, second).Scan(&stage))
+		if stage != "price-verify" {
+			t.Fatal("uncertain write was resubmitted", stage)
+		}
+		exec(`UPDATE catalog_editor_price_publications SET status='synced' WHERE id=$1`, second)
+		commit(nil)
+		var count int
+		must(pool.QueryRow(ctx, `SELECT COUNT(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='saby' AND status='queued'`, variant).Scan(&count))
+		if count != 0 {
+			t.Fatal("unchanged synced price was resubmitted")
+		}
+	})
 	t.Run("verified Saby content yields to main-price repair and resumes read-only", func(t *testing.T) {
 		p, v, _ := fixture()
 		target := "main-price-repair-" + tag

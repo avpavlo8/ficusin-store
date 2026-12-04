@@ -706,16 +706,18 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			count := len(ids.Gallery.Photos)
 			check.PhotoCount = &count
 		}
-		confirmed, err := matcher.confirms(ctx, ids.Gallery.Photos, check)
-		if err != nil {
-			return ce.Result{Progress: s}, err
+		var issue string
+		if ids.Gallery.Incomplete && s.PhotoCount != nil {
+			issue = "Wildberries пока возвращает неполную галерею"
+		} else {
+			issue, _ = matcher.photoWriteIssue(ctx, ids.Gallery.Photos, check)
 		}
-		if !confirmed || ids.Gallery.Incomplete && s.PhotoCount != nil {
+		if issue != "" {
 			s.Checks++
 			if s.Checks > 90 {
-				return result("needs_attention", "WB не подтвердил фотографии обновлённой карточки")
+				return result("needs_attention", issue+". Проверьте галерею в кабинете Wildberries.")
 			}
-			return result("queued", "Ожидаем фотографии WB. Цена и скидка не менялись")
+			return result("queued", issue+". Цена и скидка не менялись.")
 		}
 		if legacyPhotoWrite {
 			// An earlier worker may have appended the right photos but missed

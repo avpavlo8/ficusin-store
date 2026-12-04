@@ -448,23 +448,27 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		if r.ProcurementMeasurements {
 			return flowwowMeasurementReadback(r, p, remote), nil
 		}
-		photosVerified := false
-		if remote != nil && fmt.Sprint(remote.ProductID) == p.IDs.ProductID {
-			photosVerified, e = flowwowGalleryConfirmed(ctx, nil, flowwowImages(r.Images), remote.Images)
-			if e != nil {
-				if p.Checks >= 100 {
-					return result("verify", "needs_attention", "Не удалось прочитать фотографии для проверки галереи Flowwow"), nil
-				}
-				return result("verify", "queued", "Повторяем чтение фотографий для проверки галереи Flowwow"), nil
-			}
-		}
 		verifyInitialPrice := (r.Action == "create" || r.Action == "resolve") && p.PhotoCount == nil
-		if remote == nil || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.Name != r.Name || remote.Description != r.Description || !photosVerified ||
-			(verifyInitialPrice && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || !flowwowPriceEqual(remote.Discount, 0))) {
+		var issue string
+		switch {
+		case remote == nil:
+			issue = "Flowwow пока не возвращает карточку по артикулу"
+		case fmt.Sprint(remote.ProductID) != p.IDs.ProductID:
+			issue = "Flowwow вернул другую карточку по артикулу"
+		case remote.Name != r.Name:
+			issue = "В карточке Flowwow пока отличается название"
+		case remote.Description != r.Description:
+			issue = "В карточке Flowwow пока отличается описание"
+		case verifyInitialPrice && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || !flowwowPriceEqual(remote.Discount, 0)):
+			issue = "Flowwow пока не подтвердил начальную цену и скидку"
+		default:
+			issue = flowwowGalleryIssue(ctx, nil, flowwowImages(r.Images), remote.Images)
+		}
+		if issue != "" {
 			if p.Checks >= 100 {
-				return result("verify", "needs_attention", "Flowwow пока не подтвердил все поля и фотографии; проверьте карточку"), nil
+				return result("verify", "needs_attention", issue+". Проверьте карточку в кабинете Flowwow."), nil
 			}
-			return result("verify", "queued", "Ожидаем обновления данных и обработки фото Flowwow (до 30 минут)"), nil
+			return result("verify", "queued", issue+". Проверим снова."), nil
 		}
 		return result("done", "synced", "Название, описание и фотографии подтверждены в Flowwow"), nil
 	case "done":

@@ -88,6 +88,26 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	for _, c := range []string{"package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm"} {
 		exec("INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,'20'::jsonb FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value", v, c)
 	}
+	t.Run("linked auto Ozon variant can save without an open price preview", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "auto",
+			Marketplace: EditorMarketplace{Ozon: EditorChannel{Enabled: true}},
+		}}}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, product.ID, plan, true, true); err != nil {
+			t.Fatal(err)
+		}
+		var entries int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='ozon'", v).Scan(&entries); err != nil {
+			t.Fatal(err)
+		}
+		if entries != 0 {
+			t.Fatalf("content-only save staged %d Ozon prices", entries)
+		}
+	})
 	prices := previewPrices{"wb": 100, "ozon": 100, "flowwow": 100}
 	repo.WithEditorPriceReader(prices)
 	t.Run("unchanged retail checks WB in both directions and sends only the approved price", func(t *testing.T) {

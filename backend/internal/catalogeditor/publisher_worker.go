@@ -5,14 +5,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type publicationLane string
+
+const (
+	allPublications         publicationLane = ""
+	mainPublicationLane     publicationLane = "main"
+	flowwowCardVerification publicationLane = "flowwow-verify"
 )
 
 // RunPublisher never gets a client when publication is disabled. Mock clients
@@ -21,27 +31,42 @@ func RunPublisher(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, 
 	if publisher == nil || mode != "mock" && mode != "live" {
 		return
 	}
+	if mode == "mock" {
+		runPublicationLane(ctx, pool, publisher, mode, logger, allPublications)
+		return
+	}
+	// Checking rehosted Flowwow photos can take several HTTP calls. Keep that
+	// read-only stage independent while leaving all writes on the main lane.
+	var lanes sync.WaitGroup
+	lanes.Go(func() { runPublicationLane(ctx, pool, publisher, mode, logger, flowwowCardVerification) })
+	runPublicationLane(ctx, pool, publisher, mode, logger, mainPublicationLane)
+	lanes.Wait()
+}
+
+func runPublicationLane(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string, logger *slog.Logger, lane publicationLane) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	// Reserve every fourth claim for season-wide packaging. Each lane can
-	// borrow the other lane's slot when its preferred work is not due.
+	// Reserve every fourth claim for season-wide packaging. The other work
+	// can use that slot when no packaging work is due, and vice versa.
 	slot := 0
 	limit := 1
 	if mode == "mock" {
 		limit = 16
 	}
 	for {
-		logPriceStep(ctx, pool, publisher, mode, logger)
+		if lane != flowwowCardVerification {
+			logPriceStep(ctx, pool, publisher, mode, logger)
+		}
 		for i := 0; i < limit && ctx.Err() == nil; i++ {
 			seasonFirst := slot == 3
 			slot = (slot + 1) % 4
-			err := publicationStep(ctx, pool, publisher, mode, seasonFirst)
+			err := publicationStep(ctx, pool, publisher, mode, seasonFirst, lane)
 			if errors.Is(err, errNoPublication) {
 				break
 			}
 			if err != nil {
 				if ctx.Err() == nil {
-					logger.Error("catalog publication worker", "error", err)
+					logger.Error("catalog publication worker", "lane", lane, "error", err)
 				}
 				break
 			}
@@ -57,14 +82,14 @@ func RunPublisher(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, 
 var errNoPublication = errors.New("no due catalog publication")
 
 func PublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string) error {
-	err := publicationStep(ctx, pool, publisher, mode, false)
+	err := publicationStep(ctx, pool, publisher, mode, false, allPublications)
 	if errors.Is(err, errNoPublication) {
 		return nil
 	}
 	return err
 }
 
-func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string, seasonFirst bool) error {
+func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string, seasonFirst bool, lane publicationLane) error {
 	if publisher == nil || mode != "mock" && mode != "live" {
 		return nil
 	}
@@ -82,11 +107,13 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		WHERE EXISTS(SELECT 1 FROM product_variants v JOIN products p ON p.id=v.product_id
 			WHERE v.id=pub.variant_id AND v.archived_at IS NULL AND p.status<>'archived')
 		AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1
+		AND ($3='' OR ($3='flowwow-verify')=(channel='flowwow' AND
+			(COALESCE(progress->>'stage','')='verify' OR status='processing' AND COALESCE(progress->>'stage','')='update')))
 		AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW()))
 		ORDER BY ((COALESCE(payload->>'packagingOnly','false')='true'
 			AND (pending_payload IS NULL OR COALESCE(pending_payload->>'packagingOnly','false')='true'))=$2) DESC,
 			next_attempt_at,variant_id,channel
-		FOR UPDATE SKIP LOCKED LIMIT 1`, mode, seasonFirst).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
+		FOR UPDATE SKIP LOCKED LIMIT 1`, mode, seasonFirst, lane).Scan(&variant, &channel, &raw, &stateRaw, &status, &attempts)
 	if e == pgx.ErrNoRows {
 		return errNoPublication
 	}

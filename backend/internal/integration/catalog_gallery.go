@@ -195,9 +195,12 @@ func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) b
 
 // Flowwow may return its own recompressed URLs or square crops. Verify each
 // position; the same set of photos in another order is still pending.
-func flowwowGalleryConfirmed(ctx context.Context, client *http.Client, expected, actual []string) (bool, error) {
-	if len(expected) == 0 || len(expected) != len(actual) {
-		return false, nil
+func flowwowGalleryIssue(ctx context.Context, client *http.Client, expected, actual []string) string {
+	if len(expected) == 0 {
+		return "В отправленной галерее Flowwow нет фотографий"
+	}
+	if len(expected) != len(actual) {
+		return fmt.Sprintf("В карточке Flowwow %d фото, ожидалось %d", len(actual), len(expected))
 	}
 	matcher := newCatalogPhotoMatcher(client)
 	matcher.flowwow = true
@@ -206,41 +209,45 @@ func flowwowGalleryConfirmed(ctx context.Context, client *http.Client, expected,
 			continue
 		}
 		if slices.Contains(expected, actual[i]) {
-			return false, nil
+			return fmt.Sprintf("В карточке Flowwow изменён порядок фото, начиная с №%d", i+1)
 		}
 		wanted, err := matcher.sample(ctx, source)
 		if err != nil {
-			return false, err
+			return fmt.Sprintf("Не удалось прочитать фото сайта №%d для сверки с Flowwow", i+1)
 		}
 		returned, err := matcher.sample(ctx, actual[i])
 		if err != nil {
-			return false, err
+			return fmt.Sprintf("Не удалось прочитать фото Flowwow №%d для сверки", i+1)
 		}
 		if !wanted.equivalent(returned, false) && (wanted.square == nil || !wanted.square.equivalent(returned, false)) {
-			return false, nil
+			return fmt.Sprintf("В карточке Flowwow пока отличается фото №%d", i+1)
 		}
 	}
-	return true, nil
+	return ""
 }
 
 func catalogPhotoWriteConfirmed(ctx context.Context, client *http.Client, actual []string, progress ce.Progress) (bool, error) {
-	return newCatalogPhotoMatcher(client).confirms(ctx, actual, progress)
+	issue, err := newCatalogPhotoMatcher(client).photoWriteIssue(ctx, actual, progress)
+	return issue == "", err
 }
 
-func (matcher *catalogPhotoMatcher) confirms(ctx context.Context, actual []string, progress ce.Progress) (bool, error) {
+func (matcher *catalogPhotoMatcher) photoWriteIssue(ctx context.Context, actual []string, progress ce.Progress) (string, error) {
 	if progress.PhotoCount == nil {
-		return true, nil
+		return "", nil
 	}
 	if len(actual) != *progress.PhotoCount {
-		return false, nil
+		return fmt.Sprintf("В карточке %d фото, ожидалось %d", len(actual), *progress.PhotoCount), nil
 	}
-	for _, source := range progress.PhotoWrite {
+	for i, source := range progress.PhotoWrite {
 		matches, err := matcher.matches(ctx, source, actual)
-		if err != nil || len(matches) == 0 {
-			return false, err
+		if err != nil {
+			return fmt.Sprintf("Не удалось сверить отправленное фото №%d", i+1), err
+		}
+		if len(matches) == 0 {
+			return fmt.Sprintf("В карточке пока не найдено отправленное фото №%d", i+1), nil
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 func catalogPhotoURLs(raw any) ([]string, bool) {

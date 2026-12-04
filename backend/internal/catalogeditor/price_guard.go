@@ -35,7 +35,7 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 	var current int64
 	var sabyID, code, scope string
 	var exists bool
-	err := q.QueryRow(ctx, `SELECT base_price_minor,COALESCE(v.saby_id,''),COALESCE(n.code,''),marketplace_scope,v.archived_at IS NULL FROM product_variants v LEFT JOIN saby_nomenclature n ON n.saby_id=v.saby_id WHERE v.id=$1 AND v.product_id=$2`, r.VariantID, r.ProductID).Scan(&current, &sabyID, &code, &scope, &exists)
+	err := q.QueryRow(ctx, `SELECT base_price_minor,COALESCE(v.saby_id,''),COALESCE(n.code,''),marketplace_scope,v.archived_at IS NULL FROM product_variants v LEFT JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL WHERE v.id=$1 AND v.product_id=$2`, r.VariantID, r.ProductID).Scan(&current, &sabyID, &code, &scope, &exists)
 	if err == pgx.ErrNoRows {
 		return "Вариант удалён или перенесён", nil
 	}

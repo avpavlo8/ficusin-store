@@ -231,6 +231,7 @@ test("@desktop @phone manager can inspect incoming plants without editing contro
  await page.getByRole('textbox',{name:'Поиск растения в закупке'}).fill('Нижняя строка');
  await expect(page.getByRole('row').filter({hasText:'Нижняя строка без инвойса'})).toContainText('60');
  await expect(page.getByRole('button',{name:'Рассчитать',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Выгрузить на Flowwow',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Отменить закупку',exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'Закрыть закупку',exact:true}).click();
  await expect(page.getByRole('button',{name:'Создать закупку',exact:true})).toHaveCount(0);
@@ -269,7 +270,7 @@ test("@desktop @phone manually select an invoice with an existing site card", as
   await expect(page.getByRole("button", { name: "Выбрать из инвойса", exact: true })).toHaveCount(0);
 });
 
-async function mockProcurement(page: import("@playwright/test").Page, options: { marketplaceFeedback?: boolean; splitReceipts?: boolean; missingTrolley?: boolean; sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; acceptedInvoice?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
+async function mockProcurement(page: import("@playwright/test").Page, options: { flowwowPrices?: "ready_to_receive" | "received"; marketplaceFeedback?: boolean; splitReceipts?: boolean; missingTrolley?: boolean; sizeDefaults?: boolean; firstSabyPrices?: boolean; blockers?: string[] | null; currency?: "RUB" | "EUR"; anotherRecommendation?: boolean; mixedRecommendations?: boolean; requestError?: string; invoicePicker?: boolean; acceptedInvoice?: boolean; catalogMatch?: boolean; manager?: boolean; receivingTabs?: boolean; dimensionReview?: boolean; unified?:boolean; unifiedReceived?:boolean; salesReview?:boolean; mixedReview?: boolean } = {}) {
   const procurement = {
     summary: { openOrders: 1, unresolvedAliases: 12, availabilityChecks: 3, openRequests: 2 },
     integrations: { wb: true, ozon: false, saby: false },
@@ -451,12 +452,14 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       unitPrice:350,unitCostRub:350,currentRetailRub:0,proposedRetailRub:636+index}));
     orderDetail.lines.push({...orderDetail.lines[0],id:9,sabyId:"EXISTING",canonicalVariantId:99});
   }
-  await page.addInitScript(({ user, dashboard, procurement, orderDetail, requestError, catalogMatch, dimensionReview, sizeDefaults, splitReceipts, marketplaceFeedback }) => {
+  if (options.flowwowPrices) orderDetail.order.status = options.flowwowPrices;
+  await page.addInitScript(({ user, dashboard, procurement, orderDetail, requestError, catalogMatch, dimensionReview, sizeDefaults, splitReceipts, marketplaceFeedback, flowwowPrices }) => {
     const originalFetch = window.fetch.bind(window);
     let salesResolved = false;
     let salesIgnored = false;
     const sabyExports: unknown[] = [];
-    Object.assign(window, { sabyExports });
+    const otherPriceWrites: string[] = [];
+    Object.assign(window, { sabyExports, otherPriceWrites });
 
     const drafts: Array<{ id: number; title: string; payload: unknown; createdAt: string; updatedAt: string }> = [];
     const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), {
@@ -465,6 +468,13 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
     window.fetch = (input, init) => {
       const raw = typeof input === "string" ? input : input instanceof Request ? input.url : input.toString();
       const path = new URL(raw, window.location.origin).pathname;
+      if (path.endsWith("/flowwow-prices")) {
+        return flowwowPrices ? originalFetch(input, init) : json({ items: [], fingerprint: "" });
+      }
+      if (flowwowPrices && path.includes("/procurement/") && init?.method && init.method !== "GET") {
+        otherPriceWrites.push(path);
+        throw new Error("Неожиданная запись в закупку: " + path);
+      }
       if(dimensionReview && (path === "/api/v1/admin/procurement/orders/4" || path === "/api/v1/admin/procurement/orders/4/measurements")) {
         return (window as unknown as {procurementDimensionFixture:(path:string,body:string)=>Promise<unknown>}).procurementDimensionFixture(path,String(init?.body || "{}")).then(json);
       }
@@ -627,7 +637,7 @@ async function mockProcurement(page: import("@playwright/test").Page, options: {
       if (path.startsWith("/api/v1/")) return json({});
       return originalFetch(input, init);
     };
-  }, { user: owner.user, dashboard, procurement, orderDetail, requestError: options.requestError || "", catalogMatch: !!options.catalogMatch, dimensionReview: !!options.dimensionReview, sizeDefaults: !!options.sizeDefaults, splitReceipts: !!options.splitReceipts, marketplaceFeedback: !!options.marketplaceFeedback });
+  }, { user: owner.user, dashboard, procurement, orderDetail, requestError: options.requestError || "", catalogMatch: !!options.catalogMatch, dimensionReview: !!options.dimensionReview, sizeDefaults: !!options.sizeDefaults, splitReceipts: !!options.splitReceipts, marketplaceFeedback: !!options.marketplaceFeedback, flowwowPrices: !!options.flowwowPrices });
 }
 
 test("@desktop @phone request validates integer quantity, traps focus, archives and restores", async ({ page }) => {
@@ -1486,7 +1496,7 @@ test("@desktop @phone arithmetic mismatch blocks costing while receipt sizes sta
  const dialog=page.getByRole('dialog',{name:'Закупка № 4',exact:true});
  await openPurchaseCosts(dialog);
  const list=dialog.getByRole('table',{name:'Изменения цен и размеров по каналам'});
- await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries']);
+ await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries','Flowwow']);
  await expect(list.getByRole('row').filter({hasText:'Unified plant D12'})).toContainText('2 191');
  await dialog.getByRole('button',{name:'Выгрузить на Ozon',exact:true}).click();
  await expect(dialog.getByRole('region',{name:'Последняя выгрузка в Ozon'})).toContainText('Выгружено · 1');
@@ -1648,4 +1658,107 @@ test("@desktop создание закупки открывает состав �
   await draft.getByRole("tab",{name:/^Состав закупки/}).click();
   await draft.getByRole("button",{name:"+ Новая строка",exact:true}).click();
   await expect(draft.getByLabel("Название у поставщика",{exact:true})).toHaveCount(2);
+});
+
+test("@desktop @phone Flowwow sends saved site prices only from the opened procurement price tab", async ({ page }) => {
+  test.setTimeout(90_000);
+  await mockProcurement(page, {flowwowPrices: "received", unified: true});
+  let published = false;
+  let queuedReads = 0;
+  let reads = 0;
+  const posts: unknown[] = [];
+  await page.route("**/orders/4/flowwow-prices", async (route) => {
+    if (route.request().method() === "POST") {
+      posts.push(route.request().postDataJSON());
+      published = true;
+    } else {
+      reads++;
+      if (published) queuedReads++;
+    }
+    const synced = queuedReads > 1;
+    await route.fulfill({ json: {
+      fingerprint: published ? "confirmed" : "saved-prices-v1",
+      items: [
+        { variantId: 777, name: "Unified plant D12", currentMinor: synced ? 99050 : 75000, nextMinor: 99050, status: synced ? "synced" : published ? "queued" : "ready" },
+        { variantId: 902, name: "Тестовый фикус", nextMinor: 59800, status: "unlinked" },
+      ],
+    }});
+  });
+  await page.goto("/admin?section=procurement&order=4");
+  const order = page.getByRole("dialog", {name: "Закупка № 4", exact: true});
+  const tab = order.getByRole("button", {name: "Расчёт и цены", exact: true});
+  await expect(tab).toBeVisible({timeout: 15000});
+  expect(reads).toBe(0);
+  await tab.click();
+  const cell = order.getByRole("row").filter({hasText: "Unified plant D12"}).locator('td[data-label="Flowwow"]');
+  await expect(cell).toContainText(/750\s*₽\s*→\s*990,50\s*₽/, {timeout: 15000});
+  const unlinked = order.getByRole("row").filter({hasText: "Тестовый фикус"}).locator('td[data-label="Flowwow"]');
+  await expect(unlinked).toHaveText("Нет связи");
+  const publish = order.getByRole("button", {name: "Выгрузить на Flowwow"});
+  await page.clock.install();
+  const afterPublish = page.waitForResponse(response =>
+    response.request().method() === "GET" && response.url().endsWith("/flowwow-prices"));
+  await publish.click();
+  await afterPublish;
+  await expect(cell).toContainText("В очереди");
+  await expect(publish).toBeDisabled();
+  await page.clock.runFor(250);
+  await page.clock.fastForward(30_001);
+  await expect(cell).toContainText("Цена совпадает", {timeout: 15000});
+  expect(queuedReads).toBeGreaterThanOrEqual(2);
+  expect(posts).toEqual([{fingerprint: "saved-prices-v1"}]);
+  expect(await page.evaluate(() => Reflect.get(window, "otherPriceWrites"))).toEqual([]);
+  await expect(unlinked).toHaveText("Нет связи");
+});
+
+test("@desktop Flowwow procurement refreshes a stale price preview before another explicit send", async ({page}) => {
+  test.setTimeout(90_000);
+  await mockProcurement(page, {flowwowPrices: "ready_to_receive"});
+  const posts: unknown[] = [];
+  let reads = 0;
+  await page.route("**/orders/4/flowwow-prices", async (route) => {
+    if (route.request().method() === "POST") {
+      posts.push(route.request().postDataJSON());
+      return route.fulfill({status: 409, json: {error: "Цены или связи Flowwow изменились."}});
+    }
+    reads++;
+    return route.fulfill({json: {
+      fingerprint: "preview-" + reads,
+      items: [{variantId: 921, name: "Папоротник", nextMinor: 52000, status: reads === 1 ? "ready" : "blocked", message: reads === 1 ? "" : "Проверьте цену на сайте"}],
+    }});
+  });
+  await page.goto("/admin?section=procurement&order=4#procurement-prices");
+  const button = page.getByRole("button", {name: "Выгрузить на Flowwow"});
+  await expect(button).toBeEnabled({timeout: 15000});
+  await button.click();
+  await expect(page.getByText(/Цены или связи Flowwow изменились/)).toBeVisible();
+  await expect(page.getByText("Проверьте цену на сайте")).toBeVisible();
+  await expect(button).toBeDisabled();
+  expect(posts).toEqual([{fingerprint: "preview-1"}]);
+});
+
+test("@desktop an empty Flowwow price preview finishes without offering an export", async ({page}) => {
+  await mockProcurement(page, {flowwowPrices: "received"});
+  let finish!: () => void;
+  const released = new Promise<void>(resolve => {finish = resolve;});
+  let posts = 0;
+  await page.route("**/orders/4/flowwow-prices", async route => {
+    if (route.request().method() === "POST") posts++;
+    await released;
+    return route.fulfill({json: {items: []}});
+  });
+  await page.goto("/admin?section=procurement&order=4#procurement-prices");
+  const button = page.getByRole("button", {name: "Выгрузить на Flowwow"});
+  const checking = page.getByText("Проверяем цены Flowwow…");
+  try {
+    await expect(checking).toBeVisible({timeout: 15000});
+    await expect(button).toBeDisabled();
+    await expect(page.getByText("Нет сопоставленных растений для публикации.")).toHaveCount(0);
+  } finally {
+    finish();
+  }
+  await expect(checking).toBeHidden();
+  await expect(button).toBeDisabled();
+  await expect(page.getByText("Нет сопоставленных растений для публикации.")).toBeVisible();
+  expect(posts).toBe(0);
 });

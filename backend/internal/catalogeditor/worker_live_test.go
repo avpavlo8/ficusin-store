@@ -3,6 +3,8 @@ package catalogeditor
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -10,6 +12,103 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestFlowwowVerificationDoesNotBlockWBOnLiveDatabase(t *testing.T) {
+	dsn := os.Getenv("CRM_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("CRM_TEST_DATABASE_URL is not set")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var product, variant int64
+	key := fmt.Sprint(time.Now().UnixNano())
+	err = pool.QueryRow(ctx, `INSERT INTO products(name,slug,status,catalog_section) VALUES('Lane test plant',$1,'active','plants') RETURNING id`, "publication-lanes-"+key).Scan(&product)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := pool.Exec(ctx, `DELETE FROM catalog_editor_publications WHERE variant_id=$1`, variant); err != nil {
+			t.Error(err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM products WHERE id=$1`, product); err != nil {
+			t.Error(err)
+		}
+	}()
+	err = pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,sku,label,base_price_minor,is_active) VALUES($1,$2,'D12',100000,1) RETURNING id`, product, key).Scan(&variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An expired Flowwow write lease must resume through readback in the same
+	// independent lane as an ordinary queued verification.
+	_, err = pool.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,fingerprint,status,payload,progress,next_attempt_at,lease_until)
+		VALUES($1,'flowwow','live','lane-test','processing',jsonb_build_object('variantId',$1::bigint,'action','update'),'{"stage":"update"}','2001-01-01',NOW()-INTERVAL '1 minute'),
+		      ($1,'wb','live','lane-test','queued',jsonb_build_object('variantId',$1::bigint,'action','update'),'{"stage":"wb-content-readback"}',NOW()+INTERVAL '1 hour',NULL)`, variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := &slowFlowwowReadback{started: make(chan string, 1)}
+	workerCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunPublisher(workerCtx, pool, publisher, "live", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+	defer func() {
+		stop()
+		<-done
+	}()
+	select {
+	case stage := <-publisher.started:
+		if stage != "verify" {
+			t.Fatalf("Flowwow recovered in stage %q, want verify", stage)
+		}
+	case <-workerCtx.Done():
+		t.Fatal("Flowwow readback never started")
+	}
+	_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET next_attempt_at='2001-01-01' WHERE variant_id=$1 AND channel='wb'`, variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-workerCtx.Done():
+			t.Fatal("WB publication did not complete during the independent Flowwow readback")
+		case <-poll.C:
+			var wb, flowwow string
+			err = pool.QueryRow(ctx, `SELECT wb.status,flowwow.status FROM catalog_editor_publications wb
+				JOIN catalog_editor_publications flowwow USING (variant_id)
+				WHERE wb.variant_id=$1 AND wb.channel='wb' AND flowwow.channel='flowwow'`, variant).Scan(&wb, &flowwow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wb == "synced" {
+				if flowwow != "processing" {
+					t.Fatalf("Flowwow readback should still hold its lease: %q", flowwow)
+				}
+				return
+			}
+		}
+	}
+}
+
+type slowFlowwowReadback struct {
+	started chan string
+}
+
+func (p *slowFlowwowReadback) Advance(ctx context.Context, channel string, _ Request, progress Progress) (Result, error) {
+	if channel == "flowwow" {
+		p.started <- progress.Stage
+		<-ctx.Done()
+		return Result{Progress: progress}, ctx.Err()
+	}
+	return Result{Progress: progress, Status: "synced"}, nil
+}
 
 func TestSabyPreviewModeIsolationOnLiveDatabase(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -234,17 +235,19 @@ func TestFlowwowReadbackRequiresSiteOrderIncludingCDNCrops(t *testing.T) {
 	const detail = "https://flowwow.test/detail-square.jpg"
 	for name, fixture := range map[string]struct {
 		actual []string
-		match  bool
+		issue  string
 	}{
-		"ordered CDN crops":          {[]string{cover, detail}, true},
-		"cover returned last":        {[]string{detail, cover}, false},
-		"duplicate instead of cover": {[]string{detail, detail}, false},
-		"missing photo":              {[]string{cover}, false},
+		"ordered CDN crops":          {[]string{cover, detail}, ""},
+		"cover returned last":        {[]string{detail, cover}, "отличается фото №1"},
+		"duplicate instead of cover": {[]string{detail, detail}, "отличается фото №1"},
+		"exact URL order differs":    {[]string{want[1], want[0]}, "изменён порядок фото, начиная с №1"},
+		"missing photo":              {[]string{cover}, "1 фото, ожидалось 2"},
+		"CDN image unavailable":      {[]string{cover, "https://flowwow.test/unavailable.jpg"}, "Не удалось прочитать фото Flowwow №2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := flowwowGalleryConfirmed(t.Context(), client, want, fixture.actual)
-			if err != nil || got != fixture.match {
-				t.Fatalf("match=%t, want=%t, error=%v", got, fixture.match, err)
+			got := flowwowGalleryIssue(t.Context(), client, want, fixture.actual)
+			if fixture.issue == "" && got != "" || !strings.Contains(got, fixture.issue) {
+				t.Fatalf("issue=%q, want %q", got, fixture.issue)
 			}
 		})
 	}

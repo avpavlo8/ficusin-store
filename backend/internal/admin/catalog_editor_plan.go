@@ -467,6 +467,16 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if claimed.RowsAffected() != 1 {
 				return fmt.Errorf("%w: связь СБИС уже занята", ErrInvalidInput)
 			}
+			if resumeFailed && sabyID == "" && price > 0 {
+				// A manual link chosen in this card save did not exist when the site variant was saved.
+				var confirmedCode string
+				if err = tx.QueryRow(ctx, `SELECT code FROM saby_nomenclature WHERE saby_id=$1 AND missing_since IS NULL`, id).Scan(&confirmedCode); err != nil {
+					return err
+				}
+				if err = stageEditorPrice(ctx, tx, actor, productID, v.VariantID, "saby", confirmedCode, price, price, nil, "explicit"); err != nil {
+					return err
+				}
+			}
 			sabyID = id
 		}
 		sabySelected := sabyID != "" || v.Saby.Mode == "link" || v.Saby.Category.ID != "" || v.Saby.Folder.ID != ""
@@ -597,20 +607,19 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return fmt.Errorf("%w: для площадки нужны цена и фото", ErrInvalidInput)
 				}
 			}
-			// An atomic editor save writes WB prices only via its confirmed preview.
-			// The separate plan API retains its unapproved price drafts.
-			if existing != "" && (channel == "wb" && !resumeFailed || channel == "ozon") {
+			// An atomic save takes automatic prices from its confirmed server preview.
+			// Unopened variants may have no browser estimate. Manual Ozon and the
+			// standalone plan API still stage their explicit drafts.
+			stageDraft := !resumeFailed || channel == "ozon" && v.PriceMode != "auto"
+			if existing != "" && (channel == "wb" || channel == "ozon") && stageDraft {
 				text := v.WBPrice
 				if channel == "ozon" {
 					text = v.OzonPrice
 				}
 				value, e := strconv.ParseFloat(text, 64)
-				if e != nil {
-					return ErrInvalidInput
-				}
-				minor, e := money.Minor(value)
-				if e != nil || minor <= 0 {
-					return ErrInvalidInput
+				minor, amountErr := money.Minor(value)
+				if e != nil || amountErr != nil || minor <= 0 {
+					return fmt.Errorf("%w: проверьте цену %s для артикула %s", ErrInvalidInput, channel, sku)
 				}
 				var strike float64
 				if e = tx.QueryRow(ctx, "SELECT marketplace_strike_markup::float8 FROM procurement_pricing_settings WHERE id=1").Scan(&strike); e != nil {

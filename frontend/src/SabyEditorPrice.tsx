@@ -11,6 +11,7 @@ type PricePublication = {
   status: string;
   message: string;
   fingerprint: string;
+  executionMode: string;
   canApprove: boolean;
   canRetry: boolean;
   blockReason: string;
@@ -67,17 +68,15 @@ export function SabyEditorPrice({
     };
   }, [path, variantId, code, revision]);
 
-  if (!price || price.expectedSitePriceMinor !== sitePriceMinor || price.status === "synced")
+  if (!price || price.targetId !== code || price.expectedSitePriceMinor !== sitePriceMinor)
     return null;
-  const canSend = price.canApprove || price.canRetry;
   const amount = money.format(price.priceMinor / 100);
 
-  async function send(publication: PricePublication) {
+  async function retry(publication: PricePublication) {
     setPending(true);
     setError("");
     try {
-      const operation = publication.canApprove ? "approve" : "retry";
-      const updated = await api<PricePublication>(`${path}/${publication.id}/${operation}`, {
+      const updated = await api<PricePublication>(`${path}/${publication.id}/retry`, {
         method: "POST",
         body: JSON.stringify({ fingerprint: publication.fingerprint }),
       });
@@ -90,21 +89,38 @@ export function SabyEditorPrice({
     }
   }
 
+  let statusMessage = price.message || price.blockReason || `Цена для СБИС — ${amount}`;
+  if (price.status === "synced") {
+    statusMessage =
+      price.executionMode === "mock"
+        ? `Цена ${amount} подтверждена в тестовом обмене с СБИС`
+        : `СБИС подтвердил цену ${amount}`;
+  } else if (price.blockReason) {
+    statusMessage = `Цена ${amount}. ${price.blockReason}`;
+  } else if (isSending(price)) {
+    statusMessage = price.message
+      ? `Цена ${amount}. ${price.message}`
+      : `Цена ${amount} отправляется в СБИС`;
+  } else if (price.status === "draft" && price.canApprove) {
+    statusMessage = `Цена ${amount} будет отправлена в СБИС при сохранении карточки`;
+  }
+
   return (
     <div>
       <p className="editor-secondary" role="status">
-        {isSending(price)
-          ? `Цена ${amount} отправляется в СБИС`
-          : error || price.message || price.blockReason || `Цена для СБИС — ${amount}`}
+        {statusMessage}
       </p>
-      {canSend && (
+      {error && <p role="alert">{error}</p>}
+      {price.canRetry && (
         <button
           type="button"
           className="admin-action"
           disabled={pending}
-          onClick={() => void send(price)}
+          onClick={() => void retry(price)}
         >
-          {price.canApprove ? `Отправить ${amount} в СБИС` : "Повторить обмен цены с СБИС"}
+          {price.status === "needs_attention"
+            ? "Проверить цену в СБИС"
+            : "Повторить обмен цены с СБИС"}
         </button>
       )}
     </div>

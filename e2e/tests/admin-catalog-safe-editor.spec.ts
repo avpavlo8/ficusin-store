@@ -1110,30 +1110,67 @@ test('@desktop @phone повтор обмена обновляет только 
  expect(f.mutations).toEqual([]);
 });
 
-test('@desktop @phone отправка подготовленной цены СБИС относится к выбранному размеру',async({page})=>{
- const f=await fixture(page);
- const proposal={id:22,variantId:10,channel:'saby',targetId:'X-4022',priceMinor:149000,
-   expectedSitePriceMinor:149000,status:'draft',message:'',fingerprint:'price-22',canApprove:true,canRetry:false,blockReason:''};
- const writes:unknown[]=[];
- await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
-   config:{variants:[]},links:{},articles:{},barcodes:{},publicationMode:'live',publications:[],
-   sabyLinks:{10:{id:'4022',code:'X-4022',name:'D11'},11:{id:'4023',code:'X-4023',name:'D17'}},
+async function linkedSabyPriceFixture(page: Page) {
+ const f = await fixture(page);
+ const proposal = {id: 22, variantId: 10, channel: 'saby', targetId: 'X-4022', priceMinor: 149000,
+   expectedSitePriceMinor: 149000, status: 'draft', message: '', executionMode: 'live',
+   fingerprint: 'price-22', canApprove: true, canRetry: false, blockReason: ''};
+ await page.route('**/api/v1/admin/products/1/editor-plan', route => route.fulfill({json: {
+   config: f.plans.get(1) || {variants: []}, links: {}, articles: {}, barcodes: {}, publicationMode: 'live', publications: [],
+   sabyLinks: {10: {id: '4022', code: 'X-4022', name: 'D11'}, 11: {id: '4023', code: 'X-4023', name: 'D17'}},
  }}));
- await page.route('**/api/v1/admin/products/1/editor-prices',route=>route.fulfill({json:{
-   prices:[writes.length?{...proposal,status:'synced',canApprove:false}:proposal],publicationMode:'live',
- }}));
- await page.route('**/api/v1/admin/products/1/editor-prices/22/approve',route=>{
-   writes.push({method:route.request().method(),body:route.request().postDataJSON()});
-   return route.fulfill({json:{...proposal,status:'queued',canApprove:false}});
+ return {f, proposal};
+}
+
+test('@desktop @phone сохранение цены на сайте запускает обмен с СБИС для выбранного размера', async ({page}) => {
+ const {f, proposal} = await linkedSabyPriceFixture(page);
+ let confirmed = false;
+ await page.route('**/api/v1/admin/products/1/editor-prices', route => {
+   const saved = f.mutations.some(row => row.path.endsWith('/editor-commit'));
+   const current = saved ? {...proposal, priceMinor: 159050, expectedSitePriceMinor: 159050,
+     status: confirmed ? 'synced' : 'queued', canApprove: false} : proposal;
+   return route.fulfill({json: {prices: [current], publicationMode: 'live'}});
  });
- await open(page);
- const editor=await edit(page);
- const send=editor.getByRole('button',{name:/Отправить .* в СБИС/});
- await expect(send).toBeVisible();
- expect(writes).toEqual([]);
- await send.click();
- await expect(send).toHaveCount(0);
- expect(writes).toEqual([{method:'POST',body:{fingerprint:'price-22'}}]);
+ await page.goto('/admin?section=products&product=1');
+ const editor = page.locator('.editor-page');
+ const panel = editor.getByRole('region', {name: 'СБИС', exact: true});
+ await expect(panel.getByText(/будет отправлена в СБИС при сохранении карточки/)).toBeVisible({timeout:15000});
+ await expect(panel.getByRole('button', {name: /Отправить .* в СБИС/})).toHaveCount(0);
+ await editor.getByLabel('Цена на сайте, ₽ *', {exact: true}).fill('1590.50');
+ await editor.getByRole('button', {name:'Сохранить', exact:true}).click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте', {timeout:15000});
+ await page.goto('/admin?section=products&product=1');
+ await expect(panel.getByText(/1\s?590,50\s?₽ отправляется в СБИС/)).toBeVisible({timeout:15000});
+ const commits = f.mutations.filter(row => row.path.endsWith('/editor-commit'));
+ expect(commits).toHaveLength(1);
+ expect(commits[0].body.product.variants).toEqual(expect.arrayContaining([expect.objectContaining({id: 10, priceMinor: 159050})]));
+ expect(f.mutations.filter(row => row.path.includes('/editor-prices/'))).toEqual([]);
+ confirmed = true;
+ await expect(panel.getByText(/СБИС подтвердил цену 1\s?590,50\s?₽/)).toBeVisible({timeout: 10000});
+ await editor.getByRole('button', {name: /^D17/}).click();
+ await expect(panel.getByText(/СБИС подтвердил цену/)).toHaveCount(0);
+});
+
+test('@desktop ошибка цены СБИС показывает причину и действие для повторной сверки', async ({page}) => {
+ const {f, proposal} = await linkedSabyPriceFixture(page);
+ const attention = {...proposal, status: 'needs_attention', message: 'СБИС не подтвердил цену',
+   canApprove: false, canRetry: true};
+ let retried = false;
+ await page.route('**/api/v1/admin/products/1/editor-prices', route =>
+   route.fulfill({json: {prices: [retried ? {...attention, status: 'synced', canRetry: false} : attention]}}));
+ const writes: unknown[] = [];
+ await page.route('**/api/v1/admin/products/1/editor-prices/22/retry', route => {
+   retried = true;
+   writes.push({method: route.request().method(), body: route.request().postDataJSON()});
+   return route.fulfill({json: {...attention, status: 'queued', canRetry: false, message: ''}});
+ });
+ await page.goto('/admin?section=products&product=1');
+ const editor = page.locator('.editor-page');
+ const panel = editor.getByRole('region', {name:'СБИС', exact:true});
+ await expect(panel.getByText('СБИС не подтвердил цену')).toBeVisible({timeout:15000});
+ await panel.getByRole('button', {name: 'Проверить цену в СБИС'}).click();
+ await expect(panel.getByText(/СБИС подтвердил цену/)).toBeVisible();
+ expect(writes).toEqual([{method:'POST', body:{fingerprint:'price-22'}}]);
  expect(f.mutations).toEqual([]);
 });
 

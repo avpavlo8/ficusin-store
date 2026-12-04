@@ -150,7 +150,7 @@ func stageEditorPrice(ctx context.Context, tx pgx.Tx, actor Actor, product, vari
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO catalog_editor_price_publications(product_id,variant_id,channel,target_id,expected_site_price_minor,price_minor,compare_at_minor,payload,fingerprint,price_origin,created_by) SELECT $1,$2,$3,$4,$5,$6,$7,$8,encode(sha256(convert_to($8::jsonb::text,'UTF8')),'hex'),$9,$10 WHERE NOT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$2 AND channel=$3 AND target_id=$4 AND fingerprint=encode(sha256(convert_to($8::jsonb::text,'UTF8')),'hex') AND price_origin=$9 AND status NOT IN('superseded','failed'))`, product, variant, channel, target, site, price, compare, raw, origin, actor.CustomerID)
+	_, err = tx.Exec(ctx, `INSERT INTO catalog_editor_price_publications(product_id,variant_id,channel,target_id,expected_site_price_minor,price_minor,compare_at_minor,payload,fingerprint,price_origin,created_by) SELECT $1,$2,$3,$4,$5,$6,$7,$8,encode(sha256(convert_to($8::jsonb::text,'UTF8')),'hex'),$9,$10 WHERE NOT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$2 AND channel=$3 AND target_id=$4 AND fingerprint=encode(sha256(convert_to($8::jsonb::text,'UTF8')),'hex') AND price_origin=$9 AND status NOT IN('superseded','failed') AND ($3<>'saby' OR status<>'synced'))`, product, variant, channel, target, site, price, compare, raw, origin, actor.CustomerID)
 	return err
 }
 

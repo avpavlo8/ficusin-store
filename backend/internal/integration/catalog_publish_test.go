@@ -91,6 +91,34 @@ func TestCatalogRejectsInvalidDictionaryAndPrivateImages(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestWBUpdatedGalleryReportsCountBeforeCompleting(t *testing.T) {
+	publisher := NewMockCatalog()
+	mock := publisher.Executor.client.Transport.(*catalogMockTransport)
+	request := cardFixture("wb")
+	request.Action = "updating"
+	article := request.SellerArticle("wb")
+	card := mockCard{ID: 42, Offer: article, Images: request.Images[:1]}
+	mock.cards["wb:"+article] = card
+	count := len(request.Images)
+	progress := ce.Progress{Stage: "price", IDs: ce.RemoteIDs{ProductID: "42", OfferID: article}, PhotoCount: &count, PhotoWrite: request.Images, WBPhotoMatching: true}
+	result, err := publisher.Advance(t.Context(), "wb", request, progress)
+	if err != nil || result.Status != "queued" || !strings.Contains(result.Message, "1 фото, ожидалось 2") || !strings.Contains(result.Message, "Цена и скидка не менялись") {
+		t.Fatalf("WB gallery count mismatch hidden: %+v, %v", result, err)
+	}
+	progress.Checks = 90
+	result, err = publisher.Advance(t.Context(), "wb", request, progress)
+	if err != nil || result.Status != "needs_attention" || !strings.Contains(result.Message, "1 фото, ожидалось 2") {
+		t.Fatalf("terminal WB photo mismatch hidden: %+v, %v", result, err)
+	}
+	card.Images = request.Images
+	mock.cards["wb:"+article] = card
+	result, err = publisher.Advance(t.Context(), "wb", request, progress)
+	if err != nil || result.Status != "synced" {
+		t.Fatalf("fully verified WB photos did not finish: %+v, %v", result, err)
+	}
+}
+
 func TestCatalogMockRunsFullVendorProtocolsAndLinksWithoutCreating(t *testing.T) {
 	for _, channel := range []string{"ozon", "wb"} {
 		t.Run(channel, func(t *testing.T) {
