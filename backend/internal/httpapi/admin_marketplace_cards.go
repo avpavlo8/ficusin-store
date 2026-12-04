@@ -50,8 +50,12 @@ func editorMarketplaceCardsHandler(h adminHandlers, source editorReferenceSource
 		}
 		if channel := r.URL.Query().Get("channel"); channel != "" {
 			linkedWBID := ""
-			if channel == "wb" && strings.TrimSpace(r.URL.Query().Get("article")) == view.Articles[variant][channel] && links[channel] != "!ambiguous" {
-				linkedWBID = links[channel]
+			if article := strings.TrimSpace(r.URL.Query().Get("article")); channel == "wb" && article == view.Articles[variant][channel] {
+				// Old catalogue links can store the seller article in place of nmID.
+				linked := links[channel]
+				if nmID, err := strconv.ParseInt(linked, 10, 64); err == nil && nmID > 0 && linked != article {
+					linkedWBID = linked
+				}
 			}
 			readExactArticle(w, r, source, flowwow, view.PublicationMode, linkedWBID)
 			return

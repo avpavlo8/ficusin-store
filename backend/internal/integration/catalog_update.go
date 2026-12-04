@@ -19,7 +19,7 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		article := r.SellerArticle(ch)
 		var snapshot *wbCatalogCard
 		var err error
-		if _, parseErr := strconv.ParseInt(id, 10, 64); parseErr == nil && article != "" {
+		if nmID, parseErr := strconv.ParseInt(id, 10, 64); parseErr == nil && nmID > 0 && article != "" && article != id {
 			snapshot, err = p.findLinkedWBCard(ctx, id, article)
 			if err == nil && snapshot != nil && snapshot.ids.ProductID != id {
 				return r, ce.RemoteIDs{}, errors.New("связанный товар Wildberries изменился; проверьте привязку")
