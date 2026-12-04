@@ -19,7 +19,8 @@ type EditorSabyLink struct {
 	Folder   EditorCategory `json:"folder"`
 }
 
-func (r *PostgresRepository) WithEditorSabyMetadata(reader catalogeditor.SabyMetadataReader, environment string) *PostgresRepository {
+func (r *PostgresRepository) WithEditorSabyMetadata(reader catalogeditor.SabyMetadataReader, environment string, priceListID int64) *PostgresRepository {
+	r.editorSabyPriceListID = priceListID
 	r.editorSabyMetadata = reader
 	r.editorEnvironment = environment
 	return r

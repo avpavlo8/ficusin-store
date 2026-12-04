@@ -105,7 +105,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	var request Request
 	var progress Progress
-	if e = decodePublicationRequest(channel, raw, &request); e != nil {
+	if e = DecodePublicationRequest(channel, raw, &request); e != nil {
 		return e
 	}
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
@@ -432,7 +432,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		}
 		if err == nil {
 			var next Request
-			if decodePublicationRequest(channel, pendingRaw, &next) == nil {
+			if DecodePublicationRequest(channel, pendingRaw, &next) == nil {
 				if nextProgress, ready := PendingPublicationProgress(channel, result.Status, request, next, result.Progress); ready {
 					nextProgress.SitePhotos = CarrySitePhotos(channel, result.Status, request, next, result.Progress)
 					progressRaw, _ := json.Marshal(nextProgress)
@@ -475,7 +475,9 @@ func (c Channel) ConfirmedArticleID(channel string) string {
 	return id
 }
 
-func decodePublicationRequest(channel string, raw []byte, request *Request) error {
+// DecodePublicationRequest decodes a stored publication using the same numeric
+// representation for the worker and any read-only receipt diagnostics.
+func DecodePublicationRequest(channel string, raw []byte, request *Request) error {
 	if channel != "saby" {
 		return json.Unmarshal(raw, request)
 	}

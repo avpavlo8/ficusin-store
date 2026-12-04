@@ -202,10 +202,13 @@ func sabyEditorImageDataWithDelta(raw json.RawMessage, uploads []sabyEditorUploa
 	return encoded, ids, e
 }
 
-// A fresh create with no description leaves that field to Saby. Explicit
-// updates can clear existing text, including corrections to an earlier draft.
+// An empty draft leaves Saby's description alone, including when a queued
+// creation inherited an existing card. Explicit updates can clear the text.
 func sabyEditorWritesDescription(r ce.Request, state sabyEditorPublishState) bool {
-	return !state.Created || r.Action == "update" || strings.TrimSpace(r.Description) != ""
+	if r.Action == "update" || strings.TrimSpace(r.Description) != "" {
+		return true
+	}
+	return !state.Created && r.Action != "create"
 }
 
 var errSabyDescriptionMismatch = errors.New("СБИС не подтвердил сохранённое описание")

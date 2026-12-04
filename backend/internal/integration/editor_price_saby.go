@@ -62,7 +62,7 @@ func (p *EditorPricePublisher) advanceSabyPrice(ctx context.Context, r ce.Reques
 		return result("queued", "Подготовлены основная цена и выбранный прайс СБИС; остальные поля карточки не меняются")
 	}
 	if s.Stage == "price-native-send" {
-		if !state.SabyBasePriceIncluded || !sabyEditorPreparedPricePair(state.PreparedData, p.Saby.priceListID, r.Price.PriceMinor) {
+		if !state.SabyBasePriceIncluded || sabyEditorPreparedPriceProblem(state.PreparedData, p.Saby.priceListID, r.Price.PriceMinor) != "" {
 			return result("needs_attention", "Подготовленный запрос СБИС не включает основную цену. Нужна проверка перед новой отправкой")
 		}
 		if len(state.PreparedData) == 0 || state.RequestHash != sabyEditorPayloadHash(requestJSON) || state.PreparedHash != sabyEditorPayloadHash(state.PreparedData) {
@@ -132,17 +132,20 @@ func sabyEditorBasePriceMatches(card *sabyEditorNativeRecord, minor int64) (bool
 	return err == nil && value == minor, err
 }
 
-func sabyEditorPreparedPricePair(raw json.RawMessage, listID, minor int64) bool {
+func sabyEditorPreparedPriceProblem(raw json.RawMessage, listID, minor int64) string {
 	card, err := parseSabyEditorNativeRecord(raw)
 	if err != nil {
-		return false
+		return "Не удалось прочитать подготовленные для СБИС цены."
 	}
 	configured, err := sabyEditorPriceMatches(card, listID, minor)
 	if err != nil || !configured {
-		return false
+		return "Цена выбранного прайс-листа СБИС отличается от подтверждённой цены сайта."
 	}
 	main, err := sabyEditorBasePriceMatches(card, minor)
-	return err == nil && main
+	if err != nil || !main {
+		return "Основная цена СБИС в подготовленном обновлении отличается от подтверждённой цены сайта."
+	}
+	return ""
 }
 
 func sabyEditorPreparedContainsBasePrice(raw json.RawMessage) bool {

@@ -194,6 +194,9 @@ export function ProductCreationPage({
   }, [remoteLoaded]);
   const [remoteRevision, setRemoteRevision] = useState(0);
   const [collectionsRevision, setCollectionsRevision] = useState(0);
+  const [retryingSaby, setRetryingSaby] = useState(false);
+  const [sabyRetryError, setSabyRetryError] = useState<{ variantId: number; message: string }>();
+  const [publicationRevision, setPublicationRevision] = useState(0);
   const [channelStatuses, setChannelStatuses] = useState<
     Array<{
       variantId: number;
@@ -645,7 +648,29 @@ export function ProductCreationPage({
       active = false;
       clearTimeout(timer);
     };
-  }, [productId, update, remoteLoaded, collectionsRevision]);
+  }, [productId, update, remoteLoaded, collectionsRevision, publicationRevision]);
+  async function retrySaby(variantId: number) {
+    setRetryingSaby(true);
+    setSabyRetryError(undefined);
+    try {
+      await api(`/api/v1/admin/products/${productId}/editor-publications/saby/retry`, {
+        method: "POST",
+        body: JSON.stringify({ variantId }),
+      });
+      setChannelStatuses((rows) =>
+        rows.map((row) =>
+          row.variantId === variantId && row.channel === "saby"
+            ? { ...row, status: "queued", message: "Обновление поставлено в очередь." }
+            : row,
+        ),
+      );
+    } catch (error) {
+      setSabyRetryError({ variantId, message: (error as Error).message });
+    } finally {
+      setRetryingSaby(false);
+      setPublicationRevision((revision) => revision + 1);
+    }
+  }
   const categorySection =
     rootCategory(categories, draft.categoryId)?.slug || product?.catalogSection;
   const plant = categorySection === "plants";
@@ -2607,6 +2632,28 @@ export function ProductCreationPage({
                     {status.channel === "saby"
                       ? status.externalIds?.offerId && <> · Код {status.externalIds.offerId}</>
                       : status.externalIds?.productId && <> · ID {status.externalIds.productId}</>}
+                    {canManage &&
+                      status.channel === "saby" &&
+                      status.status === "needs_attention" &&
+                      publicationMode === "live" &&
+                      status.externalIds?.productId &&
+                      status.externalIds.productId === sabyLinks[String(status.variantId)]?.id && (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            className="admin-action"
+                            disabled={retryingSaby || saving}
+                            onClick={() => void retrySaby(status.variantId)}
+                          >
+                            Повторить обмен с СБИС
+                          </button>
+                        </>
+                      )}
+                    {status.channel === "saby" &&
+                      sabyRetryError?.variantId === status.variantId && (
+                        <span role="alert"> {sabyRetryError.message}</span>
+                      )}
                   </p>
                 ))}
             </>

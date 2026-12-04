@@ -28,6 +28,7 @@ type ShipmentQuoteService interface {
 type PostgresRepository struct {
 	editorPriceReader        sellerPriceReader
 	editorSabyMetadata       catalogeditor.SabyMetadataReader
+	editorSabyPriceListID    int64
 	editorEnvironment        string
 	fileStorage              fileassets.Storage
 	editorPublicationMode    string

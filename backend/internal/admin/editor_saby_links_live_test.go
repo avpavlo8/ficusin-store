@@ -146,7 +146,7 @@ func TestEditorSabyLinksReadMirrorWithoutChangingIdentityOrSavedPlan(t *testing.
 	partial.Category.Name, partial.Folder.Name = "", ""
 	cache("linked-card", partial)
 	reader := &editorSabyMetadataFixture{metadata: partial, pool: pool}
-	repo.WithEditorSabyMetadata(reader, "development")
+	repo.WithEditorSabyMetadata(reader, "development", 6)
 	view, e = repo.ReadEditorPlan(ctx, productID)
 	must(e)
 	if view.SabyLinks[legacy].Category.ID != "" || view.SabyLinks[legacy].Folder.Name != "Каталог / Растения" {
@@ -164,13 +164,13 @@ func TestEditorSabyLinksReadMirrorWithoutChangingIdentityOrSavedPlan(t *testing.
 		t.Fatalf("expected one read then cached response, got %d", reader.targetReads)
 	}
 	exec(`UPDATE catalog_editor_references SET fetched_at=NOW()-INTERVAL '3 days' WHERE channel='saby' AND kind='mock/linked-card' AND scope=$1`, verified.ID)
-	repo.WithEditorSabyMetadata(nil, "staging")
+	repo.WithEditorSabyMetadata(nil, "staging", 6)
 	view, e = repo.ReadEditorPlan(ctx, productID)
 	must(e)
 	if view.SabyLinks[legacy].Category != verified.Category {
 		t.Fatal("verified offline staging snapshot disappeared after normal reference TTL")
 	}
-	repo.WithEditorSabyMetadata(nil, "production")
+	repo.WithEditorSabyMetadata(nil, "production", 6)
 	view, e = repo.ReadEditorPlan(ctx, productID)
 	must(e)
 	if view.SabyLinks[legacy].Category.ID != "" {
