@@ -950,10 +950,11 @@ func (worker *ShippingWorker) shipmentContents(
 ) ([]integration.ShipmentItem, integration.Parcel, error) {
 	rows, err := worker.pool.Query(ctx, `
 		SELECT oi.product_name, oi.unit_price::DOUBLE PRECISION, oi.quantity,
-			COALESCE((oi.variant_snapshot->>'packageLengthCm')::INTEGER, variant_numeric_attribute(pv.id, 'package_length_cm'), 0)::INTEGER, COALESCE((oi.variant_snapshot->>'packageWidthCm')::INTEGER, variant_numeric_attribute(pv.id, 'package_width_cm'), 0)::INTEGER,
-			COALESCE((oi.variant_snapshot->>'packageHeightCm')::INTEGER, variant_numeric_attribute(pv.id, 'package_height_cm'), 0)::INTEGER, COALESCE((oi.variant_snapshot->>'packageWeightGrams')::INTEGER, variant_numeric_attribute(pv.id, 'package_weight_grams'), 0)::INTEGER
+			COALESCE(NULLIF((oi.variant_snapshot->>'packageLengthCm')::NUMERIC, 0), shipping_package_dimension(oi.variant_id, 'package_length_cm'), 0)::INTEGER,
+			COALESCE(NULLIF((oi.variant_snapshot->>'packageWidthCm')::NUMERIC, 0), shipping_package_dimension(oi.variant_id, 'package_width_cm'), 0)::INTEGER,
+			COALESCE(NULLIF((oi.variant_snapshot->>'packageHeightCm')::NUMERIC, 0), shipping_package_dimension(oi.variant_id, 'package_height_cm'), 0)::INTEGER,
+			COALESCE(NULLIF((oi.variant_snapshot->>'packageWeightGrams')::NUMERIC, 0), variant_numeric_attribute(oi.variant_id, 'package_weight_grams'), 0)::INTEGER
 		FROM order_items oi
-		LEFT JOIN product_variants pv ON pv.id = oi.variant_id
 		WHERE oi.order_id = $1
 		ORDER BY oi.id
 	`, orderID)

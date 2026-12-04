@@ -1147,6 +1147,7 @@ export function AdminOrderEditor({
         // при каждом открытии сбрасывала бы черновик коробок.
         <div hidden={view !== "delivery"}>
           <AdminOrderPacking
+            key={order.id}
             orderId={order.id}
             items={adjustment.items}
             subtotal={adjustment.subtotal}

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { owner } from "./helpers";
 
-async function mockOrderEditor(page: import("@playwright/test").Page, stockShortage = false, packingMode?: "success" | "retry" | "destination" | "prepared" | "registration" | "waiting_saby", dimensionsKnown = false, refundRole?: "owner" | "manager", linkNotice = {email:"queued",push:"sent"}, needsRecheck = false) {
+async function mockOrderEditor(page: import("@playwright/test").Page, stockShortage = false, packingMode?: "success" | "partial" | "saved" | "retry" | "destination" | "prepared" | "registration" | "waiting_saby", dimensionsKnown = false, refundRole?: "owner" | "manager", linkNotice = {email:"queued",push:"sent"}, needsRecheck = false) {
   const dimensions = dimensionsKnown ? { packageLengthCm: 20, packageWidthCm: 20, packageHeightCm: 40, packageWeightGrams: 700 } : {};
   const workflow = packingMode === "waiting_saby" ? {
     status: "new", queue: "new", readyForAssembly: false, stockConfirmed: true, packagingConfirmed: false,
@@ -36,11 +36,20 @@ async function mockOrderEditor(page: import("@playwright/test").Page, stockShort
       { id: 12, productId: 2, sku: "1002", variantLabel: "D6", productName: "Алоказия D6", unitPrice: 690, quantity: 1, ...dimensions },
     ],
   };
+  if (packingMode === "partial") {
+    order.items = [
+      { ...order.items[0], packageLengthCm: 21, packageWidthCm: 18, packageHeightCm: 34, packageWeightGrams: 650 },
+      { ...order.items[1], packageLengthCm: 15, packageWidthCm: 14, packageHeightCm: 28, packageWeightGrams: 420 },
+      { id: 13, productId: 3, sku: "1003", productName: "Фикус D12", variantLabel: "D12", unitPrice: 920, quantity: 1, packageLengthCm: 24, packageWidthCm: 20, packageHeightCm: 52, packageWeightGrams: 1350 },
+      { id: 14, productId: 4, sku: "1004", productName: "Монстера D17", variantLabel: "D17", unitPrice: 1100, quantity: 1, packageLengthCm: 30, packageHeightCm: 62, packageWeightGrams: 1830 },
+    ];
+    order.total = order.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  }
   const adjustment = {
     workflow,
     id: 30,
     orderNumber: "0001-30",
-    subtotal: 1480,
+    subtotal: order.total,
     discountType: "fixed", discountValue: 0, discountAmount: 0,
     deliveryFee: packingMode ? 0 : 1000,
     deliveryPayee: order.deliveryPayee,
@@ -74,6 +83,9 @@ async function mockOrderEditor(page: import("@playwright/test").Page, stockShort
     };
     if (packing.revisionPending) packing.blockers.push("Подтверждение доставки доступно после сверки состава в СБИС");
     const refunds = refundRole ? [{ id: 1, amount: 100, status: "succeeded", providerId: "refund-1", actorId: 1, needsReview: false, receiptStatus: "pending", lastError: "" }, { id: 2, amount: 40, status: "pending", providerId: "refund-2", actorId: 1, needsReview: false, receiptStatus: "pending", lastError: "" }] : [];
+    if (packingMode === "saved") {
+      packing.boxes = [{ lengthCm: 55, widthCm: 33, heightCm: 70, weightGrams: 2430, contents: [{ orderItemId: 11, quantity: 1 }, { orderItemId: 12, quantity: 1 }] }];
+    }
     if (packingMode === "prepared") {
       Object.assign(packing, { state: "notification_queued", canReopen: true, deliveryFeePending: false, deliveryFee: 680, cdekState: "registered", trackNumber: "OLD-TRACK", paymentUrl: "https://pay.example.test/old", boxes: [{ lengthCm: 40, widthCm: 20, heightCm: 20, weightGrams: 1000, contents: [{ orderItemId: 11, quantity: 1 }, { orderItemId: 12, quantity: 1 }] }] });
       order.total = 2160; order.deliveryFeePending = false;
@@ -356,7 +368,9 @@ test("@desktop несохранённый состав защищён при в�
 
 async function fillPackingBox(page: import("@playwright/test").Page) {
   const packing = page.getByRole("region", { name: "Подготовить заказ к отправке" });
-  await expect(packing.getByRole("button", { name: "Рассчитать доставку", exact: true })).toBeDisabled();
+  // These scenarios exercise hand-packing both plants into one measured parcel.
+  await expect(packing.locator(".order-packing-box")).toHaveCount(2);
+  await packing.getByRole("button", { name: "Удалить коробку", exact: true }).last().click();
   await packing.getByRole("textbox", { name: "Длина коробки, см", exact: true }).fill("40");
   await packing.getByRole("textbox", { name: "Ширина коробки, см", exact: true }).fill("30");
   await packing.getByRole("textbox", { name: "Высота коробки, см", exact: true }).fill("60");
@@ -502,6 +516,8 @@ test("@desktop число коробок ограничено числом по�
  await mockOrderEditor(page, false, "success");
  await page.goto("/admin?section=orders&order=30&edit=delivery");
  const packing=page.getByRole("region",{name:"Подготовить заказ к отправке"});
+ await expect(packing.locator(".order-packing-box")).toHaveCount(2);
+ await packing.getByRole("button",{name:"Удалить коробку",exact:true}).last().click();
  await packing.getByRole("button",{name:"Добавить коробку",exact:true}).click();
  await expect(packing.locator(".order-packing-box")).toHaveCount(2);
  await expect(packing.getByRole("button",{name:"Добавить коробку",exact:true})).toHaveCount(0);
@@ -581,6 +597,9 @@ test("@desktop @phone распределение на две коробки ис
   await page.goto("/admin?section=orders&order=30&edit=delivery");
   const packing = await fillPackingBox(page);
   await packing.getByRole("button", { name: "Добавить коробку", exact: true }).click();
+  for (const box of await packing.locator(".order-packing-box").all()) {
+    await box.getByText("Изменить состав коробки", { exact: true }).click();
+  }
   await packing.getByRole("textbox", { name: "Алоказия D6 в коробке 1", exact: true }).fill("0");
   await packing.getByRole("textbox", { name: "Азалия D9 в коробке 2", exact: true }).fill("0");
   await packing.getByRole("textbox", { name: "Алоказия D6 в коробке 2", exact: true }).fill("1");
@@ -596,6 +615,51 @@ test("@desktop @phone распределение на две коробки ис
   expect((await state.packingFinalizations())[0].boxes.map((box) => box.contents)).toEqual(quoted?.boxes.map((box) => box.contents));
 });
 
+test("@desktop @phone первое открытие доставки показывает четыре подписанные коробки и сохраняет частичные размеры", async ({ page }) => {
+  await mockOrderEditor(page, false, "partial");
+  await page.goto("/admin?section=orders&order=30&edit=delivery");
+  const section = page.getByRole("region", { name: "Подготовить заказ к отправке" });
+  const fixtures = [
+    { name: "Азалия D9", dimensions: [21, 18, 34, 650], id: 11 },
+    { name: "Алоказия D6", dimensions: [15, 14, 28, 420], id: 12 },
+    { name: "Фикус D12", dimensions: [24, 20, 52, 1350], id: 13 },
+    { name: "Монстера D17", dimensions: [30, 0, 62, 1830], id: 14 },
+  ];
+  await expect(section.locator(".order-packing-box")).toHaveCount(4);
+  for (const [index, fixture] of fixtures.entries()) {
+    const number = index + 1;
+    const box = section.getByRole("group", { name: `Коробка ${number} · ${fixture.name}`, exact: true });
+    const [length, width, height, weight] = fixture.dimensions;
+    await expect(box.getByRole("textbox", { name: `Длина коробки ${number}, см` })).toHaveValue(String(length));
+    await expect(box.getByRole("textbox", { name: `Ширина коробки ${number}, см` })).toHaveValue(width ? String(width) : "");
+    await expect(box.getByRole("textbox", { name: `Высота коробки ${number}, см` })).toHaveValue(String(height));
+    await expect(box.getByRole("textbox", { name: `Вес с упаковкой коробки ${number}, кг` })).toHaveValue(String(weight / 1000));
+  }
+  const quote = section.getByRole("button", { name: "Рассчитать доставку", exact: true });
+  await expect(quote).toBeDisabled();
+  await section.getByRole("textbox", { name: "Ширина коробки 4, см" }).fill("25");
+  await quote.click();
+  await expect(section.getByRole("radio")).toBeChecked();
+  const request = await page.evaluate(() => (window as typeof window & { __packingQuote?: { boxes: unknown[] } }).__packingQuote);
+  expect(request?.boxes).toEqual(fixtures.map(({ dimensions: [lengthCm, widthCm, heightCm, weightGrams], id }) => ({
+    lengthCm, widthCm: widthCm || 25, heightCm, weightGrams, contents: [{ orderItemId: id, quantity: 1 }],
+  })));
+});
+
+test("@desktop сохранённая общая коробка имеет приоритет над размерами карточек", async ({ page }) => {
+  await mockOrderEditor(page, false, "saved", true);
+  await page.goto("/admin?section=orders&order=30&edit=delivery");
+  const section = page.getByRole("region", { name: "Подготовить заказ к отправке" });
+  await expect(section.locator(".order-packing-box")).toHaveCount(1);
+  await expect(section.getByRole("textbox", { name: "Длина коробки, см", exact: true })).toHaveValue("55");
+  await expect(section.getByRole("textbox", { name: "Вес с упаковкой, кг", exact: true })).toHaveValue("2.43");
+  await section.getByRole("button", { name: "Рассчитать доставку", exact: true }).click();
+  await expect(section.getByRole("radio")).toBeChecked();
+  const request = await page.evaluate(() => (window as typeof window & { __packingQuote?: { boxes: unknown[] } }).__packingQuote);
+  expect(request?.boxes).toEqual([{ lengthCm: 55, widthCm: 33, heightCm: 70, weightGrams: 2430,
+    contents: [{ orderItemId: 11, quantity: 1 }, { orderItemId: 12, quantity: 1 }] }]);
+});
+
 test("@desktop @phone атрибуты заполняют отдельные коробки и сбрасывают прежний тариф", async ({ page }, testInfo) => {
   await mockOrderEditor(page, false, "success", true);
   await page.goto("/admin?section=orders&order=30&edit=delivery");
@@ -609,6 +673,7 @@ test("@desktop @phone атрибуты заполняют отдельные к�
   await expect(packing.getByRole("textbox", { name: "Длина коробки 1, см", exact: true })).toHaveValue("20");
   await expect(packing.getByRole("textbox", { name: "Высота коробки 2, см", exact: true })).toHaveValue("40");
   await expect(packing.getByRole("textbox", { name: "Вес с упаковкой коробки 2, кг", exact: true })).toHaveValue("0.7");
+  await packing.locator(".order-packing-box").nth(1).getByText("Изменить состав коробки", { exact: true }).click();
   await expect(packing.getByRole("textbox", { name: "Азалия D9 в коробке 2", exact: true })).toHaveValue("0");
   await packing.getByRole("button", { name: "Рассчитать доставку", exact: true }).click();
   await expect(packing.getByRole("radio")).toBeChecked();
@@ -619,9 +684,9 @@ test("@desktop без атрибутов коробки распределены
   await mockOrderEditor(page, false, "success");
   await page.goto("/admin?section=orders&order=30&edit=delivery");
   const packing = page.getByRole("region", { name: "Подготовить заказ к отправке" });
-  await packing.getByRole("button", { name: "Заполнить из атрибутов растений", exact: true }).click();
   await expect(packing.locator(".order-packing-box")).toHaveCount(2);
   await expect(packing.getByRole("button", { name: "Рассчитать доставку", exact: true })).toBeDisabled();
+  await packing.locator(".order-packing-box").first().getByText("Изменить состав коробки", { exact: true }).click();
   await expect(packing.getByRole("textbox", { name: "Азалия D9 в коробке 1", exact: true })).toHaveValue("1");
 });
 
@@ -807,7 +872,7 @@ test("@desktop страница заказа: состав, кнопки под 
 test("@desktop @phone черновик коробки сохраняется при возврате к заказу", async ({ page }) => {
   await mockOrderEditor(page, false, "success");
   await page.goto("/admin?section=orders&order=30&edit=delivery");
-  const field = page.getByRole("textbox", { name: "Длина коробки, см", exact:true });
+  const field = page.getByRole("textbox", { name: "Длина коробки 1, см", exact:true });
   await field.fill("47");
   await page.getByRole("button", { name:"К заказу", exact:true }).click();
   await page.getByRole("button", { name:"Изменить заказ", exact:true }).click();
