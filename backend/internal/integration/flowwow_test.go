@@ -557,3 +557,24 @@ func TestFlowwowProductsLockKeepsReadStageAndBoundsAttempts(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowwowUpdateSwitchesRequiredAlternativeAndPreservesHiddenProperties(t *testing.T) {
+	client := NewFlowwowClient("test-token", "1")
+	client.client.Transport = flowwowRoundTrip(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path != "/apiseller/categories/subCategoryProperties" {
+			t.Fatalf("unexpected read %s", request.URL.Path)
+		}
+		schema := `{"data":[{"name":"Сорт","field":"variety","type":"text","required":true,"dependsOn":["otherName"]},{"name":"Другое название","field":"otherName","type":"text","required":false},{"name":"Изготовитель","field":"manufacturer","type":"text","required":false}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(schema))}, nil
+	})
+	req := flowwowFixtureRequest()
+	req.Channel.Attributes = map[string]any{"variety": nil, "otherName": "Новый сорт", "manufacturer": "Старый снимок"}
+	remote := &FlowwowProduct{Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Properties: map[string]any{"variety": "Прежний сорт", "manufacturer": "Свежий изготовитель"}}
+	payload, err := client.productPayload(t.Context(), req, req.SKU, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := payload["variety"]; sent || payload["otherName"] != "Новый сорт" || payload["manufacturer"] != "Свежий изготовитель" {
+		t.Fatalf("invalid update: %v", payload)
+	}
+}
