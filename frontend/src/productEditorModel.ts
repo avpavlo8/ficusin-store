@@ -21,16 +21,6 @@ export function productToDraft(product: Product): ProductCreationDraft {
     passport: { ...product.passport },
     faq: (product.passport?.faq || []).map((item, i) => ({ ...item, id: `faq-${i}` })),
     warnings: (product.importantWarnings || []).join("\n"),
-    media: product.image
-      ? [
-          {
-            id: `cover-${product.id}`,
-            source: product.image,
-            name: "Основное фото",
-            type: "image/jpeg",
-          },
-        ]
-      : [],
   };
 }
 export function variantToDraft(variant: AdminVariant): DraftVariant {

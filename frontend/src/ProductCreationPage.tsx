@@ -442,17 +442,16 @@ export function ProductCreationPage({
                     variants[0].id,
                 }
               : {}),
-            ...(serverMedia.current.length
-              ? {
-                  cover: asDraft(serverMedia.current.filter((row) => row.primary))[0],
-                  media: [...asDraft(serverMedia.current), ...localMedia],
-                }
-              : {}),
+            cover: asDraft(serverMedia.current.filter((row) => row.primary))[0],
+            media: [...asDraft(serverMedia.current), ...localMedia],
           });
         }
         update({
+          // Older drafts seeded the list thumbnail as a shared photo, although
+          // it can be a resized preview owned exclusively by a variant.
           media: latest.current.media.filter(
-            (item) => !item.serverId || !ownedIds.has(item.serverId),
+            (item) =>
+              item.id !== `cover-${productId}` && (!item.serverId || !ownedIds.has(item.serverId)),
           ),
           variants: latest.current.variants?.map((item) =>
             item.serverId && !item.mediaInitialized

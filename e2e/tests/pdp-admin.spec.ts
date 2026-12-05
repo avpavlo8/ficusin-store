@@ -52,13 +52,15 @@ test("@desktop владелец открывает из PDP общий реда�
     if(path.endsWith('/categories'))return send({categories:[{id:1,parentId:null,name:'Растения',slug:'plants',sortOrder:1,productsCount:1}]});
     if(path.endsWith('/attributes'))return send({attributes:[]});
     if(path.endsWith('/variants'))return send({variants:[variant]});
-    if(path.endsWith('/media'))return send({media:path.includes('/products/')?[{id:7,productId:1,url:adminProduct.image,primary:true,sortOrder:0}]:[]});
+    // The product list shows its size's small CDN preview. Only the full image
+    // is editable, and both media endpoints report that it belongs to size 10.
+    if(path.endsWith('/media'))return send({media:[{id:7,productId:1,variantId:10,url:adminProduct.image+'?large',primary:true,sortOrder:0}]});
     if(path.endsWith('/collection-definitions'))return send({collections:[]});
     if(path.endsWith('/catalog-editor/references'))return send({categories:[],folders:[]});
     if(path.endsWith('/editor-plan')){if(req.method()==='PUT')plan=req.postDataJSON().config;return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/settings'))return send({values:{'cdek.packaging_season':'summer'}});
     if(path.endsWith('/editor-commit') && req.method()==='POST'){
-      const cmd=req.postDataJSON();update=cmd.product;saved={...saved,...update,editorRevision:saved.editorRevision+1};plan=cmd.config;return send({product:saved,saveId:cmd.saveId,archived:[],variantIds:{}});
+      const cmd=req.postDataJSON();expect(cmd.galleries).toEqual([]);update=cmd.product;saved={...saved,...update,editorRevision:saved.editorRevision+1};plan=cmd.config;return send({product:saved,saveId:cmd.saveId,archived:[],variantIds:{}});
     }
     return route.fulfill({status:404,json:{error:`Unmocked admin endpoint: ${path}`}});
   });

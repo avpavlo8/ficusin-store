@@ -1927,3 +1927,25 @@ test('@desktop Flowwow linked editor follows required fields, alternatives and d
  await saveEditor(e);const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
  expect(v.flowwow.attributes).toMatchObject({variety:null,alternativeName:'Ficus pumila',additionalImages:['https://photo.example/one.jpg','https://photo.example/two.jpg'],complianceDocuments:[{type:4,link:'https://docs.example/certificate'}]});
 });
+
+test('@desktop @phone Flowwow links a size whose list thumbnail differs from its stored photo',async({page})=>{
+  const f=await fixture(page,{variantGalleryPhoto:true});
+  f.media.splice(f.media.findIndex(row=>row.productId===1&&!row.variantId),1);
+  const own=f.media.find(row=>row.variantId===10)!;
+  const order=[{url:own.url,marketplaceOnly:false}];
+  f.plans.set(1,{variants:[{variantId:10,photoOrder:order}]});
+  const base={productId:'8000000010',offerId:'STG-PRICE-10',photos:[]};
+  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>route.fulfill({json:{found:true,card:{externalIds:{productId:base.productId,offerId:base.offerId},gallery:[],card:{name:'Самшит',description:'',channel:{category:{id:'14',name:'Фикус'},attributes:{}}}}}}));
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',route=>route.fulfill({json:{cards:{flowwow:base}}}));
+  await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:{data:[]}}));
+  await open(page);
+  const editor=await edit(page);
+  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+  await editor.getByLabel('Артикул Flowwow',{exact:true}).fill(base.offerId);
+  await expect(editor.getByRole('status',{name:'Карточка Flowwow найдена'})).toBeVisible();
+  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await expect(editor).toHaveCount(0);
+  const cmd=f.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
+  expect(cmd.galleries).toEqual([]);
+  expect(cmd.config.variants.find((v:{variantId:number})=>v.variantId===10).flowwow).toMatchObject({gallery:[own.url],galleryBase:base});
+});
