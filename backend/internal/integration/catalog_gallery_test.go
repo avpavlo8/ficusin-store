@@ -245,7 +245,9 @@ func TestFlowwowReadbackRequiresSiteOrderIncludingCDNCrops(t *testing.T) {
 		"CDN image unavailable":      {[]string{cover, "https://flowwow.test/unavailable.jpg"}, "Не удалось прочитать фото Flowwow №2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := flowwowGalleryIssue(t.Context(), client, want, fixture.actual)
+			matcher := newCatalogPhotoMatcher(client)
+			matcher.flowwow = true
+			got := flowwowGalleryIssue(t.Context(), matcher, want, fixture.actual)
 			if fixture.issue == "" && got != "" || !strings.Contains(got, fixture.issue) {
 				t.Fatalf("issue=%q, want %q", got, fixture.issue)
 			}

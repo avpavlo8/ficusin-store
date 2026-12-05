@@ -17,7 +17,7 @@ import (
 )
 
 func TestFlowwowExplicitGalleryRepair(t *testing.T) {
-	for _, scenario := range []string{"repair", "already correct", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply", "declared positive VAT", "undeclared positive VAT", "changed VAT after write", "changed stock after write", "changed price after write", "resume VAT rejection", "changed item after VAT rejection"} {
+	for _, scenario := range []string{"repair", "already correct", "published cover last", "public unavailable", "wrong public cover", "wrong public detail", "duplicate uploaded frame", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply", "declared positive VAT", "undeclared positive VAT", "changed VAT after write", "changed stock after write", "changed price after write", "resume VAT rejection", "changed item after VAT rejection"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := NewFlowwowClient("mock-token", "42")
 			wanted := []string{}
@@ -25,7 +25,7 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 			images := map[string][]byte{}
 			for i := range 5 {
 				want := fmt.Sprintf("https://site.test/photo-%d.jpg", i)
-				remote := fmt.Sprintf("https://content2.flowwow-images.com/photo-%d.jpg", i)
+				remote := fmt.Sprintf("https://content2.flowwow-images.com/data/flowers/1000x1000/91/%d_76543210.jpg", 1796456053+i)
 				wanted = append(wanted, want)
 				cdn = append(cdn, remote)
 				photo := image.NewRGBA(image.Rect(0, 0, 20, 20))
@@ -43,7 +43,7 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 			if scenario == "already correct" {
 				got = slices.Clone(cdn)
 			}
-			if scenario == "ambiguous" {
+			if scenario == "ambiguous" || scenario == "duplicate uploaded frame" {
 				images[cdn[2]] = images[cdn[0]]
 			}
 			if scenario == "missing" {
@@ -53,6 +53,30 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 				b, _ := json.Marshal(v)
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b)), Header: http.Header{}}
 			}
+			c.storefrontClient = &http.Client{Transport: flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				display := got
+				if scenario == "published cover last" {
+					display = cdn
+				}
+				if scenario == "wrong public detail" {
+					display = slices.Clone(cdn)
+					display[1], display[2] = display[2], display[1]
+				}
+				// The seller returns a permutation. The independently read public cover
+				// signals whether correcting it is necessary.
+				if len(display) == 0 || scenario == "public unavailable" {
+					return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+				}
+				page := fmt.Sprintf(`<html><head><link rel="canonical" href="https://flowwow.com/plants-flowers/test-plant/"><meta property="og:type" content="product"><meta property="og:title" content="Silver plant"><meta property="og:image" content="%s"></head><body><h1>Silver plant</h1></body></html>`, display[0])
+				if scenario == "wrong public detail" || scenario == "published cover last" {
+					structured, err := json.Marshal(map[string]any{"@type": "Product", "url": req.URL.String(), "name": "Silver plant", "image": display})
+					if err != nil {
+						t.Fatal(err)
+					}
+					page = strings.Replace(page, "</head>", `<script type="application/ld+json">`+string(structured)+"</script></head>", 1)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/html; charset=utf-8"}}, Body: io.NopCloser(strings.NewReader(page))}, nil
+			})}
 			c.imageClient = &http.Client{Transport: flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
 				data := images[r.URL.String()]
 				if len(data) == 0 {
@@ -85,7 +109,7 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 					if scenario == "undeclared positive VAT" || scenario == "declared positive VAT" || (scenario == "changed VAT after write" && writes > 0) {
 						vat = "20"
 					}
-					return jsonResponse(map[string]any{"items": []any{map[string]any{"offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": price, "discount": "5", "vat": vat, "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42, "minOrderCount": "1"}}}, "total": 1}), nil
+					return jsonResponse(map[string]any{"items": []any{map[string]any{"url": "https://flowwow.com/plants-flowers/test-plant/", "offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": price, "discount": "5", "vat": vat, "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42, "minOrderCount": "1"}}}, "total": 1}), nil
 				case "/apiseller/categories/subCategoryProperties":
 					schema := []FlowwowField{{Field: "height", Type: "decimal"}, {Field: "minOrderCount", Type: "decimal"}}
 					if scenario == "declared positive VAT" {
@@ -139,11 +163,25 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 				p = out.Progress
 				return out
 			}
+			if scenario == "wrong public cover" || scenario == "wrong public detail" || scenario == "duplicate uploaded frame" {
+				p.Stage = "verify"
+				reason := map[string]string{"wrong public cover": "фото №1", "wrong public detail": "фото №2", "duplicate uploaded frame": "однозначно"}[scenario]
+				if out := advance(); out.Status != "queued" || writes != 0 || !strings.Contains(out.Message, reason) {
+					t.Fatalf("unconfirmed gallery accepted: %+v", out)
+				}
+				return
+			}
 			out := advance()
 			switch scenario {
-			case "already correct":
+			case "already correct", "published cover last", "public unavailable":
 				if writes != 0 || p.Stage != "verify" {
 					t.Fatalf("%+v", out)
+				}
+				if out = advance(); out.Status != "synced" || writes != 0 {
+					t.Fatalf("published gallery not verified read-only: %+v", out)
+				}
+				if scenario == "public unavailable" && out.Message != flowwowFramesConfirmed {
+					t.Fatalf("claimed storefront confirmation: %+v", out)
 				}
 				return
 			case "ambiguous", "missing", "wrong target", "wrong text", "undeclared positive VAT":

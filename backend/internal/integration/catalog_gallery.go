@@ -193,17 +193,15 @@ func (a catalogPhotoSample) equivalent(b catalogPhotoSample, wildberries bool) b
 	return total <= 3*n && outliers*100 <= n
 }
 
-// Flowwow may return its own recompressed URLs or square crops. Verify each
-// position; the same set of photos in another order is still pending.
-func flowwowGalleryIssue(ctx context.Context, client *http.Client, expected, actual []string) string {
+// Compare positions directly when the seller API preserves the submitted URLs or order.
+func flowwowGalleryIssue(ctx context.Context, matcher *catalogPhotoMatcher, expected, actual []string) string {
 	if len(expected) == 0 {
 		return "В отправленной галерее Flowwow нет фотографий"
 	}
 	if len(expected) != len(actual) {
 		return fmt.Sprintf("В карточке Flowwow %d фото, ожидалось %d", len(actual), len(expected))
 	}
-	matcher := newCatalogPhotoMatcher(client)
-	matcher.flowwow = true
+
 	for i, source := range expected {
 		if actual[i] == source {
 			continue
