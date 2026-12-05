@@ -507,7 +507,7 @@ for (const width of [768, 1024, 1280]) {
 
 for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel saves site-authoritative publication settings for category ${categoryId}`,async({page})=>{
  const state=await fixture(page);
- state.variants.get(1)![0].price=1000.01;
+ state.variants.get(1)![0].price=999.99;
  const quoteGate=Promise.withResolvers<void>();
  const quotes:number[]=[];
  await page.route('**/api/v1/admin/flowwow/price-quote?*',async route=>{
@@ -519,7 +519,7 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
    const retailMinor=Number(query.get('retailMinor'));
    quotes.push(retailMinor);
    if(categoryId!=='14')return route.fulfill({json:{priceMinor:retailMinor}});
-   await quoteGate.promise;
+   if(retailMinor===100001) await quoteGate.promise;
    if(retailMinor===100002)return route.fulfill({status:503,json:{error:'Временно недоступно'}});
    return route.fulfill({json:{priceMinor:120100}});
  });
@@ -564,6 +564,7 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
  await editor.getByRole('tab',{name:'Товар',exact:true}).click();
  const retail=editor.getByLabel('Цена на сайте, ₽ *',{exact:true});
  const price=editor.getByLabel('Цена Flowwow, ₽',{exact:true});
+ await retail.fill('1000.01');
  if(categoryId==='14'){
    await expect(price).toHaveValue('');
    await expect(price).toHaveAttribute('placeholder','Рассчитываем…');
