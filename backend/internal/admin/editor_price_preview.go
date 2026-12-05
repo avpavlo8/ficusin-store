@@ -120,7 +120,9 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 			}
 			target := links[channel]
 			plan := plans[v.VariantID]
-			skip := plan.PublicationPaused(channel) || slices.Contains(plan.PriceSyncExcluded, channel) || plan.PriceMode == "manual" && channel != "wb"
+			manualWB := channel == "wb" && v.WBPriceMinor != nil
+			excludedAuto := plan.PriceMode != "manual" && !manualWB && slices.Contains(plan.PriceSyncExcluded, channel)
+			skip := plan.PublicationPaused(channel) || excludedAuto || plan.PriceMode == "manual" && channel != "wb"
 			if v.ExcludedChannels != nil {
 				skip = slices.Contains(v.ExcludedChannels, channel)
 			}
@@ -411,7 +413,11 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 			}
 			change.ExcludedChannels = []string{}
 			for ch, config := range map[string]EditorChannel{"wb": row.Marketplace.WB, "ozon": row.Marketplace.Ozon, "flowwow": row.Flowwow} {
-				if config.PublicationPaused || config.ReplaceLink || slices.Contains(row.PriceSyncExcluded, ch) || (row.PriceMode == "manual" && (ch != "wb" || slices.Contains(in.PreserveManualWB, row.VariantID))) {
+				excluded := slices.Contains(row.PriceSyncExcluded, ch)
+				if row.PriceMode == "manual" {
+					excluded = ch != "wb" || slices.Contains(in.PreserveManualWB, row.VariantID)
+				}
+				if config.PublicationPaused || config.ReplaceLink || excluded {
 					change.ExcludedChannels = append(change.ExcludedChannels, ch)
 				}
 			}

@@ -1278,8 +1278,10 @@ for (const scenario of ['выше расчёта', 'ниже ручной цен
   await editor.getByRole('button',{name:/^D17/}).click();
   const manual = scenario === 'ниже ручной цены';
   if (manual) {
+    await editor.getByRole('group',{name:'Автоматически обновлять цену'}).getByLabel('Wildberries',{exact:true}).uncheck();
     await editor.getByRole('button',{name:'Вручную',exact:true}).click();
     await editor.getByLabel('Цена Wildberries, ₽',{exact:true}).fill('2500');
+    await editor.getByRole('button',{name:'Вручную',exact:true}).click();
   }
   const description = editor.getByRole('textbox',{name:'О растении',exact:true});
   await description.fill('Исправленное описание');

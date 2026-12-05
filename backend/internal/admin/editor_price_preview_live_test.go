@@ -173,7 +173,7 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if len(preview.Prices) != 1 {
 			t.Fatalf("manual price not compared: %+v", preview)
 		}
-		conf := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "manual", WBPrice: "2345", Marketplace: EditorMarketplace{Ozon: EditorChannel{PublicationPaused: true}}, Flowwow: EditorChannel{PublicationPaused: true}}}}
+		conf := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "manual", WBPrice: "2345", PriceSyncExcluded: []string{"wb"}, Marketplace: EditorMarketplace{Ozon: EditorChannel{PublicationPaused: true}}, Flowwow: EditorChannel{PublicationPaused: true}}}}
 		must(pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&rev, &saveID))
 		cmd := EditorCommit{Base: &rev, SaveID: saveID, Config: &conf}
 		if _, err = repo.CommitEditor(ctx, actor, product.ID, cmd); err == nil {

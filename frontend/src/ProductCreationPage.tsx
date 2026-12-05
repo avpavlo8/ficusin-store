@@ -1297,7 +1297,7 @@ export function ProductCreationPage({
             return (
               config?.publicationPaused ||
               config?.replaceLink ||
-              item.priceSyncExcluded?.includes(ch) ||
+              (item.marketplacePriceMode !== "manual" && item.priceSyncExcluded?.includes(ch)) ||
               (item.marketplacePriceMode === "manual" && (ch !== "wb" || !item.manualWBPriceEdited))
             );
           });
@@ -2341,7 +2341,12 @@ export function ProductCreationPage({
                         disabled={!canManage}
                         aria-pressed={(variant.marketplacePriceMode || "auto") === mode}
                         onClick={() =>
-                          changeVariant({ marketplacePriceMode: mode, manualWBPriceEdited: false })
+                          changeVariant({
+                            marketplacePriceMode: mode,
+                            ...(variant.marketplacePriceMode !== mode && {
+                              manualWBPriceEdited: false,
+                            }),
+                          })
                         }
                       >
                         {label}
@@ -2349,7 +2354,7 @@ export function ProductCreationPage({
                     ))}
                   </div>
                   {!manualMarketplacePrices && (
-                    <fieldset disabled={!canManage}>
+                    <fieldset className="editor-price-sync-channels" disabled={!canManage}>
                       <legend>Автоматически обновлять цену</legend>
                       {(
                         [

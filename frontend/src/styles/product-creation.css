@@ -1066,6 +1066,31 @@
   background: #dce3d9;
 }
 
+.editor-price-sync-channels {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.editor-price-sync-channels legend {
+  margin-bottom: 6px;
+  font: inherit;
+  font-weight: 600;
+}
+.editor-fields .editor-price-sync-channels label {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  gap: 6px;
+}
+.editor-price-sync-channels input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
 .editor-marketplace-price-mode {
   grid-column: 1 / -1;
   display: flex;
