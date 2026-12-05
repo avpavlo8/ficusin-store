@@ -390,6 +390,7 @@ type Progress struct {
 	Checks               int                `json:"checks,omitempty"`
 }
 type Result struct {
+	ReadyForNextStep     bool // A completed prerequisite permits the next stage without waiting for remote processing.
 	AwaitingStock        bool // Flowwow deferred creation before any seller write.
 	RetryAfter           time.Duration
 	VerifiedSabyIdentity bool // Final native card and its EAN were verified independently of content.

@@ -144,6 +144,38 @@ func TestWBUpdatedGalleryReportsCountBeforeCompleting(t *testing.T) {
 	}
 }
 
+func TestCatalogPublicationReadyForNextStep(t *testing.T) {
+	for _, channel := range []string{"ozon", "wb"} {
+		t.Run(channel, func(t *testing.T) {
+			publisher := NewMockCatalog()
+			request := cardFixture(channel)
+			pollStage := "ozon-poll"
+			if channel == "wb" {
+				pollStage = "reconcile"
+			}
+			advance := func(previous ce.Progress, wantStage string, wantReady bool) ce.Progress {
+				t.Helper()
+				result, err := publisher.Advance(t.Context(), channel, request, previous)
+				if err != nil || result.Status != "queued" || result.Progress.Stage != wantStage || result.ReadyForNextStep != wantReady {
+					t.Fatalf("%q -> %q: want queued, stage %q, ready %t; got %+v, error %v", previous.Stage, result.Progress.Stage, wantStage, wantReady, result, err)
+				}
+				return result.Progress
+			}
+
+			// A receipt whose article/import task is not visible yet must keep its polling delay.
+			pending := ce.Progress{Stage: pollStage, CreateAttempted: true, TaskID: 123}
+			advance(pending, pollStage, false)
+			prepared := advance(ce.Progress{}, "create", true)
+			submitted := advance(prepared, pollStage, false)
+			if channel == "ozon" {
+				advance(submitted, "ozon-readback", true)
+			} else {
+				advance(submitted, "media", true)
+			}
+		})
+	}
+}
+
 func TestCatalogMockRunsFullVendorProtocolsAndLinksWithoutCreating(t *testing.T) {
 	for _, channel := range []string{"ozon", "wb"} {
 		t.Run(channel, func(t *testing.T) {
