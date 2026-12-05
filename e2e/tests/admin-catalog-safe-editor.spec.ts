@@ -513,7 +513,7 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
  await page.route('**/api/v1/admin/flowwow/price-quote?*',async route=>{
    const query=new URL(route.request().url()).searchParams;
    // Reopening the saved card can request a regular price quote.
-   if(!query.has('operation') && state.mutations.some(x=>x.path.endsWith('/editor-commit') && x.method==='POST')) return route.fallback();
+   if(!query.has('operation') && state.mutations.some(x=>x.path.endsWith('/editor-commit') && x.method==='POST')) return route.fulfill({json:{priceMinor:categoryId==='14'?120100:0}});
    expect(query.get('category')).toBe(categoryId);
    expect(query.get('operation')).toBe('create');
    const retailMinor=Number(query.get('retailMinor'));
