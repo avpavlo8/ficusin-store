@@ -340,6 +340,7 @@ const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
 type Progress struct {
 	PhotoOrderSnapshot   json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
+	PhotoOrderVATRetry   bool               `json:"photoOrderVatRetry,omitempty"`
 	PhotoOrderRepairUsed bool               `json:"photoOrderRepairUsed,omitempty"`
 	LockedReads          int                `json:"lockedReads,omitempty"`
 	WBPhotoMatching      bool               `json:"wbPhotoMatching,omitempty"`

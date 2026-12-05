@@ -455,7 +455,14 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		p.LockedReads = 0
 		return result("verify", "queued", "Flowwow принял данные; проверяем карточку"), nil
 	case "verify":
-		remote, e := c.find(ctx, offer, "")
+		var remote *FlowwowProduct
+		var fields map[string]any
+		var e error
+		if p.PhotoOrderRepairUsed {
+			remote, fields, e = c.readGalleryRepairCard(ctx, p.IDs)
+		} else {
+			remote, e = c.find(ctx, offer, "")
+		}
 		if e != nil {
 			return flowwowProductsReadFailure(p, e)
 		}
@@ -491,6 +498,11 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		case verifyInitialPrice && (!flowwowPriceEqual(remote.Price, r.PriceMinor) || !flowwowPriceEqual(remote.Discount, 0)):
 			issue = "Flowwow пока не подтвердил начальную цену и скидку"
 		default:
+			if p.PhotoOrderRepairUsed {
+				if problem := flowwowPhotoOrderBusinessIssue(p, fields); problem != "" {
+					return result("verify", "needs_attention", problem), nil
+				}
+			}
 			issue = flowwowGalleryIssue(ctx, nil, flowwowImages(r.Images), remote.Images)
 		}
 		if issue != "" {

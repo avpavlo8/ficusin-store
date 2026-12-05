@@ -71,7 +71,12 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 				if json.Unmarshal(payload, &request) != nil || !slices.Equal(gallery, ce.FlowwowSubmittedGallery(request, progress)) {
 					return fmt.Errorf("%w: фотографии на сайте изменились после отправки карточки Flowwow", ErrInvalidInput)
 				}
-				progress.Stage = ce.FlowwowRestorePhotoOrder
+				if rejectedFlowwowPhotoOrderVAT(status, message, progress) {
+					progress.PhotoOrderVATRetry = true
+					progress.Stage = ce.FlowwowSendPhotoOrder
+				} else {
+					progress.Stage = ce.FlowwowRestorePhotoOrder
+				}
 			}
 		} else {
 			progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)

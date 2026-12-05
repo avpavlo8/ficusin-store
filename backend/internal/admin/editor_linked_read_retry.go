@@ -71,17 +71,37 @@ func stoppedFlowwowGalleryRead(status, message string, p ce.Progress) bool {
 		strings.HasPrefix(message, "В карточке Flowwow изменён порядок фото, начиная с №"))
 }
 
+// The previous encoder included the returned zero rate in a category that
+// rejects this field. Only that explicit per-item rejection can be corrected.
+func rejectedFlowwowPhotoOrderVAT(status, message string, p ce.Progress) bool {
+	if status != "needs_attention" || message != `Flowwow: товар не принят — {"vat":"Поле недопустимо"}` ||
+		p.Stage != "verify" || !p.PhotoOrderRepairUsed || p.PhotoOrderVATRetry || p.Ambiguous || p.Checks != 0 {
+		return false
+	}
+	var snapshot struct {
+		Before []string `json:"before"`
+		Item   struct {
+			VAT    string   `json:"vat"`
+			Offer  string   `json:"offerId"`
+			Images []string `json:"images"`
+		} `json:"item"`
+	}
+	return json.Unmarshal(p.PhotoOrderSnapshot, &snapshot) == nil && snapshot.Item.VAT == "0" && snapshot.Item.Offer == p.IDs.OfferID &&
+		len(snapshot.Before) > 1 && len(snapshot.Before) == len(snapshot.Item.Images)
+}
+
 func canRestoreFlowwowPhotoOrder(product, variant int64, status, message, remote, offer string, payload []byte, p ce.Progress) bool {
 	if status == "failed" && p.Stage == ce.FlowwowRestorePhotoOrder && !p.PhotoOrderRepairUsed {
 		p.Stage = "verify"
 	}
-	if p.Stage != "verify" || p.PhotoOrderRepairUsed || (status != "failed" && status != "needs_attention" && status != "queued") {
+	vatRejected := rejectedFlowwowPhotoOrderVAT(status, message, p)
+	if p.Stage != "verify" || (p.PhotoOrderRepairUsed && !vatRejected) || (status != "failed" && status != "needs_attention" && status != "queued") {
 		return false
 	}
 	if status == "failed" && !(message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")) {
 		return false
 	}
-	if status != "failed" && !(strings.Contains(message, "фото №") || strings.Contains(message, "порядок фото") || strings.Contains(message, "фото Flowwow")) {
+	if !vatRejected && status != "failed" && !(strings.Contains(message, "фото №") || strings.Contains(message, "порядок фото") || strings.Contains(message, "фото Flowwow")) {
 		return false
 	}
 	_, linked := linkedReadRetry(product, variant, "flowwow", "failed", flowwowLockedProducts, remote, offer, payload, p)

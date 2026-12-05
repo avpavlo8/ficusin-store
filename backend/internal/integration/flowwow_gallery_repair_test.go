@@ -17,7 +17,7 @@ import (
 )
 
 func TestFlowwowExplicitGalleryRepair(t *testing.T) {
-	for _, scenario := range []string{"repair", "already correct", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply"} {
+	for _, scenario := range []string{"repair", "already correct", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply", "declared positive VAT", "undeclared positive VAT", "changed VAT after write", "changed stock after write", "changed price after write", "resume VAT rejection", "changed item after VAT rejection"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := NewFlowwowClient("mock-token", "42")
 			wanted := []string{}
@@ -66,7 +66,7 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 				case "/apiseller/products":
 					reads++
 					stock := 7
-					if scenario == "changed stock" && reads > 1 {
+					if (scenario == "changed stock" && reads > 1) || (scenario == "changed stock after write" && writes > 0) {
 						stock = 8
 					}
 					id := 35
@@ -77,9 +77,21 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 					if scenario == "wrong text" {
 						name = "Other"
 					}
-					return jsonResponse(map[string]any{"items": []any{map[string]any{"offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": "1995.00", "discount": "5", "vat": "0", "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42, "minOrderCount": "1"}}}, "total": 1}), nil
+					price := "1995.00"
+					if scenario == "changed price after write" && writes > 0 {
+						price = "1996.00"
+					}
+					vat := "0"
+					if scenario == "undeclared positive VAT" || scenario == "declared positive VAT" || (scenario == "changed VAT after write" && writes > 0) {
+						vat = "20"
+					}
+					return jsonResponse(map[string]any{"items": []any{map[string]any{"offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": price, "discount": "5", "vat": vat, "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42, "minOrderCount": "1"}}}, "total": 1}), nil
 				case "/apiseller/categories/subCategoryProperties":
-					return jsonResponse(map[string]any{"data": []FlowwowField{{Field: "height", Type: "decimal"}, {Field: "minOrderCount", Type: "decimal"}}}), nil
+					schema := []FlowwowField{{Field: "height", Type: "decimal"}, {Field: "minOrderCount", Type: "decimal"}}
+					if scenario == "declared positive VAT" {
+						schema = append(schema, FlowwowField{Field: "vat", Type: "text"})
+					}
+					return jsonResponse(map[string]any{"data": schema}), nil
 				case "/apiseller/products/update":
 					writes++
 					var b struct {
@@ -90,8 +102,12 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 					}
 					item := b.Products[0]
 					order, err := wireImages(item["images"])
-					if err != nil || !slices.Equal(order, cdn) || item["price"] != "1995.00" || item["discount"] != "5" || item["stock"] != float64(7) || item["height"] != float64(42) || item["minOrderCount"] != float64(1) || item["offerId"] != "sku" || item["vat"] != "0" {
+					if err != nil || !slices.Equal(order, cdn) || item["price"] != "1995.00" || item["discount"] != "5" || item["stock"] != float64(7) || item["height"] != float64(42) || item["minOrderCount"] != float64(1) || item["offerId"] != "sku" {
 						t.Fatalf("unsafe update: %+v", item)
+					}
+					vat, sent := item["vat"]
+					if scenario == "declared positive VAT" && vat != "20" || scenario != "declared positive VAT" && sent {
+						t.Fatalf("incorrect outgoing VAT: %+v", item)
 					}
 					if scenario == "rejected" {
 						return jsonResponse(map[string]any{"errors": []any{map[string]any{"message": "недопустимый images"}}}), nil
@@ -130,7 +146,7 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 					t.Fatalf("%+v", out)
 				}
 				return
-			case "ambiguous", "missing", "wrong target", "wrong text":
+			case "ambiguous", "missing", "wrong target", "wrong text", "undeclared positive VAT":
 				if writes != 0 || out.Status != "needs_attention" {
 					t.Fatalf("%+v", out)
 				}
@@ -139,8 +155,23 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 			if p.Stage != ce.FlowwowSendPhotoOrder || !p.PhotoOrderRepairUsed || writes != 0 {
 				t.Fatalf("invalid preparation %+v", out)
 			}
+			if scenario == "resume VAT rejection" || scenario == "changed item after VAT rejection" {
+				// This is the prior release’s durable rejected request, checked by
+				// the admin endpoint before enabling this one-shot correction.
+				var old flowwowOrderSnapshot
+				if err := json.Unmarshal(p.PhotoOrderSnapshot, &old); err != nil {
+					t.Fatal(err)
+				}
+				old.VAT = nil
+				old.Item["vat"] = "0"
+				if scenario == "changed item after VAT rejection" {
+					old.Item["price"] = "1845.00"
+				}
+				p.PhotoOrderSnapshot, _ = json.Marshal(old)
+				p.PhotoOrderVATRetry = true
+			}
 			out = advance()
-			if scenario == "changed stock" {
+			if scenario == "changed stock" || scenario == "changed item after VAT rejection" {
 				if writes != 0 || out.Status != "needs_attention" {
 					t.Fatalf("%+v", out)
 				}
@@ -159,6 +190,12 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 			// Fake invalid source domains stop photo decoding in the ordinary verifier.
 			got = nil
 			out = advance()
+			if reason := map[string]string{"changed VAT after write": "НДС", "changed price after write": "Цена", "changed stock after write": "Остаток"}[scenario]; reason != "" {
+				if out.Status != "needs_attention" || !strings.Contains(out.Message, reason) || writes != 1 {
+					t.Fatalf("unchecked VAT: %+v", out)
+				}
+				return
+			}
 			if out.Status != "queued" || writes != 1 || p.Stage != "verify" || !strings.Contains(out.Message, "0 фото") {
 				t.Fatalf("replayed write: %+v", out)
 			}
