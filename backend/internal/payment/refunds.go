@@ -78,6 +78,10 @@ func (service *Service) RefundAmount(ctx context.Context, orderID int64, amount 
 		return Balance{}, err
 	}
 	defer func() { _ = guard.Rollback(ctx) }()
+	return service.refundAmountLocked(ctx, orderID, requested, reason, false)
+}
+
+func (service *Service) refundAmountLocked(ctx context.Context, orderID, requested int64, reason string, cancellation bool) (Balance, error) {
 	selections, _ := ctx.Value(refundSelectionsKey{}).([]RefundSelection)
 	signature, err := selectionSignature(selections)
 	if err != nil {
@@ -210,6 +214,11 @@ func (service *Service) RefundAmount(ctx context.Context, orderID int64, amount 
 	}
 	for _, p := range plans {
 		if _, err = tx.Exec(ctx, `INSERT INTO payment_refunds(order_id,payment_id,idempotence_key,amount,reason,status,actor_id,request_payload,request_id,selections) VALUES($1,$2,$3,$4,$5,'pending',$6,$7::jsonb,$8,$9::jsonb)`, orderID, p.paymentID, p.request.IdempotenceKey, p.request.Amount, strings.TrimSpace(reason), actor, p.raw, requestID, signature); err != nil {
+			return balance, err
+		}
+	}
+	if cancellation {
+		if _, err = tx.Exec(ctx, "DELETE FROM order_cancellation_refunds WHERE order_id=$1", orderID); err != nil {
 			return balance, err
 		}
 	}
