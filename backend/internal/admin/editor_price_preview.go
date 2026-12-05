@@ -50,6 +50,7 @@ type EditorPricePreview struct {
 	Warnings    []string          `json:"warnings,omitempty"`
 }
 type frozenSellerPrice struct {
+	SellerProtection bool
 	EditorPriceLine
 	Automatic                 bool
 	OptionalWB, UnavailableWB bool
@@ -182,6 +183,21 @@ func sameManualWBPrice(plan EditorVariantPlan, minor int64) bool {
 	}
 	saved, err := money.Minor(price)
 	return err == nil && saved == minor
+}
+
+// A seller can keep a higher reference price and still receive the target amount through an active campaign.
+func (f *frozenSellerPrice) compareProtection(remote ce.SellerPrice) {
+	if f.ManualWBMinor != nil || f.WBRecovery != nil {
+		return
+	}
+	atTarget := remote.Minor == f.NextMinor
+	if f.Channel == "ozon" && remote.Minor >= f.NextMinor && remote.PromotionMinor > 0 && remote.PromotionMinor <= f.NextMinor {
+		atTarget = true
+		if remote.PromotionMinor == f.NextMinor {
+			f.PreviousMinor = f.NextMinor
+		}
+	}
+	f.SellerProtection = atTarget && remote.NeedsProtection(f.Channel, f.NextMinor)
 }
 
 func fillSellerCalculation(ctx context.Context, q ce.PriceQuery, f *frozenSellerPrice, attributes map[string]any) error {
@@ -337,6 +353,7 @@ func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Contex
 			addWarning("Для категории Flowwow нет подтверждённого тарифа магазина. Цена на Flowwow останется прежней.")
 			continue
 		}
+		f.compareProtection(remote)
 		if f.PreviousMinor != f.NextMinor {
 			out.Prices = append(out.Prices, f.EditorPriceLine)
 		}
@@ -466,10 +483,10 @@ func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, a
 				return e
 			}
 		}
-		if f.Amount == 0 || f.NextMinor == f.PreviousMinor || f.WBRecovery != nil && f.Target == "" {
+		if f.Amount == 0 || (f.NextMinor == f.PreviousMinor && !(f.Automatic && f.SellerProtection)) || f.WBRecovery != nil && f.Target == "" {
 			continue
 		}
-		req := ce.Request{Action: "price", ProductID: pid, VariantID: f.VariantID, PriceMinor: f.Retail, ExistingID: f.Offer, Price: &ce.PriceRequest{Automatic: f.Automatic, AfterContent: true, TargetID: f.Target, PriceMinor: f.Amount, PreviousMinor: &f.PreviousMinor, FlowwowShop: f.Shop, FlowwowCategory: f.Category}}
+		req := ce.Request{Action: "price", ProductID: pid, VariantID: f.VariantID, PriceMinor: f.Retail, ExistingID: f.Offer, Price: &ce.PriceRequest{SellerProtection: f.SellerProtection && f.Automatic, Automatic: f.Automatic, AfterContent: true, TargetID: f.Target, PriceMinor: f.Amount, PreviousMinor: &f.PreviousMinor, FlowwowShop: f.Shop, FlowwowCategory: f.Category}}
 		if f.Channel != "flowwow" {
 			req.Price.CompareAtMinor = &f.Compare
 		}

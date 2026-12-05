@@ -10,6 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type MarketplacePriceObservation struct {
+	SellerMinor *int64 `json:"sellerMinor,omitempty"`
+	TargetMinor int64  `json:"targetMinor,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
 // Each marketplace has its own reader so a throttled seller API cannot stall the others.
 func (r *PostgresRepository) RunMarketplacePriceChecks(ctx context.Context, channel string, logger *slog.Logger) {
 	if r.editorPriceReader == nil || (r.editorPublicationMode != "mock" && (r.editorPublicationMode != "live" || !r.priceChannelsConfigured[channel])) {
@@ -23,15 +29,17 @@ func (r *PostgresRepository) RunMarketplacePriceChecks(ctx context.Context, chan
        WHERE c.variant_id=next.variant_id AND c.channel=$1 RETURNING c.variant_id,c.due_at`, channel).Scan(&id, &lease)
 		if err == nil {
 			call, cancel := context.WithTimeout(ctx, 45*time.Second)
-			checkErr := r.checkMarketplacePrice(call, id, channel)
+			var observed MarketplacePriceObservation
+			checkErr := r.checkMarketplacePrice(call, id, channel, &observed)
 			cancel()
 			message := ""
 			if checkErr != nil {
 				message = checkErr.Error()
+				observed.Status = "error"
 				logger.Warn("marketplace price check", "channel", channel, "variant", id, "error", checkErr)
 			}
 			// An intervening site save sets due_at to -infinity. Preserve that wakeup.
-			_, err = r.pool.Exec(ctx, `UPDATE marketplace_price_checks SET last_checked_at=now(),message=$4,due_at=now()+CASE WHEN $4='' THEN interval '1 hour' ELSE interval '10 minutes' END WHERE variant_id=$1 AND channel=$2 AND due_at=$3`, id, channel, lease, message)
+			_, err = r.pool.Exec(ctx, `UPDATE marketplace_price_checks SET last_checked_at=now(),message=$4,observation=$5,due_at=now()+CASE WHEN $4<>'' THEN interval '10 minutes' WHEN $5::jsonb->>'status'='queued' THEN interval '1 minute' ELSE interval '1 hour' END WHERE variant_id=$1 AND channel=$2 AND due_at=$3`, id, channel, lease, message, observed)
 			if err == nil {
 				continue
 			}
@@ -47,7 +55,7 @@ func (r *PostgresRepository) RunMarketplacePriceChecks(ctx context.Context, chan
 	}
 }
 
-func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64, channel string) error {
+func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64, channel string, observed *MarketplacePriceObservation) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
@@ -104,16 +112,31 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 	if f.Amount <= 0 {
 		return fmt.Errorf("нет тарифа для расчёта цены")
 	}
-	if f.NextMinor != remote.Minor {
+	observed.TargetMinor = f.NextMinor
+	seller := remote.Minor
+	if channel == "ozon" && remote.PromotionMinor > 0 && remote.PromotionMinor < seller {
+		seller = remote.PromotionMinor
+	}
+	if channel == "wb" && remote.WBClubDiscount != nil && *remote.WBClubDiscount > 0 {
+		if remote.WBClubMinor > 0 {
+			seller = remote.WBClubMinor
+		} else {
+			seller = -1
+		}
+	}
+	if seller >= 0 {
+		observed.SellerMinor = &seller
+	}
+	observed.Status = "matches"
+	f.compareProtection(remote)
+	if f.NextMinor != f.PreviousMinor || f.SellerProtection {
 		err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 			return r.queueEditorPrices(ctx, tx, Actor{Role: "system"}, product, []frozenSellerPrice{f})
 		})
 		if err != nil {
 			return err
 		}
-	}
-	if remote.PromotionMinor > 0 && remote.PromotionMinor < f.NextMinor {
-		return fmt.Errorf("Цена продавца по акции %.2f ₽, расчётная цена %.2f ₽. Проверьте участие товара в акции", float64(remote.PromotionMinor)/100, float64(f.NextMinor)/100)
+		observed.Status = "queued"
 	}
 	return nil
 }

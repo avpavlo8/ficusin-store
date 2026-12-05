@@ -63,6 +63,12 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		}
 		return p.Flowwow.advancePrice(ctx, r, s)
 	}
+	if r.Price.SellerProtection {
+		if !r.Price.Automatic || p.Marketplaces == nil || !p.Marketplaces.Configured(ch) {
+			return priceUnavailable(s, "Автоматическая защита цены недоступна")
+		}
+		return p.advanceSellerProtection(ctx, ch, r, s)
+	}
 	if r.Price.PreviousMinor != nil && (s.Stage == "" || s.Stage == "price-send") {
 		got, e := p.ReadSellerPrice(ctx, ch, r.Price.TargetID, r.ExistingID)
 		if e != nil {
@@ -215,31 +221,44 @@ func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch st
 	return math.Abs(price-item.NewValue) < .01 && math.Abs(old-float64(expectedOld)) < .01, nil
 }
 func (e *MarketplaceExecutor) readEditorOzonPrice(ctx context.Context, offer string) (float64, float64, error) {
-	price, old, _, err := e.ozonSellerPriceFields(ctx, offer)
-	return price, old, err
+	price, old, err := e.ozonSellerPriceFields(ctx, offer)
+	return money.Rubles(price.Minor), old, err
 }
 
-func (e *MarketplaceExecutor) ozonSellerPriceFields(ctx context.Context, offer string) (float64, float64, float64, error) {
+func (e *MarketplaceExecutor) ozonSellerPriceFields(ctx context.Context, offer string) (ce.SellerPrice, float64, error) {
 	var out struct {
 		Items []struct {
-			Offer string `json:"offer_id"`
-			Price struct {
-				Price marketplaceNumber `json:"price"`
-				Promo marketplaceNumber `json:"marketing_seller_price"`
-				Old   marketplaceNumber `json:"old_price"`
+			ProductID int64  `json:"product_id"`
+			Offer     string `json:"offer_id"`
+			Price     struct {
+				Price    marketplaceNumber `json:"price"`
+				Promo    marketplaceNumber `json:"marketing_seller_price"`
+				Minimum  marketplaceNumber `json:"min_price"`
+				Enabled  *bool             `json:"min_price_for_auto_actions_enabled"`
+				Currency string            `json:"currency_code"`
+				Old      marketplaceNumber `json:"old_price"`
 			} `json:"price"`
 		} `json:"items"`
 	}
 	body := map[string]any{"filter": map[string]any{"offer_id": []string{offer}, "visibility": "ALL"}, "limit": 100, "cursor": ""}
 	if err := e.requestRead(ctx, http.MethodPost, e.ozonBase+"/v5/product/info/prices", body, map[string]string{"Client-Id": e.ozonClientID, "Api-Key": e.ozonAPIKey}, &out); err != nil {
-		return 0, 0, 0, err
+		return ce.SellerPrice{}, 0, err
 	}
 	for _, item := range out.Items {
 		if item.Offer == offer && float64(item.Price.Price) > 0 {
-			return float64(item.Price.Price), float64(item.Price.Old), float64(item.Price.Promo), nil
+			if item.Price.Currency != "" && item.Price.Currency != "RUB" {
+				return ce.SellerPrice{}, 0, errors.New("У товара Ozon другая валюта")
+			}
+			base, baseErr := money.Exact(float64(item.Price.Price))
+			promo, promoErr := money.Exact(float64(item.Price.Promo))
+			minimum, minErr := money.Exact(float64(item.Price.Minimum))
+			if baseErr != nil || promoErr != nil || minErr != nil || promo < 0 || minimum < 0 {
+				return ce.SellerPrice{}, 0, errors.New("Ozon вернул некорректную цену продавца")
+			}
+			return ce.SellerPrice{Minor: base, PromotionMinor: promo, OzonProductID: item.ProductID, OzonMinimumMinor: minimum, OzonMinimumEnabled: item.Price.Enabled}, float64(item.Price.Old), nil
 		}
 	}
-	return 0, 0, 0, fmt.Errorf("Не найдена цена существующего артикула Ozon")
+	return ce.SellerPrice{}, 0, fmt.Errorf("Не найдена цена существующего артикула Ozon")
 }
 
 // A missing capability before HTTP is a known rejection. Keep an already
@@ -271,13 +290,18 @@ func (c *FlowwowClient) sellerPrice(card FlowwowProduct, offer string) (ce.Selle
 	if card.IsArchived || offer == "" || card.OfferID != offer {
 		return ce.SellerPrice{}, errors.New("Карточка Flowwow не соответствует активной связи")
 	}
-	if card.Discount != "" && !flowwowPriceEqual(card.Discount, 0) {
-		return ce.SellerPrice{}, errors.New("У Flowwow действует скидка; требуется сверка цены продавца")
-	}
+
 	value, err := strconv.ParseFloat(card.Price, 64)
 	minor, amountErr := money.Minor(value)
 	if err != nil || amountErr != nil || minor <= 0 || card.Currency != "" && card.Currency != "RUB" {
 		return ce.SellerPrice{}, errors.New("Flowwow не вернул подтверждённую цену в рублях")
+	}
+	if card.Discount != "" && !flowwowPriceEqual(card.Discount, 0) {
+		discount, e := strconv.ParseInt(card.Discount, 10, 64)
+		if e != nil || discount < 0 || discount >= 100 {
+			return ce.SellerPrice{}, errors.New("Flowwow вернул неизвестную скидку товара")
+		}
+		minor = (minor*(100-discount) + 50) / 100
 	}
 	return ce.SellerPrice{Minor: minor, Shop: c.ShopID(), Category: card.SubCategoryID}, nil
 }
@@ -316,7 +340,7 @@ func (p *EditorPricePublisher) ReadFlowwowSellerPrices(ctx context.Context, targ
 				continue
 			}
 			seen[card.ProductID] = true
-			if price, err := p.Flowwow.sellerPrice(card, targets[target]); err == nil {
+			if price, err := p.Flowwow.sellerPrice(card, targets[target]); err == nil && (card.Discount == "" || flowwowPriceEqual(card.Discount, 0)) {
 				prices[target] = price
 			}
 		}
@@ -339,9 +363,10 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		return price, errors.New("Нет доступа к ценам площадки")
 	}
 	if ch == "ozon" {
-		value, _, promo, err := p.Marketplaces.ozonSellerPriceFields(ctx, target)
-		price.PromotionMinor = int64(math.Round(promo * 100))
-		price.Minor = int64(math.Round(value * 100))
+		price, _, err := p.Marketplaces.ozonSellerPriceFields(ctx, target)
+		if err == nil && price.OzonProductID > 0 && price.OzonMinimumEnabled == nil && (price.PromotionMinor == 0 || price.PromotionMinor >= price.Minor) {
+			price.OzonMinimumEnabled, err = p.Marketplaces.ozonMinimumStatus(ctx, price.OzonProductID)
+		}
 		return price, err
 	}
 	if ch == "wb" {
@@ -358,8 +383,18 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 				if n == 0 && (size.Base == nil || *size.Base != 0) || i > 0 && price.Minor != n {
 					return price, errors.New("Цены размеров Wildberries различаются или не подтверждены")
 				}
+				if size.Club != nil {
+					club, err := money.Exact(float64(*size.Club))
+					if err != nil || club < 0 || (i > 0 && price.WBClubMinor != club) {
+						return price, errors.New("Не подтверждена клубная цена размера WB")
+					}
+					price.WBClubMinor = club
+				} else if i > 0 {
+					price.WBClubMinor = 0
+				}
 				price.Minor = n
 			}
+			price.WBClubDiscount = card.ClubDiscount
 			price.Unset = price.Minor == 0
 			return price, nil
 		}

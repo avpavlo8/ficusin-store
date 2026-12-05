@@ -45,6 +45,10 @@ func (c *FlowwowClient) advancePrice(ctx context.Context, request ce.Request, pr
 	if card == nil || card.IsArchived || card.OfferID != request.ExistingID || fmt.Sprint(card.ProductID) != price.TargetID {
 		return stopped("Flowwow: проверьте связь карточки")
 	}
+	discounted := card.Discount != "" && !flowwowPriceEqual(card.Discount, 0)
+	if discounted && !price.Automatic {
+		return stopped("У Flowwow действует скидка; требуется сверка цены продавца")
+	}
 	if price.PreviousMinor != nil {
 		got, err := c.sellerPrice(*card, request.ExistingID)
 		if err != nil {
@@ -53,11 +57,15 @@ func (c *FlowwowClient) advancePrice(ctx context.Context, request ce.Request, pr
 		if got.Shop != price.FlowwowShop || got.Category != price.FlowwowCategory {
 			return stopped("Категория или магазин Flowwow изменились")
 		}
+		if price.Automatic && got.Minor == price.PriceMinor {
+			progress.Ambiguous = false
+			return done("done", "synced", "Цена продавца Flowwow подтверждена")
+		}
 		if (progress.Stage == "" || progress.Stage == "price-send") && got.Minor != *price.PreviousMinor && got.Minor != price.PriceMinor {
 			return stopped("Цена площадки изменилась после предварительного расчёта")
 		}
 	}
-	if flowwowPriceEqual(card.Price, price.PriceMinor) {
+	if !discounted && flowwowPriceEqual(card.Price, price.PriceMinor) {
 		progress.Ambiguous = false
 		return done("done", "synced", "Цена Flowwow подтверждена")
 	}
@@ -65,9 +73,13 @@ func (c *FlowwowClient) advancePrice(ctx context.Context, request ce.Request, pr
 	case "":
 		return done("price-send", "queued", "Цена Flowwow подготовлена")
 	case "price-send":
-		_, err := c.batch(ctx, "PUT", "prices/put", "offers", map[string]any{
+		fields := map[string]any{
 			"offerId": request.ExistingID, "price": fmt.Sprintf("%d.%02d", price.PriceMinor/100, price.PriceMinor%100),
-		})
+		}
+		if price.Automatic && discounted {
+			fields["discount"] = "0"
+		}
+		_, err := c.batch(ctx, "PUT", "prices/put", "offers", fields)
 		var rejected *FlowwowValidationError
 		if errors.As(err, &rejected) {
 			return done("price-rejected", "failed", rejected.Message)

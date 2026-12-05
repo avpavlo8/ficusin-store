@@ -12,9 +12,11 @@ import (
 )
 
 type wbPriceCard struct {
-	ID       int64  `json:"nmID"`
-	Discount *int64 `json:"discount"`
-	Sizes    []struct {
+	ClubDiscount *int64 `json:"clubDiscount"`
+	ID           int64  `json:"nmID"`
+	Discount     *int64 `json:"discount"`
+	Sizes        []struct {
+		Club       *marketplaceNumber `json:"clubDiscountedPrice"`
 		Base       *marketplaceNumber `json:"price"`
 		Discounted *marketplaceNumber `json:"discountedPrice"`
 	} `json:"sizes"`

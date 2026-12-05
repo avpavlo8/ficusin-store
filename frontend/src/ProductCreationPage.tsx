@@ -245,6 +245,9 @@ export function ProductCreationPage({
   }, [productId, tab, publicationMode]);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [priceChecksByVariant, setPriceChecksByVariant] = useState<
+    Record<string, Record<string, { sellerMinor?: number; targetMinor?: number; status?: string }>>
+  >({});
   const [priceCheckMessages, setPriceCheckMessages] = useState<
     Record<string, Record<string, string>>
   >({});
@@ -522,6 +525,7 @@ export function ProductCreationPage({
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
         articleCandidates?: Record<string, Partial<Record<"wb" | "ozon", string[]>>>;
         articles?: Record<string, Partial<Record<"wb" | "ozon", string>>>;
+        priceChecks?: typeof priceChecksByVariant;
         priceCheckMessages?: Record<string, Record<string, string>>;
         sabyLinks?: Record<string, SabyReadLink>;
         publicationMode: string;
@@ -530,6 +534,7 @@ export function ProductCreationPage({
         .then((data) => {
           if (!active) return;
           setPlanState("ready");
+          setPriceChecksByVariant(data.priceChecks || {});
           setPriceCheckMessages(data.priceCheckMessages || {});
           setChannelLinks(data.links || {});
           setArticleCandidates(data.articleCandidates || {});
@@ -2369,6 +2374,28 @@ export function ProductCreationPage({
                         </label>
                       ))}
                     </fieldset>
+                  )}
+                  {Object.entries(priceChecksByVariant[String(variant.serverId)] || {}).map(
+                    ([channel, check]) => (
+                      <p className="editor-secondary" key={channel}>
+                        {{ wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel] ||
+                          channel}{" "}
+                        · По расчёту{" "}
+                        {check.targetMinor
+                          ? (check.targetMinor / 100).toLocaleString("ru-RU") + " ₽"
+                          : "—"}{" "}
+                        · Цена продавца{" "}
+                        {check.sellerMinor === undefined
+                          ? "—"
+                          : (check.sellerMinor / 100).toLocaleString("ru-RU") + " ₽"}{" "}
+                        ·{" "}
+                        {check.status === "matches"
+                          ? "Цена подтверждена"
+                          : check.status === "queued"
+                            ? "Ожидает подтверждения площадки"
+                            : "Требует проверки"}
+                      </p>
+                    ),
                   )}
                   {Object.entries(priceCheckMessages[String(variant.serverId)] || {}).map(
                     ([channel, message]) => (

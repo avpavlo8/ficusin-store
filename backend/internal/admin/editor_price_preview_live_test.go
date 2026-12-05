@@ -195,8 +195,8 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	exec("INSERT INTO flowwow_item_tariffs VALUES('unit-test',119,false,1100,250,2200,'fixture only',now(),20)")
 	t.Run("hourly comparison fixes each marketplace and respects opt-outs before dispatch", func(t *testing.T) {
 		for _, ch := range []string{"wb", "ozon", "flowwow"} {
-			must(repo.checkMarketplacePrice(ctx, v, ch))
-			must(repo.checkMarketplacePrice(ctx, v, ch))
+			must(repo.checkMarketplacePrice(ctx, v, ch, &MarketplacePriceObservation{}))
+			must(repo.checkMarketplacePrice(ctx, v, ch, &MarketplacePriceObservation{}))
 			var jobs int
 			must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel=$2 AND status='queued' AND created_by IS NULL AND payload#>>'{price,automatic}'='true'`, v, ch).Scan(&jobs))
 			if jobs != 1 {
@@ -213,8 +213,8 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 			t.Fatal("queued WB write survived opt-out")
 		}
 		exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
-		must(repo.checkMarketplacePrice(ctx, v, "wb"))
-		must(repo.checkMarketplacePrice(ctx, v, "ozon"))
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
+		must(repo.checkMarketplacePrice(ctx, v, "ozon", &MarketplacePriceObservation{}))
 		var channels []string
 		must(pool.QueryRow(ctx, "SELECT array_agg(channel) FROM catalog_editor_price_publications WHERE variant_id=$1", v).Scan(&channels))
 		if len(channels) != 1 || channels[0] != "ozon" {
@@ -227,6 +227,11 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if due != 3 {
 			t.Fatalf("site write scheduled %d checks", due)
 		}
+		originalOzon := prices["ozon"]
+		defer func() { prices["ozon"] = originalOzon }()
+		var queuedOzon ce.Request
+		must(pool.QueryRow(ctx, "SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='ozon'", v).Scan(&queuedOzon))
+		prices["ozon"] = queuedOzon.Price.PriceMinor
 		workerCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -237,7 +242,7 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			var hourly bool
-			must(pool.QueryRow(ctx, `SELECT COALESCE(last_checked_at IS NOT NULL AND message='' AND due_at BETWEEN last_checked_at+interval '59 minutes' AND last_checked_at+interval '61 minutes',false) FROM marketplace_price_checks WHERE variant_id=$1 AND channel='ozon'`, v).Scan(&hourly))
+			must(pool.QueryRow(ctx, `SELECT COALESCE(last_checked_at IS NOT NULL AND observation->>'status'='matches' AND observation->>'targetMinor'=observation->>'sellerMinor' AND message='' AND due_at BETWEEN last_checked_at+interval '59 minutes' AND last_checked_at+interval '61 minutes',false) FROM marketplace_price_checks WHERE variant_id=$1 AND channel='ozon'`, v).Scan(&hourly))
 			if hourly {
 				break
 			}

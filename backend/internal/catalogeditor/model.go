@@ -251,13 +251,31 @@ type Packaging struct {
 	Weight float64 `json:"weightGrams"`
 }
 type SellerPrice struct {
-	PromotionMinor int64 // Seller-funded promotional price, when supplied separately.
-	Unset          bool  // A matching WB card explicitly reported zero for all sizes.
-	Minor          int64
-	Shop           string
-	Category       int64
+	WBClubMinor        int64
+	OzonProductID      int64
+	OzonMinimumMinor   int64
+	OzonMinimumEnabled *bool
+	WBClubDiscount     *int64
+	PromotionMinor     int64 // Seller-funded promotional price, when supplied separately.
+	Unset              bool  // A matching WB card explicitly reported zero for all sizes.
+	Minor              int64
+	Shop               string
+	Category           int64
 }
+
+// SellerProtection compares only seller-controlled fields; buyer-specific prices never enter this decision.
+func (s SellerPrice) NeedsProtection(channel string, target int64) bool {
+	if channel == "wb" {
+		return s.WBClubDiscount != nil && *s.WBClubDiscount > 0 && (s.WBClubMinor == 0 || s.WBClubMinor < target)
+	}
+	if channel != "ozon" {
+		return false
+	}
+	return s.PromotionMinor > 0 && s.PromotionMinor < target || s.OzonMinimumEnabled != nil && (!*s.OzonMinimumEnabled || s.OzonMinimumMinor < target)
+}
+
 type PriceRequest struct {
+	SellerProtection bool   `json:"sellerProtection,omitempty"`
 	Automatic        bool   `json:"automatic,omitempty"`
 	WBPreviousLinkID string `json:"wbPreviousLinkId,omitempty"`
 	PreviousMinor    *int64 `json:"previousMinor,omitempty"`
