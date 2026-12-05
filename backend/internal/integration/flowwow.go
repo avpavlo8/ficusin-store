@@ -35,15 +35,21 @@ func (c *FlowwowClient) Configured() bool {
 	return c.token != "" && e == nil && id > 0
 }
 func (c *FlowwowClient) ShopID() string { return c.shopID }
+
+var (
+	errFlowwowNoResponse   = errors.New("Flowwow: не получен ответ API; проверьте результат операции")
+	errFlowwowResponseRead = errors.New("Flowwow: ответ не прочитан")
+)
+
 func (c *FlowwowClient) call(ctx context.Context, method, path string, body any, out any) error {
 	if !c.Configured() {
 		return errors.New("Flowwow: задайте FLOWWOW_API_TOKEN и FLOWWOW_SHOP_ID на сервере")
 	}
 	c.mu.Lock()
-	cooling := time.Now().Before(c.retryAt)
+	cooling := time.Until(c.retryAt)
 	c.mu.Unlock()
-	if cooling {
-		return &FlowwowError{Status: 429}
+	if cooling > 0 {
+		return &FlowwowError{Status: 429, retryDelay: cooling}
 	}
 	raw, e := json.Marshal(body)
 	if e != nil {
@@ -60,12 +66,12 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := c.client.Do(req)
 	if e != nil {
-		return errors.New("Flowwow: не получен ответ API; проверьте результат операции")
+		return errFlowwowNoResponse
 	}
 	defer resp.Body.Close()
 	data, e := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if e != nil {
-		return errors.New("Flowwow: ответ не прочитан")
+		return errFlowwowResponseRead
 	}
 	retryDelay := time.Duration(0)
 	if resp.StatusCode == 429 || (resp.StatusCode == 423 && path == "products") {

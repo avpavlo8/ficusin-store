@@ -57,14 +57,16 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	if p == nil || r.Action != "price" || r.Price == nil || r.Price.TargetID == "" || r.Price.PriceMinor <= 0 {
 		return ce.Result{}, errors.New("Нет подтверждённой цены или существующей связи площадки")
 	}
+	if ch == "flowwow" {
+		if p.Flowwow == nil {
+			return priceUnavailable(s, "Ключ Flowwow не настроен")
+		}
+		return p.Flowwow.advancePrice(ctx, r, s)
+	}
 	if r.Price.PreviousMinor != nil && (s.Stage == "" || s.Stage == "price-send") {
 		got, e := p.ReadSellerPrice(ctx, ch, r.Price.TargetID, r.ExistingID)
 		if e != nil {
 			return ce.Result{Progress: s}, e
-		}
-		if ch == "flowwow" && (got.Shop != r.Price.FlowwowShop || got.Category != r.Price.FlowwowCategory) {
-			s.Stage = "price-rejected"
-			return result("failed", "Категория или магазин Flowwow изменились")
 		}
 		intended := r.Price.PriceMinor
 		if ch == "wb" {
@@ -84,12 +86,6 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 			s.Stage = "price-rejected"
 			return result("failed", "Цена площадки изменилась после предварительного расчёта")
 		}
-	}
-	if ch == "flowwow" {
-		if p.Flowwow == nil {
-			return priceUnavailable(s, "Ключ Flowwow не настроен")
-		}
-		return p.Flowwow.advancePrice(ctx, r, s)
 	}
 	if ch != "wb" && ch != "ozon" && ch != "saby" && ch != "avito" {
 		return ce.Result{}, errors.New("Неподдерживаемый канал цены")
@@ -298,10 +294,10 @@ func (p *EditorPricePublisher) ReadFlowwowSellerPrices(ctx context.Context, targ
 	for batch := range slices.Chunk(ids, 50) {
 		cards, total, err := p.Flowwow.Products(ctx, map[string]any{"productIds": batch, "extended": true, "withArchive": true, "limit": len(batch)})
 		if err != nil {
-			return nil, err
+			return prices, err
 		}
 		if cards == nil || total != len(cards) {
-			return nil, errors.New("Flowwow вернул неполный список цен")
+			return prices, errors.New("Flowwow вернул неполный список цен")
 		}
 		seen := make(map[int64]bool, len(cards))
 		for _, card := range cards {

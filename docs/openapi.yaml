@@ -3496,6 +3496,10 @@ paths:
                 fingerprint:
                   type: string
                   minLength: 1
+                retryFailed:
+                  type: boolean
+                  default: false
+                  description: Queue only failed rows known to be safe to send again. Otherwise queue only ready rows.
       responses:
         "200":
           description: Flowwow seller prices for the purchase, in kopecks.
