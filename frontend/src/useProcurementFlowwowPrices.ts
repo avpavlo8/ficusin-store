@@ -22,6 +22,7 @@ export type FlowwowPrice = {
 };
 
 type Preview = { items: FlowwowPrice[]; fingerprint?: string };
+type PublicationTarget = "ready" | "failed";
 
 export function useProcurementFlowwowPrices(orderId: number, siteNotice?: object) {
   const path = `/api/v1/admin/procurement/orders/${orderId}/flowwow-prices`;
@@ -29,9 +30,12 @@ export function useProcurementFlowwowPrices(orderId: number, siteNotice?: object
   const [loadError, setLoadError] = useState("");
   const [sendError, setSendError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState<PublicationTarget>();
   const [revision, setRevision] = useState(0);
-  const refresh = () => setRevision((value) => value + 1);
+  const refresh = () => {
+    setLoading(true);
+    setRevision((value) => value + 1);
+  };
   const activeRead = useRef<AbortController | null>(null);
   const activeSend = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -65,41 +69,49 @@ export function useProcurementFlowwowPrices(orderId: number, siteNotice?: object
   }, [path, siteNotice, revision]);
   useEffect(() => () => activeSend.current?.abort(), [path]);
 
-  const canSend =
-    !loading &&
-    !sending &&
-    !loadError &&
-    !!preview?.fingerprint &&
-    preview.items.some(({ status }) => status === "ready");
-  async function publish() {
-    if (!canSend || !preview || activeSend.current) return;
+  const hasFailures = preview?.items.some(({ status }) => status === "failed") ?? false;
+  const canRefresh = !loading && !sending;
+  const canSubmit = canRefresh && !loadError && !!preview?.fingerprint;
+  const canSend = canSubmit && preview.items.some(({ status }) => status === "ready");
+  const canRetry = canSubmit && hasFailures;
+  async function submit(target: PublicationTarget) {
+    if (!(target === "ready" ? canSend : canRetry) || !preview?.fingerprint || activeSend.current)
+      return;
     const controller = new AbortController();
     activeSend.current = controller;
     activeRead.current?.abort();
-    setSending(true);
+    setSending(target);
     setSendError("");
     try {
       const result = await api<Preview>(path, {
         method: "POST",
-        body: JSON.stringify({ fingerprint: preview.fingerprint }),
+        body: JSON.stringify({
+          fingerprint: preview.fingerprint,
+          ...(target === "failed" ? { retryFailed: true } : {}),
+        }),
         signal: controller.signal,
       });
-      if (!controller.signal.aborted && Array.isArray(result?.items)) setPreview(result);
+      if (!controller.signal.aborted && Array.isArray(result?.items)) {
+        setPreview({ items: result.items });
+      }
     } catch (error) {
       if (!controller.signal.aborted) setSendError((error as Error).message);
     } finally {
       if (!controller.signal.aborted) {
         activeSend.current = null;
-        setSending(false);
-        setLoading(true);
+        setSending(undefined);
         refresh();
       }
     }
   }
   return {
     preview,
-    publish,
+    publish: () => submit("ready"),
+    retryFailed: () => submit("failed"),
     canSend,
+    canRetry,
+    canRefresh,
+    hasFailures,
     checking: loading && !preview,
     sending,
     refresh,

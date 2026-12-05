@@ -1711,6 +1711,130 @@ test("@desktop @phone Flowwow sends saved site prices only from the opened procu
   await expect(unlinked).toHaveText("Нет связи");
 });
 
+test("@desktop @phone Flowwow shows persistent results and retries only failed prices", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await mockProcurement(page, { flowwowPrices: "received" });
+  const items = [
+    { variantId: 930, name: "Совпадающий размер", status: "synced" },
+    { variantId: 931, name: "Новая цена", status: "ready", currentMinor: 120000, nextMinor: 130000 },
+    {
+      variantId: 932,
+      name: "Ошибка обновления",
+      status: "failed",
+      currentMinor: 100000,
+      nextMinor: 110000,
+      message: "Цена отклонена",
+    },
+    { variantId: 933, name: "Размер в очереди", status: "queued" },
+    { variantId: 934, name: "Размер обрабатывается", status: "processing" },
+    { variantId: 935, name: "Проверяемый размер", status: "needs_attention" },
+    { variantId: 936, name: "Размер без связи", status: "unlinked" },
+    {
+      variantId: 937,
+      name: "Размер недоступен",
+      status: "blocked",
+      message: "Не удалось проверить цену связанного товара в Flowwow",
+    },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      variantId: 950 + i,
+      name: `Размер без связи ${i + 1}`,
+      status: "unlinked",
+    })),
+    {
+      variantId: 980,
+      name: "Поздняя строка с ошибкой",
+      status: "failed",
+      message: "Flowwow вернул ошибку цены",
+    },
+  ];
+  const posts: unknown[] = [];
+  let reads = 0;
+  await page.route("**/orders/4/flowwow-prices", async (route) => {
+    if (route.request().method() === "POST") {
+      const request = route.request().postDataJSON();
+      posts.push(request);
+      const target = request.retryFailed ? "failed" : "ready";
+      for (const item of items) {
+        if (item.status === target) item.status = "queued";
+      }
+      return route.fulfill({ json: { items, fingerprint: "not-a-GET-token" } });
+    }
+    reads++;
+    return route.fulfill({ json: { items, fingerprint: `preview-${reads}` } });
+  });
+
+  await page.goto("/admin?section=procurement&order=4#procurement-prices");
+  const summary = page.getByRole("group", { name: "Результат выгрузки Flowwow" });
+  const retry = page.getByRole("button", { name: "Повторить ошибки Flowwow", exact: true });
+  const publish = page.getByRole("button", { name: "Выгрузить на Flowwow", exact: true });
+  for (const status of [
+    "Цены совпадают · 1",
+    "В работе · 2",
+    "Готовы · 1",
+    "Ошибки · 2",
+    "Требуют проверки · 1",
+    "Без связи · 21",
+    "Выгрузка недоступна · 1",
+  ]) {
+    await expect(summary.getByText(status, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole("row").filter({ hasText: "Поздняя строка с ошибкой" })).toHaveCount(0);
+  await summary.getByText("Ошибки · 2", { exact: true }).click();
+  await expect(summary.getByText("Ошибка обновления — Цена отклонена", { exact: true })).toBeVisible();
+  await expect(
+    summary.getByText("Поздняя строка с ошибкой — Flowwow вернул ошибку цены", { exact: true }),
+  ).toBeVisible();
+  const initialReads = reads;
+  await summary.getByRole("button", { name: "Обновить цены Flowwow", exact: true }).click();
+  await expect.poll(() => reads).toBeGreaterThan(initialReads);
+  expect(posts).toHaveLength(0);
+  await expect(retry).toBeEnabled();
+  const retryToken = `preview-${reads}`;
+  await retry.click();
+  await expect(summary.getByText("В работе · 4", { exact: true })).toBeVisible();
+  await expect(summary.getByText("Готовы · 1", { exact: true })).toBeVisible();
+  await expect(summary.getByText("Требуют проверки · 1", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(posts).toEqual([{ fingerprint: retryToken, retryFailed: true }]);
+
+  await page.reload();
+  await expect(summary.getByText("В работе · 4", { exact: true })).toBeVisible();
+  await expect(summary.getByText(/^Ошибки/)).toHaveCount(0);
+  await expect(publish).toBeEnabled();
+  const publicationToken = `preview-${reads}`;
+  expect(publicationToken).not.toBe(retryToken);
+  await publish.click();
+  await expect(summary.getByText("В работе · 5", { exact: true })).toBeVisible();
+  expect(posts).toEqual([
+    { fingerprint: retryToken, retryFailed: true },
+    { fingerprint: publicationToken },
+  ]);
+  expect(await page.evaluate(() => Reflect.get(window, "otherPriceWrites"))).toEqual([]);
+});
+
+test("@desktop Flowwow preview without an edit token shows errors without allowing a retry", async ({
+  page,
+}) => {
+  await mockProcurement(page, { flowwowPrices: "received" });
+  let posts = 0;
+  await page.route("**/orders/4/flowwow-prices", async (route) => {
+    if (route.request().method() === "POST") posts++;
+    await route.fulfill({
+      json: { items: [{ variantId: 932, name: "Ошибка обновления", status: "failed" }] },
+    });
+  });
+  await page.goto("/admin?section=procurement&order=4#procurement-prices");
+  const summary = page.getByRole("group", { name: "Результат выгрузки Flowwow" });
+  await expect(summary.getByText("Ошибки · 1", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Повторить ошибки Flowwow", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Выгрузить на Flowwow", exact: true })).toBeDisabled();
+  expect(posts).toBe(0);
+});
+
 test("@desktop Flowwow procurement refreshes a stale price preview before another explicit send", async ({page}) => {
   test.setTimeout(90_000);
   await mockProcurement(page, {flowwowPrices: "ready_to_receive"});

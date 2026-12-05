@@ -1059,6 +1059,14 @@
 .admin-page .procurement-publication-feedback:empty {
   display: none;
 }
+.admin-page .procurement-flowwow-summary:not(:last-child) {
+  margin-bottom: 6px;
+}
+.admin-page .procurement-flowwow-summary details {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .admin-page .procurement-publication-feedback p + p {
   margin-top: 6px;
 }
