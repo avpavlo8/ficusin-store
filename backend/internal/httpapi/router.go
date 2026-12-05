@@ -10,6 +10,7 @@ import (
 
 	"github.com/avpavlo8/ficusin-store/backend/internal/catalog"
 	"github.com/avpavlo8/ficusin-store/backend/internal/chat"
+	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/perf"
 )
 
@@ -96,6 +97,9 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	)
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/editor-plan", editorPlanHandler(adminAPI))
 	mux.HandleFunc("GET /api/v1/admin/catalog-editor/article", editorArticleHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow))
+	galleryHandler := editorMarketplaceGalleryHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow, dependencies.SiteURL, integration.EditorGalleryGroups)
+	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-gallery", galleryHandler)
+	mux.HandleFunc("GET /api/v1/admin/catalog-editor/marketplace-gallery", galleryHandler)
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-cards", editorMarketplaceCardsHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow))
 	mux.HandleFunc("GET /api/v1/admin/products/exchange-status", editorExchangeStatusHandler(adminAPI))
 	mux.HandleFunc("PUT /api/v1/admin/products/{id}/editor-plan", editorVersionResponse(editorPlanHandler(adminAPI)))

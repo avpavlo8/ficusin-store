@@ -53,9 +53,12 @@ func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
 		}
 		return nil
 	}
-	n, d := catalogContent(r)
-	if n == "" || d == "" && r.Action != "updating" || strings.TrimSpace(r.SellerArticle(ch)) == "" {
-		return errors.New("заполните название, описание и артикул продавца")
+	n, _ := catalogContent(r)
+	if n == "" {
+		return errors.New("заполните название товара")
+	}
+	if r.SellerArticle(ch) == "" {
+		return errors.New("заполните артикул продавца")
 	}
 	if ch == "wb" && len([]rune(n)) > 60 {
 		return errors.New("название Wildberries должно быть не длиннее 60 символов")
@@ -114,6 +117,9 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 	name, description := catalogContent(r)
 	for _, a := range r.Schema {
 		role := a.Role(ch)
+		if role == "description" && ch == "wb" && a.Mandatory() && description == "" && r.Action != "updating" {
+			return nil, fmt.Errorf("заполните «%s»", a.Name)
+		}
 		if role == "vat" && ch == "ozon" || ch == "wb" && (role == "brand" || role == "name" || role == "description" || role == "article") {
 			continue
 		}
@@ -285,7 +291,11 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 		return nil, errors.New("некорректная категория Wildberries")
 	}
 	name, description := catalogContent(r)
-	return []map[string]any{{"subjectID": category, "variants": []any{map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}}}}, nil
+	variant := map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}
+	if description != "" || r.Action == "updating" {
+		variant["description"] = description
+	}
+	return []map[string]any{{"subjectID": category, "variants": []any{variant}}}, nil
 }
 func (p *CatalogPublisher) read(ctx context.Context, ch, path string, payload any, target any) error {
 	e := p.Executor
@@ -537,11 +547,12 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		check := s
 		count := len(r.Images)
 		check.PhotoWrite, check.PhotoCount = r.Images, &count
-		confirmed, err := catalogPhotoWriteConfirmed(ctx, nil, ids.Gallery.Photos, check)
+		matcher := p.galleryMatcher(ch)
+		issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, check)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if !confirmed || len(r.Images) == 0 {
+		if issue != "" || len(r.Images) == 0 {
 			return ce.Result{Progress: s, Status: "needs_attention", Message: "После потери ответа Wildberries не подтвердил фотографии созданной карточки."}, nil
 		}
 		s.Stage, s.Ambiguous = "price", false
@@ -552,6 +563,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	}
 	if s.Stage == "packaging-obsolete" {
 		return ce.Result{Progress: s, Status: "synced", Message: "Упаковка изменилась после постановки в очередь"}, nil
+	}
+	if s.Stage == ce.GalleryConflictStage {
+		return ce.Result{Progress: s, Status: "needs_attention", Message: "Откройте актуальную галерею площадки и сохраните новый выбор."}, nil
 	}
 	if s.Stage == "gallery-update-unknown" {
 		return ce.Result{Progress: s, Status: "needs_attention", Message: "Площадка не подтвердила сохранение. Проверьте карточку и галерею в кабинете"}, nil
@@ -596,6 +610,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				return ce.Result{}, err
 			}
 			s.UpdateRequest = &hydrated
+			if r.Channel.Gallery != nil {
+				s.GalleryBefore = completeEditorGallery(found.Gallery)
+			}
 			s.IDs = found
 			s.Stage = "update"
 			s.CreateAttempted = true
@@ -632,6 +649,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				return ce.Result{Progress: s, Status: "needs_attention", Message: "В категории площадки не найдено поле для подтверждённого размера растения. Проверьте карточку."}, nil
 			}
 			s.UpdateRequest = &hydrated
+			if r.Channel.Gallery != nil {
+				s.GalleryBefore = completeEditorGallery(ids.Gallery)
+			}
 			s.IDs = ids
 			s.Stage = "update"
 			s.CreateAttempted = true
@@ -684,6 +704,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if checked.ProductID != ids.ProductID || checked.OfferID != ids.OfferID {
 				return ce.Result{}, errors.New("карточка изменилась во время проверки связи")
 			}
+			if r.Channel.Gallery != nil {
+				s.GalleryBefore = completeEditorGallery(checked.Gallery)
+			}
 			s.UpdateRequest, s.Stage, s.CreateAttempted = &hydrated, "update", true
 			s.SitePhotos = &ce.SitePhotoBaseline{Before: r.Images, Unmanaged: r.Images}
 			return result("queued", "Связь проверена. Подготовлено обновление заполненных полей.")
@@ -701,8 +724,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 			return result("needs_attention", "Связь WB изменилась. Цена не отправлялась")
 		}
-		matcher := newCatalogPhotoMatcher(nil)
-		matcher.wildberries = true
+		matcher := p.galleryMatcher("wb")
 		legacyPhotoWrite := !s.WBPhotoMatching && s.PhotoCount != nil && s.SitePhotos != nil
 		check := s
 		if legacyPhotoWrite {
@@ -713,7 +735,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if ids.Gallery.Incomplete && s.PhotoCount != nil {
 			issue = "Wildberries пока возвращает неполную галерею"
 		} else {
-			issue, _ = matcher.photoWriteIssue(ctx, ids.Gallery.Photos, check)
+			issue, _ = publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, check)
 		}
 		if issue != "" {
 			s.Checks++
@@ -725,7 +747,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if legacyPhotoWrite {
 			// An earlier worker may have appended the right photos but missed
 			// copies with WB's black bars. Reconcile once against a fresh list.
-			changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images, s.PhotoWrite)
+			changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images)
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
@@ -785,8 +807,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					s.Stage = "measurements-readback"
 					return result("queued", "Проверяем размеры растения в карточке Wildberries.")
 				}
+				if r.Channel.Gallery != nil && r.Action != "updating" {
+					empty := []string{}
+					s.GalleryBefore = &empty
+				}
 				s.Stage = "media"
-				if r.Action == "updating" && s.SitePhotos != nil {
+				if r.PreserveChannelGallery {
+					s.Stage = "price"
+				} else if r.Action == "updating" && s.SitePhotos != nil && r.Channel.Gallery == nil {
 					removed, added := catalogSitePhotoDelta(s.SitePhotos, r.Images)
 					if len(removed) == 0 && len(added) == 0 {
 						s.Stage = "price"
@@ -849,6 +877,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				return ce.Result{}, e
 			}
+			if conflict := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, ids); conflict != "" {
+				s.Stage = ce.GalleryConflictStage
+				return result("needs_attention", conflict)
+			}
 			if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 				return ce.Result{}, errors.New("связанный товар изменился; артикул созданной карточки менять нельзя")
 			}
@@ -872,22 +904,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if live.Gallery.Incomplete {
 					return result("needs_attention", "Ozon не вернул полный список фотографий. Галерею нужно проверить")
 				}
-				if r.ProcurementMeasurements || r.PackagingOnly {
+				if r.ProcurementMeasurements || r.PackagingOnly || r.PreserveChannelGallery {
 					r.Images = live.Gallery.Photos
-				} else {
-					changes, err := catalogGalleryDelta(ctx, nil, live.Gallery.Photos, s.SitePhotos, r.Images)
+				} else if r.Channel.Gallery == nil {
+					changes, err := p.galleryMatcher("ozon").delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images)
 					if err != nil {
 						return ce.Result{Progress: s}, err
 					}
 					photos := live.Gallery.Photos
-					if len(photos)-len(changes.Removed)+len(changes.Added) > ozonCatalogPhotoLimit && len(changes.Added) > 0 {
-						// Only compare rehosted photos if the combined gallery would
-						// overflow. Existing marketplace photos keep their positions.
-						changes, err = newCatalogPhotoMatcher(nil).delta(ctx, photos, s.SitePhotos, r.Images, changes.Added)
-						if err != nil {
-							return ce.Result{Progress: s}, err
-						}
-					}
 					r.Images = changes.apply(photos)
 					if len(r.Images) > ozonCatalogPhotoLimit {
 						return result("needs_attention", fmt.Sprintf("Ozon: после объединения получится %d фото, максимум %d. На Ozon уже %d фото. Выберите, какие фотографии оставить.", len(r.Images), ozonCatalogPhotoLimit, len(photos)))
@@ -897,6 +921,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 						s.PhotoCount, s.PhotoWrite = &count, changes.Added
 					}
 				}
+			}
+			if r.Channel.Gallery != nil && !r.PreserveChannelGallery {
+				count := len(r.Images)
+				s.PhotoCount, s.PhotoWrite = &count, r.Images
 			}
 			body, e := BuildOzonCard(r, p.Mock)
 			if e != nil {
@@ -1098,15 +1126,15 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if ids.ProductID == "" {
 			return result("queued", "Ожидаем синхронизацию карточки Ozon.")
 		}
-		if s.ReapplyPayload && (ids.ProductID != s.IDs.ProductID || r.Barcode == "" || ids.Barcode != r.Barcode) {
+		if s.ReapplyPayload && (ids.ProductID != s.IDs.ProductID || r.Barcode == "" || ids.Barcode != r.Barcode) || r.Channel.Gallery != nil && s.IDs.ProductID != "" && ids.ProductID != s.IDs.ProductID {
 			return result("needs_attention", "Ozon не подтвердил идентификаторы обновлённой карточки. Проверьте связь; повтор не отправлен.")
 		}
 		s.IDs = ids
-		confirmed, err := catalogPhotoWriteConfirmed(ctx, nil, ids.Gallery.Photos, s)
+		issue, err := publicationPhotoIssue(ctx, p.galleryMatcher(ch), r, ids.Gallery.Photos, s)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if ids.ImageCount == 0 || !confirmed || ids.Gallery.Incomplete && s.PhotoCount != nil {
+		if ids.ImageCount == 0 || issue != "" || ids.Gallery.Incomplete && s.PhotoCount != nil {
 			s.Checks++
 			if s.Checks > 90 {
 				return result("needs_attention", "Ozon создал карточку, но не подтвердил фотографии. Проверьте кабинет.")
@@ -1122,9 +1150,13 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		return result("created", message)
 	case "media":
+		if r.PreserveChannelGallery {
+			s.Stage = "price"
+			return result("queued", "Сохраняем текущую галерею Wildberries.")
+		}
 		id, _ := strconv.ParseInt(s.IDs.ProductID, 10, 64)
 		media := r.Images
-		if r.Action == "updating" {
+		if r.Action == "updating" || r.Channel.Gallery != nil {
 			live, err := p.lookupCatalogTarget(ctx, ch, s.IDs)
 			if err != nil {
 				return ce.Result{Progress: s}, err
@@ -1132,22 +1164,29 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if live.ProductID != s.IDs.ProductID || live.Gallery.Incomplete {
 				return result("needs_attention", "Wildberries не подтвердил связь или полный список фотографий")
 			}
-			matcher := newCatalogPhotoMatcher(nil)
-			matcher.wildberries = true
-			changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images, s.PhotoWrite)
-			if err != nil {
-				return ce.Result{Progress: s}, err
+			if conflict := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, live); conflict != "" {
+				s.Stage = ce.GalleryConflictStage
+				return result("needs_attention", conflict)
 			}
-			if len(changes.Removed)+len(changes.Added) == 0 {
-				return result("synced", "Контент Wildberries обновлён. Состав фотографий на площадке сохранён")
+			if r.Channel.Gallery != nil {
+				s.PhotoWrite = r.Images
+			} else {
+				matcher := p.galleryMatcher("wb")
+				changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images)
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				if len(changes.Removed)+len(changes.Added) == 0 {
+					return result("synced", "Контент Wildberries обновлён. Состав фотографий на площадке сохранён")
+				}
+				media = changes.apply(live.Gallery.Photos)
+				s.PhotoWrite = append(s.PhotoWrite, changes.Added...)
 			}
-			media = changes.apply(live.Gallery.Photos)
 			if err := validateCatalogPhotos(ch, media, p.Mock); err != nil {
 				return ce.Result{Progress: s}, err
 			}
 			count := len(media)
 			s.PhotoCount = &count
-			s.PhotoWrite = append(s.PhotoWrite, changes.Added...)
 			s.WBPhotoMatching = true
 			if live.Gallery.Video != "" {
 				video, err := url.Parse(live.Gallery.Video)
@@ -1180,8 +1219,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("queued", "Изменения фотографий отправлены в Wildberries. Проверяем результат")
 		}
 		return result("queued", "Фото отправлены в Wildberries. Устанавливаем цену.")
-	case "price":
-		id, _ := strconv.ParseInt(s.IDs.ProductID, 10, 64)
+	case "price", "price-readback":
 		price, e := catalogPrice(r.WBPrice)
 		if e != nil {
 			return ce.Result{}, e
@@ -1190,50 +1228,66 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if r.WBInitialPrice != nil {
 			base, discount = r.WBInitialPrice.BaseRubles, r.WBInitialPrice.Discount
 		}
-		var out struct {
-			Error     bool   `json:"error"`
-			ErrorText string `json:"errorText"`
-		}
-		if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": base, "discount": discount}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
-			if ambiguousCatalogError(e) {
-				s.Stage, s.Ambiguous = "price-readback", true
-				return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
+		if s.Stage == "price" {
+			id, err := strconv.ParseInt(s.IDs.ProductID, 10, 64)
+			if err != nil || id <= 0 {
+				return ce.Result{}, errors.New("для установки цены Wildberries нужен числовой nmID")
 			}
-			return ce.Result{}, e
-		}
-		if out.Error {
-			return ce.Result{}, errors.New(safeRemoteMessage(out.ErrorText))
-		}
-		s.Stage = "price-readback"
-		return result("queued", "Цена отправлена. Проверяем её применение.")
-	case "price-readback":
-		confirmed := false
-		if r.WBInitialPrice != nil {
-			var err error
-			confirmed, err = p.Executor.verifyWBPriceTuple(ctx, s.IDs.ProductID, r.WBInitialPrice.BaseRubles, r.WBInitialPrice.Discount)
-			if err != nil {
-				return ce.Result{}, err
+			var out struct {
+				Error     bool   `json:"error"`
+				ErrorText string `json:"errorText"`
 			}
-		} else {
-			prices, err := p.Executor.readWBProductPrices(ctx, s.IDs.ProductID)
-			if err != nil {
-				return ce.Result{}, err
-			}
-			wanted, _ := catalogPrice(r.WBPrice)
-			confirmed = len(prices) > 0
-			for _, price := range prices {
-				if math.Abs(price-math.Ceil(wanted)) > .01 {
-					confirmed = false
+			if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": base, "discount": discount}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
+				if ambiguousCatalogError(e) {
+					s.Stage, s.Ambiguous = "price-readback", true
+					return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
+				}
+				var remote *remoteError
+				if !errors.As(e, &remote) || remote.Status != http.StatusBadRequest || json.Unmarshal([]byte(remote.Message), &out) != nil || !out.Error {
+					return ce.Result{}, e
 				}
 			}
+			if out.Error {
+				if !strings.EqualFold(strings.TrimSpace(out.ErrorText), "Specified prices and discounts are already set") {
+					if e != nil {
+						return ce.Result{}, e
+					}
+					return ce.Result{}, errors.New(safeRemoteMessage(out.ErrorText))
+				}
+				s.Stage = "price-readback"
+				return result("queued", "Wildberries сообщает, что цена и скидка уже установлены. Сверяем их в карточке.")
+			}
+			s.Stage = "price-readback"
+			return result("queued", "Цена отправлена. Проверяем её применение.")
+		}
+		confirmed, err := p.Executor.verifyWBPriceTuple(ctx, s.IDs.ProductID, base, discount)
+		if err != nil {
+			return ce.Result{}, err
 		}
 		if confirmed {
 			ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
 			if err != nil {
 				return ce.Result{}, err
 			}
-			if r.WBInitialPrice != nil && ids.ProductID != s.IDs.ProductID {
+			if ids.ProductID != s.IDs.ProductID {
 				return result("needs_attention", "Артикул на Wildberries указывает на другую карточку после проверки цены.")
+			}
+			if r.Channel.Gallery != nil {
+				matcher := p.galleryMatcher(ch)
+				if ids.Gallery == nil || ids.Gallery.Incomplete {
+					return result("needs_attention", "Wildberries не вернул полную галерею.")
+				}
+				issue, err := orderedPhotoIssue(ctx, matcher, r.Images, ids.Gallery.Photos)
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				if issue != "" {
+					s.Checks++
+					if s.Checks > 90 {
+						return result("needs_attention", issue)
+					}
+					return result("queued", issue)
+				}
 			}
 			if ids.ImageCount < len(r.Images) {
 				s.Checks++

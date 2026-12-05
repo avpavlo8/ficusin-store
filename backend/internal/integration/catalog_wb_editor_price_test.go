@@ -158,3 +158,57 @@ func TestWBRecoveryReadbackVerifiesApprovedBaseAndDiscount(t *testing.T) {
 		t.Fatalf("correct tuple: %+v, %v", got, err)
 	}
 }
+
+func TestWBPublicationAlreadySetVerifiesWithoutResubmitting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		message string
+		fail    bool
+	}{
+		{"already set", 400, "Specified prices and discounts are already set", false},
+		{"business response", 200, "Specified prices and discounts are already set", false},
+		{"other bad request", 400, "Invalid discount", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p := NewMockCatalog()
+			r := cardFixture("wb")
+			r.Action, r.WBPrice = "create", "1500"
+			tr := p.Executor.client.Transport.(*catalogMockTransport)
+			key := "wb:" + r.SellerArticle("wb")
+			card := mockCard{ID: 123, Offer: r.SellerArticle("wb"), Barcode: r.Barcode, Images: r.Images, Price: 1500, BasePrice: 2000, Discount: 25}
+			tr.cards[key] = card
+			writes := 0
+			p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/api/v2/upload/task" {
+					return tr.RoundTrip(req)
+				}
+				writes++
+				body := fmt.Sprintf(`{"data":null,"error":true,"errorText":%q}`, tc.message)
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+			})
+			state := ce.Progress{Stage: "price", IDs: ce.RemoteIDs{ProductID: "123", OfferID: card.Offer}}
+			got, err := p.Advance(ctx, "wb", r, state)
+			if tc.fail {
+				if err == nil || !strings.Contains(err.Error(), tc.message) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err != nil || got.Progress.Stage != "price-readback" || got.Status != "queued" {
+				t.Fatalf("upload: %+v %v", got, err)
+			}
+			got, err = p.Advance(ctx, "wb", r, got.Progress)
+			if err != nil || got.Status != "queued" || got.Progress.Stage != "price-readback" {
+				t.Fatalf("wrong base and discount accepted: %+v %v", got, err)
+			}
+			card.BasePrice, card.Discount = 1500, 0
+			tr.cards[key] = card
+			got, err = p.Advance(ctx, "wb", r, got.Progress)
+			if err != nil || got.Status != "created" || writes != 1 {
+				t.Fatalf("confirmation: %+v %v, writes=%d", got, err, writes)
+			}
+		})
+	}
+}

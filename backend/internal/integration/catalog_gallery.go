@@ -47,41 +47,42 @@ func catalogSitePhotoDelta(baseline *ce.SitePhotoBaseline, after []string) (remo
 	return
 }
 
-func catalogGalleryDelta(ctx context.Context, client *http.Client, current []string, baseline *ce.SitePhotoBaseline, after []string) (catalogGalleryChanges, error) {
-	return newCatalogPhotoMatcher(client).delta(ctx, current, baseline, after, nil)
-}
-
-func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string, baseline *ce.SitePhotoBaseline, after, previouslySent []string) (catalogGalleryChanges, error) {
+func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string, baseline *ce.SitePhotoBaseline, after []string) (catalogGalleryChanges, error) {
 	removed, added := catalogSitePhotoDelta(baseline, after)
 	changes := catalogGalleryChanges{}
-	for _, source := range removed {
+	indices, err := matcher.removedIndices(ctx, current, removed)
+	if err != nil {
+		return changes, err
+	}
+	changes.Removed = indices
+	for _, source := range added {
 		matches, err := matcher.matches(ctx, source, current)
 		if err != nil {
 			return changes, err
 		}
-		if len(matches) > 1 || len(matches) == 1 && slices.Contains(changes.Removed, matches[0]) {
-			return changes, errors.New("Найдено несколько совпадений фотографий. Состав галереи на площадке требует проверки")
-		}
-		if len(matches) == 1 {
-			changes.Removed = append(changes.Removed, matches[0])
-		}
-	}
-	for _, source := range added {
-		if i := slices.Index(current, source); i >= 0 && !slices.Contains(changes.Removed, i) {
+		if slices.ContainsFunc(matches, func(i int) bool { return !slices.Contains(changes.Removed, i) }) {
 			continue
-		}
-		if slices.Contains(previouslySent, source) {
-			matches, err := matcher.matches(ctx, source, current)
-			if err != nil {
-				return changes, err
-			}
-			if slices.ContainsFunc(matches, func(i int) bool { return !slices.Contains(changes.Removed, i) }) {
-				continue
-			}
 		}
 		changes.Added = append(changes.Added, source)
 	}
 	return changes, nil
+}
+
+func (matcher *catalogPhotoMatcher) removedIndices(ctx context.Context, current, removed []string) ([]int, error) {
+	var indices []int
+	for _, source := range removed {
+		matches, err := matcher.matches(ctx, source, current)
+		if err != nil {
+			return nil, err
+		}
+		if len(matches) > 1 || len(matches) == 1 && slices.Contains(indices, matches[0]) {
+			return nil, errors.New("Найдено несколько совпадений фотографий. Состав галереи на площадке требует проверки")
+		}
+		if len(matches) == 1 {
+			indices = append(indices, matches[0])
+		}
+	}
+	return indices, nil
 }
 
 const catalogPhotoSampleSize = 24
@@ -92,6 +93,7 @@ type catalogPhotoSample struct {
 	pixels        *image.RGBA
 }
 type catalogPhotoMatcher struct {
+	exactURLs   bool
 	flowwow     bool
 	client      *http.Client
 	cache       map[string]catalogPhotoSample
@@ -105,6 +107,14 @@ func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
 	return &catalogPhotoMatcher{client: client, cache: map[string]catalogPhotoSample{}}
 }
 
+// The mock seller returns submitted URLs verbatim. It never fetches or rehosts photos.
+func (p *CatalogPublisher) galleryMatcher(channel string) *catalogPhotoMatcher {
+	m := newCatalogPhotoMatcher(nil)
+	m.wildberries = channel == "wb"
+	m.exactURLs = p.Mock
+	return m
+}
+
 func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candidates []string) ([]int, error) {
 	var exact []int
 	for i, candidate := range candidates {
@@ -112,7 +122,7 @@ func (m *catalogPhotoMatcher) matches(ctx context.Context, source string, candid
 			exact = append(exact, i)
 		}
 	}
-	if len(exact) > 0 || len(candidates) == 0 {
+	if len(exact) > 0 || len(candidates) == 0 || m.exactURLs {
 		return exact, nil
 	}
 	want, err := m.sample(ctx, source)

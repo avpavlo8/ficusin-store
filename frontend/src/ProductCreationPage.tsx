@@ -1,5 +1,20 @@
+import { readGallerySources } from "./readGallerySources";
+import {
+  photoChannels,
+  photoChannelNames,
+  noGallerySources,
+  needsCommonPhotoOrder,
+  galleryQuery,
+  unifiedPhotoOrder,
+  orderMedia,
+  sameGalleryBases,
+  type GallerySources,
+  type PhotoOrder,
+} from "./unifiedGallery";
+import { galleryPhoto, galleryPhotoRef, galleryLimits } from "./marketplaceGallery";
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
+import { FlowwowArticleLookup } from "./FlowwowArticleLookup";
 import { ProductFlowwow } from "./ProductFlowwow";
 import { flowwowPlan, blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
@@ -7,7 +22,16 @@ import {
   replaceMarketplaceCard,
   type RemoteMarketplaceCard,
 } from "./marketplaceAutofill";
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { api, money } from "./adminShared";
 import { useFlowwowRetailQuote } from "./useFlowwowRetailQuote";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
@@ -35,7 +59,6 @@ import {
   variantMediaToPersist,
   commonCover,
 } from "./galleryOrder";
-import { MarketplaceEditor } from "./MarketplaceEditor";
 import { SabyEditorFields } from "./SabyEditorFields";
 import { SabyEditorPrice } from "./SabyEditorPrice";
 import { mergeSabyEditor } from "./sabyEditorHydration";
@@ -67,6 +90,10 @@ import {
 } from "./productCreationDraft";
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
+
+const MarketplaceEditor = lazy(() =>
+  import("./MarketplaceEditor").then((module) => ({ default: module.MarketplaceEditor })),
+);
 
 const packageDimensionCodes = [
   "package_length_cm",
@@ -253,6 +280,7 @@ export function ProductCreationPage({
   >({});
   const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
   const [saving, setSaving] = useState(false);
+
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
@@ -377,7 +405,7 @@ export function ProductCreationPage({
               serverId: item.id,
               source: item.url,
               name: "Фото варианта",
-              type: "image/jpeg",
+              type: /\.(mp4|webm|mov|m3u8)(?:[?#]|$)/i.test(item.url) ? "video/mp4" : "image/jpeg",
             }));
         if (!latest.current.remoteInitialized) {
           const placeholder = latest.current.variants?.find((item) => item.id === "first");
@@ -420,17 +448,16 @@ export function ProductCreationPage({
                     variants[0].id,
                 }
               : {}),
-            ...(serverMedia.current.length
-              ? {
-                  cover: asDraft(serverMedia.current.filter((row) => row.primary))[0],
-                  media: [...asDraft(serverMedia.current), ...localMedia],
-                }
-              : {}),
+            cover: asDraft(serverMedia.current.filter((row) => row.primary))[0],
+            media: [...asDraft(serverMedia.current), ...localMedia],
           });
         }
         update({
+          // Older drafts seeded the list thumbnail as a shared photo, although
+          // it can be a resized preview owned exclusively by a variant.
           media: latest.current.media.filter(
-            (item) => !item.serverId || !ownedIds.has(item.serverId),
+            (item) =>
+              item.id !== `cover-${productId}` && (!item.serverId || !ownedIds.has(item.serverId)),
           ),
           variants: latest.current.variants?.map((item) =>
             item.serverId && !item.mediaInitialized
@@ -506,6 +533,7 @@ export function ProductCreationPage({
             variantId: number;
             priceMode?: "auto" | "manual";
             priceSyncExcluded?: string[];
+            photoOrder?: PhotoOrder;
             ozonPrice: string;
             wbPrice: string;
             saby: SabyEditorConfig;
@@ -621,6 +649,7 @@ export function ProductCreationPage({
               ...(restoreManualPrices && typeof saved?.wbPrice === "string"
                 ? { wb: { ...row.wb, price: saved.wbPrice } }
                 : {}),
+              photoOrder: row.photoOrderEdited ? row.photoOrder : saved?.photoOrder,
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
               priceSyncExcluded: row.priceSyncExcluded ?? saved?.priceSyncExcluded,
               marketplace,
@@ -1002,10 +1031,114 @@ export function ProductCreationPage({
     (item) => item.scope === "variant" && /^(package_|shipping_)/.test(item.code),
   );
   const ownGallery = Boolean(variant.mediaCustomized || variant.media?.length);
-  const gallery = variantGallery(draft, variant.id);
+  const siteGallery = canManage
+    ? variant.media?.length || variant.mediaCustomized
+      ? variant.media || []
+      : draft.media
+    : variantGallery(draft, variant.id);
+  const links = channelLinks[String(variant.serverId)] || {};
+  const query = canManage && planState === "ready" ? galleryQuery(variant, links) : null;
+  const [galleryRevision, refreshGallery] = useState(0);
+  const sourceKey = JSON.stringify([
+    productId,
+    variant.id,
+    query,
+    marketplaceLinkKey,
+    galleryRevision,
+  ]);
+  const [sourceRead, setSourceRead] = useState<{
+    key: string;
+    data?: GallerySources;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (query === null || tab !== "product") return;
+    const controller = new AbortController();
+    void readGallerySources(productId || undefined, variant.serverId, query, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setSourceRead({ key: sourceKey, data });
+      })
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) setSourceRead({ key: sourceKey, error: error.message });
+      });
+    return () => controller.abort();
+  }, [sourceKey, query, productId, variant.serverId, tab]);
+  const read =
+    query === null
+      ? { data: noGallerySources, error: undefined }
+      : sourceRead?.key === sourceKey
+        ? sourceRead
+        : undefined;
+  const sources = read?.data || noGallerySources;
+  const readErrors = Object.entries(sources.errors || {})
+    .map(([ch, msg]) => photoChannelNames[ch as keyof typeof photoChannelNames] + ": " + msg)
+    .join(" ");
+  const staleGallery =
+    !!variant.photoOrderEdited &&
+    !!read?.data &&
+    !sameGalleryBases(variant.photoBases || {}, sources.cards);
+  const galleryStatus =
+    read?.error ||
+    readErrors ||
+    (staleGallery
+      ? "Фотографии площадки изменились. Перечитайте галерею перед сохранением."
+      : !read
+        ? "Загружаем фотографии площадок…"
+        : sources.warnings?.join(" "));
+  const galleryLocked =
+    canManage &&
+    (!read?.data || !!readErrors || staleGallery || (!!product && planState !== "ready"));
+  const order = unifiedPhotoOrder(
+    siteGallery.filter((p) => p.type.startsWith("image/")),
+    variant,
+    sources,
+  );
+  const siteVideos = siteGallery.filter((p) => p.type.startsWith("video/"));
+  const gallery = canManage ? [...orderMedia(order, siteGallery), ...siteVideos] : siteGallery;
+  const countWarning = (["ozon", "wb"] as const)
+    .filter((channel) => {
+      const ch = variant.marketplace[channel];
+      return (
+        !ch.publicationPaused &&
+        (ch.enabled || ch.mode === "link" || (links[channel] && links[channel] !== "!ambiguous")) &&
+        order.length > galleryLimits[channel]
+      );
+    })
+    .map(
+      (channel) =>
+        `Для ${photoChannelNames[channel]} оставьте не более ${galleryLimits[channel]} фото. Сейчас в списке ${order.length}.`,
+    )
+    .join(" ");
+  const scope = new Set(order.filter((p) => p.marketplaceOnly).map((p) => p.url));
+  function changeUnified(items: DraftMedia[], only = scope) {
+    const nextOrder = items
+      .filter((p) => p.type.startsWith("image/"))
+      .map((p) => ({ url: galleryPhotoRef(p), marketplaceOnly: only.has(galleryPhotoRef(p)) }));
+    const rows = latest.current.variants || [];
+    return editDraft({
+      variants: rows.map((row) =>
+        row.id === variant.id
+          ? {
+              ...row,
+              photoOrder: nextOrder,
+              photoOrderEdited: true,
+              photoBases: sources.cards,
+              media: [
+                ...(row.media || []).filter((p) => !p.type.startsWith("video/")),
+                ...items.filter((p) => p.type.startsWith("video/")),
+              ],
+              mediaInitialized: true,
+            }
+          : row,
+      ),
+    });
+  }
   const changeGallery = (media: DraftMedia[]) =>
-    editDraft(replaceVariantGallery(latest.current, variant.id, media));
+    canManage
+      ? changeUnified(media)
+      : editDraft(replaceVariantGallery(latest.current, variant.id, media));
   const selectTab = (value: "product" | "channels" | "faq") => {
+    if (value === "product" && tab !== "product") refreshGallery((n) => n + 1);
     setTab(value);
     update({ editorTab: value });
     const url = new URL(location.href);
@@ -1022,6 +1155,7 @@ export function ProductCreationPage({
     setMediaBusy(true);
     setMediaError("");
     try {
+      const additions: DraftMedia[] = [];
       for (const file of Array.from(files)) {
         if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
           setMediaError("Добавляйте изображения или видео.");
@@ -1030,8 +1164,10 @@ export function ProductCreationPage({
         const id = crypto.randomUUID();
         await saveDraftMedia(id, file);
         const photo: DraftMedia = { id, name: file.name, type: file.type };
-        editDraft(appendGalleryMedia(latest.current, variant.id, photo));
+        additions.push(photo);
+        if (!canManage) editDraft(appendGalleryMedia(latest.current, variant.id, photo));
       }
+      if (canManage && additions.length) changeUnified([...gallery, ...additions]);
     } catch {
       setMediaError("Не удалось сохранить файл. Проверьте свободное место в браузере.");
     } finally {
@@ -1039,16 +1175,26 @@ export function ProductCreationPage({
     }
   };
   const removeMedia = (id: string) => {
-    const currentGallery = variantGallery(latest.current, variant.id);
+    const currentGallery = canManage ? gallery : variantGallery(latest.current, variant.id);
     const item = currentGallery.find((photo) => photo.id === id);
-    if (!item) return;
-    if (!canManage && item.serverId) return;
+    if (!item || (!canManage && item.serverId)) return;
     const media = currentGallery.filter((photo) => photo.id !== id);
-    const saved = editDraft(replaceVariantGallery(latest.current, variant.id, media));
+    const saved = canManage
+      ? changeUnified(media)
+      : editDraft(replaceVariantGallery(latest.current, variant.id, media));
     if (!saved) return;
     const retained =
       latest.current.media.some((photo) => photo.id === id) ||
-      latest.current.variants?.some((row) => row.media?.some((photo) => photo.id === id));
+      latest.current.variants?.some(
+        (row) =>
+          row.media?.some((photo) => photo.id === id) ||
+          row.photoOrder?.some((photo) => photo.url === galleryPhotoRef(item)),
+      ) ||
+      latest.current.variants?.some((row) =>
+        [row.marketplace.wb, row.marketplace.ozon, row.flowwow].some((ch) =>
+          ch?.gallery?.includes(galleryPhotoRef(item)),
+        ),
+      );
     if (!item.source && !retained)
       void deleteDraftMedia(id).catch(() =>
         setMediaError("Не удалось освободить место в браузере."),
@@ -1107,6 +1253,9 @@ export function ProductCreationPage({
               {
                 ...selectedDraft,
                 id: `variant-${selectedId}`,
+                photoOrderEdited: undefined,
+                photoBases: undefined,
+                photoOrder: undefined,
                 serverId: selectedId,
                 media: [],
                 mediaInitialized: false,
@@ -1463,14 +1612,48 @@ export function ProductCreationPage({
       if (edits.length) body.variants = edits;
       type PhotoRef =
         | { mediaId: number; source?: string; primary?: boolean }
-        | { upload: string; primary?: boolean };
+        | { upload: string; primary?: boolean }
+        | { externalUrl: string; primary?: boolean };
       const galleries: { variantId: number; before: number[]; photos: PhotoRef[] }[] = [];
+      const stage = async (item: DraftMedia, needURL: boolean) => {
+        const saved = latest.current.preparedPhotos?.[item.id];
+        if (
+          saved?.productId === targetProduct.id &&
+          saved.accountId === accountId &&
+          saved.expiresAt > Date.now() &&
+          (!needURL || saved.url)
+        )
+          return saved;
+        const prepared = await stageEditorPhoto(targetProduct.id, item);
+        if (needURL && !prepared.url)
+          throw new Error("Сервер не вернул адрес фотографии маркетплейса.");
+        if (
+          !update({
+            preparedPhotos: {
+              ...latest.current.preparedPhotos,
+              [item.id]: {
+                ...prepared,
+                productId: targetProduct.id,
+                accountId,
+                expiresAt: Date.now() + 29 * 86400000,
+              },
+            },
+          })
+        )
+          throw new Error("Не удалось записать подготовленное фото в черновик.");
+        return prepared;
+      };
       const prepareGallery = async (
         variantId: number,
         items: DraftMedia[],
         known: ProductMedia[],
+        explicit = false,
       ) => {
-        const cover = variantId === 0 ? commonCover(latest.current) : undefined;
+        const cover = explicit
+          ? items.find((p) => p.type.startsWith("image/"))
+          : variantId === 0
+            ? commonCover(latest.current)
+            : undefined;
         const isCover = (photo: DraftMedia) =>
           cover
             ? photo.id === cover.id || Boolean(cover.source && cover.source === photo.source)
@@ -1480,7 +1663,7 @@ export function ProductCreationPage({
           items.every(
             (photo, i) =>
               photo.serverId === known[i].id &&
-              (variantId !== 0 || known[i].primary === isCover(photo)),
+              ((variantId !== 0 && !explicit) || known[i].primary === isCover(photo)),
           )
         )
           return;
@@ -1503,52 +1686,96 @@ export function ProductCreationPage({
           if (item.source) {
             const source = all.find((row) => row.url === item.source);
             const mediaId = source?.id || item.serverId;
+            if (!mediaId && explicit && item.source.startsWith("https://")) {
+              photos.push({ externalUrl: item.source, ...(isCover(item) && { primary: true }) });
+              continue;
+            }
             if (!mediaId)
               throw new Error(`Фото «${item.name}» отсутствует в карточке. Выберите его заново.`);
             photos.push({ mediaId, source: item.source, ...(isCover(item) && { primary: true }) });
             continue;
           }
-          const prepared = latest.current.preparedPhotos?.[item.id];
-          let token =
-            prepared?.productId === targetProduct.id &&
-            prepared.accountId === accountId &&
-            prepared.expiresAt > Date.now()
-              ? prepared.token
-              : undefined;
-          if (!token) {
-            token = await stageEditorPhoto(targetProduct.id, item);
-            if (
-              !update({
-                preparedPhotos: {
-                  ...latest.current.preparedPhotos,
-                  [item.id]: {
-                    token,
-                    productId: targetProduct.id,
-                    accountId,
-                    expiresAt: Date.now() + 29 * 86400000,
-                  },
-                },
-              })
-            )
-              throw new Error("Не удалось записать подготовленное фото в черновик.");
-          }
+          const { token } = await stage(item, false);
           photos.push({ upload: token, ...(isCover(item) && { primary: true }) });
         }
         galleries.push({ variantId, before: known.map((row) => row.id), photos });
       };
+      const absolutePhotoURL = async (item: DraftMedia) => {
+        const url = item.source
+          ? new URL(item.source, location.origin).href
+          : (await stage(item, true)).url!;
+        if (!url.startsWith("https://"))
+          throw new Error(
+            "Для маркетплейса нужен публичный HTTPS-адрес фотографии. Загрузите файл заново.",
+          );
+        return url;
+      };
+      const projection = new Map<string, { order: PhotoOrder; cards: GallerySources["cards"] }>();
       await prepareGallery(0, latest.current.media, serverMedia.current);
       for (const row of variants) {
-        if (!row.mediaInitialized || row.archived || row.removePending) continue;
-        await prepareGallery(
-          variantIds.get(row.id)!,
-          variantMediaToPersist(latest.current, row.id),
-          serverVariantMedia.current.get(row.serverId ?? 0) ?? [],
-        );
+        if (row.archived || row.removePending) continue;
+        const id = variantIds.get(row.id)!;
+        const oldMedia = serverVariantMedia.current.get(row.serverId ?? 0) ?? [];
+        const links = channelLinks[String(row.serverId)] || {};
+        const newPhotoTarget =
+          !!row.photoOrder &&
+          photoChannels.some((channel) => {
+            const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
+            return (
+              !ch?.gallery &&
+              !ch?.publicationPaused &&
+              (ch?.enabled ||
+                ch?.mode === "link" ||
+                (links[channel] && links[channel] !== "!ambiguous"))
+            );
+          });
+        if (canManage && (row.photoOrderEdited || newPhotoTarget)) {
+          const live = await readGallerySources(
+            targetProduct.id,
+            row.serverId,
+            galleryQuery(row, links),
+            AbortSignal.timeout(60000),
+            row.photoOrderEdited === true,
+          );
+          const failure = Object.values(live.errors || {})
+            .filter(Boolean)
+            .join(" ");
+          if (failure) throw new Error(failure);
+          if (row.photoOrderEdited && !sameGalleryBases(row.photoBases || {}, live.cards)) {
+            refreshGallery((n) => n + 1);
+            throw new Error(
+              "Фотографии площадки изменились. Откройте галерею размера " +
+                row.label +
+                " и перечитайте фото.",
+            );
+          }
+          const sourceMedia =
+            row.media?.length || row.mediaCustomized ? row.media || [] : latest.current.media;
+          const selected = unifiedPhotoOrder(
+            sourceMedia.filter((item) => item.type.startsWith("image/")),
+            row,
+            live,
+          );
+          const items = orderMedia(selected, sourceMedia);
+          const urls: PhotoOrder = [];
+          for (const [i, item] of items.entries())
+            urls.push({
+              url: await absolutePhotoURL(item),
+              marketplaceOnly: selected[i].marketplaceOnly,
+            });
+          projection.set(row.id, { order: urls, cards: live.cards });
+          const visible = items.filter((_, i) => !selected[i].marketplaceOnly);
+          const videos = sourceMedia.filter((item) => item.type.startsWith("video/"));
+          await prepareGallery(id, [...visible, ...videos], oldMedia, true);
+        } else if (row.mediaInitialized) {
+          await prepareGallery(id, variantMediaToPersist(latest.current, row.id), oldMedia);
+        }
       }
       const planVariants = variants
         .filter((row) => !row.archived && !row.removePending)
         .map((row) => ({
           variantId: variantIds.get(row.id)!,
+          photoOrder: projection.get(row.id)?.order ?? row.photoOrder,
           priceMode: row.marketplacePriceMode || "auto",
           priceSyncExcluded: row.priceSyncExcluded,
           saby: sabyOf(row),
@@ -1575,6 +1802,47 @@ export function ProductCreationPage({
           wbPrice: row.wb.price,
           flowwow: flowwowPlan(row.flowwow || blankFlowwow()),
         }));
+      if (canManage)
+        for (const row of planVariants) {
+          const draftRow = variants.find((item) => variantIds.get(item.id) === row.variantId)!;
+          const changed = projection.get(draftRow.id);
+          const links = channelLinks[String(draftRow.serverId)] || {};
+          for (const channel of photoChannels) {
+            const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
+            if (
+              row.photoOrder &&
+              !ch.publicationPaused &&
+              (ch.enabled ||
+                ch.mode === "link" ||
+                (links[channel] && links[channel] !== "!ambiguous")) &&
+              (changed || !ch.gallery)
+            ) {
+              const urls = row.photoOrder.map((p) => p.url);
+              ch.gallery = channel === "flowwow" ? urls.slice(0, galleryLimits.flowwow) : urls;
+              if (changed) ch.galleryBase = changed.cards[channel];
+              if (changed && channel !== "flowwow" && ch.galleryBase)
+                row.marketplace[channel].updateLinkedContent = true;
+            }
+            if (!ch.gallery) continue;
+            if (!ch.gallery.length || ch.gallery.length > galleryLimits[channel])
+              throw new Error(
+                `Выберите от 1 до ${galleryLimits[channel]} фотографий для ${{ wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel]}.`,
+              );
+            const urls: string[] = [];
+            for (const [i, ref] of ch.gallery.entries()) {
+              const item = galleryPhoto(ref, i);
+              const url = item.source
+                ? new URL(item.source, location.origin).href
+                : (await stage(item, true)).url!;
+              if (!url.startsWith("https://"))
+                throw new Error(
+                  "Для маркетплейса нужен публичный HTTPS-адрес фотографии. Загрузите файл заново.",
+                );
+              urls.push(url);
+            }
+            ch.gallery = urls;
+          }
+        }
       const baseRevision = latest.current.baseRevision ?? created?.editorRevision;
       if (!Number.isSafeInteger(baseRevision))
         throw new Error("Не удалось получить версию карточки.");
@@ -1704,6 +1972,8 @@ export function ProductCreationPage({
       ? variants
           .filter((row) => !row.removePending && !row.archived)
           .flatMap((row) => {
+            if (row.flowwow?.articleGeneration)
+              return [`проверка нового артикула Flowwow для ${row.label}`];
             const pending = [row.marketplace.wb, row.marketplace.ozon, row.flowwow].find(
               (c) => c?.articleCheck === "pending" || c?.articleCheck === "failed",
             );
@@ -1737,6 +2007,14 @@ export function ProductCreationPage({
     !remoteLoaded ||
     saving ||
     mediaBusy ||
+    (canManage &&
+      variants.some(
+        (row) =>
+          !row.archived &&
+          !row.removePending &&
+          row.flowwow?.articleGeneration &&
+          !row.flowwow.articleGeneration.error,
+      )) ||
     !metadataReady ||
     (Boolean(product) && canManage && planState === "loading");
   const resumeSave = useEffectEvent(submitEditor);
@@ -1925,6 +2203,40 @@ export function ProductCreationPage({
         </>
       }
     >
+      {canManage &&
+        remoteLoaded &&
+        variants.map((row) => {
+          const generation = row.flowwow?.articleGeneration;
+          if (!generation || generation.error || row.archived || row.removePending) return null;
+          return (
+            <FlowwowArticleLookup
+              key={row.id}
+              candidate={generation.candidate}
+              productId={productId || undefined}
+              variantId={row.serverId}
+              onResult={(error) => {
+                const rows = latest.current.variants || [];
+                const current = rows.find((item) => item.id === row.id)?.flowwow;
+                if (!current || current.articleGeneration?.candidate !== generation.candidate)
+                  return;
+                const flowwow = error
+                  ? { ...current, articleGeneration: { ...generation, error } }
+                  : {
+                      ...current,
+                      article: generation.candidate,
+                      enabled: true,
+                      existingId: "",
+                      articleCheck: "absent" as const,
+                      publicationPaused: false,
+                      articleGeneration: undefined,
+                    };
+                editDraft({
+                  variants: rows.map((item) => (item.id === row.id ? { ...item, flowwow } : item)),
+                });
+              }}
+            />
+          );
+        })}
       <header className="editor-heading">
         <div>
           <h1>{product ? draft.name || "Редактирование товара" : "Новый товар"}</h1>
@@ -2143,15 +2455,73 @@ export function ProductCreationPage({
         {tab === "product" && (
           <ProductPhotoGallery
             items={gallery}
-            cover={commonCover(draft)}
+            cover={
+              canManage ? gallery.find((p) => p.type.startsWith("image/")) : commonCover(draft)
+            }
+            marketplaceOnly={
+              canManage
+                ? new Set(gallery.filter((p) => scope.has(galleryPhotoRef(p))).map((p) => p.id))
+                : undefined
+            }
+            onScope={(item, flag) => {
+              const next = new Set(scope);
+              if (flag) next.add(galleryPhotoRef(item));
+              else next.delete(galleryPhotoRef(item));
+              changeUnified(gallery, next);
+            }}
+            status={[galleryStatus, countWarning].filter(Boolean).join(" ")}
+            onApply={
+              !staleGallery &&
+              !variant.photoOrderEdited &&
+              !galleryLocked &&
+              needsCommonPhotoOrder(variant, order, sources)
+                ? () => changeUnified(gallery)
+                : undefined
+            }
+            onMerge={
+              staleGallery && !readErrors && !read?.error
+                ? () => {
+                    const merged = unifiedPhotoOrder(
+                      siteGallery,
+                      { ...variant, photoOrderEdited: false },
+                      sources,
+                    );
+                    changeUnified(
+                      [...orderMedia(merged, siteGallery), ...siteVideos],
+                      new Set(merged.filter((p) => p.marketplaceOnly).map((p) => p.url)),
+                    );
+                  }
+                : undefined
+            }
+            onRefresh={
+              read?.error || readErrors || sources.warnings?.length
+                ? () => refreshGallery((n) => n + 1)
+                : undefined
+            }
+            onReset={
+              staleGallery
+                ? () => {
+                    changeVariant({
+                      photoOrderEdited: false,
+                      photoOrder: undefined,
+                      photoBases: undefined,
+                    });
+                    refreshGallery((n) => n + 1);
+                  }
+                : undefined
+            }
             variantLabel={variant.label || "Диаметр не указан"}
-            inherited={!ownGallery && gallery.length > 0}
+            inherited={!canManage && !ownGallery && gallery.length > 0}
             busy={mediaBusy || saving}
-            disabled={loading || (Boolean(product) && !remoteLoaded)}
+            disabled={galleryLocked || loading || (Boolean(product) && !remoteLoaded)}
             canRemove={(item) => canManage || !item.serverId}
             error={mediaError}
             onChange={changeGallery}
-            onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
+            onCover={(item) =>
+              canManage
+                ? changeUnified([item, ...gallery.filter((p) => p.id !== item.id)])
+                : editDraft(selectGalleryCover(latest.current, item))
+            }
             onRemove={removeMedia}
             onUpload={(files) => void upload(files)}
           />
@@ -2680,58 +3050,61 @@ export function ProductCreationPage({
                 }
                 aria-label="Настройки маркетплейсов"
               >
-                <MarketplaceEditor
-                  verifiedArticles={
-                    verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
-                  }
-                  productId={productId || undefined}
-                  variantId={variant.serverId}
-                  linked={linkedMarketplaces}
-                  candidates={articleCandidates[String(variant.serverId)]}
-                  value={marketplace}
-                  onArticleInput={(channel, article) => {
-                    if (linkedMarketplaces[channel] === "!ambiguous")
-                      editedConflictArticles.current.set(
-                        `${productId}/${variant.serverId}/${channel}`,
-                        article.trim(),
-                      );
-                  }}
-                  onChange={changeMarketplace}
-                  onCardResolved={(channel, remote) => {
-                    const current = latest.current;
-                    const rows = current.variants || [];
-                    const row = rows.find((item) => item.id === variant.id);
-                    if (!row) return;
-                    const value = row.marketplace;
-                    const replacement = replaceMarketplaceCard(value, channel, remote);
-                    if (replacement === value) return;
-                    update({
-                      variants: rows.map((item) =>
-                        item.id === row.id
-                          ? { ...item, marketplace: replacement, marketplaceInitialized: true }
-                          : item,
-                      ),
-                    });
-                  }}
-                  name={content.name}
-                  description={content.description}
-                  flowwow={
-                    <ProductFlowwow
-                      key={variant.id}
-                      productId={productId || undefined}
-                      variantId={variant.serverId}
-                      siteName={content.name}
-                      siteDescription={content.description}
-                      value={variant.flowwow || blankFlowwow()}
-                      linked={linkedMarketplaces.flowwow}
-                      stock={
-                        serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
-                        0
-                      }
-                      onChange={(flowwow) => changeVariant({ flowwow })}
-                    />
-                  }
-                />
+                <Suspense fallback={<p role="status">Загружаем настройки площадок…</p>}>
+                  <MarketplaceEditor
+                    verifiedArticles={
+                      verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
+                    }
+                    productId={productId || undefined}
+                    variantId={variant.serverId}
+                    linked={linkedMarketplaces}
+                    candidates={articleCandidates[String(variant.serverId)]}
+                    value={marketplace}
+                    onArticleInput={(channel, article) => {
+                      if (linkedMarketplaces[channel] === "!ambiguous")
+                        editedConflictArticles.current.set(
+                          `${productId}/${variant.serverId}/${channel}`,
+                          article.trim(),
+                        );
+                    }}
+                    onChange={changeMarketplace}
+                    onCardResolved={(channel, remote) => {
+                      const current = latest.current;
+                      const rows = current.variants || [];
+                      const row = rows.find((item) => item.id === variant.id);
+                      if (!row) return;
+                      const value = row.marketplace;
+                      const replacement = replaceMarketplaceCard(value, channel, remote);
+                      if (replacement === value) return;
+                      update({
+                        variants: rows.map((item) =>
+                          item.id === row.id
+                            ? { ...item, marketplace: replacement, marketplaceInitialized: true }
+                            : item,
+                        ),
+                      });
+                    }}
+                    name={content.name}
+                    description={content.description}
+                    flowwow={
+                      <ProductFlowwow
+                        key={variant.id}
+                        productId={productId || undefined}
+                        variantId={variant.serverId}
+                        siteAttributes={{ ...content.attributes, ...variant.attributes }}
+                        siteName={content.name}
+                        siteDescription={content.description}
+                        value={variant.flowwow || blankFlowwow()}
+                        linked={linkedMarketplaces.flowwow}
+                        stock={
+                          serverVariants.current.find((row) => row.id === variant.serverId)
+                            ?.stock ?? 0
+                        }
+                        onChange={(flowwow) => changeVariant({ flowwow })}
+                      />
+                    }
+                  />
+                </Suspense>
               </fieldset>
               {channelStatuses
                 .filter(

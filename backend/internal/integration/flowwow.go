@@ -270,6 +270,16 @@ func flowwowProductsReadFailure(p ce.Progress, err error) (ce.Result, error) {
 }
 
 func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Request, p ce.Progress) (ce.Result, error) {
+	return c.advance(ctx, channel, r, p, nil)
+}
+
+// ResolveOrWaitForStock looks up a replacement article once. Existing cards
+// proceed to update at zero stock; only a new card waits for the warehouse.
+func (c *FlowwowClient) ResolveOrWaitForStock(ctx context.Context, r ce.Request, wait ce.Result) (ce.Result, error) {
+	return c.advance(ctx, "flowwow", r, ce.Progress{}, &wait)
+}
+
+func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Request, p ce.Progress, wait *ce.Result) (ce.Result, error) {
 	result := func(stage, status, message string) ce.Result {
 		p.Stage = stage
 		return ce.Result{Progress: p, Status: status, Message: message}
@@ -304,12 +314,17 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	if offer == "" || len(offer) > 50 {
 		return ce.Result{}, errors.New("Flowwow: артикул должен содержать от 1 до 50 символов")
 	}
+	if r.Channel.Gallery != nil && !r.PreserveChannelGallery && (len(r.Images) == 0 || len(r.Images) > ce.FlowwowGalleryLimit) {
+		return ce.Result{}, fmt.Errorf("Для Flowwow выберите от 1 до %d фотографий", ce.FlowwowGalleryLimit)
+	}
 	if p.Stage == ce.FlowwowRestorePhotoOrder || p.Stage == ce.FlowwowSendPhotoOrder {
 		return c.restorePhotoOrder(ctx, r, p)
 	}
 	switch p.Stage {
 	case "packaging-obsolete":
 		return result("done", "synced", "Упаковка или связь карточки изменилась. Старая отправка пропущена."), nil
+	case ce.GalleryConflictStage:
+		return result(p.Stage, "needs_attention", "Откройте актуальную галерею Flowwow и сохраните новый выбор."), nil
 	case "gallery-update-unknown":
 		return result(p.Stage, "needs_attention", "Flowwow не подтвердил сохранение. Проверьте карточку и галерею в кабинете"), nil
 	case "":
@@ -328,6 +343,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			if remote.IsArchived {
 				return result("", "failed", "Карточка Flowwow в архиве. Создание дубликата остановлено."), nil
 			}
+			if r.Action == "create" && r.Channel.Article != nil {
+				return result("", "failed", "Этот артикул Flowwow уже занят. Для новой карточки сгенерируйте другой артикул."), nil
+			}
 			if remote.Type != 1 {
 				return result("", "failed", "Через API можно связать только обычный товар Flowwow"), nil
 			}
@@ -343,6 +361,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		}
 		if r.Action == "update" || r.Action == "link" {
 			return result("", "failed", "Связанная карточка Flowwow не найдена. Новая автоматически не создавалась"), nil
+		}
+		if wait != nil {
+			return *wait, nil
 		}
 		item, e := c.productPayload(ctx, r, offer, nil)
 		if e != nil {
@@ -428,6 +449,28 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{Progress: p}, e
 			}
 		} else {
+			if remote != nil {
+				gallery, coverKnown := c.editorGallery(ctx, remote)
+				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
+					if !coverKnown && gallery != nil {
+						return result(ce.GalleryConflictStage, "needs_attention", "Не удалось подтвердить текущую обложку Flowwow. Проверьте галерею и выберите обложку в редакторе."), nil
+					}
+					if gallery == nil || len(*gallery) == 0 || len(*gallery) > ce.FlowwowGalleryLimit {
+						return result(ce.GalleryConflictStage, "needs_attention", "Не получилось сохранить полный список фотографий Flowwow. Проверьте карточку."), nil
+					}
+					r.Images = c.defaultUpdateGallery(ctx, r, p.SitePhotos, *gallery)
+				} else {
+					matcher := newCatalogPhotoMatcher(c.imageClient)
+					matcher.flowwow = true
+					ids := p.IDs
+					if gallery != nil {
+						ids.Gallery = &ce.RemoteGallery{Photos: *gallery}
+					}
+					if conflict := galleryReplacementConflict(ctx, matcher, r, p, ids); conflict != "" {
+						return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
+					}
+				}
+			}
 			r.Images = flowwowImages(r.Images)
 			count := len(r.Images)
 			p.PhotoCount = &count
@@ -511,7 +554,11 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 					return result("verify", "needs_attention", problem), nil
 				}
 			}
-			gallery := c.verifyFlowwowGallery(ctx, flowwowImages(r.Images), remote)
+			expected := flowwowImages(r.Images)
+			if p.PhotoCount != nil && *p.PhotoCount == len(p.PhotoWrite) && len(p.PhotoWrite) > 0 {
+				expected = p.PhotoWrite
+			}
+			gallery := c.verifyFlowwowGallery(ctx, expected, remote)
 			issue = gallery.issue
 			if gallery.confirmation != "" {
 				confirmation = gallery.confirmation
@@ -550,20 +597,26 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			return nil, errors.New("Flowwow: API не позволяет менять подкатегорию существующей карточки")
 		}
 	}
-	raw, e := c.Reference(ctx, "attributes", category)
+	fields, e := c.readFlowwowFields(ctx, category)
 	if e != nil {
 		return nil, e
 	}
-	var schema struct {
-		Data []FlowwowField `json:"data"`
-	}
-	if json.Unmarshal(raw, &schema) != nil || len(schema.Data) == 0 {
-		return nil, errors.New("Flowwow: не получены правила подкатегории")
-	}
 	item := map[string]any{}
 	allowed := map[string]bool{}
+	// The form hydrates old plans with full marketplace snapshots. Optional
+	// properties hidden in the editor belong to the latest remote card, since
+	// this is a full replacement request.
+	editable := map[string]bool{"stock": true, "productionTime": true, "height": true, "width": true}
+	for _, f := range fields {
+		if f.Required {
+			editable[f.Field] = true
+			for _, alternative := range f.DependsOn {
+				editable[alternative] = true
+			}
+		}
+	}
 	// Only fields allowed by the current category are retained from the remote card.
-	for _, f := range schema.Data {
+	for _, f := range fields {
 		allowed[f.Field] = true
 		if remote != nil && remote.Properties[f.Field] != nil {
 			value := remote.Properties[f.Field]
@@ -574,16 +627,39 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			}
 			item[f.Field] = value
 		}
-		if v, ok := r.Channel.Attributes[f.Field]; ok {
+		if v, ok := r.Channel.Attributes[f.Field]; ok && (remote == nil || editable[f.Field] || r.ProcurementMeasurements || r.PackagingOnly) {
 			if n, ok := v.(float64); f.Type == "bool" && ok && (n == 0 || n == 1) {
 				v = n == 1
 			}
-			item[f.Field] = v
+			if v == nil {
+				delete(item, f.Field)
+			} else {
+				item[f.Field] = v
+			}
 		}
 		if r.ProcurementMeasurements && measurements != nil {
 			if code, value := flowwowPlantMeasurement(f, r.SiteAttributes); code != "" {
 				item[f.Field] = value
 				measurements[f.Field] = code
+			}
+		}
+	}
+	if !r.PackagingOnly && !r.ProcurementMeasurements {
+		for _, f := range fields {
+			if flowwowPresent(r.Channel.Attributes[f.Field]) {
+				continue
+			}
+			alternative := false
+			for _, dep := range f.DependsOn {
+				if flowwowPresent(item[dep]) {
+					alternative = true
+					break
+				}
+			}
+			if !alternative {
+				if _, value := flowwowEditorDimension(f, r.SiteAttributes); value != nil {
+					item[f.Field] = value
+				}
 			}
 		}
 	}
@@ -604,10 +680,10 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		}
 	}
 	if r.PackagingOnly || (!r.ProcurementMeasurements && item["isPostDelivery"] == true) {
-		fields := flowwowPostalMeasurements(schema.Data, r.Packaging)
-		if len(fields) != 0 {
+		packagingFields := flowwowPostalMeasurements(fields, r.Packaging)
+		if len(packagingFields) != 0 {
 			delete(item, "approximateWeight")
-			for field, value := range fields {
+			for field, value := range packagingFields {
 				item[field] = value
 				if measurements != nil {
 					measurements[field] = "packaging"
@@ -638,15 +714,22 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	if r.ProcurementMeasurements && len(measurements) == 0 {
 		return nil, errFlowwowPlantMeasurementsUnavailable
 	}
-	if (r.PriceMinor <= 0 && remote == nil) || strings.TrimSpace(r.Name) == "" || len([]rune(r.Name)) > 255 || len([]rune(r.Description)) > 5000 || len(r.Images) == 0 {
-		return nil, errors.New("Flowwow: нужны название до 255 символов, описание до 5000, положительная цена и фото")
+	switch {
+	case strings.TrimSpace(r.Name) == "" || len([]rune(r.Name)) > 255:
+		return nil, errors.New("Flowwow: введите название до 255 символов")
+	case len([]rune(r.Description)) > 5000:
+		return nil, errors.New("Flowwow: сократите описание до 5000 символов")
+	case remote == nil && r.PriceMinor <= 0:
+		return nil, errors.New("Flowwow: для создания нужна положительная цена")
+	case len(r.Images) == 0:
+		return nil, errors.New("Flowwow: добавьте фотографию")
 	}
 	for _, image := range r.Images {
 		if !publicFlowwowImage(image) {
 			return nil, errors.New("Flowwow: фотографии должны иметь публичные HTTPS-ссылки")
 		}
 	}
-	if e = ValidateFlowwowFields(schema.Data, item); e != nil {
+	if e = ValidateFlowwowFields(fields, item); e != nil {
 		return nil, e
 	}
 	return item, nil
@@ -688,10 +771,15 @@ type FlowwowField struct {
 		ID   any    `json:"id"`
 		Name string `json:"name"`
 	} `json:"values"`
-	Measure []struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
-	} `json:"measure"`
+	Measure []FlowwowMeasure `json:"measure"`
+}
+
+type FlowwowMeasure struct {
+	ID       int64    `json:"id"`
+	Name     string   `json:"name"`
+	Min      *float64 `json:"minValue"`
+	Max      *float64 `json:"maxValue"`
+	Decimals *int     `json:"maxDecimalPlaces"`
 }
 
 func (c *FlowwowClient) SyncStock(ctx context.Context, offer, remoteID string, stock int) error {
@@ -841,5 +929,6 @@ func (c *FlowwowClient) ReadEditorCardByArticle(ctx context.Context, channel, ar
 	if card.ProductID <= 0 || card.IsArchived || card.Type != 1 || card.SubCategoryID <= 0 {
 		return nil, errors.New("Карточка Flowwow найдена, но недоступна для привязки")
 	}
-	return &ce.RemoteCard{ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
+	gallery, _ := c.editorGallery(ctx, card)
+	return &ce.RemoteCard{Gallery: gallery, ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
 }

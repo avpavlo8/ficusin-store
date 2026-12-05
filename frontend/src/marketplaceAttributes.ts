@@ -9,14 +9,13 @@ export function attributeRole(a: OzonAttribute, channel: "wb" | "ozon"): string 
   if (channel === "ozon" && a.id === 8229) return "type";
   if (/бренд/.test(name)) return "brand";
   if (/тн.*вэд/.test(name)) return "tnved";
+  if (name === "аннотация" || name === "описание") return "description";
   if (
     [
       "название",
       "наименование",
       "название товара",
       "наименование товара",
-      "аннотация",
-      "описание",
       "артикул",
       "артикул продавца",
       "ндс",

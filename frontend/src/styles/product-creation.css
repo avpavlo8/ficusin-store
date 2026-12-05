@@ -1499,3 +1499,59 @@
 .admin-dialog.editor-merge-cards {
   width: min(32rem, calc(100vw - 2rem));
 }
+
+.editor-photo-visibility {
+  position: absolute;
+  bottom: 7px;
+  left: 7px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 70%);
+  border-radius: 50%;
+  color: #fff;
+  background: #147649;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 18%);
+  cursor: pointer;
+}
+.editor-photo-visibility[aria-pressed="true"] {
+  color: #354139;
+  background: #fff;
+  border-color: rgb(0 0 0 / 15%);
+}
+.editor-photo-visibility > span {
+  width: 23px;
+  height: 23px;
+  background: currentColor;
+  mask: url("/assets/brand/graphite-v1/mark-graphite.svg") center / contain no-repeat;
+  pointer-events: none;
+}
+.editor-photo-visibility[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  width: 26px;
+  height: 2px;
+  background: currentColor;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1.5px #fff;
+  transform: rotate(-45deg);
+  pointer-events: none;
+}
+.editor-photo-visibility:focus-visible {
+  outline: 3px solid #197c51;
+  outline-offset: 2px;
+}
+.editor-photo-visibility:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .editor-photo-visibility::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+}

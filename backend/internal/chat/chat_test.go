@@ -94,7 +94,10 @@ func testStore(t *testing.T) *Store {
 			t.Fatal(err)
 		}
 	}
-	if _, err = pool.Exec(ctx, `CREATE TABLE products(id BIGINT PRIMARY KEY,product_code BIGINT,name TEXT,status TEXT);CREATE TABLE product_media(id BIGSERIAL PRIMARY KEY,product_id BIGINT,variant_id BIGINT,object_key TEXT,is_primary INTEGER,sort_order INTEGER);CREATE TABLE media_mirror(source_url TEXT PRIMARY KEY,card_url TEXT,large_url TEXT);CREATE TABLE orders(id BIGINT PRIMARY KEY,customer_id BIGINT,order_number TEXT,status TEXT,created_at TIMESTAMPTZ DEFAULT NOW());CREATE TABLE order_items(order_id BIGINT,product_name TEXT);`); err != nil {
+	if _, err = pool.Exec(ctx, `CREATE TABLE products(id BIGINT PRIMARY KEY,product_code BIGINT,name TEXT,status TEXT);
+		CREATE TABLE product_variants(id BIGINT PRIMARY KEY,product_id BIGINT,is_active INTEGER,archived_at TIMESTAMPTZ,site_gallery_explicit BOOLEAN NOT NULL DEFAULT false);
+		CREATE TABLE launch_hidden_extra_plant_variants(variant_id BIGINT PRIMARY KEY);
+		CREATE TABLE product_media(id BIGSERIAL PRIMARY KEY,product_id BIGINT,variant_id BIGINT,object_key TEXT,is_primary INTEGER,sort_order INTEGER);CREATE TABLE media_mirror(source_url TEXT PRIMARY KEY,card_url TEXT,large_url TEXT);CREATE TABLE orders(id BIGINT PRIMARY KEY,customer_id BIGINT,order_number TEXT,status TEXT,created_at TIMESTAMPTZ DEFAULT NOW());CREATE TABLE order_items(order_id BIGINT,product_name TEXT);`); err != nil {
 		t.Fatal(err)
 	}
 	return NewStore(pool).WithFileStorage(&chatMemoryFiles{items: map[string][]byte{}})

@@ -61,6 +61,31 @@ func TestCatalogPayloadUsesSharedContentAndFrozenPackaging(t *testing.T) {
 		}
 	}
 }
+func TestCatalogCreationWithoutDescription(t *testing.T) {
+	wb := cardFixture("wb")
+	wb.Description, wb.Marketplace.Description = "", ""
+	cards, err := BuildWBCard(wb, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cards[0]["variants"].([]any)[0].(map[string]any)["description"]; ok {
+		t.Fatal("empty WB description sent")
+	}
+	ozon := cardFixture("ozon")
+	ozon.Description, ozon.Marketplace.Description = "", ""
+	if _, err := BuildOzonCard(ozon, false); err == nil || !strings.Contains(err.Error(), "Аннотация") {
+		t.Fatalf("missing required annotation: %v", err)
+	}
+	for i := range ozon.Schema {
+		if ozon.Schema[i].ID == 4191 {
+			ozon.Schema[i].IsRequired = false
+		}
+	}
+	if _, err := BuildOzonCard(ozon, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOzonTransportWeightPreservesCanonicalGrams(t *testing.T) {
 	for _, grams := range []float64{1, 1000, 1250} {
 		r := cardFixture("ozon")

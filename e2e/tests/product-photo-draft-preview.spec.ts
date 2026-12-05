@@ -41,36 +41,6 @@ async function fixture(page: Page) {
   });
   await page.goto('/admin?section=products&create=1');
   await expect(page.locator('.editor-page')).toBeVisible();
-  // macOS's ephemeral WebKit datastore can reject every native Blob, even
-  // independently of our editor. Probe a separate test database; supported
-  // WebKit runtimes still run the full upload/reload assertions below.
-  const capability = await page.evaluate(async () => {
-    const name = 'ficusin-e2e-native-blob-probe';
-    let db: IDBDatabase | undefined;
-    try {
-      db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(name, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore('probe');
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-      await new Promise<void>((resolve, reject) => {
-        const tx = db!.transaction('probe', 'readwrite');
-        tx.objectStore('probe').put(new Blob(['probe']), 'blob');
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(tx.error);
-      });
-      return { name: '', message: '' };
-    } catch (error) {
-      return { name: (error as Error).name, message: (error as Error).message };
-    } finally {
-      db?.close();
-      indexedDB.deleteDatabase(name);
-    }
-  });
-  test.skip(capability.name === 'UnknownError' && /Error preparing Blob\/File data to be stored in object store/.test(capability.message),
-    'Browser runtime rejects native IndexedDB Blob persistence in an independent probe (UnknownError: Error preparing Blob/File data to be stored in object store)');
-  expect(capability).toEqual({ name: '', message: '' });
   return { writes: () => writes };
 }
 
@@ -94,12 +64,14 @@ test('@desktop @phone uploaded WebP previews survive draft reload and cover chan
   const second = gallery.getByRole('button', { name: /^Фото 2: Ещё одно/ });
   await second.press('Enter');
   await expect(cover).toHaveAttribute('alt', 'Ещё одно.webp');
-  await expect(second).toBeVisible();
+  await expect(gallery.getByRole('button', { name: /^Фото 1: Ещё одно/ })).toBeVisible();
+  await expect(gallery.getByRole('button', { name: /^Фото 2: 4 \(1\)/ })).toBeVisible();
   await assertDecoded();
   await page.reload();
   await expect(images).toHaveCount(3);
   await expect(cover).toHaveAttribute('alt', 'Ещё одно.webp');
-  await expect(second).toBeVisible();
+  await expect(gallery.getByRole('button', { name: /^Фото 1: Ещё одно/ })).toBeVisible();
+  await expect(gallery.getByRole('button', { name: /^Фото 2: 4 \(1\)/ })).toBeVisible();
   await assertDecoded();
   await gallery.screenshot({ path: info.outputPath('restored-webp-gallery.png') });
   await page.getByRole('button', { name: 'Закрыть редактор', exact: true }).click();
@@ -120,6 +92,26 @@ test('@desktop @phone an unreadable image shows an explanation without discardin
   await expect(cover.getByRole('img', { name: 'Повреждённое.webp', exact: true })).toContainText('Не удалось открыть файл');
   await expect(cover.locator('img')).toHaveCount(0);
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('ficusin:product-creation-draft:v1')!));
-  expect(saved.cover.name).toBe('Повреждённое.webp');
+  const variant = saved.variants.find((row: {id: string}) => row.id === saved.selectedVariantId);
+  expect(variant.photoOrder).toHaveLength(1);
+  const localPhoto = variant.photoOrder[0].url;
+  expect(localPhoto).toMatch(/^draft-photo:[^/]+\//);
+  expect(decodeURIComponent(localPhoto.split('/')[1])).toBe('Повреждённое.webp');
+  const bytes = await page.evaluate(async (id) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('ficusin-product-drafts', 1);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      const file = await new Promise<{bytes: ArrayBuffer}>((resolve, reject) => {
+        const get = db.transaction('media').objectStore('media').get(id);
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+      });
+      return new TextDecoder().decode(file.bytes);
+    } finally { db.close(); }
+  }, localPhoto.slice('draft-photo:'.length).split('/')[0]);
+  expect(bytes).toBe('not an image');
   expect(f.writes()).toBe(0);
 });

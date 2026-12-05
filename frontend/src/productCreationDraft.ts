@@ -1,3 +1,4 @@
+import type { PhotoOrder, GallerySources } from "./unifiedGallery";
 import type { VariantContent } from "./variantContent";
 import type { FlowwowChannel } from "./flowwowTypes";
 import type {
@@ -19,6 +20,9 @@ export type DraftMedia = {
   serverId?: number;
 };
 export type DraftVariant = {
+  photoOrder?: PhotoOrder;
+  photoOrderEdited?: boolean;
+  photoBases?: GallerySources["cards"];
   contentOverrides?: VariantContent;
   flowwow?: FlowwowChannel;
   marketplace: MarketplaceCommon;
@@ -63,7 +67,7 @@ export type ProductCreationDraft = {
   pendingSave?: PendingEditorSave;
   preparedPhotos?: Record<
     string,
-    { productId: number; accountId: number; token: string; expiresAt: number }
+    { productId: number; accountId: number; token: string; url?: string; expiresAt: number }
   >;
   creationId?: string;
   remoteCreatedProductId?: number;

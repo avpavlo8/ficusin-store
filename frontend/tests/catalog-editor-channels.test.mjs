@@ -92,6 +92,7 @@ test("required category attributes retain dictionary IDs and are not hidden by a
   assert.deepEqual(attributeValues([{ value: "Россия", dictionaryValueId: 99 }]), [
     { value: "Россия", id: 99 },
   ]);
+  assert.equal(attributeRole({ id: 4191, name: "Аннотация" }, "ozon"), "description");
   assert.equal(attributeRole({ id: 8229, name: "Тип" }, "ozon"), "type");
   assert.equal(attributeRole({ id: 42, name: "Название сорта" }, "ozon"), "");
   assert.equal(attributeRole({ id: 9048, name: "Название модели" }, "wb"), "");

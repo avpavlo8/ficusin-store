@@ -402,6 +402,26 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if currentProduct != product {
 		return errors.New("publication variant changed product during completion")
 	}
+	if channel == "flowwow" && result.AwaitingStock {
+		// Nothing was sent. Keep the latest saved revision editable and cancellable
+		// without consuming the retry budget or preserving a false create receipt.
+		_, e = tx.Exec(ctx, `WITH destination AS (
+			SELECT EXISTS (SELECT 1 FROM catalog_editor_plans plan,jsonb_array_elements(plan.config->'variants') v
+				WHERE plan.product_id=$1 AND (v->>'variantId')::bigint=$2
+				AND (v#>>'{flowwow,enabled}'='true' OR v#>>'{flowwow,mode}'='link')
+				AND COALESCE(v#>>'{flowwow,publicationPaused}','false')='false') AS enabled)
+			UPDATE catalog_editor_publications SET status=CASE WHEN enabled THEN 'prepared' ELSE 'cancelled' END,
+			message=CASE WHEN NOT enabled THEN 'Площадка отключена до отправки'
+				WHEN pending_payload IS NOT NULL THEN 'Сохранены новые изменения, ожидают отправки' ELSE $3 END,
+			payload=COALESCE(pending_payload,payload),fingerprint=COALESCE(pending_fingerprint,fingerprint),
+			next_attempt_at=CASE WHEN pending_payload IS NULL THEN NOW()+$4::interval ELSE NOW() END,
+			pending_payload=NULL,pending_fingerprint=NULL,progress='{}',attempts=0,lease_until=NULL,updated_at=NOW()
+			FROM destination WHERE variant_id=$2 AND channel='flowwow' AND execution_mode=$5 AND status='processing'`, product, variant, result.Message, result.RetryAfter.String(), mode)
+		if e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
+	}
 	linkConflict := false
 	if result.Progress.IDs.ProductID != "" && result.Progress.IDs.ProductID != "0" {
 		occupied, err := remoteCardOccupied(ctx, tx, variant, channel, mode, result.Progress.IDs)

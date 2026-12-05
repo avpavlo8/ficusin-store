@@ -1,10 +1,11 @@
+import type { ChannelGallery } from "./marketplaceGallery";
 import type { ArticleCheck } from "./MarketplaceSellerArticle";
 import type { DraftVariant } from "./productCreationDraft";
 export type ChannelCategory = { id: string; name: string; typeId?: number };
 export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
-export type MarketplaceChannel = {
+export type MarketplaceChannel = ChannelGallery & {
   staleLinkId?: string;
   confirmedNewArticle?: string;
   name?: string;
@@ -69,6 +70,7 @@ export function marketplaceOf(v: DraftVariant): MarketplaceCommon {
     }
     delete payload.linkedArticle;
     delete payload.articleCheck;
+    delete payload.galleryEdited;
     return payload;
   };
   return { ...v.marketplace, wb: channel(v.marketplace.wb), ozon: channel(v.marketplace.ozon) };
