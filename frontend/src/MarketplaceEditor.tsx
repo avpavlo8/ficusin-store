@@ -8,7 +8,12 @@ import { NumericInput } from "./NumericInput";
 import { ChannelReferencePicker } from "./ChannelReferencePicker";
 import { api } from "./adminShared";
 import { MarketplaceAttributeField, MarketplaceDictionary } from "./MarketplaceAttributeField";
-import { wbDocumentsExcluded, type MarketplaceCommon, type MarketplaceChannel, type OzonAttribute } from "./catalogEditorChannels";
+import {
+  wbDocumentsExcluded,
+  type MarketplaceCommon,
+  type MarketplaceChannel,
+  type OzonAttribute,
+} from "./catalogEditorChannels";
 
 function ChannelAttributes({
   description,
