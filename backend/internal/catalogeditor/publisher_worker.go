@@ -477,13 +477,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 
 		}
 	}
-	delay := max(20*time.Second, result.RetryAfter)
-	if result.ReadyForNextStep && result.Status == "queued" && result.Progress.Stage != progress.Stage {
-		delay = max(0, result.RetryAfter)
-	}
-	if mode == "mock" {
-		delay = 0
-	}
+	delay := publicationDelay(mode, progress.Stage, result)
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
 	}
@@ -630,6 +624,16 @@ func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, 
 		}
 	}
 	return nil
+}
+
+func publicationDelay(mode, previousStage string, result Result) time.Duration {
+	if mode == "mock" {
+		return 0
+	}
+	if result.ReadyForNextStep && result.Status == "queued" && result.Progress.Stage != previousStage {
+		return max(0, result.RetryAfter)
+	}
+	return max(20*time.Second, result.RetryAfter)
 }
 
 func publicationPollStage(stage string) bool {
