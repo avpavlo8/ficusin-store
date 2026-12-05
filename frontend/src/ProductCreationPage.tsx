@@ -2214,13 +2214,30 @@ export function ProductCreationPage({
               candidate={generation.candidate}
               productId={productId || undefined}
               variantId={row.serverId}
-              onResult={(error) => {
+              onWait={(seconds) => {
+                const rows = latest.current.variants || [];
+                editDraft({
+                  variants: rows.map((item) =>
+                    item.id === row.id &&
+                    item.flowwow?.articleGeneration?.candidate === generation.candidate
+                      ? {
+                          ...item,
+                          flowwow: {
+                            ...item.flowwow,
+                            articleGeneration: { ...generation, retrySeconds: seconds },
+                          },
+                        }
+                      : item,
+                  ),
+                });
+              }}
+              onResult={(error, retryable) => {
                 const rows = latest.current.variants || [];
                 const current = rows.find((item) => item.id === row.id)?.flowwow;
                 if (!current || current.articleGeneration?.candidate !== generation.candidate)
                   return;
                 const flowwow = error
-                  ? { ...current, articleGeneration: { ...generation, error } }
+                  ? { ...current, articleGeneration: { ...generation, error, retryable } }
                   : {
                       ...current,
                       article: generation.candidate,

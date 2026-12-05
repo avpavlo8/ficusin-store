@@ -429,7 +429,7 @@ func TestFlowwowRespectsRetryAfterWithoutResending(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		_, _, err := c.Products(context.Background(), map[string]any{})
 		var remote *FlowwowError
-		if !errors.As(err, &remote) || remote.Status != 429 {
+		if !errors.As(err, &remote) || remote.Status != 429 || remote.RetryAfter() > 120*time.Second || remote.RetryAfter() <= 0 || (i == 0 && remote.RetryAfter() != 120*time.Second) {
 			t.Fatal(err)
 		}
 	}

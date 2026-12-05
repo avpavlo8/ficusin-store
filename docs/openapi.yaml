@@ -4462,6 +4462,15 @@ paths:
                 properties:
                   found: { type: boolean }
                   card: { anyOf: [{ $ref: "#/components/schemas/MarketplaceRemoteCard" }, { type: "null" }] }
+        "429":
+          description: Flowwow temporarily limited the exact article lookup.
+          headers:
+            Retry-After:
+              description: Seconds to wait before checking again.
+              schema: { type: integer, minimum: 0 }
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
         default: { $ref: "#/components/responses/ValidationError" }
   /admin/catalog-editor/marketplace-gallery:
     get:
@@ -4558,6 +4567,15 @@ paths:
                         status: { type: string, enum: [missing, replaced] }
                         previousId: { type: string }
                         article: { type: string }
+        "429":
+          description: Flowwow temporarily limited the exact article lookup.
+          headers:
+            Retry-After:
+              description: Seconds to wait before checking again.
+              schema: { type: integer, minimum: 0 }
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
         default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/editor-publications/{channel}/retry:
     post:

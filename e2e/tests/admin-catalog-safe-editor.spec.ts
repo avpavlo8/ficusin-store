@@ -527,6 +527,7 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
  });
  const generationGate=Promise.withResolvers<void>();
  let reportCollision=categoryId==='14';
+ let limitedOffer='';
  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',async route=>{
    const query=new URL(route.request().url()).searchParams;
    const offerId=query.get('article')||'';
@@ -534,7 +535,14 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
      reportCollision=false;
      return route.fulfill({json:{found:true,card:{externalIds:{offerId,productId:'702'},card:{channel:{category:{id:'14'}}}}}});
    }
-   if(query.get('channel')==='flowwow' && /^\d{12}$/.test(offerId)) await generationGate.promise;
+   if(query.get('channel')==='flowwow' && /^\d{12}$/.test(offerId)) {
+     if (!limitedOffer) {
+       limitedOffer=offerId;
+       return route.fulfill({status:429,headers:{'Retry-After':'1'},json:{error:'Слишком много запросов'}});
+     }
+     expect(offerId).toBe(limitedOffer);
+     await generationGate.promise;
+   }
    if(query.get('channel')==='flowwow' && (query.get('article')==='FW-SITE-10' || /^\d{12}$/.test(query.get('article')||'')))return route.fulfill({json:{found:false,card:null}});
    return route.fallback();
  });

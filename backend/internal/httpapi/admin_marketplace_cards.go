@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -233,6 +234,16 @@ func readExactArticle(w http.ResponseWriter, r *http.Request, source editorRefer
 		card, err = reader.ReadEditorCardByArticle(ctx, channel, article)
 	}
 	if err != nil {
+		var limited interface {
+			HTTPStatus() int
+			RetryAfter() time.Duration
+		}
+		if channel == "flowwow" && errors.As(err, &limited) && limited.HTTPStatus() == http.StatusTooManyRequests {
+			seconds := int64(math.Ceil(limited.RetryAfter().Seconds()))
+			w.Header().Set("Retry-After", strconv.FormatInt(max(0, seconds), 10))
+			writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, errorResponse{Error: err.Error()})
 		return
 	}

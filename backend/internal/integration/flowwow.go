@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -76,10 +77,10 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	retryDelay := time.Duration(0)
 	if resp.StatusCode == 429 || (resp.StatusCode == 423 && path == "products") {
 		delay := time.Minute
-		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds < 86400 {
+		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds <= math.MaxInt64/int64(time.Second) {
 			delay = time.Duration(seconds) * time.Second
 		} else if until, e := http.ParseTime(resp.Header.Get("Retry-After")); e == nil {
-			delay = time.Until(until)
+			delay = max(0, time.Until(until))
 		}
 		retryDelay = delay
 		if resp.StatusCode == 429 {
@@ -141,7 +142,8 @@ func (e *FlowwowError) Error() string {
 	}
 	return message
 }
-func (e *FlowwowError) HTTPStatus() int { return e.Status }
+func (e *FlowwowError) HTTPStatus() int           { return e.Status }
+func (e *FlowwowError) RetryAfter() time.Duration { return e.retryDelay }
 
 type FlowwowProduct struct {
 	URL            string         `json:"url,omitempty"`
