@@ -98,12 +98,12 @@ func TestProcurementFlowwowPricesLocalDatabase(t *testing.T) {
 	exec("INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id,preserve_price) VALUES($1,'flowwow','mock',$2,$2,true)", linked, target)
 	get := func() ProcurementFlowwowPreview {
 		t.Helper()
-		out, err := repo.ProcurementFlowwowPrices(ctx, actor, order, "")
+		out, err := repo.ProcurementFlowwowPrices(ctx, actor, order, "", false)
 		must(err)
 		return out
 	}
 	reader := Actor{CustomerID: customer, Role: RoleManager}
-	readOnly, err := repo.ProcurementFlowwowPrices(ctx, reader, order, "")
+	readOnly, err := repo.ProcurementFlowwowPrices(ctx, reader, order, "", false)
 	must(err)
 	if readOnly.Fingerprint != "" || len(readOnly.Items) != 2 {
 		t.Fatalf("invalid reader preview: %+v", readOnly)
@@ -119,13 +119,13 @@ func TestProcurementFlowwowPricesLocalDatabase(t *testing.T) {
 		t.Fatalf("unexpected scope, price, readback or reused token: %+v", view)
 	}
 	prices.amount = 10000
-	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint)
+	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, false)
 	if !errors.Is(err, ErrEditorConflict) {
 		t.Fatalf("changed remote price accepted: %v", err)
 	}
 	view = get()
 	exec("UPDATE product_variants SET base_price_minor=11000 WHERE id=$1", linked)
-	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint)
+	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, false)
 	if !errors.Is(err, ErrEditorConflict) {
 		t.Fatalf("changed website price accepted: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestProcurementFlowwowPricesLocalDatabase(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			out, err := repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint)
+			out, err := repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, false)
 			if err != nil || len(out.Items) != 2 || out.Items[0].Status != "queued" {
 				t.Errorf("concurrent approval: %+v %v", out, err)
 			}
@@ -151,9 +151,78 @@ func TestProcurementFlowwowPricesLocalDatabase(t *testing.T) {
 		t.Fatalf("queue hidden: %+v", current)
 	}
 	exec("UPDATE catalog_editor_price_publications SET status='failed' WHERE variant_id=$1 AND channel='flowwow'", linked)
-	if get().Items[0].Status != "failed" {
-		t.Fatal("failed current price hidden")
+	// Historical failures before the first write have empty progress. They need
+	// a fresh approval even when the previous remote price has since changed.
+	view = get()
+	if view.Items[0].Status != "failed" || view.Fingerprint == "" {
+		t.Fatalf("no approval for safe failure: %+v", view)
 	}
+	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, false)
+	if !errors.Is(err, ErrEditorConflict) {
+		t.Fatalf("normal approval retried a failed row: %v", err)
+	}
+	_, err = repo.ProcurementFlowwowPrices(ctx, reader, order, view.Fingerprint, true)
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("read-only role could retry: %v", err)
+	}
+	prices.amount = 10100
+	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, true)
+	if !errors.Is(err, ErrEditorConflict) {
+		t.Fatalf("stale seller price accepted for retry: %v", err)
+	}
+	setProgress := func(status, progress string) {
+		t.Helper()
+		exec(`UPDATE catalog_editor_price_publications SET status=$2,progress=$3,updated_at=now() WHERE id=(
+			SELECT max(id) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='flowwow')`, linked, status, progress)
+	}
+	for _, progress := range []string{`{"stage":"price-verify"}`, `{"stage":"price-rejected","ambiguous":true}`, `{"stage":"price-send"}`} {
+		setProgress("failed", progress)
+		unknown := get()
+		if unknown.Items[0].Status != "needs_attention" || unknown.Fingerprint != "" {
+			t.Fatalf("offered resend with progress %s: %+v", progress, unknown)
+		}
+	}
+	setProgress("needs_attention", `{"stage":"price-verify","ambiguous":true}`)
+	if got := get(); got.Items[0].Status != "needs_attention" || got.Fingerprint != "" {
+		t.Fatalf("offered resend after an ambiguous write: %+v", got)
+	}
+	prices.amount = *view.Items[0].NextMinor
+	confirmed := get()
+	if confirmed.Items[0].Status != "synced" || confirmed.Fingerprint != "" {
+		t.Fatalf("read-only confirmation after ambiguous write: %+v", confirmed)
+	}
+	prices.amount = 10100
+	setProgress("failed", `{"stage":"price-rejected"}`)
+	childTarget := fmt.Sprint(child + 10000000)
+	exec("INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'flowwow','mock',$2,$2)", child, childTarget)
+	view = get()
+	if view.Items[1].Status != "ready" {
+		t.Fatalf("missing unrelated ready price: %+v", view)
+	}
+	for range 2 {
+		wg.Go(func() {
+			out, err := repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, true)
+			if err != nil || len(out.Items) != 2 || out.Items[0].Status != "queued" || out.Items[1].Status != "ready" {
+				t.Errorf("retry selected unrelated prices, or lost its receipt: %+v %v", out, err)
+			}
+		})
+	}
+	wg.Wait()
+	_, err = repo.ProcurementFlowwowPrices(ctx, actor, order, view.Fingerprint, false)
+	if !errors.Is(err, ErrEditorConflict) {
+		t.Fatalf("normal approval accepted a consumed retry token: %v", err)
+	}
+	var totalJobs, queuedJobs, sentOther int
+	var previous int64
+	must(pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER(WHERE status='queued'),
+		count(*) FILTER(WHERE channel<>'flowwow' OR variant_id<>$1),
+		max((payload#>>'{price,previousMinor}')::bigint) FILTER(WHERE status='queued')
+		FROM catalog_editor_price_publications WHERE variant_id IN($1,$2)`, linked, child).Scan(&totalJobs, &queuedJobs, &sentOther, &previous))
+	if totalJobs != 2 || queuedJobs != 1 || sentOther != 0 || previous != prices.amount {
+		t.Fatalf("retry queue total=%d queued=%d unrelated=%d previous=%d", totalJobs, queuedJobs, sentOther, previous)
+	}
+	exec("DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='flowwow'", child)
+	setProgress("failed", `{"stage":"price-rejected"}`)
 	exec("UPDATE product_variants SET base_price_minor=12000 WHERE id=$1", linked)
 	if get().Items[0].Status != "ready" {
 		t.Fatal("old failure hid new price")

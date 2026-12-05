@@ -63,10 +63,15 @@ func TestCRMContentEditUsesOnlyAtomicProductPatch(t *testing.T) {
 	}
 }
 
-type procurementFlowwowReadStub struct{ adminRepositoryStub }
+type procurementFlowwowReadStub struct {
+	adminRepositoryStub
+	fingerprint string
+	retryFailed bool
+}
 
-func (*procurementFlowwowReadStub) ProcurementFlowwowPrices(_ context.Context, _ admin.Actor, id int64, fingerprint string) (admin.ProcurementFlowwowPreview, error) {
-	if id != 18 || fingerprint != "" {
+func (s *procurementFlowwowReadStub) ProcurementFlowwowPrices(_ context.Context, _ admin.Actor, id int64, fingerprint string, retryFailed bool) (admin.ProcurementFlowwowPreview, error) {
+	s.fingerprint, s.retryFailed = fingerprint, retryFailed
+	if id != 18 {
 		return admin.ProcurementFlowwowPreview{}, admin.ErrInvalidInput
 	}
 	return admin.ProcurementFlowwowPreview{Items: []admin.ProcurementFlowwowPriceItem{{VariantID: 12, Status: "synced"}}}, nil
@@ -77,6 +82,24 @@ func TestManagerCanReadProcurementFlowwowPrices(t *testing.T) {
 	NewRouter(discardLogger(), adminDependencies(&procurementFlowwowReadStub{}, admin.RoleManager, "")).ServeHTTP(w, adminRequest("GET", "/api/v1/admin/procurement/orders/18/flowwow-prices", ""))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"variantId":12`) {
 		t.Fatalf("invalid preview: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestProcurementFlowwowRetryUsesSeparateAction(t *testing.T) {
+	for _, tt := range []struct {
+		body  string
+		retry bool
+	}{
+		{`{"fingerprint":"preview"}`, false},
+		{`{"fingerprint":"preview","retryFailed":true}`, true},
+	} {
+		stub := &procurementFlowwowReadStub{}
+		w := httptest.NewRecorder()
+		NewRouter(discardLogger(), adminDependencies(stub, admin.RoleOwner, "")).ServeHTTP(w,
+			adminRequest("POST", "/api/v1/admin/procurement/orders/18/flowwow-prices", tt.body))
+		if w.Code != 200 || stub.fingerprint != "preview" || stub.retryFailed != tt.retry {
+			t.Fatalf("body=%s status=%d fingerprint=%q retry=%t", tt.body, w.Code, stub.fingerprint, stub.retryFailed)
+		}
 	}
 }
 

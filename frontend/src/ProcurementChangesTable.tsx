@@ -180,6 +180,66 @@ function FlowwowPriceCell({ item }: { item?: FlowwowPrice }) {
   );
 }
 
+function FlowwowPriceSummary({
+  items,
+  onRefresh,
+  canRefresh,
+}: {
+  items: FlowwowPrice[];
+  onRefresh?: () => void;
+  canRefresh: boolean;
+}) {
+  const counts = {
+    synced: 0,
+    queued: 0,
+    processing: 0,
+    ready: 0,
+    failed: 0,
+    needs_attention: 0,
+    unlinked: 0,
+    blocked: 0,
+  };
+  for (const { status } of items) counts[status]++;
+  const active = counts.queued + counts.processing;
+  return (
+    <div
+      className="procurement-marketplace-result procurement-flowwow-summary"
+      role="group"
+      aria-label="Результат выгрузки Flowwow"
+    >
+      <strong>Flowwow</strong>
+      {counts.synced > 0 && <span>Цены совпадают · {counts.synced}</span>}
+      {active > 0 && <span>В работе · {active}</span>}
+      {counts.ready > 0 && <span>Готовы · {counts.ready}</span>}
+      {counts.failed > 0 && (
+        <details>
+          <summary className="procurement-warning">Ошибки · {counts.failed}</summary>
+          <ul>
+            {items
+              .filter(({ status }) => status === "failed")
+              .map(({ variantId, name, message }) => (
+                <li key={variantId}>
+                  {name}
+                  {message && <> — {message}</>}
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
+      {counts.needs_attention > 0 && (
+        <span className="procurement-warning">Требуют проверки · {counts.needs_attention}</span>
+      )}
+      {counts.unlinked > 0 && <span>Без связи · {counts.unlinked}</span>}
+      {counts.blocked > 0 && <span>Выгрузка недоступна · {counts.blocked}</span>}
+      {counts.blocked > 0 && onRefresh && (
+        <button type="button" disabled={!canRefresh} onClick={onRefresh}>
+          Обновить цены Flowwow
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ChannelChanges({
   row,
   channel,
@@ -370,6 +430,15 @@ export default function ProcurementChangesTable({
         <button type="button" disabled={saving || !flowwow.canSend} onClick={flowwow.publish}>
           Выгрузить на Flowwow
         </button>
+        {flowwow.hasFailures && (
+          <button
+            type="button"
+            disabled={saving || !flowwow.canRetry}
+            onClick={flowwow.retryFailed}
+          >
+            Повторить ошибки Flowwow
+          </button>
+        )}
         {ready && (
           <button
             type="button"
@@ -381,18 +450,35 @@ export default function ProcurementChangesTable({
         )}
       </div>
       <div className="procurement-publication-feedback" aria-live="polite">
+        {!!flowwow.preview?.items.length && (
+          <FlowwowPriceSummary
+            items={flowwow.preview.items}
+            onRefresh={flowwow.loadError ? undefined : flowwow.refresh}
+            canRefresh={!saving && flowwow.canRefresh}
+          />
+        )}
         {(flowwow.loadError || flowwow.sendError) && (
           <p className="procurement-warning">
             Flowwow · {flowwow.loadError || flowwow.sendError}{" "}
             {flowwow.loadError && (
-              <button type="button" onClick={flowwow.refresh}>
+              <button
+                type="button"
+                disabled={saving || !flowwow.canRefresh}
+                onClick={flowwow.refresh}
+              >
                 Обновить цены Flowwow
               </button>
             )}
           </p>
         )}
         {flowwow.checking && <p>Проверяем цены Flowwow…</p>}
-        {flowwow.sending && <p>Flowwow · Отправляем цены…</p>}
+        {flowwow.sending && (
+          <p>
+            {flowwow.sending === "failed"
+              ? "Flowwow · Повторяем отправку цен с ошибками…"
+              : "Flowwow · Отправляем цены…"}
+          </p>
+        )}
         {["site", "saby_price", "ozon", "wb", "avito"].map((channel) => {
           const notice = notices[channel];
           const namedBatch =
