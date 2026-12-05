@@ -152,6 +152,13 @@ export function AdminOrderWorkspace({
   }, [order, review, closed, workflow]);
 
   const changeStatus = async (status: string) => {
+    if (
+      status === "cancelled" &&
+      !window.confirm(
+        `Отменить заказ ${order.orderNumber}? Покупатель получит уведомление. Если заказ оплачен через ЮKassa, магазин запросит возврат оставшейся суммы.`,
+      )
+    )
+      return;
     setChangingStatus(true);
     try {
       await onStatusChange(order, status);
@@ -209,11 +216,6 @@ export function AdminOrderWorkspace({
     ) : null;
 
   const canCancel = !["cancelled", "completed", "shipped", "shipping"].includes(currentStatus);
-  const cancelOrder = () => {
-    if (!window.confirm(`Отменить заказ ${order.orderNumber}? Покупатель получит уведомление.`))
-      return;
-    void changeStatus("cancelled");
-  };
   const renderActions = (editTarget: OrderView | null) =>
     closed ? null : (
       <div className="order-actions">
@@ -222,7 +224,7 @@ export function AdminOrderWorkspace({
             type="button"
             className="ws-button order-cancel"
             disabled={changingStatus || dirty}
-            onClick={cancelOrder}
+            onClick={() => void changeStatus("cancelled")}
           >
             Отменить заказ
           </button>

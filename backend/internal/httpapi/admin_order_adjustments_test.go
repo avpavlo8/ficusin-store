@@ -36,6 +36,10 @@ type adjustmentPaymentsStub struct {
 	superseded []int64
 }
 
+func (stub *adjustmentPaymentsStub) RefundCancellation(context.Context, int64) (payment.Balance, error) {
+	return payment.Balance{}, nil
+}
+
 func (stub *adjustmentPaymentsStub) Refund(context.Context, int64) error { return nil }
 func (stub *adjustmentPaymentsStub) SupersedePending(_ context.Context, orderID int64) error {
 	stub.superseded = append(stub.superseded, orderID)

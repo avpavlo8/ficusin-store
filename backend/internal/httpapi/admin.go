@@ -49,6 +49,7 @@ type adminHandlers struct {
 // refundService is the slice of the payment service the panel needs.
 type refundService interface {
 	Refund(ctx context.Context, orderID int64) error
+	RefundCancellation(context.Context, int64) (payment.Balance, error)
 }
 
 // pendingPaymentCanceller — та часть платёжного сервиса, которая закрывает
@@ -206,9 +207,7 @@ func (handlers adminHandlers) updateOrder(response http.ResponseWriter, request 
 		// A pointer so that "not sent" and "zero, delivery is free" stay
 		// different things.
 		DeliveryFee *float64 `json:"deliveryFee"`
-		// Refund asks to send the customer's money back. Cancelling the
-		// order and returning the money are separate decisions: an order
-		// can be cancelled for a customer who paid at the counter.
+		// Explicit full refund independent of an order status change.
 		Refund    bool   `json:"refund"`
 		RequestID string `json:"requestId"`
 	}
@@ -296,6 +295,17 @@ func (handlers adminHandlers) updateOrder(response http.ResponseWriter, request 
 	if err != nil {
 		handlers.failed(response, "update admin order", err)
 		return
+	}
+	if body.Status == "cancelled" && handlers.payments != nil {
+		balance, refundErr := handlers.payments.RefundCancellation(payment.WithRefundActor(request.Context(), actor.CustomerID), id)
+		if refundErr != nil {
+			handlers.logger.Error("cancelled order refund requires attention", "order_id", id, "error", refundErr)
+			writeJSON(response, http.StatusOK, map[string]any{"order": order, "refundWarning": "Заказ отменён. Проверьте статус возврата в разделе «Оплата, возвраты и чеки»."})
+			return
+		}
+		if balance.PaymentStatus != "" {
+			order.PaymentStatus = balance.PaymentStatus
+		}
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"order": order})
 }

@@ -274,11 +274,15 @@ function OrderList({ canRefund = false, focusOrder, onError, registerBeforeLeave
     )
       return;
     try {
-      const result = await api<{ order: Order }>(`/api/v1/admin/orders/${order.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status, paymentStatus: confirmPayment ? "paid" : "" }),
-      });
+      const result = await api<{ order: Order; refundWarning?: string }>(
+        `/api/v1/admin/orders/${order.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ status, paymentStatus: confirmPayment ? "paid" : "" }),
+        },
+      );
       updateOrder(result.order);
+      if (result.refundWarning) onError(result.refundWarning);
     } catch (error) {
       onError((error as Error).message);
     }

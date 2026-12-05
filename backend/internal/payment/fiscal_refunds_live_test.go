@@ -185,3 +185,39 @@ func TestPaymentReceiptPollingDoesNotMoveMoneyOnLiveDatabase(t *testing.T) {
 	}
 
 }
+
+func TestCancellationRefundsOnLiveDatabase(t *testing.T) {
+	for _, previous := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial=%t", previous), func(t *testing.T) {
+			ctx, pool, service, provider, orderID, ids := fiscalFixture(t)
+			if _, err := service.RefundCancellation(ctx, orderID); err != nil || len(provider.requests) != 0 {
+				t.Fatalf("active order refunded: requests=%d error=%v", len(provider.requests), err)
+			}
+			if previous {
+				selected := WithRefundSelections(ctx, []RefundSelection{{PaymentID: ids[0], ItemIndex: 0, Quantity: 1}})
+				if _, err := service.RefundAmount(selected, orderID, 100.01, "fixture"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := pool.Exec(ctx, "UPDATE orders SET status='cancelled' WHERE id=$1", orderID); err != nil {
+				t.Fatal(err)
+			}
+			start := len(provider.requests)
+			if previous {
+				// Recover a committed cancellation when the HTTP process never got to send it.
+				if err := service.processCancellationRefunds(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := service.RefundCancellation(ctx, orderID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.RefundCancellation(ctx, orderID); err != nil {
+				t.Fatal(err)
+			}
+			balance, err := service.BalanceForOrder(ctx, orderID)
+			if err != nil || balance.NetPaid != 0 || balance.Refunded != 277.79 || len(provider.requests)-start != 2 {
+				t.Fatalf("unexpected refund: %+v requests=%+v err=%v", balance, provider.requests, err)
+			}
+		})
+	}
+}
