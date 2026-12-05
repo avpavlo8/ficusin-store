@@ -81,10 +81,12 @@ async function unifiedPhotoFixture(page: import('@playwright/test').Page, role: 
   const user={...owner,user:{...owner.user,adminRole:role}};
   await mockApi(page,user);
   let saved={...adminProduct};
+  const photoURL=(key:string)=>'https://photos.example.test/plant.png?'+key;
+  await page.route('https://photos.example.test/**',route=>route.fulfill({contentType:'image/png',body:png}));
   const variant={id:10,productId:1,sku:'1',label:'D12',price:1490,stock:5,wholesaleMinQty:1,active:true,archived:false,attributes:{pot_diameter_cm:12,height_cm:35},externalIds:adminProduct.externalIds,images:[]};
   let plan={variants:[]};let uploadCount=0;let nextID=100;
   type Photo={id:number;productId:number;variantId?:number;url:string;primary:boolean;sortOrder:number};
-  const media:Photo[]=[{id:7,productId:1,url:adminProduct.image,primary:true,sortOrder:0},{id:9,productId:1,variantId:10,url:'/assets/hero-monstera.webp?variant=10',primary:true,sortOrder:0}];
+  const media:Photo[]=[{id:7,productId:1,url:adminProduct.image,primary:true,sortOrder:0},{id:9,productId:1,variantId:10,url:photoURL('variant=10'),primary:true,sortOrder:0}];
   const mutations:Array<{path:string;method:string}>=[];
   await page.route('**/api/v1/admin/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
@@ -100,16 +102,16 @@ async function unifiedPhotoFixture(page: import('@playwright/test').Page, role: 
     if(path.endsWith('/editor-plan/sync-existing'))return send({queued:0,skipped:0,warnings:[]});
     if(path.endsWith('/editor-plan')){if(method==='PUT'){plan=req.postDataJSON().config;}return send({config:plan,publications:[],links:{},barcodes:{},publicationMode:'disabled'});}
     if(path.endsWith('/catalog-editor/settings'))return send({values:{'cdek.packaging_season':'summer'}});
-    if(path.endsWith('/editor-uploads')){uploadCount++;return send({token:'uploaded='+uploadCount},201);}
+    if(path.endsWith('/editor-uploads')){uploadCount++;return send({token:'uploaded='+uploadCount,url:photoURL('uploaded='+uploadCount)},201);}
     if(path.endsWith('/editor-commit')){
-      const command=req.postDataJSON();saved={...saved,...command.product,editorRevision:saved.editorRevision+1};
+      const command=req.postDataJSON();if(command.config)plan=command.config;saved={...saved,...command.product,editorRevision:saved.editorRevision+1};
       const originals=[...media];
       for(const group of command.galleries){
         const vid=group.variantId||undefined;
         const old=media.filter(p=>p.variantId===vid);
         const wanted=group.photos.map((ref:{mediaId?:number;upload?:string;primary?:boolean},i:number)=>{
           const source=originals.find(p=>p.id===ref.mediaId);
-          const row=old.find(p=>p.id===ref.mediaId) || {id:++nextID,productId:1,variantId:vid,url:source?.url || '/assets/hero-monstera.webp?'+ref.upload,primary:false,sortOrder:0};
+          const row=old.find(p=>p.id===ref.mediaId) || {id:++nextID,productId:1,variantId:vid,url:source?.url || photoURL(ref.upload!),primary:false,sortOrder:0};
           row.primary=group.photos.some((photo:any)=>photo.primary)?!!ref.primary:i===0;row.sortOrder=i;return row;
         });
         for(const row of old)media.splice(media.indexOf(row),1);
@@ -133,7 +135,7 @@ for(const role of ['owner','manager','administrator'] as const)test(`@desktop @p
   await gallery.locator('input[type="file"]').setInputFiles({name:'plant.png',mimeType:'image/png',buffer:png});
   const uploaded=gallery.getByRole('button',{name:/^Фото \d+: plant.png\./});await expect(uploaded).toBeVisible();expect(f.uploadCount).toBe(0);
   // The same accessible ordering gesture as the catalogue moves the new image
-  // past the variant photo and then onto the one shared product cover.
+  // in front of this size's photo and makes it the size's cover.
   await uploaded.press('Alt+ArrowLeft');await uploaded.press('Enter');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('alt','plant.png');
   await editor.getByRole('tab',{name:'Вопросы и ответы',exact:true}).click();
@@ -141,7 +143,7 @@ for(const role of ['owner','manager','administrator'] as const)test(`@desktop @p
   await expect(editor.getByRole('tab',{name:'Товар',exact:true})).toHaveAttribute('aria-selected','true');
   await expect(gallery).toBeFocused();await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('alt','plant.png');expect(f.uploadCount).toBe(0);
   await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await page.goto('/admin?section=products&product=1&editor=media');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
-  expect(f.uploadCount).toBe(1);const cover=f.media.find(photo=>photo.variantId===undefined&&photo.primary)!;expect(cover.url).toContain('uploaded=');
+  expect(f.uploadCount).toBe(1);expect(f.media.find(photo=>photo.id===7)?.url).toBe(adminProduct.image);const cover=f.media.find(photo=>photo.variantId===10&&photo.primary)!;expect(cover.url).toContain('uploaded=');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',cover.url);
   await gallery.locator('.editor-photo-item').filter({has:page.locator('img[src*="variant=10"]')}).getByRole('button',{name:/^Удалить фото /}).click();
   await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect.poll(()=>f.mutations.filter(req=>req.path.endsWith('editor-commit')).length).toBe(2);await page.goto('/admin?section=products&product=1&editor=media');

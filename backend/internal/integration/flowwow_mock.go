@@ -81,7 +81,7 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 			offer := fmt.Sprintf("STG-PRICE-%d", id-fixtureBase)
 			if _, exists := m.cards[offer]; !exists {
 				active := true
-				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Type: 1, SubCategoryID: 14, IsPostDelivery: true, Price: "1490.99", Discount: "0", Properties: map[string]any{"height": map[string]any{"val": 40, "measure": 3}}, Currency: "RUB", Stock: 1, IsActive: &active}
+				m.cards[offer] = FlowwowProduct{ProductID: id, OfferID: offer, Name: "Тестовый самшит", Images: []string{}, Type: 1, SubCategoryID: 14, IsPostDelivery: true, Price: "1490.99", Discount: "0", Properties: map[string]any{"height": map[string]any{"val": 40, "measure": 3}}, Currency: "RUB", Stock: 1, IsActive: &active}
 			}
 		}
 		items := []FlowwowProduct{}
