@@ -306,6 +306,9 @@ func main() {
 		prices := &integration.EditorPricePublisher{Flowwow: flowwowService.Client, Marketplaces: editorReferences, Saby: sabyProcurementClient, Avito: avitoService, Mock: cfg.CatalogPublicationMode == "mock"}
 		adminRepository.WithEditorPriceReader(prices)
 		editorPublisher = &integration.EditorPublisher{Cards: editorPublisher, Prices: prices}
+		for _, channel := range []string{"ozon", "wb", "flowwow"} {
+			go adminRepository.RunMarketplacePriceChecks(ctx, channel, logger)
+		}
 		go adminRepository.RunSeasonPackaging(ctx, logger)
 		go catalogeditor.RunPublisher(ctx, pool, editorPublisher, cfg.CatalogPublicationMode, logger)
 	}

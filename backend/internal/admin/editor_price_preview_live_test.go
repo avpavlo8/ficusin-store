@@ -2,8 +2,9 @@ package admin
 
 import (
 	"context"
-
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -140,6 +141,13 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 			}
 			exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
 			prices["wb"] = line.NextMinor
+			var observed MarketplacePriceObservation
+			must(repo.checkMarketplacePrice(ctx, v, "wb", &observed))
+			var jobs int
+			must(pool.QueryRow(ctx, "SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb'", v).Scan(&jobs))
+			if observed.Status != "matches" || jobs != 0 {
+				t.Fatalf("matching WB seller price scheduled an update: %+v, jobs=%d", observed, jobs)
+			}
 			same, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{change})
 			must(err)
 			if len(same.Prices) != 0 {
@@ -165,7 +173,7 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if len(preview.Prices) != 1 {
 			t.Fatalf("manual price not compared: %+v", preview)
 		}
-		conf := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "manual", WBPrice: "2345", Marketplace: EditorMarketplace{Ozon: EditorChannel{PublicationPaused: true}}, Flowwow: EditorChannel{PublicationPaused: true}}}}
+		conf := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "manual", WBPrice: "2345", PriceSyncExcluded: []string{"wb"}, Marketplace: EditorMarketplace{Ozon: EditorChannel{PublicationPaused: true}}, Flowwow: EditorChannel{PublicationPaused: true}}}}
 		must(pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&rev, &saveID))
 		cmd := EditorCommit{Base: &rev, SaveID: saveID, Config: &conf}
 		if _, err = repo.CommitEditor(ctx, actor, product.ID, cmd); err == nil {
@@ -192,6 +200,67 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		t.Fatal(preview)
 	}
 	exec("INSERT INTO flowwow_item_tariffs VALUES('unit-test',119,false,1100,250,2200,'fixture only',now(),20)")
+	t.Run("hourly comparison fixes each marketplace and respects opt-outs before dispatch", func(t *testing.T) {
+		for _, ch := range []string{"wb", "ozon", "flowwow"} {
+			must(repo.checkMarketplacePrice(ctx, v, ch, &MarketplacePriceObservation{}))
+			must(repo.checkMarketplacePrice(ctx, v, ch, &MarketplacePriceObservation{}))
+			var jobs int
+			must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel=$2 AND status='queued' AND created_by IS NULL AND payload#>>'{price,automatic}'='true'`, v, ch).Scan(&jobs))
+			if jobs != 1 {
+				t.Fatalf("%s: expected exactly one automatic job, got %d", ch, jobs)
+			}
+		}
+		plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "auto", PriceSyncExcluded: []string{"wb"}}}}
+		exec("INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,$2) ON CONFLICT(product_id) DO UPDATE SET config=excluded.config", product.ID, plan)
+		var pending ce.Request
+		must(pool.QueryRow(ctx, "SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='queued'", v).Scan(&pending))
+		reason, err := ce.PriceSnapshotCurrent(ctx, pool, pending, "wb", "mock", "formula")
+		must(err)
+		if reason == "" {
+			t.Fatal("queued WB write survived opt-out")
+		}
+		exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
+		must(repo.checkMarketplacePrice(ctx, v, "ozon", &MarketplacePriceObservation{}))
+		var channels []string
+		must(pool.QueryRow(ctx, "SELECT array_agg(channel) FROM catalog_editor_price_publications WHERE variant_id=$1", v).Scan(&channels))
+		if len(channels) != 1 || channels[0] != "ozon" {
+			t.Fatalf("opt-out affected wrong channels: %v", channels)
+		}
+		exec("UPDATE marketplace_price_checks SET due_at=now()+interval '1 hour' WHERE variant_id=$1", v)
+		exec("UPDATE product_variants SET base_price_minor=base_price_minor WHERE id=$1", v)
+		var due int
+		must(pool.QueryRow(ctx, "SELECT count(*) FROM marketplace_price_checks WHERE variant_id=$1 AND due_at<=now()", v).Scan(&due))
+		if due != 3 {
+			t.Fatalf("site write scheduled %d checks", due)
+		}
+		originalOzon := prices["ozon"]
+		defer func() { prices["ozon"] = originalOzon }()
+		var queuedOzon ce.Request
+		must(pool.QueryRow(ctx, "SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='ozon'", v).Scan(&queuedOzon))
+		prices["ozon"] = queuedOzon.Price.PriceMinor
+		workerCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			repo.RunMarketplacePriceChecks(workerCtx, "ozon", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}()
+		defer func() { stop(); <-done }()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var hourly bool
+			must(pool.QueryRow(ctx, `SELECT COALESCE(last_checked_at IS NOT NULL AND observation->>'status'='matches' AND observation->>'targetMinor'=observation->>'sellerMinor' AND message='' AND due_at BETWEEN last_checked_at+interval '59 minutes' AND last_checked_at+interval '61 minutes',false) FROM marketplace_price_checks WHERE variant_id=$1 AND channel='ozon'`, v).Scan(&hourly))
+			if hourly {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("worker did not schedule the next hourly check")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
+		exec("DELETE FROM catalog_editor_plans WHERE product_id=$1", product.ID)
+	})
 	preview, e = repo.PreviewEditorPrices(ctx, actor, product.ID, changes)
 	must(e)
 	if len(preview.Prices) != 3 {

@@ -32,14 +32,15 @@ type EditorGallery struct {
 	Photos    []EditorPhotoRef `json:"photos"`
 }
 type EditorCommit struct {
-	PriceApproval string          `json:"priceApproval,omitempty"`
-	SaveID        string          `json:"saveId"`
-	Base          *int64          `json:"baseRevision"`
-	Product       ProductUpdate   `json:"product"`
-	Galleries     []EditorGallery `json:"galleries"`
-	Remove        []int64         `json:"remove"`
-	Collections   map[int64]bool  `json:"collections"`
-	Config        *EditorPlan     `json:"config"`
+	PreserveManualWB []int64         `json:"preserveManualWB,omitempty"`
+	PriceApproval    string          `json:"priceApproval,omitempty"`
+	SaveID           string          `json:"saveId"`
+	Base             *int64          `json:"baseRevision"`
+	Product          ProductUpdate   `json:"product"`
+	Galleries        []EditorGallery `json:"galleries"`
+	Remove           []int64         `json:"remove"`
+	Collections      map[int64]bool  `json:"collections"`
+	Config           *EditorPlan     `json:"config"`
 }
 type EditorCommitResult struct {
 	Product    Product         `json:"product"`
@@ -249,6 +250,10 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		return result, err
 	}
 	if err = r.queueEditorPrices(ctx, tx, actor, id, confirmedPrices); err != nil {
+		return result, err
+	}
+	// Recalculate after changes to packaging, marketplace links or automatic mode too.
+	if _, err = tx.Exec(ctx, `UPDATE marketplace_price_checks SET due_at='-infinity' WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL)`, id); err != nil {
 		return result, err
 	}
 	if err = r.queueSavedSabyPrices(ctx, tx, actor, id); err != nil {

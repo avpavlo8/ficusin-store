@@ -33,6 +33,8 @@ export type DraftVariant = {
   // an explicit choice that a late editor-plan response must not replace.
   sabyEditorTouched?: SabyEditorTouched;
   removePending?: boolean;
+  manualWBPriceEdited?: boolean;
+  priceSyncExcluded?: string[];
   marketplacePriceMode?: "auto" | "manual";
   id: string;
   serverId?: number;

@@ -1018,7 +1018,7 @@ func insertAudit(ctx context.Context, executor interface {
 	_, err := executor.Exec(ctx, `
 		INSERT INTO admin_audit_log(
 			actor_customer_id, actor_role, action, entity_type, entity_id, before_data, after_data
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		) VALUES (NULLIF($1::bigint,0), $2, $3, $4, $5, $6, $7)
 	`, actor.CustomerID, actor.Role, action, entityType, entityID, beforeJSON, afterJSON)
 	if err != nil {
 		return fmt.Errorf("write admin audit: %w", err)

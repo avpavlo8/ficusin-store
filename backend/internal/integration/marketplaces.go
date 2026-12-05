@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 )
 
@@ -631,7 +632,7 @@ func (executor *MarketplaceExecutor) readWBProductPrices(ctx context.Context, ar
 		if size.Discounted == nil || *size.Discounted <= 0 {
 			return nil, nil
 		}
-		prices = append(prices, float64(*size.Discounted))
+		prices = append(prices, money.Rubles(int64(*size.Discounted)))
 	}
 	return prices, nil
 }

@@ -61,6 +61,7 @@ type EditorVariantPlan struct {
 	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
 	wbInitialPrice     *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
 	ArticleSelections  map[string]string             `json:"articleSelections,omitempty"`
+	PriceSyncExcluded  []string                      `json:"priceSyncExcluded,omitempty"`
 	PriceMode          string                        `json:"priceMode,omitempty"`
 	Flowwow            EditorChannel                 `json:"flowwow"`
 	VariantID          int64                         `json:"variantId"`
@@ -105,19 +106,28 @@ type EditorPublication struct {
 	Message              string                  `json:"message"`
 }
 type EditorPlanView struct {
-	ArticleCandidates map[int64]map[string][]string `json:"articleCandidates,omitempty"`
-	Articles          map[int64]map[string]string   `json:"articles"`
-	SabyLinks         map[int64]EditorSabyLink      `json:"sabyLinks"`
-	Links             map[int64]map[string]string   `json:"links"`
-	Config            EditorPlan                    `json:"config"`
-	Publications      []EditorPublication           `json:"publications"`
-	Barcodes          map[int64]string              `json:"barcodes"`
-	PublicationMode   string                        `json:"publicationMode"`
+	PriceChecks        map[int64]map[string]MarketplacePriceObservation `json:"priceChecks,omitempty"`
+	PriceCheckMessages map[int64]map[string]string                      `json:"priceCheckMessages,omitempty"`
+	ArticleCandidates  map[int64]map[string][]string                    `json:"articleCandidates,omitempty"`
+	Articles           map[int64]map[string]string                      `json:"articles"`
+	SabyLinks          map[int64]EditorSabyLink                         `json:"sabyLinks"`
+	Links              map[int64]map[string]string                      `json:"links"`
+	Config             EditorPlan                                       `json:"config"`
+	Publications       []EditorPublication                              `json:"publications"`
+	Barcodes           map[int64]string                                 `json:"barcodes"`
+	PublicationMode    string                                           `json:"publicationMode"`
 }
 
 func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64) (EditorPlanView, error) {
 	view := EditorPlanView{Articles: map[int64]map[string]string{}, Config: EditorPlan{Variants: []EditorVariantPlan{}}, Publications: []EditorPublication{}, Barcodes: map[int64]string{}, PublicationMode: r.editorPublicationMode, Links: map[int64]map[string]string{}}
 	var err error
+	err = r.pool.QueryRow(ctx, `SELECT COALESCE(jsonb_object_agg(variant_id,messages),'{}'),COALESCE(jsonb_object_agg(variant_id,checks),'{}') FROM (
+ SELECT c.variant_id,jsonb_object_agg(c.channel,c.message) FILTER (WHERE c.message<>'') messages,jsonb_object_agg(c.channel,c.observation) checks FROM marketplace_price_checks c
+ JOIN product_variants v ON v.id=c.variant_id WHERE v.product_id=$1 AND (c.message<>'' OR c.observation<>'{}'::jsonb) AND marketplace_price_auto_enabled(v.id,c.channel)
+ GROUP BY c.variant_id) checks`, productID).Scan(&view.PriceCheckMessages, &view.PriceChecks)
+	if err != nil {
+		return view, err
+	}
 	view.SabyLinks, err = r.readEditorSabyLinks(ctx, productID)
 	if err != nil {
 		return view, err
@@ -268,6 +278,11 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			return fmt.Errorf("%w: проверьте варианты товара", ErrInvalidInput)
 		}
 		seen[v.VariantID] = true
+		for _, channel := range v.PriceSyncExcluded {
+			if channel != "wb" && channel != "ozon" && channel != "flowwow" {
+				return ErrInvalidInput
+			}
+		}
 		if v.PhotoOrder != nil {
 			if len(*v.PhotoOrder) > 500 {
 				return fmt.Errorf("%w: допускается до 500 фотографий размера", ErrInvalidInput)

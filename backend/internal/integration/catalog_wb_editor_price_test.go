@@ -81,12 +81,12 @@ func TestWBPriceReaderDistinguishesUnpricedCardFromIncompleteResponse(t *testing
 		name, reply   string
 		unset, failed bool
 	}{
-		{"zero", `[{"nmID":123,"sizes":[{"price":0,"discountedPrice":0}]}]`, true, false},
+		{"zero", `[{"nmID":123,"currencyIsoCode4217":"RUB","discount":0,"clubDiscount":0,"sizes":[{"price":0,"discountedPrice":0,"clubDiscountedPrice":0}]}]`, true, false},
 		{"missing", `[]`, false, true},
-		{"another card", `[{"nmID":124,"sizes":[{"price":0,"discountedPrice":0}]}]`, false, true},
-		{"empty", `[{"nmID":123,"sizes":[]}]`, false, true},
-		{"unknown", `[{"nmID":123,"sizes":[{}]}]`, false, true},
-		{"multiple prices", `[{"nmID":123,"sizes":[{"price":0,"discountedPrice":0},{"price":100,"discountedPrice":100}]}]`, false, true},
+		{"another card", `[{"nmID":124,"sizes":[{"price":0,"discountedPrice":0,"clubDiscountedPrice":0}]}]`, false, true},
+		{"empty", `[{"nmID":123,"currencyIsoCode4217":"RUB","discount":0,"clubDiscount":0,"sizes":[]}]`, false, true},
+		{"unknown", `[{"nmID":123,"currencyIsoCode4217":"RUB","discount":0,"clubDiscount":0,"sizes":[{}]}]`, false, true},
+		{"multiple prices", `[{"nmID":123,"currencyIsoCode4217":"RUB","discount":0,"clubDiscount":0,"sizes":[{"price":0,"discountedPrice":0,"clubDiscountedPrice":0},{"price":100,"discountedPrice":100,"clubDiscountedPrice":100}]}]`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := NewMockCatalog().Executor

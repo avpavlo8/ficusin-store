@@ -1489,7 +1489,7 @@ test("@desktop @phone arithmetic mismatch blocks costing while receipt sizes sta
  await expect(page.getByLabel('Материалы на отправление, ₽')).toHaveValue('100');
  });
 
- test("@desktop @phone completed supply publishes the selected channel from one list",async({page})=>{
+ test("@desktop @phone completed supply shows calculated channel prices without a separate marketplace export",async({page})=>{
  await mockProcurement(page,{unified:true,unifiedReceived:true});
  await page.goto('/admin?section=procurement&order=4');
  await page.getByLabel("Фильтр строк закупки",{exact:true}).click();
@@ -1498,8 +1498,7 @@ test("@desktop @phone arithmetic mismatch blocks costing while receipt sizes sta
  const list=dialog.getByRole('table',{name:'Изменения цен и размеров по каналам'});
  await expect(list.getByRole('columnheader')).toHaveText(['Растение','Сайт','СБИС','Ozon','Wildberries','Flowwow']);
  await expect(list.getByRole('row').filter({hasText:'Unified plant D12'})).toContainText('2 191');
- await dialog.getByRole('button',{name:'Выгрузить на Ozon',exact:true}).click();
- await expect(dialog.getByRole('region',{name:'Последняя выгрузка в Ozon'})).toContainText('Выгружено · 1');
+ await expect(dialog.getByRole('button',{name:'Выгрузить на Ozon',exact:true})).toHaveCount(0);
  await expect(dialog.locator('#procurement-action-history')).toBeHidden();
  await expect(list).toBeVisible();
  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
@@ -1519,13 +1518,7 @@ test("@desktop @phone marketplace prices separate pending work, skipped plants a
   await expect(table.getByRole("row").filter({hasText:"Араукария"})).not.toContainText("норматив");
   await expect(table.getByRole("row").filter({hasText:"Ликуала"})).toContainText("40 л");
   const ozonButton=order.getByRole("button",{name:"Выгрузить на Ozon",exact:true});
-  await expect(ozonButton).toBeEnabled();
-  await ozonButton.click();
-  const ozon=order.getByRole("region",{name:"Последняя выгрузка в Ozon"});
-  await expect(ozon).toContainText("Выгружено · 1");
-  await ozon.getByText("Пропущено · 2",{exact:true}).click();
-  await expect(ozon.getByText(/Араукария.*Нет связи/)).toBeVisible();
-  await expect(ozon.getByText(/Ликуала.*норматива Ozon/)).toBeVisible();
+  await expect(ozonButton).toHaveCount(0);
   await expect(wb).toContainText("В очереди · 1");
 });
 
@@ -1660,7 +1653,7 @@ test("@desktop создание закупки открывает состав �
   await expect(draft.getByLabel("Название у поставщика",{exact:true})).toHaveCount(2);
 });
 
-test("@desktop @phone Flowwow sends saved site prices only from the opened procurement price tab", async ({ page }) => {
+test("@desktop @phone procurement shows Flowwow prices without a separate export", async ({ page }) => {
   test.setTimeout(90_000);
   await mockProcurement(page, {flowwowPrices: "received", unified: true});
   let published = false;
@@ -1695,18 +1688,8 @@ test("@desktop @phone Flowwow sends saved site prices only from the opened procu
   const unlinked = order.getByRole("row").filter({hasText: "Тестовый фикус"}).locator('td[data-label="Flowwow"]');
   await expect(unlinked).toHaveText("Нет связи");
   const publish = order.getByRole("button", {name: "Выгрузить на Flowwow"});
-  await page.clock.install();
-  const afterPublish = page.waitForResponse(response =>
-    response.request().method() === "GET" && response.url().endsWith("/flowwow-prices"));
-  await publish.click();
-  await afterPublish;
-  await expect(cell).toContainText("В очереди");
-  await expect(publish).toBeDisabled();
-  await page.clock.runFor(250);
-  await page.clock.fastForward(30_001);
-  await expect(cell).toContainText("Цена совпадает", {timeout: 15000});
-  expect(queuedReads).toBeGreaterThanOrEqual(2);
-  expect(posts).toEqual([{fingerprint: "saved-prices-v1"}]);
+  await expect(publish).toHaveCount(0);
+  expect(posts).toHaveLength(0);
   expect(await page.evaluate(() => Reflect.get(window, "otherPriceWrites"))).toEqual([]);
   await expect(unlinked).toHaveText("Нет связи");
 });
@@ -1802,16 +1785,7 @@ test("@desktop @phone Flowwow shows persistent results and retries only failed p
   await page.reload();
   await expect(summary.getByText("В работе · 4", { exact: true })).toBeVisible();
   await expect(summary.getByText(/^Ошибки/)).toHaveCount(0);
-  await expect(publish).toBeEnabled();
-  const publicationToken = `preview-${reads}`;
-  expect(publicationToken).not.toBe(retryToken);
-  await publish.click();
-  await expect(summary.getByText("В работе · 5", { exact: true })).toBeVisible();
-  expect(posts).toEqual([
-    { fingerprint: retryToken, retryFailed: true },
-    { fingerprint: publicationToken },
-  ]);
-  expect(await page.evaluate(() => Reflect.get(window, "otherPriceWrites"))).toEqual([]);
+  await expect(publish).toHaveCount(0);
 });
 
 test("@desktop Flowwow preview without an edit token shows errors without allowing a retry", async ({
@@ -1831,34 +1805,8 @@ test("@desktop Flowwow preview without an edit token shows errors without allowi
   await expect(
     page.getByRole("button", { name: "Повторить ошибки Flowwow", exact: true }),
   ).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Выгрузить на Flowwow", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Выгрузить на Flowwow", exact: true })).toHaveCount(0);
   expect(posts).toBe(0);
-});
-
-test("@desktop Flowwow procurement refreshes a stale price preview before another explicit send", async ({page}) => {
-  test.setTimeout(90_000);
-  await mockProcurement(page, {flowwowPrices: "ready_to_receive"});
-  const posts: unknown[] = [];
-  let reads = 0;
-  await page.route("**/orders/4/flowwow-prices", async (route) => {
-    if (route.request().method() === "POST") {
-      posts.push(route.request().postDataJSON());
-      return route.fulfill({status: 409, json: {error: "Цены или связи Flowwow изменились."}});
-    }
-    reads++;
-    return route.fulfill({json: {
-      fingerprint: "preview-" + reads,
-      items: [{variantId: 921, name: "Папоротник", nextMinor: 52000, status: reads === 1 ? "ready" : "blocked", message: reads === 1 ? "" : "Проверьте цену на сайте"}],
-    }});
-  });
-  await page.goto("/admin?section=procurement&order=4#procurement-prices");
-  const button = page.getByRole("button", {name: "Выгрузить на Flowwow"});
-  await expect(button).toBeEnabled({timeout: 15000});
-  await button.click();
-  await expect(page.getByText(/Цены или связи Flowwow изменились/)).toBeVisible();
-  await expect(page.getByText("Проверьте цену на сайте")).toBeVisible();
-  await expect(button).toBeDisabled();
-  expect(posts).toEqual([{fingerprint: "preview-1"}]);
 });
 
 test("@desktop an empty Flowwow price preview finishes without offering an export", async ({page}) => {
@@ -1876,13 +1824,13 @@ test("@desktop an empty Flowwow price preview finishes without offering an expor
   const checking = page.getByText("Проверяем цены Flowwow…");
   try {
     await expect(checking).toBeVisible({timeout: 15000});
-    await expect(button).toBeDisabled();
+    await expect(button).toHaveCount(0);
     await expect(page.getByText("Нет сопоставленных растений для публикации.")).toHaveCount(0);
   } finally {
     finish();
   }
   await expect(checking).toBeHidden();
-  await expect(button).toBeDisabled();
+  await expect(button).toHaveCount(0);
   await expect(page.getByText("Нет сопоставленных растений для публикации.")).toBeVisible();
   expect(posts).toBe(0);
 });

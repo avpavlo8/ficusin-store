@@ -931,6 +931,17 @@ func (store *PostgresStore) ApproveBatch(ctx context.Context, actor Actor, batch
 	if staleSitePrices > 0 {
 		return ActionBatch{}, &UserFacingError{Message: "Цена на сайте изменилась после расчёта закупки. Пересчитайте закупку перед утверждением цены сайта."}
 	}
+	scheduledVariants := 0
+	if batchKind == "prices" && batchChannel == "site" {
+		ids, e := PricePublicationVariants(ctx, tx, orderID)
+		if e != nil {
+			return ActionBatch{}, e
+		}
+		scheduledVariants = len(ids)
+		if _, e = tx.Exec(ctx, "UPDATE marketplace_price_checks SET due_at='-infinity' WHERE variant_id=ANY($1)", ids); e != nil {
+			return ActionBatch{}, e
+		}
+	}
 	measurements := 0
 	if combined {
 		switch batchChannel {
@@ -944,7 +955,7 @@ func (store *PostgresStore) ApproveBatch(ctx context.Context, actor Actor, batch
 		if err != nil {
 			return ActionBatch{}, err
 		}
-		if measurements == 0 {
+		if measurements == 0 && scheduledVariants == 0 {
 			var prices bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM procurement_action_items WHERE batch_id=$1)`, batchID).Scan(&prices); err != nil {
 				return ActionBatch{}, err

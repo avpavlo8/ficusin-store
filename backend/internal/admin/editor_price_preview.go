@@ -50,7 +50,9 @@ type EditorPricePreview struct {
 	Warnings    []string          `json:"warnings,omitempty"`
 }
 type frozenSellerPrice struct {
+	SellerProtection bool
 	EditorPriceLine
+	Automatic                 bool
 	OptionalWB, UnavailableWB bool
 	WBRecovery                *WBPriceRecovery
 	ManualWBMinor             *int64
@@ -117,7 +119,10 @@ func retailTargets(ctx context.Context, tx pgx.Tx, pid int64, changes []RetailPr
 				continue
 			}
 			target := links[channel]
-			skip := plans[v.VariantID].PublicationPaused(channel)
+			plan := plans[v.VariantID]
+			manualWB := channel == "wb" && v.WBPriceMinor != nil
+			excludedAuto := plan.PriceMode != "manual" && !manualWB && slices.Contains(plan.PriceSyncExcluded, channel)
+			skip := plan.PublicationPaused(channel) || excludedAuto || plan.PriceMode == "manual" && channel != "wb"
 			if v.ExcludedChannels != nil {
 				skip = slices.Contains(v.ExcludedChannels, channel)
 			}
@@ -180,6 +185,21 @@ func sameManualWBPrice(plan EditorVariantPlan, minor int64) bool {
 	}
 	saved, err := money.Minor(price)
 	return err == nil && saved == minor
+}
+
+// A seller can keep a higher reference price and still receive the target amount through an active campaign.
+func (f *frozenSellerPrice) compareProtection(remote ce.SellerPrice) {
+	if f.ManualWBMinor != nil || f.WBRecovery != nil {
+		return
+	}
+	atTarget := remote.Minor == f.NextMinor
+	if f.Channel == "ozon" && remote.Minor >= f.NextMinor && remote.PromotionMinor > 0 && remote.PromotionMinor <= f.NextMinor {
+		atTarget = true
+		if remote.PromotionMinor == f.NextMinor {
+			f.PreviousMinor = f.NextMinor
+		}
+	}
+	f.SellerProtection = atTarget && remote.NeedsProtection(f.Channel, f.NextMinor)
 }
 
 func fillSellerCalculation(ctx context.Context, q ce.PriceQuery, f *frozenSellerPrice, attributes map[string]any) error {
@@ -335,6 +355,7 @@ func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Contex
 			addWarning("Для категории Flowwow нет подтверждённого тарифа магазина. Цена на Flowwow останется прежней.")
 			continue
 		}
+		f.compareProtection(remote)
 		if f.PreviousMinor != f.NextMinor {
 			out.Prices = append(out.Prices, f.EditorPriceLine)
 		}
@@ -392,7 +413,11 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 			}
 			change.ExcludedChannels = []string{}
 			for ch, config := range map[string]EditorChannel{"wb": row.Marketplace.WB, "ozon": row.Marketplace.Ozon, "flowwow": row.Flowwow} {
-				if config.PublicationPaused || config.ReplaceLink {
+				excluded := slices.Contains(row.PriceSyncExcluded, ch)
+				if row.PriceMode == "manual" {
+					excluded = ch != "wb" || slices.Contains(in.PreserveManualWB, row.VariantID)
+				}
+				if config.PublicationPaused || config.ReplaceLink || excluded {
 					change.ExcludedChannels = append(change.ExcludedChannels, ch)
 				}
 			}
@@ -439,6 +464,12 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 			return nil, fmt.Errorf("%w: вариант или связь с площадкой изменились", ErrInvalidInput)
 		}
 	}
+	for i := range frozen {
+		f := &frozen[i]
+		if f.WBRecovery == nil && f.ManualWBMinor == nil {
+			f.Automatic = true
+		}
+	}
 	return frozen, nil
 }
 func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, actor Actor, pid int64, rows []frozenSellerPrice) error {
@@ -458,10 +489,10 @@ func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, a
 				return e
 			}
 		}
-		if f.Amount == 0 || f.NextMinor == f.PreviousMinor || f.WBRecovery != nil && f.Target == "" {
+		if f.Amount == 0 || (f.NextMinor == f.PreviousMinor && !(f.Automatic && f.SellerProtection)) || f.WBRecovery != nil && f.Target == "" {
 			continue
 		}
-		req := ce.Request{Action: "price", ProductID: pid, VariantID: f.VariantID, PriceMinor: f.Retail, ExistingID: f.Offer, Price: &ce.PriceRequest{AfterContent: true, TargetID: f.Target, PriceMinor: f.Amount, PreviousMinor: &f.PreviousMinor, FlowwowShop: f.Shop, FlowwowCategory: f.Category}}
+		req := ce.Request{Action: "price", ProductID: pid, VariantID: f.VariantID, PriceMinor: f.Retail, ExistingID: f.Offer, Price: &ce.PriceRequest{SellerProtection: f.SellerProtection && f.Automatic, Automatic: f.Automatic, AfterContent: true, TargetID: f.Target, PriceMinor: f.Amount, PreviousMinor: &f.PreviousMinor, FlowwowShop: f.Shop, FlowwowCategory: f.Category}}
 		if f.Channel != "flowwow" {
 			req.Price.CompareAtMinor = &f.Compare
 		}
@@ -499,6 +530,14 @@ func queueConfirmedMarketplacePrice(ctx context.Context, tx pgx.Tx, actor Actor,
 	if err != nil {
 		return 0, err
 	}
+	// A fresh card save can replace an automatic command that has never been sent.
+	if actor.CustomerID != 0 {
+		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now(),message='Заменено сохранением карточки'
+ WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND status='queued'
+ AND progress='{}' AND attempts=0 AND payload#>>'{price,automatic}'='true' AND payload<>$5::jsonb`, mode, channel, target, req.VariantID, raw); err != nil {
+			return 0, err
+		}
+	}
 	var identical bool
 	err = tx.QueryRow(ctx, `SELECT id, payload=$4::jsonb AND price_origin=$5
 		FROM catalog_editor_price_publications WHERE execution_mode=$1 AND channel=$2 AND target_id=$3
@@ -519,7 +558,7 @@ func queueConfirmedMarketplacePrice(ctx context.Context, tx pgx.Tx, actor Actor,
 	err = tx.QueryRow(ctx, `INSERT INTO catalog_editor_price_publications
 		(product_id,variant_id,channel,target_id,expected_site_price_minor,price_minor,compare_at_minor,payload,fingerprint,price_origin,
 		 created_by,status,execution_mode,approved_by,approved_at,next_attempt_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,encode(sha256(convert_to($8::jsonb::text,'UTF8')),'hex'),$9,$10,'queued',$11,$10,NOW(),NOW())
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,encode(sha256(convert_to($8::jsonb::text,'UTF8')),'hex'),$9,NULLIF($10::bigint,0),'queued',$11,NULLIF($10::bigint,0),NOW(),NOW())
 		RETURNING id`, req.ProductID, req.VariantID, channel, target, req.PriceMinor, req.Price.PriceMinor, req.Price.CompareAtMinor, raw, origin, actor.CustomerID, mode).Scan(&id)
 	if err != nil {
 		return 0, err

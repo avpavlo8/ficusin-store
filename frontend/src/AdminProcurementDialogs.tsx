@@ -1548,7 +1548,7 @@ export function ProcurementOrderDetailDialog({
         { method: "POST" },
       );
       if (channel === "site") {
-        note("Изменения применены.");
+        note("Изменения применены. Автоматические цены площадок поставлены на сверку.");
       } else {
         note(
           batch.items.length ? "Запрос на выгрузку цен принят." : "Выгрузка цен не требуется.",

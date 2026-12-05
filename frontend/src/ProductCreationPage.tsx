@@ -272,6 +272,12 @@ export function ProductCreationPage({
   }, [productId, tab, publicationMode]);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [priceChecksByVariant, setPriceChecksByVariant] = useState<
+    Record<string, Record<string, { sellerMinor?: number; targetMinor?: number; status?: string }>>
+  >({});
+  const [priceCheckMessages, setPriceCheckMessages] = useState<
+    Record<string, Record<string, string>>
+  >({});
   const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
   const [saving, setSaving] = useState(false);
 
@@ -526,6 +532,7 @@ export function ProductCreationPage({
           variants: Array<{
             variantId: number;
             priceMode?: "auto" | "manual";
+            priceSyncExcluded?: string[];
             photoOrder?: PhotoOrder;
             ozonPrice: string;
             wbPrice: string;
@@ -546,6 +553,8 @@ export function ProductCreationPage({
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
         articleCandidates?: Record<string, Partial<Record<"wb" | "ozon", string[]>>>;
         articles?: Record<string, Partial<Record<"wb" | "ozon", string>>>;
+        priceChecks?: typeof priceChecksByVariant;
+        priceCheckMessages?: Record<string, Record<string, string>>;
         sabyLinks?: Record<string, SabyReadLink>;
         publicationMode: string;
         barcodes: Record<string, string>;
@@ -553,6 +562,8 @@ export function ProductCreationPage({
         .then((data) => {
           if (!active) return;
           setPlanState("ready");
+          setPriceChecksByVariant(data.priceChecks || {});
+          setPriceCheckMessages(data.priceCheckMessages || {});
           setChannelLinks(data.links || {});
           setArticleCandidates(data.articleCandidates || {});
           setSabyLinks(data.sabyLinks || {});
@@ -640,6 +651,7 @@ export function ProductCreationPage({
                 : {}),
               photoOrder: row.photoOrderEdited ? row.photoOrder : saved?.photoOrder,
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
+              priceSyncExcluded: row.priceSyncExcluded ?? saved?.priceSyncExcluded,
               marketplace,
               marketplaceInitialized: row.marketplaceInitialized || Boolean(saved?.marketplace),
               flowwow: (() => {
@@ -1431,7 +1443,12 @@ export function ProductCreationPage({
           const retailChanged = sitePriceMinor !== Math.round(old.price * 100);
           const excludedChannels = (["wb", "ozon", "flowwow"] as const).filter((ch) => {
             const config = ch === "flowwow" ? item.flowwow : item.marketplace[ch];
-            return config?.publicationPaused || config?.replaceLink;
+            return (
+              config?.publicationPaused ||
+              config?.replaceLink ||
+              (item.marketplacePriceMode !== "manual" && item.priceSyncExcluded?.includes(ch)) ||
+              (item.marketplacePriceMode === "manual" && (ch !== "wb" || !item.manualWBPriceEdited))
+            );
           });
           const wbLink = channelLinks[String(old.id)]?.wb;
           const wb = item.marketplace.wb;
@@ -1492,7 +1509,7 @@ export function ProductCreationPage({
           }
           if (!Array.isArray(preview.prices) || (preview.prices.length && !preview.fingerprint))
             throw new Error("Площадка не подтвердила расчёт цен. Сохраните ещё раз.");
-          if (preview.prices.length) {
+          if (preview.prices.length && priceChecks.some((check) => check.wbRecovery)) {
             setPricePreview(preview);
             return;
           }
@@ -1760,6 +1777,7 @@ export function ProductCreationPage({
           variantId: variantIds.get(row.id)!,
           photoOrder: projection.get(row.id)?.order ?? row.photoOrder,
           priceMode: row.marketplacePriceMode || "auto",
+          priceSyncExcluded: row.priceSyncExcluded,
           saby: sabyOf(row),
           marketplace: marketplaceOf(row),
           articleSelections: Object.fromEntries(
@@ -1840,6 +1858,14 @@ export function ProductCreationPage({
           saveId,
           baseRevision,
           ...(priceApproval && { priceApproval }),
+          preserveManualWB: variants
+            .filter(
+              (item) =>
+                item.serverId &&
+                item.marketplacePriceMode === "manual" &&
+                !item.manualWBPriceEdited,
+            )
+            .map((item) => item.serverId),
           product: body,
           remove: removed.map((row) => row.serverId),
           galleries,
@@ -2060,6 +2086,7 @@ export function ProductCreationPage({
           }
           onChange={(event) =>
             changeVariant({
+              ...(provider === "wb" && { manualWBPriceEdited: true }),
               [provider]: { ...(variant[provider] || draft[provider]), price: event.target.value },
             })
           }
@@ -2683,12 +2710,75 @@ export function ProductCreationPage({
                         key={mode}
                         disabled={!canManage}
                         aria-pressed={(variant.marketplacePriceMode || "auto") === mode}
-                        onClick={() => changeVariant({ marketplacePriceMode: mode })}
+                        onClick={() =>
+                          changeVariant({
+                            marketplacePriceMode: mode,
+                            ...(variant.marketplacePriceMode !== mode && {
+                              manualWBPriceEdited: false,
+                            }),
+                          })
+                        }
                       >
                         {label}
                       </button>
                     ))}
                   </div>
+                  {!manualMarketplacePrices && (
+                    <fieldset className="editor-price-sync-channels" disabled={!canManage}>
+                      <legend>Автоматически обновлять цену</legend>
+                      {(
+                        [
+                          ["ozon", "Ozon"],
+                          ["wb", "Wildberries"],
+                          ["flowwow", "Flowwow"],
+                        ] as const
+                      ).map(([channel, label]) => (
+                        <label key={channel}>
+                          <input
+                            type="checkbox"
+                            checked={!variant.priceSyncExcluded?.includes(channel)}
+                            onChange={({ target }) =>
+                              changeVariant({
+                                priceSyncExcluded: target.checked
+                                  ? (variant.priceSyncExcluded || []).filter((c) => c !== channel)
+                                  : [...(variant.priceSyncExcluded || []), channel],
+                              })
+                            }
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  {Object.entries(priceChecksByVariant[String(variant.serverId)] || {}).map(
+                    ([channel, check]) => (
+                      <p className="editor-secondary" key={channel}>
+                        {{ wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel] ||
+                          channel}{" "}
+                        · По расчёту{" "}
+                        {check.targetMinor
+                          ? (check.targetMinor / 100).toLocaleString("ru-RU") + " ₽"
+                          : "—"}{" "}
+                        · Цена продавца{" "}
+                        {check.sellerMinor === undefined
+                          ? "—"
+                          : (check.sellerMinor / 100).toLocaleString("ru-RU") + " ₽"}{" "}
+                        ·{" "}
+                        {check.status === "matches"
+                          ? "Цена подтверждена"
+                          : check.status === "queued"
+                            ? "Ожидает подтверждения площадки"
+                            : "Требует проверки"}
+                      </p>
+                    ),
+                  )}
+                  {Object.entries(priceCheckMessages[String(variant.serverId)] || {}).map(
+                    ([channel, message]) => (
+                      <p className="editor-secondary" key={channel}>
+                        {channel.toUpperCase()} · {message}
+                      </p>
+                    ),
+                  )}
                   <div className="editor-marketplace-pricing-status" role="status">
                     {variant.removePending ? (
                       "Вариант будет удалён или архивирован после сохранения"

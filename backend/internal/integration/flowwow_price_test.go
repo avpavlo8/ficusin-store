@@ -53,6 +53,24 @@ func TestConfirmedFlowwowPriceReadsAndChangesOnlyPrice(t *testing.T) {
 	if e != nil || actual == nil || fmt.Sprint(actual.ProductID) != remote || !flowwowPriceEqual(actual.Price, 147800) || actual.Name != product.Name || actual.Stock != 5 {
 		t.Fatal(actual, e)
 	}
+	// A seller discount on the card lowers proceeds even when the published base is unchanged.
+	if _, e = c.batch(ctx, "PUT", "prices/put", "offers", map[string]any{"offerId": product.SKU, "price": "1478.00", "discount": "10"}); e != nil {
+		t.Fatal(e)
+	}
+	discounted, e := seller.ReadSellerPrice(ctx, "flowwow", remote, product.SKU)
+	if e != nil || discounted.Minor != 133020 {
+		t.Fatalf("effective price: %+v %v", discounted, e)
+	}
+	req.Price.PreviousMinor = &discounted.Minor
+	req.Price.Automatic = true
+	if runDiscountSteps(t, seller, "flowwow", req) != "synced" {
+		t.Fatal("discount not reconciled")
+	}
+	actual, e = c.find(ctx, product.SKU, remote)
+	if e != nil || actual.Discount != "0" || actual.Price != "1478.00" {
+		t.Fatalf("unexpected protected price: %+v %v", actual, e)
+	}
+
 }
 
 func TestFlowwowPricesBatchChecksEachLinkedSize(t *testing.T) {

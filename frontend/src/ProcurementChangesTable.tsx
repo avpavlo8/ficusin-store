@@ -16,8 +16,8 @@ import type {
 const channels = [
   { id: "site", name: "Сайт", action: "Сохранить на сайте" },
   { id: "saby_price", name: "СБИС", action: "Скачать цены для СБИС" },
-  { id: "ozon", name: "Ozon", action: "Выгрузить на Ozon" },
-  { id: "wb", name: "Wildberries", action: "Выгрузить на Wildberries" },
+  { id: "ozon", name: "Ozon" },
+  { id: "wb", name: "Wildberries" },
 ] as const;
 
 type Channel = (typeof channels)[number]["id"];
@@ -371,27 +371,6 @@ export default function ProcurementChangesTable({
   const priceJobs = detail.batches.flatMap((batch) =>
     batch.kind === "prices" && batch.status !== "cancelled" ? batch.items : [],
   );
-  const canPublish = (channel: Channel) =>
-    ready
-      ? detail.validation.canPrepareActions
-      : channel === "saby_price" ||
-        ((channel === "ozon" || channel === "wb") &&
-          Boolean(
-            detail.unifiedPreview?.lines.some((line) => {
-              const quote = line.quotes[channel];
-              const linked =
-                line.marketplaceLinks?.[channel] ??
-                plants.find((row) => row.line?.canonicalVariantId === line.variantId)?.line
-                  ?.publicationValues?.[channel]?.linked;
-              return (
-                line.variantId > 0 &&
-                linked !== false &&
-                (quote?.priceRub ?? 0) > 0 &&
-                (quote?.contributionRub ?? 0) > 0 &&
-                !quote?.missing?.length
-              );
-            }),
-          ));
   return (
     <section className="procurement-price-review" aria-labelledby={heading}>
       <div className="procurement-changes-heading">
@@ -410,26 +389,25 @@ export default function ProcurementChangesTable({
         )}
       </div>
       <div className="procurement-price-channels">
-        {channels.map(({ id, action }) => (
-          <button
-            key={id}
-            type="button"
-            className={id === "site" ? "admin-primary" : undefined}
-            disabled={
-              saving ||
-              !canPublish(id) ||
-              priceJobs.some(
-                (item) => item.channel === id && ["queued", "processing"].includes(item.status),
-              )
-            }
-            onClick={() => onPublish(id)}
-          >
-            {action}
-          </button>
-        ))}
-        <button type="button" disabled={saving || !flowwow.canSend} onClick={flowwow.publish}>
-          Выгрузить на Flowwow
-        </button>
+        {channels
+          .filter((channel) => "action" in channel)
+          .map(({ id, action }) => (
+            <button
+              key={id}
+              type="button"
+              className={id === "site" ? "admin-primary" : undefined}
+              disabled={
+                saving ||
+                !(ready ? detail.validation.canPrepareActions : id === "saby_price") ||
+                priceJobs.some(
+                  (item) => item.channel === id && ["queued", "processing"].includes(item.status),
+                )
+              }
+              onClick={() => onPublish(id)}
+            >
+              {action}
+            </button>
+          ))}
         {flowwow.hasFailures && (
           <button
             type="button"
@@ -472,13 +450,7 @@ export default function ProcurementChangesTable({
           </p>
         )}
         {flowwow.checking && <p>Проверяем цены Flowwow…</p>}
-        {flowwow.sending && (
-          <p>
-            {flowwow.sending === "failed"
-              ? "Flowwow · Повторяем отправку цен с ошибками…"
-              : "Flowwow · Отправляем цены…"}
-          </p>
-        )}
+        {flowwow.sending && <p>Flowwow · Повторяем отправку цен с ошибками…</p>}
         {["site", "saby_price", "ozon", "wb", "avito"].map((channel) => {
           const notice = notices[channel];
           const namedBatch =
@@ -600,8 +572,8 @@ export default function ProcurementChangesTable({
         </div>
       )}
       <small className="procurement-change-note">
-        Для СБИС цены выгружаются в XLSX. Цены Flowwow рассчитываются по сохранённой цене сайта.
-        Тире означает, что значение неизвестно.
+        «Сохранить на сайте» запускает сверку автоматических цен Ozon, Wildberries и Flowwow. Для
+        СБИС цены выгружаются в XLSX. Тире означает, что значение неизвестно.
       </small>
     </section>
   );
