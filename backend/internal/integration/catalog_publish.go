@@ -1190,8 +1190,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("queued", "Изменения фотографий отправлены в Wildberries. Проверяем результат")
 		}
 		return result("queued", "Фото отправлены в Wildberries. Устанавливаем цену.")
-	case "price":
-		id, _ := strconv.ParseInt(s.IDs.ProductID, 10, 64)
+	case "price", "price-readback":
 		price, e := catalogPrice(r.WBPrice)
 		if e != nil {
 			return ce.Result{}, e
@@ -1200,49 +1199,48 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if r.WBInitialPrice != nil {
 			base, discount = r.WBInitialPrice.BaseRubles, r.WBInitialPrice.Discount
 		}
-		var out struct {
-			Error     bool   `json:"error"`
-			ErrorText string `json:"errorText"`
-		}
-		if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": base, "discount": discount}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
-			if ambiguousCatalogError(e) {
-				s.Stage, s.Ambiguous = "price-readback", true
-				return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
+		if s.Stage == "price" {
+			id, err := strconv.ParseInt(s.IDs.ProductID, 10, 64)
+			if err != nil || id <= 0 {
+				return ce.Result{}, errors.New("для установки цены Wildberries нужен числовой nmID")
 			}
-			return ce.Result{}, e
-		}
-		if out.Error {
-			return ce.Result{}, errors.New(safeRemoteMessage(out.ErrorText))
-		}
-		s.Stage = "price-readback"
-		return result("queued", "Цена отправлена. Проверяем её применение.")
-	case "price-readback":
-		confirmed := false
-		if r.WBInitialPrice != nil {
-			var err error
-			confirmed, err = p.Executor.verifyWBPriceTuple(ctx, s.IDs.ProductID, r.WBInitialPrice.BaseRubles, r.WBInitialPrice.Discount)
-			if err != nil {
-				return ce.Result{}, err
+			var out struct {
+				Error     bool   `json:"error"`
+				ErrorText string `json:"errorText"`
 			}
-		} else {
-			prices, err := p.Executor.readWBProductPrices(ctx, s.IDs.ProductID)
-			if err != nil {
-				return ce.Result{}, err
-			}
-			wanted, _ := catalogPrice(r.WBPrice)
-			confirmed = len(prices) > 0
-			for _, price := range prices {
-				if math.Abs(price-math.Ceil(wanted)) > .01 {
-					confirmed = false
+			if e = p.Executor.request(ctx, http.MethodPost, p.Executor.wbBase+"/api/v2/upload/task", map[string]any{"data": []any{map[string]any{"nmID": id, "price": base, "discount": discount}}}, map[string]string{"Authorization": p.Executor.wbToken}, &out); e != nil {
+				if ambiguousCatalogError(e) {
+					s.Stage, s.Ambiguous = "price-readback", true
+					return result("queued", "Ответ Wildberries на загрузку цены потерян. Проверяем цену в карточке.")
+				}
+				var remote *remoteError
+				if !errors.As(e, &remote) || remote.Status != http.StatusBadRequest || json.Unmarshal([]byte(remote.Message), &out) != nil || !out.Error {
+					return ce.Result{}, e
 				}
 			}
+			if out.Error {
+				if !strings.EqualFold(strings.TrimSpace(out.ErrorText), "Specified prices and discounts are already set") {
+					if e != nil {
+						return ce.Result{}, e
+					}
+					return ce.Result{}, errors.New(safeRemoteMessage(out.ErrorText))
+				}
+				s.Stage = "price-readback"
+				return result("queued", "Wildberries сообщает, что цена и скидка уже установлены. Сверяем их в карточке.")
+			}
+			s.Stage = "price-readback"
+			return result("queued", "Цена отправлена. Проверяем её применение.")
+		}
+		confirmed, err := p.Executor.verifyWBPriceTuple(ctx, s.IDs.ProductID, base, discount)
+		if err != nil {
+			return ce.Result{}, err
 		}
 		if confirmed {
 			ids, err := p.lookup(ctx, ch, r.SellerArticle(ch), true)
 			if err != nil {
 				return ce.Result{}, err
 			}
-			if r.WBInitialPrice != nil && ids.ProductID != s.IDs.ProductID {
+			if ids.ProductID != s.IDs.ProductID {
 				return result("needs_attention", "Артикул на Wildberries указывает на другую карточку после проверки цены.")
 			}
 			if ids.ImageCount < len(r.Images) {
