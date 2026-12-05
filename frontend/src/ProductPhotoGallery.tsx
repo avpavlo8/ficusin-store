@@ -72,6 +72,13 @@ export function ProductPhotoGallery({
   cover,
   variantLabel,
   inherited,
+  marketplaceOnly,
+  onScope,
+  status,
+  onRefresh,
+  onReset,
+  onApply,
+  onMerge,
   busy,
   disabled = false,
   canRemove = () => true,
@@ -85,6 +92,13 @@ export function ProductPhotoGallery({
   cover?: DraftMedia;
   variantLabel: string;
   inherited: boolean;
+  marketplaceOnly?: Set<string>;
+  onScope?: (item: DraftMedia, flag: boolean) => void;
+  status?: string;
+  onRefresh?: () => void;
+  onReset?: () => void;
+  onApply?: () => void;
+  onMerge?: () => void;
   busy: boolean;
   disabled?: boolean;
   canRemove?: (item: DraftMedia) => boolean;
@@ -257,6 +271,37 @@ export function ProductPhotoGallery({
           {inherited ? " · общие фото" : ""}
         </span>
       </div>
+      {marketplaceOnly && (
+        <p className="editor-secondary">
+          На сайте обложкой станет первое фото без отметки «Только для МП». На площадках обложкой
+          станет первое фото в списке. Flowwow получит первые 6 фото.
+        </p>
+      )}
+      {status && (
+        <p role="status" className="editor-secondary">
+          {status}{" "}
+          {onRefresh && (
+            <button type="button" className="admin-action" onClick={onRefresh}>
+              Перечитать фото площадок
+            </button>
+          )}
+        </p>
+      )}
+      {onApply && (
+        <button type="button" className="admin-action" disabled={locked} onClick={onApply}>
+          Применить общий список
+        </button>
+      )}
+      {onMerge && (
+        <button type="button" className="admin-action" onClick={onMerge}>
+          Объединить с актуальными фото
+        </button>
+      )}
+      {onReset && (
+        <button type="button" className="admin-action" onClick={onReset}>
+          Сбросить выбор и перечитать фото
+        </button>
+      )}
       <div className="editor-gallery-thumbs">
         {photos.map((item, i) => (
           <div
@@ -310,6 +355,53 @@ export function ProductPhotoGallery({
             >
               <RemovePhotoIcon />
             </button>
+            {marketplaceOnly && item.type.startsWith("image/") && (
+              <div className="editor-photo-options">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={marketplaceOnly.has(item.id)}
+                    disabled={locked || !canRemove(item)}
+                    aria-label={`Только для МП: фото ${i + 1}`}
+                    onChange={(event) => onScope?.(item, event.target.checked)}
+                  />{" "}
+                  Только для МП
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    aria-label={`Сделать фото ${i + 1} обложкой`}
+                    title="На обложку"
+                    disabled={locked || i === 0}
+                    onClick={() => finish(item.id, null)}
+                  >
+                    ★
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Переместить фото ${i + 1} раньше`}
+                    title="Раньше"
+                    disabled={locked || i === 0}
+                    onClick={() => finish(item.id, items[i - 1].id)}
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Переместить фото ${i + 1} позже`}
+                    title="Позже"
+                    disabled={locked || i === items.length - 1}
+                    onClick={() => {
+                      const next = [...items];
+                      [next[i], next[i + 1]] = [next[i + 1], next[i]];
+                      onChange(next);
+                    }}
+                  >
+                    →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ))}
         <label

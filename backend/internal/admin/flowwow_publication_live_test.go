@@ -220,6 +220,49 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 			t.Fatalf("corrected selection did not resume: %s %v %+v", stage, cleared, job)
 		}
 	})
+	t.Run("variant photo order survives disconnected channels and feeds only its public subset to Saby", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		photos := []EditorOrderedPhoto{}
+		for i := range 7 {
+			photos = append(photos, EditorOrderedPhoto{URL: fmt.Sprintf("https://images.example.test/d9-%d.jpg", i), MarketplaceOnly: true})
+		}
+		first := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, PhotoOrder: &photos}}}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, first, true, true); err != nil {
+			t.Fatal(err)
+		}
+		var stored EditorPlan
+		if err := tx.QueryRow(ctx, `SELECT config FROM catalog_editor_plans WHERE product_id=$1`, p.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Variants[0].PhotoOrder == nil || !slices.Equal(*stored.Variants[0].PhotoOrder, photos) {
+			t.Fatal("order not persisted")
+		}
+		next := plan
+		next.Variants = append([]EditorVariantPlan(nil), plan.Variants...)
+		old := []string{"https://example.test/obsolete.jpg"}
+		next.Variants[0].Flowwow.Gallery = &old
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, next, true, true); err != nil {
+			t.Fatal(err)
+		}
+		var sb, fw ce.Request
+		if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&fw); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'`, id).Scan(&sb); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(fw.Images, editorOrderedURLs(&photos, false)[:6]) || len(sb.Images) != 0 {
+			t.Fatalf("incorrect projection Flowwow=%v Saby=%v", fw.Images, sb.Images)
+		}
+		var explicit bool
+		if err := tx.QueryRow(ctx, `SELECT site_gallery_explicit FROM product_variants WHERE id=$1`, id).Scan(&explicit); err != nil || !explicit {
+			t.Fatalf("explicit empty gallery %v %v", explicit, err)
+		}
+	})
 	t.Run("missing plant tariff never schedules the site price", func(t *testing.T) {
 		tx, err := pool.Begin(ctx)
 		if err != nil {

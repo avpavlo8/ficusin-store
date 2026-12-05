@@ -81,3 +81,28 @@ func TestEditorGalleryRevisionPreservesUncertainOzonWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorUnifiedGalleryLimits(t *testing.T) {
+	var photo EditorOrderedPhoto
+	if json.Unmarshal([]byte(`{"url":"https://example.test/a.jpg"}`), &photo) == nil {
+		t.Fatal("missing photo visibility accepted")
+	}
+	for _, channel := range []string{"ozon", "wb", "flowwow"} {
+		t.Run(channel, func(t *testing.T) {
+			var photos []EditorOrderedPhoto
+			for i := range 31 {
+				photos = append(photos, EditorOrderedPhoto{URL: fmt.Sprintf("https://cdn.example.test/%d.jpg", i), MarketplaceOnly: true})
+			}
+			v := EditorVariantPlan{VariantID: 1, PhotoOrder: &photos}
+			plan := EditorPlan{Variants: []EditorVariantPlan{v}}
+			if err := ValidateEditorPlan(plan, false); err != nil {
+				t.Fatal("disconnected gallery", err)
+			}
+			plan.Variants[0].galleryChannel(channel).Enabled = true
+			err := ValidateEditorPlan(plan, false)
+			if (err == nil) != (channel == "flowwow") {
+				t.Fatalf("unexpected publication limit result %v", err)
+			}
+		})
+	}
+}

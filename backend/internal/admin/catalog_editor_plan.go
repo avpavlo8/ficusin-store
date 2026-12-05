@@ -35,7 +35,29 @@ type EditorCategory = catalogeditor.Category
 type EditorChannel = catalogeditor.Channel
 type EditorMarketplace = catalogeditor.Marketplace
 type EditorSaby = catalogeditor.Saby
+type EditorOrderedPhoto struct {
+	URL             string `json:"url"`
+	MarketplaceOnly bool   `json:"marketplaceOnly"`
+}
+
+// Fail closed if a client omits the visibility choice on a shared photo.
+func (photo *EditorOrderedPhoto) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		URL             string `json:"url"`
+		MarketplaceOnly *bool  `json:"marketplaceOnly"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.MarketplaceOnly == nil {
+		return fmt.Errorf("%w: укажите видимость фотографии на сайте", ErrInvalidInput)
+	}
+	photo.URL, photo.MarketplaceOnly = wire.URL, *wire.MarketplaceOnly
+	return nil
+}
+
 type EditorVariantPlan struct {
+	PhotoOrder         *[]EditorOrderedPhoto         `json:"photoOrder,omitempty"`
 	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
 	wbInitialPrice     *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
 	ArticleSelections  map[string]string             `json:"articleSelections,omitempty"`
@@ -246,6 +268,14 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			return fmt.Errorf("%w: проверьте варианты товара", ErrInvalidInput)
 		}
 		seen[v.VariantID] = true
+		if v.PhotoOrder != nil {
+			if len(*v.PhotoOrder) > 500 {
+				return fmt.Errorf("%w: допускается до 500 фотографий размера", ErrInvalidInput)
+			}
+			if err := validateEditorPhotoURLs(editorOrderedURLs(v.PhotoOrder, false)); err != nil {
+				return err
+			}
+		}
 		if v.PriceMode != "" && v.PriceMode != "auto" && v.PriceMode != "manual" {
 			return ErrInvalidInput
 		}
@@ -256,6 +286,18 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			}
 		}
 		for channel, ch := range map[string]EditorChannel{"ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if v.PhotoOrder != nil {
+				// Inactive channels may be enabled later, when the full order will
+				// be checked against their current limit and target.
+				if !ch.Enabled {
+					continue
+				}
+				urls := editorOrderedURLs(v.PhotoOrder, false)
+				if channel == "flowwow" && len(urls) > catalogeditor.FlowwowGalleryLimit {
+					urls = urls[:catalogeditor.FlowwowGalleryLimit]
+				}
+				ch.Gallery = &urls
+			}
 			if err := validateEditorChannelGallery(channel, ch); err != nil {
 				return err
 			}
@@ -354,8 +396,16 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),sku,base_price_minor,COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1 AND product_id=$2 FOR UPDATE`, v.VariantID, productID).Scan(&sabyID, &sku, &price, &attrs); err != nil {
 			return fmt.Errorf("%w: вариант не принадлежит карточке", ErrInvalidInput)
 		}
+		if v.PhotoOrder != nil {
+			if err := retainMarketplaceGalleryUploads(ctx, tx, actor, productID, editorOrderedURLs(v.PhotoOrder, false)); err != nil {
+				return err
+			}
+			if err := checkEditorPhotoProjection(ctx, tx, productID, v, r.editorSiteURL); err != nil {
+				return err
+			}
+		}
 		for _, ch := range []EditorChannel{v.Marketplace.Ozon, v.Marketplace.WB, v.Flowwow} {
-			if ch.Gallery != nil {
+			if v.PhotoOrder == nil && ch.Gallery != nil {
 				if err := retainMarketplaceGalleryUploads(ctx, tx, actor, productID, *ch.Gallery); err != nil {
 					return err
 				}
@@ -631,6 +681,18 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				continue
 			}
 			channelImages := images
+			if v.PhotoOrder != nil {
+				channelImages = editorOrderedURLs(v.PhotoOrder, channel == "saby")
+				if channel != "saby" {
+					if channel == "flowwow" && len(channelImages) > catalogeditor.FlowwowGalleryLimit {
+						channelImages = channelImages[:catalogeditor.FlowwowGalleryLimit]
+					}
+					ch.Gallery = &channelImages
+					if err := validateEditorChannelGallery(channel, ch); err != nil {
+						return err
+					}
+				}
+			}
 			if ch.Gallery != nil {
 				channelImages = *ch.Gallery
 				if action == "link" {

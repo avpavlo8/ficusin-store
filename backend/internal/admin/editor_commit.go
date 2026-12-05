@@ -20,10 +20,11 @@ import (
 var ErrEditorSaveIDReused = errors.New("повторный запрос с изменёнными данными")
 
 type EditorPhotoRef struct {
-	MediaID int64  `json:"mediaId,omitempty"`
-	Primary bool   `json:"primary,omitempty"`
-	Source  string `json:"source,omitempty"`
-	Upload  string `json:"upload,omitempty"`
+	ExternalURL string `json:"externalUrl,omitempty"`
+	MediaID     int64  `json:"mediaId,omitempty"`
+	Primary     bool   `json:"primary,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Upload      string `json:"upload,omitempty"`
 }
 type EditorGallery struct {
 	VariantID int64            `json:"variantId"`
@@ -160,6 +161,24 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 			return result, ErrInvalidInput
 		}
 		seen[variant] = true
+		var variantOrder *[]EditorOrderedPhoto
+		if in.Config != nil {
+			for _, row := range in.Config.Variants {
+				if resolve(row.VariantID) == variant {
+					variantOrder = row.PhotoOrder
+					break
+				}
+			}
+		}
+		for _, photo := range g.Photos {
+			if photo.ExternalURL == "" {
+				continue
+			}
+			if photo.MediaID != 0 || photo.Upload != "" || photo.Source != "" || variant == 0 || variantOrder == nil ||
+				!slices.Contains(*variantOrder, EditorOrderedPhoto{URL: photo.ExternalURL}) {
+				return result, fmt.Errorf("%w: подтвердите импорт фотографии на сайт для выбранного размера", ErrInvalidInput)
+			}
+		}
 		remove, err := applyEditorGallery(ctx, tx, actor, id, variant, g)
 		if err != nil {
 			return result, err
@@ -324,10 +343,19 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 		if actual, ok := remapped[n]; ok {
 			n = actual
 		}
-		if (n > 0) == (photo.Upload != "") || n < 0 {
+		if photo.ExternalURL == "" && ((n > 0) == (photo.Upload != "") || n < 0) {
 			return nil, ErrInvalidInput
 		}
 		switch {
+		case photo.ExternalURL != "":
+			if err = validateEditorPhotoURLs([]string{photo.ExternalURL}); err != nil {
+				return nil, err
+			}
+			err = tx.QueryRow(ctx, `SELECT pm.id FROM product_media pm LEFT JOIN media_mirror m ON m.source_url=pm.object_key
+				WHERE pm.product_id=$1 AND pm.variant_id=$2 AND $3 IN (pm.object_key,m.large_url) ORDER BY pm.id LIMIT 1`, product, variant, photo.ExternalURL).Scan(&n)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = tx.QueryRow(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,alt_text) SELECT id,$2,$3,name FROM products WHERE id=$1 RETURNING id`, product, variant, photo.ExternalURL).Scan(&n)
+			}
 		case photo.Upload != "":
 			var card, large string
 			if err = tx.QueryRow(ctx, `UPDATE catalog_editor_uploads SET published=true WHERE product_id=$1 AND actor_id=$2 AND token=$3 AND ready RETURNING card_url,large_url`, product, actor.CustomerID, photo.Upload).Scan(&card, &large); err != nil {

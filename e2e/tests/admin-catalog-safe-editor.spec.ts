@@ -2,7 +2,7 @@ import {expect,test,type Locator,type Page} from '@playwright/test';
 import {owner} from './helpers';
 const categories=[{id:1,parentId:null,name:'Растения',slug:'plants',sortOrder:1,productsCount:0},{id:2,parentId:1,name:'Аглаонемы',slug:'aglaonema',sortOrder:2,productsCount:2}];
 const passport={origin:'',lighting:'Рассеянный свет',watering:'Умеренный',humidity:'',temperature:'',soil:'',fertilizer:'',repotting:'',careDifficulty:'',growthRate:'',matureSize:'',toxicity:'',problems:'',pests:'',faq:[]};
-const product=(id:number)=>({id,editorRevision:0,sabyCode:'',slug:`plant-${id}`,name:id===1?'Аглаонема Мария':id===2?'Хлорофитум':`Растение ${id}`,latinName:'Aglaonema',shortDescription:'Старое краткое описание',description:id===2?'':'Описание растения',careInstructions:'Уход',status:'draft',featured:false,image:'/assets/hero-monstera.webp',price:1490,stock:0,sku:String(id),variantLabel:'D11',wholesaleMinQty:1,passport,importantWarnings:[],externalIds:[],attributes:{light:'diffused'},categoryId:2,catalogSection:'plants',variantCount:2,updatedAt:'2026-10-15T12:00:00Z'});
+const product=(id:number)=>({id,editorRevision:0,sabyCode:'',slug:`plant-${id}`,name:id===1?'Аглаонема Мария':id===2?'Хлорофитум':`Растение ${id}`,latinName:'Aglaonema',shortDescription:'Старое краткое описание',description:id===2?'':'Описание растения',careInstructions:'Уход',status:'draft',featured:false,image:'https://gallery.example.test/assets/hero-monstera.webp',price:1490,stock:0,sku:String(id),variantLabel:'D11',wholesaleMinQty:1,passport,importantWarnings:[],externalIds:[],attributes:{light:'diffused'},categoryId:2,catalogSection:'plants',variantCount:2,updatedAt:'2026-10-15T12:00:00Z'});
 const schema=[{id:1,code:'light',name:'Освещение',dataType:'enum',unit:'',options:['diffused'],optionLabels:{diffused:'Рассеянный свет'},audience:'customer',scope:'product',required:false,filterable:true,showOnPdp:true,keyCharacteristic:true,badge:false,sortOrder:1}];
 const effective=['length_cm','width_cm','height_cm','weight_grams'].map((code,i)=>({id:i+2,code:`package_${code}`,name:['Длина упаковки','Ширина упаковки','Высота упаковки','Вес упаковки'][i],unit:i===3?'г':'см',dataType:'number',scope:'variant',audience:'technical',active:true,excluded:false,required:false,options:[],global:true}));
 effective.push(...['length_cm','width_cm','height_cm'].map((code,i)=>({id:20+i,code:`package_winter_${code}`,name:['Длина зимней упаковки','Ширина зимней упаковки','Высота зимней упаковки'][i],unit:'см',dataType:'number',scope:'variant',audience:'technical',active:true,excluded:false,required:false,options:[],global:false})));
@@ -12,9 +12,10 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
  const receipts=new Map<string,any>();
  let nextMediaId=100000;
  const media:Array<{id:number;productId:number;variantId?:number;url:string;primary:boolean;sortOrder:number}>=products.map(p=>({id:p.id*100,productId:p.id,url:p.image,primary:true,sortOrder:0}));
- if(sharedGalleryPhoto)media.push({id:++nextMediaId,productId:1,url:'/assets/hero-monstera.webp?photo=own',primary:false,sortOrder:1});
- if(variantGalleryPhoto)media.push({id:++nextMediaId,productId:1,variantId:10,url:'/assets/hero-monstera.webp?photo=variant',primary:true,sortOrder:0});
- await page.route('**/api/v1/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname,method=req.method();calls.push(path);if(path.endsWith('/editor-price-preview'))return route.fulfill({json:{prices:[],fingerprint:''}});if(path.endsWith('/editor-uploads'))return route.fulfill({status:201,json:{token:'fixture-upload'}});if(!['GET','HEAD'].includes(method)&&!path.endsWith('/pricing/preview'))mutations.push({path,method,body:req.postDataJSON()});const expected=req.headers()['x-editor-revision'];
+ if(sharedGalleryPhoto)media.push({id:++nextMediaId,productId:1,url:'https://gallery.example.test/assets/hero-monstera.webp?photo=own',primary:false,sortOrder:1});
+ if(variantGalleryPhoto)media.push({id:++nextMediaId,productId:1,variantId:10,url:'https://gallery.example.test/assets/hero-monstera.webp?photo=variant',primary:true,sortOrder:0});
+ await page.route('https://gallery.example.test/assets/**',route=>route.fulfill({path:'../public/assets/hero-monstera.webp',contentType:'image/webp'}));
+ await page.route('**/api/v1/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname,method=req.method();calls.push(path);if(path.endsWith('/editor-price-preview'))return route.fulfill({json:{prices:[],fingerprint:''}});if(path.endsWith('/marketplace-gallery'))return route.fulfill({json:{cards:{},groups:[],errors:{},warnings:[]}});if(path.endsWith('/editor-uploads'))return route.fulfill({status:201,json:{token:'fixture-upload',url:'https://gallery.example.test/upload.png'}});if(!['GET','HEAD'].includes(method)&&!path.endsWith('/pricing/preview'))mutations.push({path,method,body:req.postDataJSON()});const expected=req.headers()['x-editor-revision'];
  const ownerId=Number(path.match(/products\/(\d+)/)?.[1]) || [...variants].find(([,rows])=>rows.some(v=>v.id===Number(path.match(/variants\/(\d+)/)?.[1])))?.[0];
  const card=products.find(p=>p.id===ownerId);
  if(expected!==undefined && (!card || card.editorRevision!==Number(expected)))return route.fulfill({status:409,json:{error:'Карточка уже изменилась'}});
@@ -43,7 +44,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
    const own=media.filter(row=>row.productId===id&&row.variantId===variantId);
    const wanted=g.photos.map((ref:{mediaId:number;upload?:string;primary?:boolean},i:number)=>{
     let row=own.find(item=>item.id===ref.mediaId);
-    if(!row){const src=media.find(item=>item.id===ref.mediaId);row={id:++nextMediaId,productId:id,variantId,url:src?.url||String(ref.upload),primary:false,sortOrder:0};media.push(row);}
+    if(!row){const src=media.find(item=>item.id===ref.mediaId);row={id:++nextMediaId,productId:id,variantId,url:src?.url||(ref as {externalUrl?:string}).externalUrl||String(ref.upload),primary:false,sortOrder:0};media.push(row);}
     row.primary=g.photos.some((photo:any)=>photo.primary)?!!ref.primary:i===0;row.sortOrder=i;return row.id;
    });
    for(const row of own)if(!wanted.includes(row.id))obsolete.add(row.id);
@@ -55,7 +56,8 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
    else{rows.splice(rows.indexOf(v),1);for(const photo of media.filter(row=>row.variantId===n)){if(photo.primary&&!media.some(row=>row.productId===id&&!row.variantId&&row.url===photo.url)){photo.variantId=undefined;photo.primary=!media.some(row=>row!==photo&&row.productId===id&&!row.variantId&&row.primary);}else media.splice(media.indexOf(photo),1);}}
   }
   if(command.config){for(const row of command.config.variants)row.variantId=ids.get(row.variantId)||row.variantId;plans.set(id,command.config);}
-  p.editorRevision++;p.image=media.find(row=>row.productId===id && !row.variantId && row.primary)?.url || '';const result=structuredClone({product:p,saveId:command.saveId,archived,variantIds:Object.fromEntries(ids)});receipts.set(command.saveId,result);if(loseCommitResponse){loseCommitResponse=false;return route.abort('failed')}return send(result);
+  const defaultSize=rows.find(v=>!v.archived);const explicit=command.config?.variants?.find((v:any)=>v.variantId===defaultSize?.id)?.photoOrder;
+  p.editorRevision++;p.image=media.find(row=>row.productId===id && row.variantId===(explicit?defaultSize?.id:undefined) && row.primary)?.url || '';const result=structuredClone({product:p,saveId:command.saveId,archived,variantIds:Object.fromEntries(ids)});receipts.set(command.saveId,result);if(loseCommitResponse){loseCommitResponse=false;return route.abort('failed')}return send(result);
  }
  if(path.includes('/editor-commits/')){const receipt=receipts.get(path.split('/').pop()!);return receipt?send(receipt):send({error:'Нет квитанции'},404);}
  if(path.endsWith('/exchange-status'))return send({products:[]});
@@ -78,7 +80,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
   if(method==='DELETE'){const index=media.findIndex(row=>belongs(row)&&row.id===Number(action));if(index>=0)media.splice(index,1);return send({ok:true});}
   return send({error:'Unmocked media mutation'},400);
  }
- if(path==='/api/v1/admin/collection-definitions')return send({collections:[{id:1,title:'Для тёмной комнаты',slug:'shade',active:true,mode:'dynamic',rules:[{attribute:'light',operator:'eq',value:'diffused'}],products:[1],coverImage:'/assets/hero-monstera.webp',sortOrder:1}]});
+ if(path==='/api/v1/admin/collection-definitions')return send({collections:[{id:1,title:'Для тёмной комнаты',slug:'shade',active:true,mode:'dynamic',rules:[{attribute:'light',operator:'eq',value:'diffused'}],products:[1],coverImage:'https://gallery.example.test/assets/hero-monstera.webp',sortOrder:1}]});
  if(path.endsWith('/collection-definitions/preview'))return send({products:products.map(p=>p.id)});
  if(path==='/api/v1/admin/attributes')return send({attributes:schema.map(a=>({...a,active:true,options:[{code:'diffused',label:'Рассеянный свет',active:true}]}))});
  if(path==='/api/v1/admin/catalog-filters')return send({filters:[]});if(path.endsWith('/reviews'))return send({reviews:[]});
@@ -116,7 +118,7 @@ async function expectCreated(page:Page,id:number){await expect(page.locator('.ed
 
 async function manualCollection(page:Page,fail=false){
  await fixture(page);
- let collection={id:1,title:'Ручная подборка',slug:'manual',note:'',coverUrl:'/assets/hero-monstera.webp',active:false,mode:'manual',rules:[],products:[1],sortOrder:1};
+ let collection={id:1,title:'Ручная подборка',slug:'manual',note:'',coverUrl:'https://gallery.example.test/assets/hero-monstera.webp',active:false,mode:'manual',rules:[],products:[1],sortOrder:1};
  const writes:any[]=[];
  await page.route('**/api/v1/admin/collection-definitions',route=>route.fulfill({json:{collections:[collection]}}));
  await page.route('**/api/v1/admin/collection-definitions/1',route=>{const body=route.request().postDataJSON();writes.push(body);if(fail)return route.fulfill({status:500,json:{error:'Ошибка записи подборки'}});collection={...collection,...body};return route.fulfill({json:{collection}})});
@@ -664,7 +666,8 @@ test('@desktop @phone manager removes saved photos and archives a linked variant
  const removePhoto=e.getByRole('button',{name:/^Удалить фото /}).last();await expect(removePhoto).toBeEnabled();await removePhoto.click();
  await e.getByRole('button',{name:'Удалить вариант D17',exact:true}).click();
  await saveEditor(e);
- expect(f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body.galleries).toContainEqual({variantId:10,before:[100001],photos:[]});
+ const saved=f.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
+ expect(saved.galleries).toContainEqual({variantId:10,before:[100001],photos:[]});
  expect(f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body.remove).toEqual([11]);
  expect(f.variants.get(1)!.find(v=>v.id===11)!.archived).toBe(true);
  expect(savedMessages.get(e)).toContain('В архиве из-за связей: D17');
@@ -788,11 +791,11 @@ test('@desktop @phone V1 browser work and binary photographs migrate once and su
  },{raw});
  await page.goto('/admin?section=products&product=1');const e=page.locator('.editor-page');
  await expect(e.getByLabel('Название товара *',{exact:true})).toHaveValue('Сохранённая работа V1');
- await expect(e.getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();
+ await expect(e.locator('.editor-photo-thumb').getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();
  const check=()=>page.evaluate(()=>({backup:localStorage.getItem('ficusin:product-edit-draft:v2:1:1:migration-backup:v1'),draft:JSON.parse(localStorage.getItem('ficusin:product-edit-draft:v2:1:1')!)}));
  let value=await check();expect(value.backup).toBe(raw);expect(value.draft.version).toBe(2);expect(value.draft.creationId).toBe('unchanged-creation-id');expect(value.draft.remoteCreatedProductId).toBe(1);expect(value.draft.selectedVariantId).toBe('legacy-10');
  expect(value.draft.variants[0]).toMatchObject({marketplacePriceMode:'manual',marketplace:{ozon:{article:''},wb:{article:'WB-OLD'}},ozon:{price:'0'},sabyEditor:{mode:'create',existingCode:''},sabyEditorTouched:{mode:true,existingCode:true}});
- await page.reload();await expect(e.getByLabel('Название товара *',{exact:true})).toHaveValue('Сохранённая работа V1');await expect(e.getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();value=await check();expect(value.backup).toBe(raw);expect(value.draft.variants[0].media[0].id).toBe('legacy-file');expect(f.mutations).toHaveLength(0);
+ await page.reload();await expect(e.getByLabel('Название товара *',{exact:true})).toHaveValue('Сохранённая работа V1');await expect(e.locator('.editor-photo-thumb').getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();value=await check();expect(value.backup).toBe(raw);expect(value.draft.variants[0].media[0].id).toBe('legacy-file');expect(f.mutations).toHaveLength(0);
 });
 
 for(const failure of ['malformed','quota'] as const)test(`@desktop @phone unsafe ${failure} V1 migration preserves its source and blocks editor writes`,async({page})=>{
@@ -806,9 +809,9 @@ for(const failure of ['malformed','quota'] as const)test(`@desktop @phone unsafe
 test('@desktop legacy IndexedDB Blob is atomically backed up as exact binary bytes before replacement',async({page})=>{
  await fixture(page);await open(page);const raw=JSON.stringify(oldBrowserDraft());
  await page.evaluate(async raw=>{localStorage.setItem('ficusin:product-edit-draft:v2:1:1',raw);await new Promise<void>((resolve,reject)=>{const request=indexedDB.open('ficusin-product-drafts',1);request.onupgradeneeded=()=>request.result.createObjectStore('media');request.onsuccess=()=>{const db=request.result,tx=db.transaction('media','readwrite');const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0));tx.objectStore('media').put(new Blob([bytes],{type:'image/png'}),'legacy-file');tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};});},raw);
- await page.goto('/admin?section=products&product=1&editor=media');await expect(page.getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();
+ await page.goto('/admin?section=products&product=1&editor=media');await expect(page.locator('.editor-photo-thumb').getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();
  const read=()=>page.evaluate(async()=>{const db=await new Promise<IDBDatabase>(resolve=>{const r=indexedDB.open('ficusin-product-drafts',1);r.onsuccess=()=>resolve(r.result);});try{return await Promise.all(['legacy-file','migration-backup:v1:legacy-file'].map(id=>new Promise<any>(resolve=>{const r=db.transaction('media').objectStore('media').get(id);r.onsuccess=()=>resolve({version:r.result.version,type:r.result.type,bytes:Array.from(new Uint8Array(r.result.bytes))});})));}finally{db.close();}});
- await expect.poll(async()=>(await read())[0].version).toBe(1);const [current,backup]=await read();expect(current).toEqual(backup);expect(current.type).toBe('image/png');expect(current.bytes.slice(0,8)).toEqual([137,80,78,71,13,10,26,10]);await page.reload();await expect(page.getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();expect(await read()).toEqual([current,backup]);
+ await expect.poll(async()=>(await read())[0].version).toBe(1);const [current,backup]=await read();expect(current).toEqual(backup);expect(current.type).toBe('image/png');expect(current.bytes.slice(0,8)).toEqual([137,80,78,71,13,10,26,10]);await page.reload();await expect(page.locator('.editor-photo-thumb').getByRole('img',{name:'Сохранённое фото.png',exact:true})).toBeVisible();expect(await read()).toEqual([current,backup]);
 
 });
 
@@ -845,7 +848,7 @@ test('@desktop stored marketplace publication warnings remain visible after succ
 });
 
 test('@desktop @phone delayed PATCH locks text, custom controls and photo changes until completed Save',async({page})=>{
- const f=await fixture(page,{sharedGalleryPhoto:true});f.media.push({id:100002,productId:1,url:'/assets/hero-monstera.webp?second-shared',primary:false,sortOrder:2});let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);let started=false;
+ const f=await fixture(page,{sharedGalleryPhoto:true});f.media.push({id:100002,productId:1,url:'https://gallery.example.test/assets/hero-monstera.webp?second-shared',primary:false,sortOrder:2});let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);let started=false;
  await page.route('**/api/v1/admin/products/1/editor-commit',async route=>{if(route.request().method()==='POST'){started=true;await gate}await route.fallback()});
  await open(page);const e=await edit(page),description=e.getByRole('textbox',{name:'О растении',exact:true,includeHidden:true});await description.fill('Отправленное описание');
  const cover=e.locator('.editor-gallery-cover'),coverURL=await cover.locator('img').getAttribute('src');const photo=e.locator('.editor-photo-item').first(),photoID=await photo.getAttribute('data-photo-drop');const orderBefore=await e.locator('.editor-photo-item').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-photo-drop')));
@@ -893,11 +896,11 @@ for (const reopen of [true,false]) test(`@desktop @phone потеря ответ
 });
 
 test('@desktop @phone выбор третьей обложки сохраняет порядок галереи',async({page})=>{
- const f=await fixture(page,{sharedGalleryPhoto:true});f.media.push({id:100002,productId:1,url:'/assets/hero-monstera.webp?third',primary:false,sortOrder:2});
+ const f=await fixture(page,{sharedGalleryPhoto:true});f.media.push({id:100002,productId:1,url:'https://gallery.example.test/assets/hero-monstera.webp?third',primary:false,sortOrder:2});
  await open(page);const e=await edit(page);const thumbs=e.locator('.editor-photo-thumb');
  await expect(thumbs).toHaveCount(3);const urls=await thumbs.locator('img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')));
  await thumbs.nth(2).press('Enter');await saveEditor(e);await expect(thumbs).toHaveCount(3);
- expect(await thumbs.locator('img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).toEqual(urls);
+ expect(await thumbs.locator('img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).toEqual([urls[2],urls[0],urls[1]]);
  await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',urls[2]!);
  await e.getByRole('button',{name:'Закрыть редактор',exact:true}).click();await expect(page.locator('tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})}).locator('.catalog-photo-cell img')).toHaveAttribute('src',urls[2]!);
 });
@@ -908,7 +911,7 @@ test('@desktop @phone повтор сохранения после обрыва 
    const name=route.request().postDataBuffer()?.toString('latin1').match(/filename="([^"]+)"/)?.[1] || '';
    uploads.push(name);
    if(name==='second.png'&&failSecond){failSecond=false;return route.abort('failed');}
-   return route.fulfill({json:{token:name}});
+   return route.fulfill({json:{token:name,url:'https://gallery.example.test/'+name}});
  });
  await open(page);const e=await edit(page);
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
@@ -919,7 +922,7 @@ test('@desktop @phone повтор сохранения после обрыва 
  await expect(e.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
  expect(f.updates).toHaveLength(0);expect(f.mutations.filter(x=>x.path.endsWith('/editor-commit'))).toHaveLength(0);
  await page.reload();await saveEditor(e);expect(uploads).toEqual(['first.png','second.png','second.png']);
- expect(f.updates[0].body.description).toBe('Текст и обе фотографии');expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['first.png','second.png']);
+ expect(f.updates[0].body.description).toBe('Текст и обе фотографии');expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['https://gallery.example.test/assets/hero-monstera.webp','first.png','second.png']);
 });
 
 test('@desktop @phone после обрыва до записи сохранение повторяет тот же запрос из черновика',async({page})=>{
@@ -1403,7 +1406,7 @@ test('@desktop @phone архивный размер со старой ценой
  const f=await fixture(page);
  const archived=f.variants.get(1)![1];
  archived.archived=true;
- const archiveURL='/assets/hero-monstera.webp?archive-only';
+ const archiveURL='https://gallery.example.test/assets/hero-monstera.webp?archive-only';
  f.media.push({id:9901,productId:1,variantId:archived.id,primary:true,sortOrder:0,url:archiveURL});
  // Current API explicitly distinguishes the shared (null) and variant owners.
  await page.route('**/api/v1/admin/products/1/media',route=>route.fulfill({json:{media:f.media.filter(x=>x.productId===1).map(x=>({...x,variantId:x.variantId??null}))}}));
@@ -1528,7 +1531,7 @@ for(const source of ['план','черновик'] as const) test('@desktop с�
 test('@desktop карточка только с архивными размерами позволяет начать новый размер без цен и фото архива',async({page})=>{
  const f=await fixture(page);
  for(const row of f.variants.get(1)!)row.archived=true;
- f.media.push({id:9902,productId:1,variantId:11,primary:true,sortOrder:0,url:'/assets/hero-monstera.webp?archive-only'});
+ f.media.push({id:9902,productId:1,variantId:11,primary:true,sortOrder:0,url:'https://gallery.example.test/assets/hero-monstera.webp?archive-only'});
  // The previous API returned an aggregate gallery without ownership metadata.
  await page.route('**/api/v1/admin/products/1/media',route=>route.fulfill({json:{media:f.media.filter(x=>x.productId===1).map(({variantId,...photo})=>photo)}}));
  await open(page);
@@ -1752,105 +1755,83 @@ test('@desktop @phone ручное восстановление порядка �
  expect(calls).toEqual([{body:{variantId:10,action:'restore-photo-order'},method:'POST'}]);expect(f.mutations).toEqual([]);
 });
 
-for(const [channel,title] of [['wb','Wildberries'],['ozon','Ozon'],['flowwow','Flowwow']] as const){
- test(`@desktop @phone отдельная галерея ${title} сохраняет обложку, порядок и фото только площадки`,async({page})=>{
-  test.setTimeout(60000);
-  const state=await fixture(page,{variantGalleryPhoto:true});
-  const image=(name:string)=>`https://gallery.example.test/${name}.png`;
-  const photos=channel==='ozon'?Array.from({length:18},(_,i)=>image('remote-'+(i+1))):[image('cover'),image('second'),image('third')], privateURL=image('channel-upload'), siteURL=image('site');
-  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9lRsMAAAAASUVORK5CYII=','base64');
-  state.media.find(x=>x.variantId===10)!.url=siteURL;
-  const before=structuredClone(state.media);
-  await page.route('https://gallery.example.test/**',route=>route.fulfill({contentType:'image/png',body:bytes}));
-  const article='EXISTING-10', remoteID='715';
-  let failRead=false;
-  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
-    const params=new URL(route.request().url()).searchParams;
-    if(params.get('channel')!==channel || params.get('article')!==article)return route.fallback();
-    if(failRead) return route.fulfill({status:503,json:{error:'Временно недоступна галерея Ozon'}});
-    return route.fulfill({json:{found:true,card:{gallery:photos,externalIds:{offerId:article,productId:remoteID},card:{name:'Комнатное растение',description:'Существующая карточка',marketplace:{},channel:{category:{id:'10',name:'Растения'},attributes:{}}}}}});
+test('@desktop @phone единая галерея размера собирает фото трёх площадок и сохраняет обложку, область видимости и порядок', async ({page}) => {
+  const state = await fixture(page, {variantGalleryPhoto:true});
+  const channels = ['ozon','wb','flowwow'] as const;
+  const photos = Array.from({length:8},(_,i)=>'https://gallery.example.test/photo-'+(i+1)+'.png');
+  const coverCopy = 'https://gallery.example.test/cover-copy.png';
+  const site = state.media.find(row=>row.variantId===10)!;
+  site.url = photos[0];
+  state.media.find(row=>!row.variantId && row.productId===1)!.url=photos[0];
+  const cards = {
+    ozon:{productId:'715',offerId:'891-D11',photos:[coverCopy,photos[1],photos[2]]},
+    wb:{productId:'716',offerId:'891-D11',photos:[photos[3],photos[4]]},
+    flowwow:{productId:'717',offerId:'891011111111',photos:[photos[5],photos[6],photos[7]]},
+  };
+  await page.route('https://gallery.example.test/**',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'}));
+  const links={10:{ozon:cards.ozon.offerId,wb:cards.wb.productId,flowwow:cards.flowwow.offerId}};
+  const articles={10:{ozon:cards.ozon.offerId,wb:cards.wb.offerId,flowwow:cards.flowwow.offerId}};
+  await page.route('**/api/v1/admin/products/1/editor-plan',r=>r.fulfill({json:{config:state.plans.get(1)||{variants:[]},links,articles,barcodes:{},publications:[],publicationMode:'mock'}}));
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',r=>r.fulfill({json:new URL(r.request().url()).searchParams.get('variantId')==='10'?{cards,groups:[[photos[0],coverCopy]],errors:{},warnings:[]}:{cards:{},groups:[],errors:{},warnings:[]}}));
+  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',r=>{
+    const params=new URL(r.request().url()).searchParams;
+    const remote=Object.fromEntries(channels.map(ch=>[ch,{externalIds:{offerId:cards[ch].offerId,productId:cards[ch].productId},gallery:cards[ch].photos,card:{name:'Растение',description:'',marketplace:{},channel:{category:{id:'14',name:'Растения'},attributes:{}}}}]));
+    const channel=params.get('channel');
+    return r.fulfill({json:channel?{found:true,card:remote[channel]}:{cards:remote}});
   });
-  await page.route('**/api/v1/admin/products/1/editor-uploads',route=>route.fulfill({json:{token:'staged-only',url:privateURL}}));
-  await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:{data:[]}}));
   await open(page);
-  const editor=await edit(page);
-  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
-  const panel=editor.getByRole('region',{name:title,exact:true});
-  await panel.getByLabel('Артикул '+title,{exact:true}).fill(article);
-  await expect(panel.getByRole('status',{name:`Карточка ${title} найдена`})).toBeVisible();
-  await panel.locator('.marketplace-gallery > summary').click();
-  const gallery=panel.locator('.marketplace-gallery');
-  await expect(gallery.locator('ol li')).toHaveCount(photos.length);
-  if(channel==='ozon'){
-    await gallery.getByRole('button',{name:'Оставить первые 15'}).click();
-    await gallery.locator('> summary').click();
-    failRead=true;
-    await gallery.locator('> summary').click();
-    await expect(gallery.getByText('Временно недоступна галерея Ozon',{exact:false})).toBeVisible();
-    await expect(gallery.locator('ol li')).toHaveCount(0);
-    failRead=false;
-    photos[1]=image('replaced-remotely');
-    await gallery.getByRole('button',{name:'Повторить загрузку'}).click();
-    await expect(gallery.getByRole('alert')).toContainText('изменились');
-    await expect(gallery.getByRole('button',{name:'Убрать фото 1 из Ozon'})).toBeDisabled();
-    await gallery.getByRole('button',{name:'Сбросить выбор и перечитать фото'}).click();
-    await expect(gallery.locator('ol li')).toHaveCount(18);
-    await gallery.getByRole('button',{name:'Оставить первые 15'}).click();
-  }
-  await gallery.getByRole('button',{name:`Сделать фото 2 обложкой ${title}`}).click();
-  await gallery.getByRole('button',{name:'Переместить фото 3 раньше'}).click();
-  await gallery.getByRole('button',{name:`Убрать фото 3 из ${title}`}).click();
-  if(channel==='ozon') await gallery.getByRole('button',{name:'Убрать фото 14 из Ozon'}).click();
-  await gallery.getByText('Добавить с сайта',{exact:true}).click();
-  await gallery.getByRole('button',{name:`Добавить фото сайта 2 в ${title}`}).click();
-  await gallery.getByLabel('Загрузить фото для '+title).setInputFiles({name:'marketplace-only.png',mimeType:'image/png',buffer:bytes});
-  const finalCount=channel==='ozon'?15:4;
-  await expect(gallery.locator('ol li')).toHaveCount(finalCount);
-  await gallery.getByRole('button',{name:`Сделать фото ${finalCount} обложкой ${title}`}).click();
+  const editor=await edit(page), gallery=editor.locator('#product-media');
+  const rows=gallery.locator('.editor-photo-item');
+  await expect(rows).toHaveCount(8);
+  const imgUrls=()=>rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')!));
+  const order=await imgUrls();
+  expect(order).toContain(photos[0]);
+  expect(order).not.toContain(coverCopy);
+  await expect(gallery.getByRole('checkbox',{checked:true})).toHaveCount(7);
+  const imported=order[1], newCover=order.at(-1)!;
+  await gallery.getByRole('checkbox',{name:'Только для МП: фото 2',exact:true}).uncheck();
+  await gallery.getByRole('button',{name:'Сделать фото 8 обложкой',exact:true}).click();
+  const removed=order[2];
+  const removeIndex=(await imgUrls()).indexOf(removed)+1;
+  await gallery.getByRole('button',{name:new RegExp('^Удалить фото '+removeIndex+':')}).click();
+  const final=await imgUrls();
+  expect(final).not.toContain(removed);
+  expect(final[0]).toBe(newCover);
   await saveEditor(editor);
-  const commit=state.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
-  const row=commit.config.variants.find((x:any)=>x.variantId===10);
-  const ch=channel==='flowwow'?row.flowwow:row.marketplace[channel];
-  expect(ch.gallery).toEqual([privateURL,...(channel==='ozon'?photos.slice(1,14):photos.slice(1)),siteURL]);
-  expect(ch.galleryBase).toEqual({offerId:article,productId:remoteID,photos});
-  expect(ch).not.toHaveProperty('galleryEdited');
-  for(const [key,other] of Object.entries({ozon:row.marketplace.ozon,wb:row.marketplace.wb,flowwow:row.flowwow})){
-    if(key!==channel)expect(other).not.toHaveProperty('gallery');
+  const body=state.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
+  const variant=body.config.variants.find((x:any)=>x.variantId===10);
+  expect(variant.photoOrder).toEqual(final.map(url=>({url,marketplaceOnly:url!==photos[0]&&url!==imported})));
+  const visible=body.galleries.find((g:any)=>g.variantId===10);
+  expect(visible.photos).toHaveLength(2);
+  expect(visible.photos.some((p:any)=>p.externalUrl===imported)).toBe(true);
+  for(const ch of channels){
+    const channel=ch==='flowwow'?variant.flowwow:variant.marketplace[ch];
+    expect(channel.gallery).toEqual(ch==='flowwow'?final.slice(0,6):final);
+    expect(channel.galleryBase).toEqual(cards[ch]);
   }
-  photos.splice(0,photos.length,...ch.gallery);
-  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
-  await panel.locator('.marketplace-gallery > summary').click();
-  await expect(gallery.locator('ol li')).toHaveCount(ch.gallery.length);
-  await expect(gallery.locator('ol li').first().locator('img')).toHaveAttribute('src',privateURL);
-  await expect(gallery.getByText('Сбросить выбор и перечитать фото')).toHaveCount(0);
-  expect(state.media).toEqual(before);
-  expect(commit.galleries).toEqual([]);
- });
-}
+  await expect(rows).toHaveCount(7);
+  expect(await imgUrls()).not.toContain(removed);
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',newCover);
+});
 
-test('@desktop @phone новая галерея Ozon из 18 фото сайта отправляет 15 с отдельной обложкой', async({page})=>{
- const state=await fixture(page);
- const image=(n:number)=>`https://gallery.example.test/shop-${n}.png`;
- const original=state.media.find(x=>x.productId===1)!;
- original.url=image(1);
- for(let i=2;i<=18;i++)state.media.push({id:900+i,productId:1,url:image(i),primary:false,sortOrder:i});
- const before=structuredClone(state.media);
- const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
- state.plans.set(1,{variants:[{variantId:10,marketplace:{name:'Растение',description:'',brand:'Фикусин',article:'',model:'D11',tnved:'12345',units:1,ozon:{...blank,enabled:true,article:'new-d11',category:{id:'111',typeId:444,name:'Растения'}},wb:blank}}]});
- await page.route('https://gallery.example.test/**',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>'}));
- await open(page); const editor=await edit(page);
- await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
- const gallery=editor.getByRole('region',{name:'Ozon',exact:true}).locator('.marketplace-gallery');
- await gallery.locator('> summary').click(); await expect(gallery.locator('ol li')).toHaveCount(18);
- await gallery.getByRole('button',{name:'Сделать фото 18 обложкой Ozon'}).click();
- await gallery.getByRole('button',{name:'Оставить первые 15'}).click();
- await expect(gallery.locator('ol li')).toHaveCount(15);
- await expect(gallery.locator('ol li').first().locator('img')).toHaveAttribute('src',image(18));
- await saveEditor(editor);
- const body=state.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
- const row=body.config.variants.find((x:any)=>x.variantId===10);
- expect(row.marketplace.ozon.gallery).toEqual([image(18),...Array.from({length:14},(_,i)=>image(i+1))]);
- expect(row.marketplace.ozon).not.toHaveProperty('galleryBase');
- expect(state.media).toEqual(before);
- expect(body.galleries).toEqual([]);
+test('@desktop общий список из 18 фото даёт сократить выбор для Ozon и защищает внешние изменения', async({page})=>{
+  const state=await fixture(page);
+  const photos=Array.from({length:18},(_,i)=>'https://gallery.example.test/assets/hero-monstera.webp?id='+i);
+  state.media[0].url=photos[0];
+  const base={productId:'778',offerId:'891-D11',photos};
+  await page.route('**/api/v1/admin/products/1/editor-plan',r=>r.fulfill({json:{config:state.plans.get(1)||{variants:[]},links:{10:{ozon:base.offerId}},articles:{10:{ozon:base.offerId}},barcodes:{},publications:[],publicationMode:'mock'}}));
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',r=>r.fulfill({json:{cards:{ozon:base},errors:{},warnings:[],groups:[]}}));
+  await open(page);
+  const editor=await edit(page), gallery=editor.locator('#product-media'), rows=gallery.locator('.editor-photo-item');
+  await expect(rows).toHaveCount(18);
+  await gallery.getByRole('button',{name:'Применить общий список',exact:true}).click();
+  const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+  await save.click();
+  await expect(editor.getByRole('alert')).toContainText('15');
+  expect(state.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
+  for(let i=18;i>15;i--)await gallery.getByRole('button',{name:new RegExp('^Удалить фото '+i+':')}).click();
+  base.photos=[...photos.slice(0,17),photos[17]+'&updated=1'];
+  await save.click();
+  await expect(editor.getByRole('alert').first()).toContainText(/изменил|изменен|перечит/i);
+  expect(state.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
 });

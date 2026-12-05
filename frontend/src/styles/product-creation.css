@@ -1475,85 +1475,34 @@
   width: min(32rem, calc(100vw - 2rem));
 }
 
-.marketplace-gallery {
-  grid-column: 1 / -1;
-  min-width: 0;
-  border-top: 1px solid #dfe6dc;
-  padding-top: 12px;
-}
-.marketplace-gallery summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.marketplace-gallery summary span {
-  color: #647064;
-  font-weight: 400;
-}
-.marketplace-gallery-list {
+.editor-photo-options {
   display: grid;
-  gap: 8px;
-  padding: 0;
-  list-style: none;
+  gap: 4px;
+  padding-block: 4px;
 }
-.marketplace-gallery-list li {
+.editor-photo-options label {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
+  font-size: 12px;
 }
-.marketplace-gallery-thumbnail {
-  width: 56px;
-  height: 64px;
-  flex-shrink: 0;
-  overflow: hidden;
-  border-radius: 6px;
-  background: #f4f6f0;
+.editor-photo-options input {
+  width: auto;
+  margin: 0;
 }
-.marketplace-gallery-thumbnail img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.marketplace-gallery-actions,
-.marketplace-gallery-choices {
+.editor-photo-options > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 2px;
 }
-.marketplace-gallery-actions button {
-  min-height: 32px;
-}
-.marketplace-gallery-site {
-  margin: 12px 0;
-}
-.marketplace-gallery-choices {
-  padding-top: 8px;
-}
-.marketplace-gallery-choices button {
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  border: 0;
-  background: none;
+.editor-photo-options button {
+  flex: 1;
+  min-height: 30px;
+  border: 1px solid #dce4d8;
+  border-radius: 4px;
+  background: white;
   color: inherit;
-  font: inherit;
-  cursor: pointer;
 }
-.marketplace-gallery-choices button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.marketplace-gallery :is(button, input, summary) {
-  scroll-margin-block: 84px 86px;
-}
-@media (max-width: 760px) {
-  .marketplace-gallery :is(button, input, summary) {
-    scroll-margin-block: calc(var(--ws-topbar) + 12px)
-      calc(var(--ws-tabbar) + 80px + env(safe-area-inset-bottom));
-  }
-}
-.marketplace-gallery-controls {
-  min-inline-size: 0;
-  padding: 0;
-  border: 0;
-  margin: 0;
+.editor-photo-options button:disabled {
+  opacity: 0.42;
 }

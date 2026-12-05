@@ -282,7 +282,7 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		}
 	} else {
 		seen := map[string]bool{}
-		rows, err := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id IS NULL OR p.variant_id=$2) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, variant)
+		rows, err := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id=$2 OR p.variant_id IS NULL AND ($3::text<>'saby' OR NOT EXISTS(SELECT 1 FROM product_variants WHERE id=$2 AND site_gallery_explicit))) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, variant, channel)
 		if err != nil {
 			return nil, err
 		}

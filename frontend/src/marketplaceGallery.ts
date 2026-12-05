@@ -1,5 +1,4 @@
 import type { DraftMedia } from "./productCreationDraft";
-import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 
 export type GalleryBase = { productId: string; offerId: string; photos: string[] };
 export type ChannelGallery = {
@@ -8,15 +7,6 @@ export type ChannelGallery = {
   galleryEdited?: boolean;
 };
 export const galleryLimits = { wb: 30, ozon: 15, flowwow: 6 };
-
-export function gallerySnapshot(card: RemoteMarketplaceCard): GalleryBase | undefined {
-  if (!Array.isArray(card.gallery)) return undefined;
-  return {
-    productId: card.externalIds.productId,
-    offerId: card.externalIds.offerId,
-    photos: card.gallery,
-  };
-}
 
 export function galleryPhotoRef(item: DraftMedia) {
   return item.source || `draft-photo:${item.id}/${encodeURIComponent(item.name)}`;

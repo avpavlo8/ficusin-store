@@ -73,9 +73,11 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 					gallery, err = editorFlowwowGallery(ctx, tx, productID, variantID)
 				} else {
 					// Repairs are bound to the current gallery of this channel and size.
-					err = tx.QueryRow(ctx, `SELECT value->'flowwow'->'gallery' FROM catalog_editor_plans p
+					err = tx.QueryRow(ctx, `SELECT CASE WHEN jsonb_typeof(value->'photoOrder')='array'
+                     THEN (SELECT COALESCE(jsonb_agg(photo->'url' ORDER BY ord),'[]'::jsonb) FROM jsonb_array_elements(value->'photoOrder') WITH ORDINALITY AS item(photo,ord) WHERE ord<=$3)
+                     ELSE value->'flowwow'->'gallery' END FROM catalog_editor_plans p
 					CROSS JOIN LATERAL jsonb_array_elements(p.config->'variants') value
-					WHERE p.product_id=$1 AND (value->>'variantId')::bigint=$2`, productID, variantID).Scan(&gallery)
+					WHERE p.product_id=$1 AND (value->>'variantId')::bigint=$2`, productID, variantID, ce.FlowwowGalleryLimit).Scan(&gallery)
 				}
 				if err != nil {
 					return err

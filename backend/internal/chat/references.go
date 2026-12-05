@@ -28,6 +28,19 @@ type ReferenceOptions struct {
 	LoginRequired bool        `json:"loginRequired,omitempty"`
 }
 
+// A product reference uses shared media while a size inherits it. Once every
+// visible size has its own gallery, use a visible size's first photo instead.
+const referenceProductImage = `COALESCE((
+  SELECT COALESCE(NULLIF(m.card_url,''),NULLIF(m.large_url,''),pm.object_key)
+  FROM product_media pm
+  LEFT JOIN media_mirror m ON m.source_url=pm.object_key
+  WHERE pm.product_id=p.id AND pm.object_key !~* '\.(mp4|mov|webm)(\?|$)'
+    AND (pm.variant_id IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.site_gallery_explicit)
+      OR EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.is_active=1
+      AND v.archived_at IS NULL AND (pm.variant_id=v.id OR pm.variant_id IS NULL AND NOT v.site_gallery_explicit)
+      AND NOT EXISTS (SELECT 1 FROM launch_hidden_extra_plant_variants h WHERE h.variant_id=v.id)))
+  ORDER BY (pm.variant_id IS NULL) DESC,pm.is_primary DESC,pm.sort_order,pm.id LIMIT 1),'')`
+
 func validReference(input *ReferenceInput) bool {
 	if input == nil {
 		return true
@@ -62,7 +75,7 @@ func (s *Store) ReferenceOptions(ctx context.Context, who Identity, staffID, thr
 		out.LoginRequired = staffID == 0
 		return out, nil
 	}
-	sql := `SELECT p.product_code::TEXT,p.name,COALESCE((SELECT COALESCE(NULLIF(m.card_url,''),NULLIF(m.large_url,''),pm.object_key) FROM product_media pm LEFT JOIN media_mirror m ON m.source_url=pm.object_key WHERE pm.product_id=p.id AND pm.variant_id IS NULL AND pm.object_key !~* '\.(mp4|mov|webm)(\?|$)' ORDER BY pm.is_primary DESC,pm.sort_order,pm.id LIMIT 1),''),''::TEXT,''::TEXT FROM products p WHERE p.status='published' AND ($1='' OR p.name ILIKE '%'||$1||'%' OR p.product_code::TEXT=$1) ORDER BY p.name,p.id LIMIT 30`
+	sql := `SELECT p.product_code::TEXT,p.name,` + referenceProductImage + `,''::TEXT,''::TEXT FROM products p WHERE p.status='published' AND ($1='' OR p.name ILIKE '%'||$1||'%' OR p.product_code::TEXT=$1) ORDER BY p.name,p.id LIMIT 30`
 	args := []any{query}
 	if kind == "order" {
 		sql = `SELECT o.id::TEXT,'Заказ '||o.order_number,''::TEXT,o.order_number,o.status FROM orders o WHERE o.customer_id=$1 AND ($2='' OR o.order_number ILIKE '%'||$2||'%' OR EXISTS(SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.product_name ILIKE '%'||$2||'%')) ORDER BY o.created_at DESC,o.id DESC LIMIT 30`
@@ -92,7 +105,7 @@ func resolveReference(ctx context.Context, tx pgx.Tx, threadID int64, input *Ref
 	out := &Reference{Kind: input.Kind, ID: input.ID, Available: true}
 	var err error
 	if input.Kind == "product" {
-		err = tx.QueryRow(ctx, `SELECT p.name,COALESCE((SELECT COALESCE(NULLIF(m.card_url,''),NULLIF(m.large_url,''),pm.object_key) FROM product_media pm LEFT JOIN media_mirror m ON m.source_url=pm.object_key WHERE pm.product_id=p.id AND pm.variant_id IS NULL AND pm.object_key !~* '\.(mp4|mov|webm)(\?|$)' ORDER BY pm.is_primary DESC,pm.sort_order,pm.id LIMIT 1),'') FROM products p WHERE p.product_code::TEXT=$1 AND p.status='published'`, input.ID).Scan(&out.Label, &out.Image)
+		err = tx.QueryRow(ctx, `SELECT p.name,`+referenceProductImage+` FROM products p WHERE p.product_code::TEXT=$1 AND p.status='published'`, input.ID).Scan(&out.Label, &out.Image)
 	} else {
 		if staff && !canOrders {
 			return nil, ErrInvalid

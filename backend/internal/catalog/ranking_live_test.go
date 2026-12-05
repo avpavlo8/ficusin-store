@@ -118,6 +118,43 @@ func TestCatalogRankingOnLiveDatabase(t *testing.T) {
 			t.Fatalf("similarity order=%+v", items)
 		}
 	})
+	t.Run("an explicitly empty gallery hides inherited photos for this size", func(t *testing.T) {
+		const placeholder = "/assets/product-photo-pending-graphite-v1.svg"
+		exec(t, "INSERT INTO product_media(product_id,object_key,is_primary) VALUES(11,'shared.jpg',1)")
+		exec(t, "UPDATE product_variants SET site_gallery_explicit=true WHERE id=11")
+		exec(t, "INSERT INTO product_variants(id,product_id,sku,label,base_price_minor,is_active) VALUES(111,11,'111','D17',10000,1)")
+
+		cart, err := repository.CartProducts(ctx, []string{"11", "111"})
+		if err != nil || len(cart) != 2 {
+			t.Fatalf("cart: %+v, %v", cart, err)
+		}
+		for _, row := range cart {
+			if row.SKU == "11" && row.Image != placeholder || row.SKU == "111" && row.Image != "shared.jpg" {
+				t.Fatalf("unexpected cover for %s: %s", row.SKU, row.Image)
+			}
+		}
+		detail, err := repository.DetailBySlug(ctx, "11")
+		if err != nil || len(detail.Variants) != 2 {
+			t.Fatalf("detail: %+v, %v", detail.Variants, err)
+		}
+		for _, v := range detail.Variants {
+			if v.SKU == "11" && (len(v.Images) != 1 || v.Images[0] != placeholder) {
+				t.Fatalf("explicit empty gallery: %v", v.Images)
+			}
+		}
+		if len(detail.Images) != 1 || detail.Images[0] != "shared.jpg" {
+			t.Fatalf("other size still inherits: %v", detail.Images)
+		}
+		offers, err := repository.ListFeedOffers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, offer := range offers {
+			if offer.SKU == "11" && offer.Image != "" || offer.SKU == "111" && offer.Image != "shared.jpg" {
+				t.Fatalf("wrong feed image: %+v", offer)
+			}
+		}
+	})
 	t.Run("empty attributes do not prefer filled values", func(t *testing.T) {
 		exec(t, "UPDATE products SET catalog_section='plants'")
 		items, err := repository.listRecommendations(ctx, 0, ProductDetail{CatalogSection: "plants"})
