@@ -1,5 +1,6 @@
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
+import { FlowwowArticleLookup } from "./FlowwowArticleLookup";
 import { ProductFlowwow } from "./ProductFlowwow";
 import { flowwowPlan, blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
@@ -1678,6 +1679,8 @@ export function ProductCreationPage({
       ? variants
           .filter((row) => !row.removePending && !row.archived)
           .flatMap((row) => {
+            if (row.flowwow?.articleGeneration)
+              return [`проверка нового артикула Flowwow для ${row.label}`];
             const pending = [row.marketplace.wb, row.marketplace.ozon, row.flowwow].find(
               (c) => c?.articleCheck === "pending" || c?.articleCheck === "failed",
             );
@@ -1711,6 +1714,14 @@ export function ProductCreationPage({
     !remoteLoaded ||
     saving ||
     mediaBusy ||
+    (canManage &&
+      variants.some(
+        (row) =>
+          !row.archived &&
+          !row.removePending &&
+          row.flowwow?.articleGeneration &&
+          !row.flowwow.articleGeneration.error,
+      )) ||
     !metadataReady ||
     (Boolean(product) && canManage && planState === "loading");
   const resumeSave = useEffectEvent(submitEditor);
@@ -1898,6 +1909,40 @@ export function ProductCreationPage({
         </>
       }
     >
+      {canManage &&
+        remoteLoaded &&
+        variants.map((row) => {
+          const generation = row.flowwow?.articleGeneration;
+          if (!generation || generation.error || row.archived || row.removePending) return null;
+          return (
+            <FlowwowArticleLookup
+              key={row.id}
+              candidate={generation.candidate}
+              productId={productId || undefined}
+              variantId={row.serverId}
+              onResult={(error) => {
+                const rows = latest.current.variants || [];
+                const current = rows.find((item) => item.id === row.id)?.flowwow;
+                if (!current || current.articleGeneration?.candidate !== generation.candidate)
+                  return;
+                const flowwow = error
+                  ? { ...current, articleGeneration: { ...generation, error } }
+                  : {
+                      ...current,
+                      article: generation.candidate,
+                      enabled: true,
+                      existingId: "",
+                      articleCheck: "absent" as const,
+                      publicationPaused: false,
+                      articleGeneration: undefined,
+                    };
+                editDraft({
+                  variants: rows.map((item) => (item.id === row.id ? { ...item, flowwow } : item)),
+                });
+              }}
+            />
+          );
+        })}
       <header className="editor-heading">
         <div>
           <h1>{product ? draft.name || "Редактирование товара" : "Новый товар"}</h1>

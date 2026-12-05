@@ -523,9 +523,17 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
    if(retailMinor===100002)return route.fulfill({status:503,json:{error:'Временно недоступно'}});
    return route.fulfill({json:{priceMinor:120100}});
  });
- await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+ const generationGate=Promise.withResolvers<void>();
+ let reportCollision=categoryId==='14';
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',async route=>{
    const query=new URL(route.request().url()).searchParams;
-   if(query.get('channel')==='flowwow' && query.get('article')==='FW-SITE-10')return route.fulfill({json:{found:false,card:null}});
+   const offerId=query.get('article')||'';
+   if(reportCollision && query.get('channel')==='flowwow' && /^\d{12}$/.test(offerId)){
+     reportCollision=false;
+     return route.fulfill({json:{found:true,card:{externalIds:{offerId,productId:'702'},card:{channel:{category:{id:'14'}}}}}});
+   }
+   if(query.get('channel')==='flowwow' && /^\d{12}$/.test(offerId)) await generationGate.promise;
+   if(query.get('channel')==='flowwow' && (query.get('article')==='FW-SITE-10' || /^\d{12}$/.test(query.get('article')||'')))return route.fulfill({json:{found:false,card:null}});
    return route.fallback();
  });
  await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'subCategoryId',name:'ID подкатегории',type:'decimal',required:true},{field:'manufacturer',name:'Изготовитель',type:'text',required:false},{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
@@ -535,6 +543,22 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
  await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
  await channel.getByLabel('Подкатегория Flowwow').selectOption(categoryId);
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
+ await channel.getByRole('button',{name:'Сгенерировать артикул'}).click();
+ const articleInput=channel.getByLabel('Артикул Flowwow',{exact:true});
+ if(categoryId==='14'){
+   await expect(channel.getByText('Этот артикул занят. Сгенерируйте другой.')).toBeVisible();
+   await expect(articleInput).toHaveValue('FW-SITE-10');
+   await channel.getByRole('button',{name:'Сгенерировать артикул'}).click();
+ }
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeDisabled();
+ await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeDisabled();
+ generationGate.resolve();
+ await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ await expect(articleInput).toHaveValue(/^\d{12}$/);
+ const generatedArticle=await articleInput.inputValue();
+ await expect(channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true})).toHaveValue('35');
  await expect(channel.getByText('ID подкатегории',{exact:false})).toHaveCount(0);
  await expect(channel.getByText('Изготовитель',{exact:true})).toHaveCount(0);
  await editor.getByRole('tab',{name:'Товар',exact:true}).click();
@@ -562,6 +586,7 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  await saveEditor(editor);
  const saved=state.mutations.filter(x=>x.path.endsWith('/editor-commit')&&x.method==='POST').at(-1)?.body;
+ expect(saved.config.variants[0].flowwow.article).toBe(generatedArticle);
  expect(saved.saveId).toBeTruthy();expect(saved.config.variants[0].flowwow.enabled).toBe(true);expect(saved.config.variants[0].flowwow.category.id).toBe(categoryId);expect(saved.config.variants[0].flowwow.attributes.height).toEqual({val:35,measure:3});
 });
 

@@ -7,6 +7,7 @@ export type FlowwowChannel = {
   name?: string;
   description?: string;
   articleCheck?: ArticleCheck;
+  articleGeneration?: { candidate: string; error?: string };
   publicationPaused?: boolean;
   replaceLink?: boolean;
   category: { id: string; name: string };
@@ -34,5 +35,6 @@ export type FlowwowField = {
 export function flowwowPlan(value: FlowwowChannel) {
   const copy = { ...value };
   delete copy.articleCheck;
+  delete copy.articleGeneration;
   return copy;
 }

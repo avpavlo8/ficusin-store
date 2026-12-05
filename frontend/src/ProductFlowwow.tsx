@@ -266,6 +266,7 @@ export function ProductFlowwow({
           const same = Boolean(linked) && typed.trim() === linked;
           change({
             article: typed,
+            articleGeneration: undefined,
             publicationPaused: !typed.trim() && (Boolean(linked) || undefined),
             articleCheck: typed.trim() ? "pending" : undefined,
             enabled: Boolean(typed.trim()) && !same,
@@ -301,6 +302,38 @@ export function ProductFlowwow({
           )
         }
       />
+      {!linked && value.mode === "create" && (
+        <button
+          type="button"
+          className="admin-action"
+          disabled={
+            value.articleCheck === "pending" ||
+            Boolean(value.articleGeneration && !value.articleGeneration.error)
+          }
+          onClick={() => {
+            const digits = crypto.getRandomValues(new Uint32Array(2));
+            const candidate =
+              String(100000 + (digits[0] % 900000)) + String(digits[1] % 1000000).padStart(6, "0");
+            change({ articleGeneration: { candidate } });
+          }}
+        >
+          {value.articleGeneration && !value.articleGeneration.error
+            ? "Проверяем новый артикул…"
+            : "Сгенерировать артикул"}
+        </button>
+      )}
+      {value.articleGeneration?.error && (
+        <p role="alert">
+          {value.articleGeneration.error}{" "}
+          <button
+            type="button"
+            className="admin-action"
+            onClick={() => change({ articleGeneration: undefined })}
+          >
+            Отменить генерацию
+          </button>
+        </p>
+      )}
       {showFields && (
         <div className="editor-marketplace-fields">
           <label>
