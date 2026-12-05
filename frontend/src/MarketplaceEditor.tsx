@@ -1,3 +1,4 @@
+import { MarketplacePhotoGallery, type MarketplacePhotoProps } from "./MarketplacePhotoGallery";
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { attributeRole } from "./marketplaceAttributes";
@@ -162,6 +163,8 @@ function DictionaryField({
   );
 }
 export function MarketplaceEditor({
+  onPhotoBusy,
+  sitePhotos,
   flowwow,
   verifiedArticles = {},
   linked = {},
@@ -187,7 +190,7 @@ export function MarketplaceEditor({
   onCardResolved: (channel: "wb" | "ozon", card: RemoteMarketplaceCard) => void;
   name: string;
   description: string;
-}) {
+} & MarketplacePhotoProps) {
   const patch = (p: Partial<MarketplaceCommon>) => onChange({ ...value, ...p });
   const editContent = (change: Partial<MarketplaceCommon>) => {
     const next = { ...value, ...change };
@@ -229,6 +232,9 @@ export function MarketplaceEditor({
             change({
               ...ch,
               article,
+              gallery: undefined,
+              galleryBase: undefined,
+              galleryEdited: undefined,
               confirmedNewArticle: undefined,
               staleLinkId: undefined,
               publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
@@ -372,6 +378,29 @@ export function MarketplaceEditor({
                       </label>
                     </>
                   )}
+                  <MarketplacePhotoGallery
+                    key={JSON.stringify([variantId, ch.article || ch.linkedArticle, ch.existingId])}
+                    channel={channel}
+                    value={ch}
+                    article={ch.article || ch.linkedArticle || ""}
+                    expectedID={
+                      channel === "wb" && /^\d+$/.test(ch.existingId)
+                        ? ch.existingId
+                        : ch.existingId.startsWith("id:")
+                          ? ch.existingId.slice(3)
+                          : undefined
+                    }
+                    existing={
+                      ch.articleCheck === "found" ||
+                      (ch.articleCheck !== "absent" &&
+                        Boolean(linked[channel] || ch.mode === "link"))
+                    }
+                    productId={productId}
+                    variantId={variantId}
+                    sitePhotos={sitePhotos}
+                    onPhotoBusy={onPhotoBusy}
+                    onChange={(gallery) => editContent({ [channel]: { ...ch, ...gallery } })}
+                  />
                   <ChannelAttributes
                     description={
                       value.contentFromMarketplace

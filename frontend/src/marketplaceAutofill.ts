@@ -6,6 +6,7 @@ export type RemoteMarketplaceCard = {
     marketplace: MarketplaceCommon;
     channel: MarketplaceChannel;
   };
+  gallery?: string[];
   externalIds: { productId: string; offerId: string };
 };
 export function mergeMarketplaceCards(
@@ -93,6 +94,9 @@ export function replaceMarketplaceCard(
     ...(channel === "ozon" ? { model: source.model || "", units: source.units || 0 } : {}),
     [channel]: {
       ...local,
+      gallery: undefined,
+      galleryBase: undefined,
+      galleryEdited: undefined,
       articleCheck: "found",
       enabled: true,
       mode: "link",

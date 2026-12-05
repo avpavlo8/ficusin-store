@@ -34,12 +34,14 @@ func TestFlowwowPublishesOnlyFirstSixAndVerifiesOrderWithoutResending(t *testing
 	}
 	for _, action := range []string{"create", "update"} {
 		r.Action = action
+		var initial ce.Progress
 		if action == "update" {
+			initial.SitePhotos = &ce.SitePhotoBaseline{Before: slices.Clone(r.Images)}
 			// Drop the former cover, reverse two photos, and pull the seventh into view.
 			r.Images = append([]string{r.Images[2], r.Images[1]}, r.Images[3:]...)
 			r.Images = append(r.Images, "https://images.example.test/outside-six.jpg")
 		}
-		p := advance(ce.Progress{}).Progress
+		p := advance(initial).Progress
 		p = advance(p).Progress
 		card := store.cards[r.SKU]
 		if p.Stage != "verify" || !slices.Equal(card.Images, r.Images[:6]) {

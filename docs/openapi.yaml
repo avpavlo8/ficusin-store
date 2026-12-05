@@ -4460,7 +4460,7 @@ paths:
                 required: [found, card]
                 properties:
                   found: { type: boolean }
-                  card: { type: [object, "null"] }
+                  card: { anyOf: [{ $ref: "#/components/schemas/MarketplaceRemoteCard" }, { type: "null" }] }
         default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/marketplace-cards:
     get:
@@ -4489,8 +4489,8 @@ paths:
                 type: object
                 properties:
                   found: { type: boolean }
-                  card: { type: [object, "null"] }
-                  cards: { type: object, additionalProperties: { type: object } }
+                  card: { anyOf: [{ $ref: "#/components/schemas/MarketplaceRemoteCard" }, { type: "null" }] }
+                  cards: { type: object, additionalProperties: { $ref: "#/components/schemas/MarketplaceRemoteCard" } }
                   errors: { type: object, additionalProperties: { type: string } }
                   staleLinks:
                     type: object
@@ -4960,8 +4960,16 @@ paths:
           schema:
             type: integer
       responses:
-        "200":
-          description: Successful authenticated operation.
+        "201":
+          description: Prepared image copies for the editor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, url]
+                properties:
+                  token: { type: string }
+                  url: { type: string, format: uri }
         default:
           $ref: "#/components/responses/ValidationError"
       requestBody:
@@ -8731,8 +8739,32 @@ components:
         typeId:
           type: integer
       type: object
+    MarketplaceRemoteCard:
+      type: object
+      properties:
+        card: { type: object }
+        externalIds: { type: object }
+        gallery:
+          type: array
+          description: Ordered current photos from a complete marketplace read. Omitted if the marketplace did not return a usable snapshot.
+          items: { type: string }
+    MarketplaceGalleryBaseline:
+      type: object
+      required: [productId, offerId, photos]
+      properties:
+        productId: { type: string }
+        offerId: { type: string }
+        photos: { type: array, items: { type: string } }
     catalogeditor.Channel:
       properties:
+        gallery:
+          type: array
+          minItems: 1
+          maxItems: 30
+          uniqueItems: true
+          description: Ordered final photos for this variant and marketplace. Flowwow accepts up to 6, Ozon up to 15, and Wildberries up to 30. Omitted by older clients.
+          items: { type: string, format: uri }
+        galleryBase: { $ref: "#/components/schemas/MarketplaceGalleryBaseline" }
         confirmedNewArticle:
           type: string
         article:

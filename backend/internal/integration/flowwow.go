@@ -270,6 +270,16 @@ func flowwowProductsReadFailure(p ce.Progress, err error) (ce.Result, error) {
 }
 
 func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Request, p ce.Progress) (ce.Result, error) {
+	return c.advance(ctx, channel, r, p, nil)
+}
+
+// ResolveOrWaitForStock looks up a replacement article once. Existing cards
+// proceed to update at zero stock; only a new card waits for the warehouse.
+func (c *FlowwowClient) ResolveOrWaitForStock(ctx context.Context, r ce.Request, wait ce.Result) (ce.Result, error) {
+	return c.advance(ctx, "flowwow", r, ce.Progress{}, &wait)
+}
+
+func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Request, p ce.Progress, wait *ce.Result) (ce.Result, error) {
 	result := func(stage, status, message string) ce.Result {
 		p.Stage = stage
 		return ce.Result{Progress: p, Status: status, Message: message}
@@ -304,12 +314,17 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	if offer == "" || len(offer) > 50 {
 		return ce.Result{}, errors.New("Flowwow: артикул должен содержать от 1 до 50 символов")
 	}
+	if r.Channel.Gallery != nil && !r.PreserveChannelGallery && (len(r.Images) == 0 || len(r.Images) > ce.FlowwowGalleryLimit) {
+		return ce.Result{}, fmt.Errorf("Для Flowwow выберите от 1 до %d фотографий", ce.FlowwowGalleryLimit)
+	}
 	if p.Stage == ce.FlowwowRestorePhotoOrder || p.Stage == ce.FlowwowSendPhotoOrder {
 		return c.restorePhotoOrder(ctx, r, p)
 	}
 	switch p.Stage {
 	case "packaging-obsolete":
 		return result("done", "synced", "Упаковка или связь карточки изменилась. Старая отправка пропущена."), nil
+	case ce.GalleryConflictStage:
+		return result(p.Stage, "needs_attention", "Откройте актуальную галерею Flowwow и сохраните новый выбор."), nil
 	case "gallery-update-unknown":
 		return result(p.Stage, "needs_attention", "Flowwow не подтвердил сохранение. Проверьте карточку и галерею в кабинете"), nil
 	case "":
@@ -346,6 +361,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		}
 		if r.Action == "update" || r.Action == "link" {
 			return result("", "failed", "Связанная карточка Flowwow не найдена. Новая автоматически не создавалась"), nil
+		}
+		if wait != nil {
+			return *wait, nil
 		}
 		item, e := c.productPayload(ctx, r, offer, nil)
 		if e != nil {
@@ -431,6 +449,28 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{Progress: p}, e
 			}
 		} else {
+			if remote != nil {
+				gallery, coverKnown := c.editorGallery(ctx, remote)
+				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
+					if !coverKnown && gallery != nil {
+						return result(ce.GalleryConflictStage, "needs_attention", "Не удалось подтвердить текущую обложку Flowwow. Проверьте галерею и выберите обложку в редакторе."), nil
+					}
+					if gallery == nil || len(*gallery) == 0 || len(*gallery) > ce.FlowwowGalleryLimit {
+						return result(ce.GalleryConflictStage, "needs_attention", "Не получилось сохранить полный список фотографий Flowwow. Проверьте карточку."), nil
+					}
+					r.Images = c.defaultUpdateGallery(ctx, r, p.SitePhotos, *gallery)
+				} else {
+					matcher := newCatalogPhotoMatcher(c.imageClient)
+					matcher.flowwow = true
+					ids := p.IDs
+					if gallery != nil {
+						ids.Gallery = &ce.RemoteGallery{Photos: *gallery}
+					}
+					if conflict := galleryReplacementConflict(ctx, matcher, r, p, ids); conflict != "" {
+						return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
+					}
+				}
+			}
 			r.Images = flowwowImages(r.Images)
 			count := len(r.Images)
 			p.PhotoCount = &count
@@ -514,7 +554,11 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 					return result("verify", "needs_attention", problem), nil
 				}
 			}
-			gallery := c.verifyFlowwowGallery(ctx, flowwowImages(r.Images), remote)
+			expected := flowwowImages(r.Images)
+			if p.PhotoCount != nil && *p.PhotoCount == len(p.PhotoWrite) && len(p.PhotoWrite) > 0 {
+				expected = p.PhotoWrite
+			}
+			gallery := c.verifyFlowwowGallery(ctx, expected, remote)
 			issue = gallery.issue
 			if gallery.confirmation != "" {
 				confirmation = gallery.confirmation
@@ -844,5 +888,6 @@ func (c *FlowwowClient) ReadEditorCardByArticle(ctx context.Context, channel, ar
 	if card.ProductID <= 0 || card.IsArchived || card.Type != 1 || card.SubCategoryID <= 0 {
 		return nil, errors.New("Карточка Flowwow найдена, но недоступна для привязки")
 	}
-	return &ce.RemoteCard{ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
+	gallery, _ := c.editorGallery(ctx, card)
+	return &ce.RemoteCard{Gallery: gallery, ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
 }

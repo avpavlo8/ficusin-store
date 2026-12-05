@@ -1751,3 +1751,106 @@ test('@desktop @phone ручное восстановление порядка �
  await button.click();await expect(button).toHaveCount(0);await expect(editor.getByText('Flowwow: Проверяем порядок фото',{exact:false})).toBeVisible();
  expect(calls).toEqual([{body:{variantId:10,action:'restore-photo-order'},method:'POST'}]);expect(f.mutations).toEqual([]);
 });
+
+for(const [channel,title] of [['wb','Wildberries'],['ozon','Ozon'],['flowwow','Flowwow']] as const){
+ test(`@desktop @phone отдельная галерея ${title} сохраняет обложку, порядок и фото только площадки`,async({page})=>{
+  test.setTimeout(60000);
+  const state=await fixture(page,{variantGalleryPhoto:true});
+  const image=(name:string)=>`https://gallery.example.test/${name}.png`;
+  const photos=channel==='ozon'?Array.from({length:18},(_,i)=>image('remote-'+(i+1))):[image('cover'),image('second'),image('third')], privateURL=image('channel-upload'), siteURL=image('site');
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9lRsMAAAAASUVORK5CYII=','base64');
+  state.media.find(x=>x.variantId===10)!.url=siteURL;
+  const before=structuredClone(state.media);
+  await page.route('https://gallery.example.test/**',route=>route.fulfill({contentType:'image/png',body:bytes}));
+  const article='EXISTING-10', remoteID='715';
+  let failRead=false;
+  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    if(params.get('channel')!==channel || params.get('article')!==article)return route.fallback();
+    if(failRead) return route.fulfill({status:503,json:{error:'Временно недоступна галерея Ozon'}});
+    return route.fulfill({json:{found:true,card:{gallery:photos,externalIds:{offerId:article,productId:remoteID},card:{name:'Комнатное растение',description:'Существующая карточка',marketplace:{},channel:{category:{id:'10',name:'Растения'},attributes:{}}}}}});
+  });
+  await page.route('**/api/v1/admin/products/1/editor-uploads',route=>route.fulfill({json:{token:'staged-only',url:privateURL}}));
+  await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:{data:[]}}));
+  await open(page);
+  const editor=await edit(page);
+  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+  const panel=editor.getByRole('region',{name:title,exact:true});
+  await panel.getByLabel('Артикул '+title,{exact:true}).fill(article);
+  await expect(panel.getByRole('status',{name:`Карточка ${title} найдена`})).toBeVisible();
+  await panel.locator('.marketplace-gallery > summary').click();
+  const gallery=panel.locator('.marketplace-gallery');
+  await expect(gallery.locator('ol li')).toHaveCount(photos.length);
+  if(channel==='ozon'){
+    await gallery.getByRole('button',{name:'Оставить первые 15'}).click();
+    await gallery.locator('> summary').click();
+    failRead=true;
+    await gallery.locator('> summary').click();
+    await expect(gallery.getByText('Временно недоступна галерея Ozon',{exact:false})).toBeVisible();
+    await expect(gallery.locator('ol li')).toHaveCount(0);
+    failRead=false;
+    photos[1]=image('replaced-remotely');
+    await gallery.getByRole('button',{name:'Повторить загрузку'}).click();
+    await expect(gallery.getByRole('alert')).toContainText('изменились');
+    await expect(gallery.getByRole('button',{name:'Убрать фото 1 из Ozon'})).toBeDisabled();
+    await gallery.getByRole('button',{name:'Сбросить выбор и перечитать фото'}).click();
+    await expect(gallery.locator('ol li')).toHaveCount(18);
+    await gallery.getByRole('button',{name:'Оставить первые 15'}).click();
+  }
+  await gallery.getByRole('button',{name:`Сделать фото 2 обложкой ${title}`}).click();
+  await gallery.getByRole('button',{name:'Переместить фото 3 раньше'}).click();
+  await gallery.getByRole('button',{name:`Убрать фото 3 из ${title}`}).click();
+  if(channel==='ozon') await gallery.getByRole('button',{name:'Убрать фото 14 из Ozon'}).click();
+  await gallery.getByText('Добавить с сайта',{exact:true}).click();
+  await gallery.getByRole('button',{name:`Добавить фото сайта 2 в ${title}`}).click();
+  await gallery.getByLabel('Загрузить фото для '+title).setInputFiles({name:'marketplace-only.png',mimeType:'image/png',buffer:bytes});
+  const finalCount=channel==='ozon'?15:4;
+  await expect(gallery.locator('ol li')).toHaveCount(finalCount);
+  await gallery.getByRole('button',{name:`Сделать фото ${finalCount} обложкой ${title}`}).click();
+  await saveEditor(editor);
+  const commit=state.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
+  const row=commit.config.variants.find((x:any)=>x.variantId===10);
+  const ch=channel==='flowwow'?row.flowwow:row.marketplace[channel];
+  expect(ch.gallery).toEqual([privateURL,...(channel==='ozon'?photos.slice(1,14):photos.slice(1)),siteURL]);
+  expect(ch.galleryBase).toEqual({offerId:article,productId:remoteID,photos});
+  expect(ch).not.toHaveProperty('galleryEdited');
+  for(const [key,other] of Object.entries({ozon:row.marketplace.ozon,wb:row.marketplace.wb,flowwow:row.flowwow})){
+    if(key!==channel)expect(other).not.toHaveProperty('gallery');
+  }
+  photos.splice(0,photos.length,...ch.gallery);
+  await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+  await panel.locator('.marketplace-gallery > summary').click();
+  await expect(gallery.locator('ol li')).toHaveCount(ch.gallery.length);
+  await expect(gallery.locator('ol li').first().locator('img')).toHaveAttribute('src',privateURL);
+  await expect(gallery.getByText('Сбросить выбор и перечитать фото')).toHaveCount(0);
+  expect(state.media).toEqual(before);
+  expect(commit.galleries).toEqual([]);
+ });
+}
+
+test('@desktop @phone новая галерея Ozon из 18 фото сайта отправляет 15 с отдельной обложкой', async({page})=>{
+ const state=await fixture(page);
+ const image=(n:number)=>`https://gallery.example.test/shop-${n}.png`;
+ const original=state.media.find(x=>x.productId===1)!;
+ original.url=image(1);
+ for(let i=2;i<=18;i++)state.media.push({id:900+i,productId:1,url:image(i),primary:false,sortOrder:i});
+ const before=structuredClone(state.media);
+ const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
+ state.plans.set(1,{variants:[{variantId:10,marketplace:{name:'Растение',description:'',brand:'Фикусин',article:'',model:'D11',tnved:'12345',units:1,ozon:{...blank,enabled:true,article:'new-d11',category:{id:'111',typeId:444,name:'Растения'}},wb:blank}}]});
+ await page.route('https://gallery.example.test/**',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>'}));
+ await open(page); const editor=await edit(page);
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ const gallery=editor.getByRole('region',{name:'Ozon',exact:true}).locator('.marketplace-gallery');
+ await gallery.locator('> summary').click(); await expect(gallery.locator('ol li')).toHaveCount(18);
+ await gallery.getByRole('button',{name:'Сделать фото 18 обложкой Ozon'}).click();
+ await gallery.getByRole('button',{name:'Оставить первые 15'}).click();
+ await expect(gallery.locator('ol li')).toHaveCount(15);
+ await expect(gallery.locator('ol li').first().locator('img')).toHaveAttribute('src',image(18));
+ await saveEditor(editor);
+ const body=state.mutations.find(x=>x.path.endsWith('/editor-commit'))!.body;
+ const row=body.config.variants.find((x:any)=>x.variantId===10);
+ expect(row.marketplace.ozon.gallery).toEqual([image(18),...Array.from({length:14},(_,i)=>image(i+1))]);
+ expect(row.marketplace.ozon).not.toHaveProperty('galleryBase');
+ expect(state.media).toEqual(before);
+ expect(body.galleries).toEqual([]);
+});

@@ -144,7 +144,7 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 				return
 			}
 			if ready {
-				writeJSON(response, 201, map[string]string{"token": token})
+				writeJSON(response, 201, map[string]string{"token": token, "url": storage.PublicURL(largeKey)})
 				return
 			}
 		}
@@ -166,7 +166,7 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 				adminAPI.failed(response, "finish photo", err)
 				return
 			}
-			writeJSON(response, http.StatusCreated, map[string]string{"token": token})
+			writeJSON(response, http.StatusCreated, map[string]string{"token": token, "url": storage.PublicURL(largeKey)})
 			return
 		}
 		item, err := provider.AddUploadedProductMedia(

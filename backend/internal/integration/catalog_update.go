@@ -335,7 +335,7 @@ func (p *CatalogPublisher) wbEditorCard(ctx context.Context, card *wbCatalogCard
 	if priceErr == nil && len(prices) > 0 {
 		r.WBPrice = strconv.FormatFloat(prices[0], 'f', 2, 64)
 	}
-	return ce.RemoteCard{Card: r, ExternalIDs: ids}, nil
+	return ce.RemoteCard{Card: r, ExternalIDs: ids, Gallery: completeEditorGallery(ids.Gallery)}, nil
 }
 
 // ReadEditorCard hydrates the editor using catalogue reads only. It has no
@@ -361,7 +361,7 @@ func (e *MarketplaceExecutor) readEditorCard(ctx context.Context, channel, ident
 	p := &CatalogPublisher{Executor: e}
 	if channel != "wb" {
 		r, ids, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: identifier})
-		return ce.RemoteCard{Card: r, ExternalIDs: ids}, err
+		return ce.RemoteCard{Card: r, ExternalIDs: ids, Gallery: completeEditorGallery(ids.Gallery)}, err
 	}
 	if match == wbExactID && article != "" {
 		card, err := p.findLinkedWBCard(ctx, identifier, article)

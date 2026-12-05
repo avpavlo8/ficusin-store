@@ -1,3 +1,4 @@
+import { galleryPhoto, galleryPhotoRef, galleryLimits } from "./marketplaceGallery";
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { FlowwowArticleLookup } from "./FlowwowArticleLookup";
@@ -248,6 +249,7 @@ export function ProductCreationPage({
   const [mergeOpen, setMergeOpen] = useState(false);
   const [pricePreview, setPricePreview] = useState<EditorPricePreview>();
   const [saving, setSaving] = useState(false);
+  const [marketplacePhotoBusy, setMarketplacePhotoBusy] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const latest = useRef(draft);
@@ -992,6 +994,11 @@ export function ProductCreationPage({
   );
   const ownGallery = Boolean(variant.mediaCustomized || variant.media?.length);
   const gallery = variantGallery(draft, variant.id);
+  const marketplaceSitePhotos = [
+    ...new Map(
+      [...gallery, ...draft.media].map((photo) => [galleryPhotoRef(photo), photo]),
+    ).values(),
+  ];
   const changeGallery = (media: DraftMedia[]) =>
     editDraft(replaceVariantGallery(latest.current, variant.id, media));
   const selectTab = (value: "product" | "channels" | "faq") => {
@@ -1037,7 +1044,12 @@ export function ProductCreationPage({
     if (!saved) return;
     const retained =
       latest.current.media.some((photo) => photo.id === id) ||
-      latest.current.variants?.some((row) => row.media?.some((photo) => photo.id === id));
+      latest.current.variants?.some((row) => row.media?.some((photo) => photo.id === id)) ||
+      latest.current.variants?.some((row) =>
+        [row.marketplace.wb, row.marketplace.ozon, row.flowwow].some((ch) =>
+          ch?.gallery?.includes(galleryPhotoRef(item)),
+        ),
+      );
     if (!item.source && !retained)
       void deleteDraftMedia(id).catch(() =>
         setMediaError("Не удалось освободить место в браузере."),
@@ -1449,6 +1461,34 @@ export function ProductCreationPage({
         | { mediaId: number; source?: string; primary?: boolean }
         | { upload: string; primary?: boolean };
       const galleries: { variantId: number; before: number[]; photos: PhotoRef[] }[] = [];
+      const stage = async (item: DraftMedia, needURL: boolean) => {
+        const saved = latest.current.preparedPhotos?.[item.id];
+        if (
+          saved?.productId === targetProduct.id &&
+          saved.accountId === accountId &&
+          saved.expiresAt > Date.now() &&
+          (!needURL || saved.url)
+        )
+          return saved;
+        const prepared = await stageEditorPhoto(targetProduct.id, item);
+        if (needURL && !prepared.url)
+          throw new Error("Сервер не вернул адрес фотографии маркетплейса.");
+        if (
+          !update({
+            preparedPhotos: {
+              ...latest.current.preparedPhotos,
+              [item.id]: {
+                ...prepared,
+                productId: targetProduct.id,
+                accountId,
+                expiresAt: Date.now() + 29 * 86400000,
+              },
+            },
+          })
+        )
+          throw new Error("Не удалось записать подготовленное фото в черновик.");
+        return prepared;
+      };
       const prepareGallery = async (
         variantId: number,
         items: DraftMedia[],
@@ -1492,30 +1532,7 @@ export function ProductCreationPage({
             photos.push({ mediaId, source: item.source, ...(isCover(item) && { primary: true }) });
             continue;
           }
-          const prepared = latest.current.preparedPhotos?.[item.id];
-          let token =
-            prepared?.productId === targetProduct.id &&
-            prepared.accountId === accountId &&
-            prepared.expiresAt > Date.now()
-              ? prepared.token
-              : undefined;
-          if (!token) {
-            token = await stageEditorPhoto(targetProduct.id, item);
-            if (
-              !update({
-                preparedPhotos: {
-                  ...latest.current.preparedPhotos,
-                  [item.id]: {
-                    token,
-                    productId: targetProduct.id,
-                    accountId,
-                    expiresAt: Date.now() + 29 * 86400000,
-                  },
-                },
-              })
-            )
-              throw new Error("Не удалось записать подготовленное фото в черновик.");
-          }
+          const { token } = await stage(item, false);
           photos.push({ upload: token, ...(isCover(item) && { primary: true }) });
         }
         galleries.push({ variantId, before: known.map((row) => row.id), photos });
@@ -1558,6 +1575,30 @@ export function ProductCreationPage({
           wbPrice: row.wb.price,
           flowwow: flowwowPlan(row.flowwow || blankFlowwow()),
         }));
+      if (canManage)
+        for (const row of planVariants) {
+          for (const channel of ["ozon", "wb", "flowwow"] as const) {
+            const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
+            if (!ch.gallery) continue;
+            if (!ch.gallery.length || ch.gallery.length > galleryLimits[channel])
+              throw new Error(
+                `Выберите от 1 до ${galleryLimits[channel]} фотографий для ${{ wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel]}.`,
+              );
+            const urls: string[] = [];
+            for (const [i, ref] of ch.gallery.entries()) {
+              const item = galleryPhoto(ref, i);
+              const url = item.source
+                ? new URL(item.source, location.origin).href
+                : (await stage(item, true)).url!;
+              if (!url.startsWith("https://"))
+                throw new Error(
+                  "Для маркетплейса нужен публичный HTTPS-адрес фотографии. Загрузите файл заново.",
+                );
+              urls.push(url);
+            }
+            ch.gallery = urls;
+          }
+        }
       const baseRevision = latest.current.baseRevision ?? created?.editorRevision;
       if (!Number.isSafeInteger(baseRevision))
         throw new Error("Не удалось получить версию карточки.");
@@ -1883,8 +1924,10 @@ export function ProductCreationPage({
     );
   return (
     <EditorSaveLock
-      saving={saving}
-      blocked={saving || mediaBusy || !!saveError || !!pricePreview || mergeOpen}
+      saving={saving || marketplacePhotoBusy}
+      blocked={
+        saving || marketplacePhotoBusy || mediaBusy || !!saveError || !!pricePreview || mergeOpen
+      }
       dialogs={
         <>
           {mergeOpen && product && mergeCandidates && onMerged && (
@@ -2636,6 +2679,8 @@ export function ProductCreationPage({
                 aria-label="Настройки маркетплейсов"
               >
                 <MarketplaceEditor
+                  sitePhotos={marketplaceSitePhotos}
+                  onPhotoBusy={setMarketplacePhotoBusy}
                   verifiedArticles={
                     verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
                   }
@@ -2672,6 +2717,9 @@ export function ProductCreationPage({
                   description={content.description}
                   flowwow={
                     <ProductFlowwow
+                      defaultPhotos={variant.media?.length ? variant.media : draft.media}
+                      sitePhotos={marketplaceSitePhotos}
+                      onPhotoBusy={setMarketplacePhotoBusy}
                       key={variant.id}
                       productId={productId || undefined}
                       variantId={variant.serverId}

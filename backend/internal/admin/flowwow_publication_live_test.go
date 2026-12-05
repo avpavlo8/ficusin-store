@@ -10,6 +10,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -131,6 +132,94 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 			}
 		})
 	}
+	t.Run("variant gallery freezes only the selected destination", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		const original = "https://images.example.test/flowwow.jpg"
+		photos := []string{"https://cdn.example.test/channel-cover.jpg", original}
+		if _, err := tx.Exec(ctx, `INSERT INTO catalog_editor_uploads(product_id,actor_id,token,card_url,large_url,ready) VALUES($1,$2,'channel-only','https://cdn.example.test/small.jpg',$3,true)`, p.ID, actor.CustomerID, photos[0]); err != nil {
+			t.Fatal(err)
+		}
+		candidate := plan
+		candidate.Variants = append([]EditorVariantPlan(nil), plan.Variants...)
+		candidate.Variants[0].Flowwow.Gallery = &photos
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, candidate, true, false); err != nil {
+			t.Fatal(err)
+		}
+		var frozen ce.Request
+		if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&frozen); err != nil {
+			t.Fatal(err)
+		}
+		if frozen.Channel.Gallery == nil || !slices.Equal(frozen.Images, photos) || !slices.Equal(*frozen.Channel.Gallery, photos) {
+			t.Fatalf("wrong publication: %+v", frozen)
+		}
+		var retained bool
+		if err := tx.QueryRow(ctx, `SELECT published FROM catalog_editor_uploads WHERE product_id=$1 AND token='channel-only'`, p.ID).Scan(&retained); err != nil || !retained {
+			t.Fatalf("marketplace-only upload not retained: %v %v", retained, err)
+		}
+		var site []string
+		if err := tx.QueryRow(ctx, `SELECT array_agg(object_key ORDER BY sort_order,id) FROM product_media WHERE product_id=$1`, p.ID).Scan(&site); err != nil || !slices.Equal(site, []string{original}) {
+			t.Fatalf("site changed: %v %v", site, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'flowwow','mock','7123',$2)`, id, frozen.SKU); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='synced', progress=jsonb_build_object('ids',jsonb_build_object('productId','7123','offerId',$2::text)) WHERE variant_id=$1 AND channel='flowwow'`, id, frozen.SKU); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE products SET description='Other content' WHERE id=$1`, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, plan, true, false); err != nil {
+			t.Fatal(err)
+		}
+		var update ce.Request
+		if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&update); err != nil {
+			t.Fatal(err)
+		}
+		if update.Action != "update" || !update.PreserveChannelGallery || !slices.Equal(update.Images, photos) {
+			t.Fatalf("content save replaced channel photos: %+v", update)
+		}
+	})
+	t.Run("a revised Ozon gallery replaces a stopped pre-import merge", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		offer := "gallery-" + tag
+		const productID = "71231"
+		if _, err := tx.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'ozon','mock',$2,$3)`, id, productID, offer); err != nil {
+			t.Fatal(err)
+		}
+		selected := plan
+		selected.Variants = append([]EditorVariantPlan(nil), plan.Variants...)
+		base := &ce.GalleryBaseline{ProductID: productID, OfferID: offer, Photos: []string{"https://remote.example.test/1.jpg"}}
+		photos := []string{"https://cdn.example.test/new-ozon.jpg"}
+		selected.Variants[0].PriceMode = "auto"
+		selected.Variants[0].Marketplace.Ozon = EditorChannel{Enabled: true, Mode: "link", ExistingID: "id:" + productID, Article: &offer, Gallery: &photos, GalleryBase: base}
+		prev := ce.Request{Action: "update", ProductID: p.ID, VariantID: id, ExistingID: offer}
+		receipt := ce.Progress{Stage: "update", CreateAttempted: true, IDs: ce.RemoteIDs{ProductID: productID, OfferID: offer}, UpdateRequest: &prev}
+		const message = "Ozon: после объединения получится 17 фото, максимум 15. На Ozon уже 14 фото. Выберите, какие фотографии оставить."
+		if _, err := tx.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,status,payload,progress,fingerprint,message) VALUES($1,'ozon','mock','needs_attention',$2,$3,'previous',$4)`, id, prev, receipt, message); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, selected, true, true); err != nil {
+			t.Fatal(err)
+		}
+		var job ce.Request
+		var stage string
+		var cleared bool
+		if err := tx.QueryRow(ctx, `SELECT payload,status,pending_payload IS NULL AND progress->>'stage' IS NULL FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, id).Scan(&job, &stage, &cleared); err != nil {
+			t.Fatal(err)
+		}
+		if stage != "prepared" || !cleared || !slices.Equal(job.Images, photos) || job.Channel.GalleryBase.ProductID != productID {
+			t.Fatalf("corrected selection did not resume: %s %v %+v", stage, cleared, job)
+		}
+	})
 	t.Run("missing plant tariff never schedules the site price", func(t *testing.T) {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -169,6 +258,90 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	publisher := ce.ChannelPublishers{"flowwow": &fw.Service{Pool: pool, Client: client, Mode: "mock"}}
+	// The draft can wait at zero longer than the ordinary retry budget.
+	if _, e = pool.Exec(ctx, `UPDATE inventory SET available_qty=0 WHERE variant_id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_publications SET attempts=260 WHERE variant_id=$1 AND channel='flowwow'`, id); e != nil {
+		t.Fatal(e)
+	}
+	if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
+		t.Fatal(e)
+	}
+	var waiting bool
+	if e = pool.QueryRow(ctx, `SELECT status='prepared' AND message LIKE '%поступления%' AND attempts=0 AND next_attempt_at>NOW() AND progress='{}'::jsonb FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&waiting); e != nil || !waiting {
+		t.Fatalf("expected deferred creation: %v %v", waiting, e)
+	}
+	t.Run("edit or disable while waiting", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		revised := plan
+		revised.Variants = append([]EditorVariantPlan(nil), plan.Variants...)
+		description := "Updated while waiting"
+		revised.Variants[0].Flowwow.Description = &description
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, revised, true, true); err != nil {
+			t.Fatal(err)
+		}
+		var state string
+		var text string
+		if err := tx.QueryRow(ctx, `SELECT status,payload#>>'{channel,description}' FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&state, &text); err != nil || state != "prepared" || text != description {
+			t.Fatalf("revision lost: %s %q %v", state, text, err)
+		}
+		revised.Variants[0].Flowwow = EditorChannel{PublicationPaused: true}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, revised, true, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT status FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&state); err != nil || state != "cancelled" {
+			t.Fatalf("still pending: %s %v", state, err)
+		}
+	})
+	t.Run("upgrade old failure only with unchanged consent and no write", func(t *testing.T) {
+		sql, err := os.ReadFile("../../../timeweb/migrations/20261212_flowwow_wait_for_stock.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name, progress string
+			pause, requeue bool
+		}{
+			{"unsent", `{"ids":{}}`, false, true}, {"uncertain", `{"stage":"reconcile","ambiguous":true}`, false, false}, {"disabled", `{}`, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',execution_mode='live',progress=$2::jsonb,message='Flowwow: у товара нет свежего остатка для создания. Обновите остатки и повторите отправку' WHERE variant_id=$1 AND channel='flowwow'`, id, tc.progress); err != nil {
+					t.Fatal(err)
+				}
+				if tc.pause {
+					if _, err := tx.Exec(ctx, `UPDATE catalog_editor_plans SET config=jsonb_set(config,'{variants,0,flowwow,publicationPaused}','true') WHERE product_id=$1`, p.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := tx.Exec(ctx, string(sql)); err != nil {
+					t.Fatal(err)
+				}
+				var prepared bool
+				if err := tx.QueryRow(ctx, `SELECT status='prepared' AND progress='{}' AND attempts=0 FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id).Scan(&prepared); err != nil || prepared != tc.requeue {
+					t.Fatalf("changed: %v %v", prepared, err)
+				}
+			})
+		}
+	})
+	if rows, _, err := client.Products(ctx, map[string]any{}); err != nil || len(rows) != 0 {
+		t.Fatalf("premature creation: %v %v", rows, err)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE inventory SET available_qty=5,synced_at=now() WHERE variant_id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE catalog_editor_publications SET next_attempt_at=now() WHERE variant_id=$1 AND channel='flowwow'`, id); e != nil {
+		t.Fatal(e)
+	}
 	for i := 0; i < 4; i++ {
 		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
 			t.Fatal(e)
@@ -185,6 +358,22 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if e != nil || len(items) != 1 || items[0].Price != "1481.00" || items[0].Stock != 5 || items[0].Name != p.Name || items[0].Description != "Site description" {
 		t.Fatalf("site authority %+v %v", items, e)
 	}
+	t.Run("resolve an existing article at zero stock", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `UPDATE inventory SET available_qty=0 WHERE variant_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, `UPDATE inventory SET available_qty=5 WHERE variant_id=$1`, id)
+		request := ce.Request{VariantID: id, Action: "resolve", SKU: offer}
+		found, err := publisher.Advance(ctx, "flowwow", request, ce.Progress{})
+		if err != nil || found.AwaitingStock || found.Progress.Stage != "update" || found.Progress.IDs.ProductID != remote {
+			t.Fatalf("existing card blocked: %+v %v", found, err)
+		}
+		request.SKU = "absent-" + tag
+		absent, err := publisher.Advance(ctx, "flowwow", request, ce.Progress{})
+		if err != nil || !absent.AwaitingStock {
+			t.Fatalf("absent card: %+v %v", absent, err)
+		}
+	})
 	// Established links keep updating even if the create checkbox is cleared.
 	plan.Variants[0].Flowwow.Enabled = false
 	if _, e = pool.Exec(ctx, `UPDATE product_variants SET base_price_minor=234567 WHERE id=$1`, id); e != nil {

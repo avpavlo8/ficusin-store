@@ -63,13 +63,25 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		if restoreOrder {
 			safe = !pending && canRestoreFlowwowPhotoOrder(productID, variantID, status, message, remote, offer, payload, progress)
 			if safe {
-				gallery, err := editorFlowwowGallery(ctx, tx, productID, variantID)
+				var request ce.Request
+				if err := json.Unmarshal(payload, &request); err != nil {
+					return err
+				}
+				var gallery []string
+				var err error
+				if request.Channel.Gallery == nil {
+					gallery, err = editorFlowwowGallery(ctx, tx, productID, variantID)
+				} else {
+					// Repairs are bound to the current gallery of this channel and size.
+					err = tx.QueryRow(ctx, `SELECT value->'flowwow'->'gallery' FROM catalog_editor_plans p
+					CROSS JOIN LATERAL jsonb_array_elements(p.config->'variants') value
+					WHERE p.product_id=$1 AND (value->>'variantId')::bigint=$2`, productID, variantID).Scan(&gallery)
+				}
 				if err != nil {
 					return err
 				}
-				var request ce.Request
-				if json.Unmarshal(payload, &request) != nil || !slices.Equal(gallery, ce.FlowwowSubmittedGallery(request, progress)) {
-					return fmt.Errorf("%w: фотографии на сайте изменились после отправки карточки Flowwow", ErrInvalidInput)
+				if !slices.Equal(gallery, ce.FlowwowSubmittedGallery(request, progress)) {
+					return fmt.Errorf("%w: фотографии изменились после отправки карточки Flowwow", ErrInvalidInput)
 				}
 				if rejectedFlowwowPhotoOrderVAT(status, message, progress) {
 					progress.PhotoOrderVATRetry = true

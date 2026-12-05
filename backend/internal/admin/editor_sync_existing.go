@@ -165,6 +165,7 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				continue
 			}
 			base := raw
+			preserveGallery := finished || prior.PreserveChannelGallery
 			if len(pending) > 0 {
 				var next ce.Request
 				if json.Unmarshal(pending, &next) != nil || next.ProductID != productID || next.VariantID != variant || next.Action != "update" || next.ExistingID != linked {
@@ -172,8 +173,9 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 					continue
 				}
 				base = pending
+				preserveGallery = next.PreserveChannelGallery
 			}
-			updated, e := editorSyncContent(ctx, tx, base, productID, variant, channel, linked, name, description, attrs)
+			updated, e := editorSyncContent(ctx, tx, base, productID, variant, channel, linked, name, description, attrs, preserveGallery)
 			if e != nil {
 				return out, e
 			}
@@ -225,7 +227,7 @@ func editorSyncTargetMatches(channel, linked string, request ce.Request, progres
 	return progress.IDs.ProductID == linked
 }
 
-func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any) ([]byte, error) {
+func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any, preserveGallery bool) ([]byte, error) {
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, variant, name, description, productID).Scan(&name, &description); err != nil {
 		return nil, err
 	}
@@ -263,7 +265,17 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 	}
 	images := []string{}
 	var err error
-	if channel == "flowwow" {
+	config, _ := payload["channel"].(map[string]any)
+	if _, explicit := config["gallery"].([]any); explicit {
+		var stored ce.Request
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, err
+		}
+		images = *stored.Channel.Gallery
+		if preserveGallery {
+			payload["preserveChannelGallery"] = true
+		}
+	} else if channel == "flowwow" {
 		images, err = editorFlowwowGallery(ctx, tx, productID, variant)
 		if err != nil {
 			return nil, err

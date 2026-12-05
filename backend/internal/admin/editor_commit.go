@@ -59,6 +59,17 @@ func (r *PostgresRepository) BeginEditorUpload(ctx context.Context, actor Actor,
 	return ready, err
 }
 
+// Keep marketplace-only uploads for future publication retries without inserting
+// them into the storefront gallery. The caller also saves the plan in this transaction.
+func retainMarketplaceGalleryUploads(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, urls []string) error {
+	if len(urls) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE catalog_editor_uploads SET published=true
+ WHERE product_id=$1 AND actor_id=$2 AND ready AND NOT published AND large_url=ANY($3::text[])`, productID, actor.CustomerID, urls)
+	return err
+}
+
 func (r *PostgresRepository) CompleteEditorUpload(ctx context.Context, actor Actor, id int64, token string) error {
 	var found int64
 	return r.pool.QueryRow(ctx, `UPDATE catalog_editor_uploads SET ready=true WHERE product_id=$1 AND actor_id=$2 AND token=$3 RETURNING product_id`, id, actor.CustomerID, token).Scan(&found)

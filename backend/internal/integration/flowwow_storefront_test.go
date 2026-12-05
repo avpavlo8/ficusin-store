@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
 
 func TestFlowwowStorefrontGalleryPublicEvidence(t *testing.T) {
@@ -97,5 +99,55 @@ func TestFlowwowStorefrontRestrictedTransport(t *testing.T) {
 				t.Fatalf("got=%q requests=%d", got, requests)
 			}
 		})
+	}
+}
+
+func TestFlowwowPreservesPublicCoverWhenSellerListsItLast(t *testing.T) {
+	const home = "https://flowwow.com/plants-flowers/test-slug/"
+	const cover = "https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg"
+	const detail = "https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg"
+	store := NewFlowwowClient("private", "7")
+	const name = "Аглаонема"
+	card := &FlowwowProduct{Name: name, URL: home, Images: []string{detail, cover}}
+	for _, tc := range []struct {
+		name, og string
+		known    bool
+	}{{"public preview", strings.Replace(cover, "1000x1000", "600x600", 1), true}, {"unknown cover", detail + "-other", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			store.storefrontClient = &http.Client{Transport: flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+				body := `<html><head><link rel="canonical" href="` + home + `"><meta property="og:title" content="` + name + `"><meta property="og:image" content="` + tc.og + `"></head></html>`
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			list, known := store.editorGallery(t.Context(), card)
+			if list == nil || known != tc.known || known && !slices.Equal(*list, []string{cover, detail}) || !known && !slices.Equal(*list, card.Images) {
+				t.Fatalf("cover evidence: %v %+v", known, list)
+			}
+		})
+	}
+}
+
+func TestFlowwowUnconfirmedCoverRequiresExplicitGallery(t *testing.T) {
+	client := NewMockFlowwowClient()
+	mock := client.client.Transport.(*flowwowMockTransport)
+	r := flowwowFixtureRequest()
+	r.Action = "update"
+	const cover = "https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg"
+	const detail = "https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg"
+	initial := []string{detail, cover}
+	mock.cards[r.SKU] = FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: initial, Name: "Прежнее название", Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5}
+	before, err := client.Advance(t.Context(), "flowwow", r, ce.Progress{})
+	if err != nil || before.Progress.Stage != "update" {
+		t.Fatal(before, err)
+	}
+	stopped, err := client.Advance(t.Context(), "flowwow", r, before.Progress)
+	if err != nil || stopped.Progress.Stage != ce.GalleryConflictStage || stopped.Status != "needs_attention" || mock.cards[r.SKU].Name == r.Name {
+		t.Fatalf("unconfirmed cover was submitted: %+v %v", stopped, err)
+	}
+	desired := []string{cover, detail}
+	r.Images, r.Channel.Gallery = desired, &desired
+	r.Channel.GalleryBase = &ce.GalleryBaseline{ProductID: "123", OfferID: r.SKU, Photos: initial}
+	out, err := client.Advance(t.Context(), "flowwow", r, before.Progress)
+	if err != nil || out.Progress.Stage != "verify" || !slices.Equal(mock.cards[r.SKU].Images, desired) {
+		t.Fatalf("explicit cover not applied: %+v %v", out, err)
 	}
 }

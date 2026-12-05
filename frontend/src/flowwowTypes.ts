@@ -1,5 +1,6 @@
+import type { ChannelGallery } from "./marketplaceGallery";
 import type { ArticleCheck } from "./MarketplaceSellerArticle";
-export type FlowwowChannel = {
+export type FlowwowChannel = ChannelGallery & {
   enabled: boolean;
   mode: "create" | "link";
   existingId: string;
@@ -35,6 +36,7 @@ export type FlowwowField = {
 export function flowwowPlan(value: FlowwowChannel) {
   const copy = { ...value };
   delete copy.articleCheck;
+  delete copy.galleryEdited;
   delete copy.articleGeneration;
   return copy;
 }

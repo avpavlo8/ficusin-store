@@ -61,7 +61,7 @@ export type ProductCreationDraft = {
   pendingSave?: PendingEditorSave;
   preparedPhotos?: Record<
     string,
-    { productId: number; accountId: number; token: string; expiresAt: number }
+    { productId: number; accountId: number; token: string; url?: string; expiresAt: number }
   >;
   creationId?: string;
   remoteCreatedProductId?: number;

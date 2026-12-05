@@ -1,3 +1,4 @@
+import { MarketplacePhotoGallery, type MarketplacePhotoProps } from "./MarketplacePhotoGallery";
 import { AutoTextarea } from "./AutoTextarea";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { CatalogChannel } from "./CatalogChannel";
@@ -31,6 +32,9 @@ const managed = new Set([
   "productionTime",
 ]);
 export function ProductFlowwow({
+  sitePhotos,
+  defaultPhotos,
+  onPhotoBusy,
   value,
   linked,
   productId,
@@ -48,7 +52,7 @@ export function ProductFlowwow({
   siteDescription: string;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
-}) {
+} & MarketplacePhotoProps) {
   const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
   const [fields, setFields] = useState<FlowwowField[]>([]);
   const [error, setError] = useState("");
@@ -265,6 +269,9 @@ export function ProductFlowwow({
         onInput={(typed) => {
           const same = Boolean(linked) && typed.trim() === linked;
           change({
+            gallery: undefined,
+            galleryBase: undefined,
+            galleryEdited: undefined,
             article: typed,
             articleGeneration: undefined,
             publicationPaused: !typed.trim() && (Boolean(linked) || undefined),
@@ -354,9 +361,24 @@ export function ProductFlowwow({
               onChange={(e) => change({ description: e.target.value })}
             />
           </label>
-          <p className="editor-secondary">
-            На Flowwow отправляются первые 6 фотографий сайта. Остаток {stock} шт.
-          </p>
+          <p className="editor-secondary">Остаток {stock} шт.</p>
+          <MarketplacePhotoGallery
+            key={article}
+            channel="flowwow"
+            value={value}
+            article={article}
+            expectedID={value.existingId || undefined}
+            existing={
+              value.articleCheck === "found" ||
+              (value.articleCheck !== "absent" && Boolean(linked || value.mode === "link"))
+            }
+            productId={productId}
+            variantId={variantId}
+            defaultPhotos={defaultPhotos}
+            sitePhotos={sitePhotos}
+            onPhotoBusy={onPhotoBusy}
+            onChange={change}
+          />
           <label>
             Подкатегория Flowwow
             <select

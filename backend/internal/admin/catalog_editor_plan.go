@@ -255,6 +255,11 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				return ErrInvalidInput
 			}
 		}
+		for channel, ch := range map[string]EditorChannel{"ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if err := validateEditorChannelGallery(channel, ch); err != nil {
+				return err
+			}
+		}
 		if submit && v.Flowwow.Enabled {
 			if v.Flowwow.Mode == "link" && strings.TrimSpace(v.Flowwow.ExistingID) == "" {
 				return fmt.Errorf("%w: укажите ID карточки Flowwow", ErrInvalidInput)
@@ -333,6 +338,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 	if err = tx.QueryRow(ctx, `SELECT name,description FROM products WHERE id=$1 FOR UPDATE`, productID).Scan(&sharedName, &sharedDescription); err != nil {
 		return err
 	}
+	var stored EditorPlan
+	if err := tx.QueryRow(ctx, `SELECT config FROM catalog_editor_plans WHERE product_id=$1`, productID).Scan(&stored); err != nil && err != pgx.ErrNoRows {
+		return err
+	}
+	inheritEditorChannelGalleries(&plan, stored)
 	for _, v := range plan.Variants {
 		var productName, description string
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, v.VariantID, sharedName, sharedDescription, productID).Scan(&productName, &description); err != nil {
@@ -343,6 +353,13 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		var attrs map[string]any
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),sku,base_price_minor,COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1 AND product_id=$2 FOR UPDATE`, v.VariantID, productID).Scan(&sabyID, &sku, &price, &attrs); err != nil {
 			return fmt.Errorf("%w: вариант не принадлежит карточке", ErrInvalidInput)
+		}
+		for _, ch := range []EditorChannel{v.Marketplace.Ozon, v.Marketplace.WB, v.Flowwow} {
+			if ch.Gallery != nil {
+				if err := retainMarketplaceGalleryUploads(ctx, tx, actor, productID, *ch.Gallery); err != nil {
+					return err
+				}
+			}
 		}
 		if !submit {
 			continue
@@ -614,7 +631,12 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				continue
 			}
 			channelImages := images
-			if channel == "flowwow" {
+			if ch.Gallery != nil {
+				channelImages = *ch.Gallery
+				if action == "link" {
+					ch.UpdateLinkedContent = true
+				}
+			} else if channel == "flowwow" {
 				channelImages, err = editorFlowwowGallery(ctx, tx, productID, v.VariantID)
 				if err != nil {
 					return err
@@ -721,17 +743,32 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					}
 				}
 			}
-			raw, _ := json.Marshal(payload)
-			hash := editorPublicationFingerprint(channel, raw)
 			// Persist the complete immutable request. Sending is separate from saving;
 			// configured providers consume this durable plan without re-reading a draft.
-			var priorStatus, priorHash, priorMode string
+			var priorStatus, priorHash, priorMode, priorMessage string
+			var pendingProtected bool
 			var priorProgress catalogeditor.Progress
 			var priorPayload []byte
-			priorErr := tx.QueryRow(ctx, `SELECT status,fingerprint,execution_mode,progress,payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, v.VariantID, channel).Scan(&priorStatus, &priorHash, &priorMode, &priorProgress, &priorPayload)
+			priorErr := tx.QueryRow(ctx, `SELECT status,fingerprint,execution_mode,progress,payload,message,
+				COALESCE(pending_payload->>'procurementMeasurements','false')='true' OR COALESCE(pending_payload->>'packagingOnly','false')='true'
+				FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, v.VariantID, channel).Scan(&priorStatus, &priorHash, &priorMode, &priorProgress, &priorPayload, &priorMessage, &pendingProtected)
 			if priorErr != nil && priorErr != pgx.ErrNoRows {
 				return priorErr
 			}
+			if ch.Gallery != nil {
+				var previous catalogeditor.Request
+				resumingTarget := action == "update" && priorMode == mode && priorErr == nil && json.Unmarshal(priorPayload, &previous) == nil &&
+					sameEditorGallery(ch, previous.Channel) &&
+					(priorStatus == "synced" || priorStatus == "linked" || priorStatus == "created" || priorStatus == "simulated" || previous.PreserveChannelGallery) &&
+					editorSyncTargetMatches(channel, existing, previous, priorProgress, true)
+				if resumingTarget {
+					payload["preserveChannelGallery"] = true
+				} else if err := verifyEditorGalleryTarget(channel, action, existing, ch); err != nil {
+					return err
+				}
+			}
+			raw, _ := json.Marshal(payload)
+			hash := editorPublicationFingerprint(channel, raw)
 			if priorErr == nil && priorMode != mode {
 				finished := priorStatus == "created" || priorStatus == "synced" || priorStatus == "linked" || priorStatus == "simulated"
 				if !finished && (priorProgress.CreateAttempted || priorProgress.Ambiguous || priorStatus == "processing" || priorStatus == "queued" || priorStatus == "needs_attention") {
@@ -766,7 +803,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			uncertainSaby := channel == "saby" && priorStatus == "failed" && !sabyRevision && (priorProgress.Ambiguous || priorProgress.CreateAttempted || priorProgress.IDs.ProductID != "")
 			uncertainOzon := channel == "ozon" && priorStatus == "failed" && catalogeditor.OzonReapplyOutcomeUnknown(priorProgress)
-			if priorHash != "" && priorHash != hash && priorMode == mode && (priorStatus == "processing" || priorStatus == "queued" || priorStatus == "needs_attention" || uncertainWB || uncertainSaby || uncertainOzon) {
+			// A stopped pre-write gallery check can only be superseded by a new
+			// selection authorized against the same remote card and variant.
+			galleryRevision := resumeFailed && !pendingProtected && canReviseEditorGallery(channel, priorStatus, priorMessage, priorProgress, ch)
+			if priorHash != "" && priorHash != hash && priorMode == mode && (priorStatus == "processing" || priorStatus == "queued" || (priorStatus == "needs_attention" && !galleryRevision) || uncertainWB || uncertainSaby || uncertainOzon) {
 				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=$3,pending_fingerprint=$4,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, v.VariantID, channel, raw, hash); err != nil {
 					return err
 				}
@@ -841,7 +881,7 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 		}
 	}
 	if channel != "saby" {
-		for _, key := range []string{"action", "existingId", "schema", "saby", "sabyId", "sabyUUID", "actorId", "barcode"} {
+		for _, key := range []string{"action", "existingId", "schema", "saby", "sabyId", "sabyUUID", "actorId", "barcode", "preserveChannelGallery"} {
 			delete(fingerprintPayload, key)
 		}
 		if c, ok := fingerprintPayload["channel"].(map[string]any); ok {
@@ -857,6 +897,9 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 		if m, ok := fingerprintPayload["marketplace"].(map[string]any); ok {
 			for _, key := range []string{"wb", "ozon"} {
 				if c, ok := m[key].(map[string]any); ok {
+					delete(c, "gallery")
+					delete(c, "galleryBase")
+					delete(c, "updateLinkedContent")
 					delete(c, "enabled")
 					delete(c, "replaceLink")
 					delete(c, "existingId")

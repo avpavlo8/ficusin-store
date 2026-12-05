@@ -3,7 +3,7 @@ import type { DraftMedia } from "./productCreationDraft";
 import { readDraftMedia } from "./productCreationDraft";
 import { moveGalleryPhoto } from "./galleryOrder";
 
-function Preview({ item }: { item: DraftMedia }) {
+export function PhotoPreview({ item }: { item: DraftMedia }) {
   const [url, setURL] = useState("");
   const [failed, setFailed] = useState(false);
   const [failedSource, setFailedSource] = useState("");
@@ -209,7 +209,7 @@ export function ProductPhotoGallery({
       >
         {cover ? (
           <>
-            <Preview key={cover.id} item={cover} />
+            <PhotoPreview key={cover.id} item={cover} />
             <span className="editor-cover-info" tabIndex={0} aria-label="Главное фото">
               <span aria-hidden="true">🔥</span>
               <span>Главная</span>
@@ -298,7 +298,7 @@ export function ProductPhotoGallery({
                 }
               }}
             >
-              <Preview item={item} />
+              <PhotoPreview item={item} />
               {item.type.startsWith("video/") && <span className="editor-video-badge">Видео</span>}
             </button>
             <button
