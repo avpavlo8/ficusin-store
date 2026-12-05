@@ -182,6 +182,21 @@ FROM (
   FROM payment_refunds r JOIN payments p ON p.id=r.payment_id
   WHERE p.provider_test IS DISTINCT FROM TRUE AND r.status='succeeded' AND (r.receipt_status IN ('canceled','unknown','legacy_unverified') OR (r.receipt_status='pending' AND r.created_at<CURRENT_TIMESTAMP-INTERVAL '3 days'))
   UNION ALL
+  SELECT 'sync_' || channel || '_' || resource || '_' || problem, 'warning', 1::bigint,
+         EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - since))::bigint
+  FROM (
+    SELECT channel, resource,
+      CASE WHEN status='error' THEN 'failed'
+           WHEN status='running' AND lease_until < CURRENT_TIMESTAMP THEN 'stalled'
+           WHEN status IN ('pending','queued','ok') AND GREATEST(next_attempt_at,cooldown_until) < CURRENT_TIMESTAMP - INTERVAL '15 minutes' THEN 'overdue'
+      END AS problem,
+      CASE WHEN status='error' THEN last_attempt_at
+           WHEN status='running' THEN lease_until
+           ELSE GREATEST(next_attempt_at,cooldown_until) END AS since
+    FROM procurement_integration_sync_state
+    WHERE channel IN ('saby','wb','ozon') AND resource IN ('catalog','sales')
+  ) sync WHERE problem IS NOT NULL
+  UNION ALL
   SELECT 'expired_procurement_lock', 'warning', COUNT(*)::bigint,
          EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(locked_until)))::bigint
   FROM procurement_action_items

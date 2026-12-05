@@ -151,7 +151,7 @@ jobs:
         if: always() && (steps.incident.outputs.notify == 'failure' || steps.recovery.outputs.notify == 'recovery')
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_ALERT_CHAT_ID: ${{ vars.PRODUCTION_TELEGRAM_CHAT_ID || '-5430918511' }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ vars.TELEGRAM_ALERT_CHAT_ID || vars.PRODUCTION_TELEGRAM_CHAT_ID || '-5430918511' }}
           ALERT_EVENT: ${{ steps.incident.outputs.notify || steps.recovery.outputs.notify }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/notify-production-telegram.py
