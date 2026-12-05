@@ -27,6 +27,7 @@ type Config struct {
 	SMS                    SMS
 	MigrationsDir          string
 	TelegramChatID         string
+	TelegramAlertChatID    string
 	TelegramBotToken       string
 	YandexSuggestKey       string
 	MetrikaMPToken         string
@@ -179,13 +180,14 @@ func Load() (Config, error) {
 		SMS: SMS{
 			APIKey: strings.TrimSpace(os.Getenv("SMSRU_API_KEY")),
 		},
-		MigrationsDir:    strings.TrimSpace(os.Getenv("MIGRATIONS_DIR")),
-		TelegramChatID:   defaultString(os.Getenv("TELEGRAM_ORDER_CHAT_ID"), "-5430918511"),
-		TelegramBotToken: strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
-		YandexSuggestKey: strings.TrimSpace(os.Getenv("YANDEX_SUGGEST_API_KEY")),
-		MetrikaMPToken:   strings.TrimSpace(os.Getenv("METRIKA_MP_TOKEN")),
-		DaDataAPIKey:     strings.TrimSpace(os.Getenv("DADATA_API_KEY")),
-		AdminEmails:      splitList(os.Getenv("ADMIN_EMAILS")),
+		MigrationsDir:       strings.TrimSpace(os.Getenv("MIGRATIONS_DIR")),
+		TelegramAlertChatID: defaultString(os.Getenv("TELEGRAM_ALERT_CHAT_ID"), "-1005943626828"),
+		TelegramChatID:      defaultString(os.Getenv("TELEGRAM_ORDER_CHAT_ID"), "-5430918511"),
+		TelegramBotToken:    strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
+		YandexSuggestKey:    strings.TrimSpace(os.Getenv("YANDEX_SUGGEST_API_KEY")),
+		MetrikaMPToken:      strings.TrimSpace(os.Getenv("METRIKA_MP_TOKEN")),
+		DaDataAPIKey:        strings.TrimSpace(os.Getenv("DADATA_API_KEY")),
+		AdminEmails:         splitList(os.Getenv("ADMIN_EMAILS")),
 		CDEK: CDEK{
 			ClientID:     strings.TrimSpace(os.Getenv("CDEK_CLIENT_ID")),
 			ClientSecret: strings.TrimSpace(os.Getenv("CDEK_CLIENT_SECRET")),
