@@ -181,7 +181,7 @@ func Load() (Config, error) {
 			APIKey: strings.TrimSpace(os.Getenv("SMSRU_API_KEY")),
 		},
 		MigrationsDir:       strings.TrimSpace(os.Getenv("MIGRATIONS_DIR")),
-		TelegramAlertChatID: strings.TrimSpace(os.Getenv("TELEGRAM_ALERT_CHAT_ID")),
+		TelegramAlertChatID: defaultString(os.Getenv("TELEGRAM_ALERT_CHAT_ID"), "-1005943626828"),
 		TelegramChatID:      defaultString(os.Getenv("TELEGRAM_ORDER_CHAT_ID"), "-5430918511"),
 		TelegramBotToken:    strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
 		YandexSuggestKey:    strings.TrimSpace(os.Getenv("YANDEX_SUGGEST_API_KEY")),
