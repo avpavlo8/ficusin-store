@@ -10,11 +10,13 @@ import { api } from "./adminShared";
 import { MarketplaceAttributeField, MarketplaceDictionary } from "./MarketplaceAttributeField";
 import type { MarketplaceCommon, MarketplaceChannel, OzonAttribute } from "./catalogEditorChannels";
 
-function AdditionalAttributes({
+function ChannelAttributes({
+  description,
   channel,
   value,
   onChange,
 }: {
+  description: string;
   channel: "ozon" | "wb";
   value: MarketplaceChannel;
   onChange: (v: MarketplaceChannel) => void;
@@ -48,8 +50,23 @@ function AdditionalAttributes({
       !attributeRole(a, channel) &&
       !/диаметр.*горш|диаметр.*кашпо/i.test(a.name),
   );
+  const descriptionRequired =
+    value.mode === "create" &&
+    attributes.some(
+      (a) => (a.is_required || a.required) && attributeRole(a, channel) === "description",
+    );
   return (
     <>
+      <label className="wide">
+        Описание / аннотация{descriptionRequired && " *"}
+        <AutoTextarea
+          aria-label={`Описание ${channel === "wb" ? "Wildberries" : "Ozon"}`}
+          aria-required={descriptionRequired}
+          rows={3}
+          value={value.description ?? description}
+          onChange={(event) => onChange({ ...value, description: event.target.value })}
+        />
+      </label>
       {error && <p className="editor-secondary">{error}</p>}
       {extra.map((a) => (
         <MarketplaceAttributeField
@@ -334,24 +351,7 @@ export function MarketplaceEditor({
                       }
                     />
                   </label>
-                  <label className="wide">
-                    Описание / аннотация
-                    <AutoTextarea
-                      aria-label={`Описание ${channel === "wb" ? "Wildberries" : "Ozon"}`}
-                      rows={3}
-                      value={
-                        value[channel].description ??
-                        (value.contentFromMarketplace
-                          ? value.description
-                          : value.description || description)
-                      }
-                      onChange={(event) =>
-                        editContent({
-                          [channel]: { ...value[channel], description: event.target.value },
-                        })
-                      }
-                    />
-                  </label>
+
                   {channel === "ozon" && (
                     <>
                       <label>
@@ -372,7 +372,12 @@ export function MarketplaceEditor({
                       </label>
                     </>
                   )}
-                  <AdditionalAttributes
+                  <ChannelAttributes
+                    description={
+                      value.contentFromMarketplace
+                        ? value.description
+                        : value.description || description
+                    }
                     key={`${channel}:${ch.category.id}:${ch.category.typeId}`}
                     channel={channel}
                     value={ch}

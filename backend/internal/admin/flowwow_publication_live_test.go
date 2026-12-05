@@ -154,7 +154,21 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e != nil {
 		t.Fatal(e)
 	}
-	publisher := ce.ChannelPublishers{"flowwow": client}
+	sabyID := "flowwow-test-" + tag
+	if _, e = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,name) VALUES($1,'Test source')`, sabyID); e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
+	if _, e = pool.Exec(ctx, `UPDATE products SET status='draft',saby_fields=ARRAY['stock'] WHERE id=$1`, p.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `UPDATE product_variants SET saby_id=$2,is_active=1 WHERE id=$1`, id, sabyID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, `INSERT INTO inventory(variant_id,warehouse_id,available_qty,reserved_qty,synced_at) SELECT $1,id,5,0,NOW() FROM warehouses WHERE saby_id='saby-ryazan-main' ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET available_qty=5,reserved_qty=0,synced_at=NOW()`, id); e != nil {
+		t.Fatal(e)
+	}
+	publisher := ce.ChannelPublishers{"flowwow": &fw.Service{Pool: pool, Client: client, Mode: "mock"}}
 	for i := 0; i < 4; i++ {
 		if e = ce.PublicationStep(ctx, pool, publisher, "mock"); e != nil {
 			t.Fatal(e)
@@ -168,7 +182,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	items, _, e := client.Products(ctx, map[string]any{"offerIds": []string{offer}})
-	if e != nil || len(items) != 1 || items[0].Price != "1481.00" || items[0].Name != p.Name || items[0].Description != "Site description" {
+	if e != nil || len(items) != 1 || items[0].Price != "1481.00" || items[0].Stock != 5 || items[0].Name != p.Name || items[0].Description != "Site description" {
 		t.Fatalf("site authority %+v %v", items, e)
 	}
 	// Established links keep updating even if the create checkbox is cleared.
@@ -195,7 +209,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	syncResult, e := repo.SyncExistingEditorPlan(ctx, Actor{CustomerID: customer, Role: RoleAdministrator}, p.ID)
-	if e != nil || syncResult.Queued != 1 {
+	if e != nil || syncResult.Queued != 2 {
 		t.Fatalf("stored Flowwow sync %+v %v", syncResult, e)
 	}
 	for i := 0; i < 3; i++ {
@@ -214,20 +228,6 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 
 	// Exercise the inventory worker with a network-isolated API adapter and live
 	// receipt namespace. Only a fresh warehouse row authorizes a stock or visibility change.
-	sabyID := "flowwow-test-" + tag
-	if _, e = pool.Exec(ctx, `INSERT INTO saby_nomenclature(saby_id,name) VALUES($1,'Test source')`, sabyID); e != nil {
-		t.Fatal(e)
-	}
-	defer pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
-	if _, e = pool.Exec(ctx, `UPDATE products SET status='published',saby_fields=ARRAY['stock'] WHERE id=$1`, p.ID); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = pool.Exec(ctx, `UPDATE product_variants SET saby_id=$2,is_active=1 WHERE id=$1`, id, sabyID); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = pool.Exec(ctx, `INSERT INTO inventory(variant_id,warehouse_id,available_qty,reserved_qty,synced_at) SELECT $1,id,5,0,NOW() FROM warehouses WHERE saby_id='saby-ryazan-main' ON CONFLICT(warehouse_id,variant_id) DO UPDATE SET available_qty=5,reserved_qty=0,synced_at=NOW()`, id); e != nil {
-		t.Fatal(e)
-	}
 	if _, e = pool.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'flowwow','live',$2,$3)`, id, remote, offer); e != nil {
 		t.Fatal(e)
 	}

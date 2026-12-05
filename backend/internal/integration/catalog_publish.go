@@ -53,9 +53,12 @@ func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
 		}
 		return nil
 	}
-	n, d := catalogContent(r)
-	if n == "" || d == "" && r.Action != "updating" || strings.TrimSpace(r.SellerArticle(ch)) == "" {
-		return errors.New("заполните название, описание и артикул продавца")
+	n, _ := catalogContent(r)
+	if n == "" {
+		return errors.New("заполните название товара")
+	}
+	if r.SellerArticle(ch) == "" {
+		return errors.New("заполните артикул продавца")
 	}
 	if ch == "wb" && len([]rune(n)) > 60 {
 		return errors.New("название Wildberries должно быть не длиннее 60 символов")
@@ -114,6 +117,9 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 	name, description := catalogContent(r)
 	for _, a := range r.Schema {
 		role := a.Role(ch)
+		if role == "description" && ch == "wb" && a.Mandatory() && description == "" && r.Action != "updating" {
+			return nil, fmt.Errorf("заполните «%s»", a.Name)
+		}
 		if role == "vat" && ch == "ozon" || ch == "wb" && (role == "brand" || role == "name" || role == "description" || role == "article") {
 			continue
 		}
@@ -285,7 +291,11 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 		return nil, errors.New("некорректная категория Wildberries")
 	}
 	name, description := catalogContent(r)
-	return []map[string]any{{"subjectID": category, "variants": []any{map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "description": description, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}}}}, nil
+	variant := map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}
+	if description != "" || r.Action == "updating" {
+		variant["description"] = description
+	}
+	return []map[string]any{{"subjectID": category, "variants": []any{variant}}}, nil
 }
 func (p *CatalogPublisher) read(ctx context.Context, ch, path string, payload any, target any) error {
 	e := p.Executor

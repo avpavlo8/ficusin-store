@@ -25,7 +25,7 @@ func (s *Service) Configured() bool { return s.Client.Configured() }
 
 // NULL indicates missing/stale Saby data. Explicit catalogue deactivation is a
 // separate stop-sale instruction, even when the warehouse has not sent a row.
-const desiredStockSQL = `CASE WHEN p.status<>'published' OR v.is_active=0 OR v.archived_at IS NOT NULL
+const desiredStockSQL = `CASE WHEN p.status NOT IN ('published','draft') OR v.is_active=0 OR v.archived_at IS NOT NULL
  OR EXISTS(SELECT 1 FROM launch_hidden_extra_plant_variants h WHERE h.variant_id=v.id) THEN 0
  ELSE (SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0))::int FROM order_sale_inventory i
  JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
