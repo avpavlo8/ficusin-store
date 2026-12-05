@@ -327,6 +327,7 @@ func (p *CatalogPublisher) wbEditorCard(ctx context.Context, card *wbCatalogCard
 	if err != nil {
 		return ce.RemoteCard{}, err
 	}
+	r.Channel.ExcludeDocuments = ids.WBExcludeDocuments
 	// The editor read includes the current seller price. Content publishing
 	// uses hydrateSnapshot directly and never needs the pricing API.
 	priceCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

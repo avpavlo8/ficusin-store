@@ -266,6 +266,10 @@ func mergeExistingOzonGroups(original []ce.OzonAttributeGroup, groups map[int64]
 	return result, nil
 }
 func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
+	return buildWBCard(r, allowLocal, r.Action == "" || r.Action == "create" || r.Action == "creating")
+}
+
+func buildWBCard(r ce.Request, allowLocal, creating bool) ([]map[string]any, error) {
 	if e := validateCatalogRequest("wb", r, allowLocal); e != nil {
 		return nil, e
 	}
@@ -292,6 +296,15 @@ func BuildWBCard(r ce.Request, allowLocal bool) ([]map[string]any, error) {
 	}
 	name, description := catalogContent(r)
 	variant := map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}
+	hasPermit := wbHasPermitCharacteristics(attrs)
+	if flag := r.Channel.ExcludeDocuments; flag != nil {
+		if *flag && hasPermit {
+			return nil, errors.New("Заполнены реквизиты разрешительного документа Wildberries. Снимите отметку «Документы не требуются»")
+		}
+		variant["documents"] = map[string]any{"excludeDocuments": *flag}
+	} else if creating && !hasPermit {
+		variant["documents"] = map[string]any{"excludeDocuments": true}
+	}
 	if description != "" || r.Action == "updating" {
 		variant["description"] = description
 	}
@@ -456,11 +469,14 @@ func (p *CatalogPublisher) searchWBCard(ctx context.Context, search, identifier 
 		}
 		for _, raw := range out.Cards {
 			var v struct {
-				ID      int64  `json:"nmID"`
-				Article string `json:"vendorCode"`
-				Photos  any    `json:"photos"`
-				Video   string `json:"video"`
-				Sizes   []struct {
+				ID        int64  `json:"nmID"`
+				Article   string `json:"vendorCode"`
+				Documents struct {
+					ExcludeDocuments *bool `json:"excludeDocuments"`
+				} `json:"documents"`
+				Photos any    `json:"photos"`
+				Video  string `json:"video"`
+				Sizes  []struct {
 					SKUs []string `json:"skus"`
 				} `json:"sizes"`
 			}
@@ -474,7 +490,7 @@ func (p *CatalogPublisher) searchWBCard(ctx context.Context, search, identifier 
 				continue
 			}
 			photos, ok := catalogPhotoURLs(v.Photos)
-			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article,
+			ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.Article, WBExcludeDocuments: v.Documents.ExcludeDocuments,
 				ImageCount: len(photos), Gallery: &ce.RemoteGallery{Photos: photos, Incomplete: !ok, Video: v.Video}}
 			if len(v.Sizes) > 0 && len(v.Sizes[0].SKUs) > 0 {
 				ids.Barcode = v.Sizes[0].SKUs[0]
@@ -792,6 +808,20 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if ids.Barcode != r.Barcode {
 				return ce.Result{}, errors.New("артикул найден, но штрихкод не совпадает; нужна проверка связи")
 			}
+			expectedDocumentFlag := s.WBSubmittedDocumentFlag
+			if expectedDocumentFlag == nil {
+				expectedDocumentFlag = r.Channel.ExcludeDocuments
+			}
+			if ch == "wb" && !wbDocumentFlagMatches(expectedDocumentFlag, ids.WBExcludeDocuments) {
+				if err := p.wbCardErrors(ctx, ids.OfferID); err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				s.Checks++
+				if s.Checks > 90 {
+					return result("needs_attention", "Wildberries не подтвердил признак «Документы не требуются». Проверьте карточку.")
+				}
+				return result("queued", "Ожидаем подтверждения признака «Документы не требуются» от Wildberries.")
+			}
 			if s.ReapplyPayload && s.IDs.ProductID != "" && ids.ProductID != s.IDs.ProductID {
 				return ce.Result{}, errors.New("идентификатор ранее созданной карточки изменился; нужна проверка связи")
 			}
@@ -994,7 +1024,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.TaskID = out.Result.TaskID
 			s.Stage = "ozon-poll"
 		} else {
-			body, e := BuildWBCard(r, p.Mock)
+			body, e := buildWBCard(r, p.Mock, !updating)
 			if e != nil {
 				return ce.Result{Progress: ce.Progress{Stage: "check", SitePhotos: s.SitePhotos}}, e
 			}
@@ -1011,6 +1041,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				}
 				requestBody = updated
 				endpoint = "/content/v2/cards/update"
+			} else {
+				// Older receipts did not send a default declaration. Only verify
+				// the default for a creation whose payload actually contained it.
+				variant := body[0]["variants"].([]any)[0].(map[string]any)
+				if docs, ok := variant["documents"].(map[string]any); ok {
+					flag := docs["excludeDocuments"].(bool)
+					s.WBSubmittedDocumentFlag = &flag
+				}
 			}
 			e = p.write(ctx, ch, endpoint, requestBody, &out)
 			if e != nil {
@@ -1400,10 +1438,24 @@ func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packaging
 	}
 	desired := created[0]["variants"].([]any)[0].(map[string]any)
 	update := map[string]any{}
-	for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "documents", "kizMarked", "wholesale", "gtin"} {
+	for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "kizMarked", "wholesale", "gtin"} {
 		if v, ok := card[key]; ok {
 			update[key] = v
 		}
+	}
+	var selected map[string]any
+	if !packagingOnly {
+		selected, _ = desired["documents"].(map[string]any)
+	}
+	if selected["excludeDocuments"] == true && wbRemoteHasPermit(card["characteristics"]) {
+		return nil, errors.New("В карточке Wildberries заполнены реквизиты разрешительного документа. Снимите отметку «Документы не требуются»")
+	}
+	documents, err := wbDocumentsForUpdate(card["documents"], selected)
+	if err != nil {
+		return nil, err
+	}
+	if documents != nil {
+		update["documents"] = documents
 	}
 	// The content endpoint also accepts prices inside sizes. Only the approved
 	// price job may write an existing card's price.
@@ -1439,6 +1491,6 @@ func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packaging
 		merged = append(merged, attr)
 	}
 	update["characteristics"] = merged
-	// Existing size IDs, barcodes and documents are carried through verbatim.
+	// Keep existing size IDs and barcodes.
 	return []map[string]any{update}, nil
 }

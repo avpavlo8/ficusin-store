@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   marketplaceMissing,
   marketplaceOf,
+  wbDocumentsExcluded,
   blankMarketplaceChannel,
   flattenCategories,
 } from "../src/catalogEditorChannels.ts";
@@ -34,6 +35,32 @@ test("editor plan excludes picker baselines while preserving explicit relinks", 
   assert.equal(payload.ozon.article, "ozon");
   assert.equal(marketplace.wb.linkedArticle, "old-wb");
   assert.equal(marketplace.ozon.linkedArticle, "ozon");
+});
+test("WB document choice is explicit and independent of the remote checkbox", () => {
+  const marketplace = common();
+  marketplace.wb.remoteExcludeDocuments = true;
+  const saved = () => marketplaceOf({ marketplace }).wb;
+  assert.equal(saved().remoteExcludeDocuments, undefined);
+  assert.equal(saved().excludeDocuments, undefined);
+  for (const choice of [false, true]) {
+    marketplace.wb.excludeDocuments = choice;
+    assert.equal(saved().excludeDocuments, choice);
+  }
+  assert.equal(marketplaceOf({ marketplace }).ozon.excludeDocuments, undefined);
+});
+test("WB defaults only new cards without filled permit characteristics to excluded", () => {
+  const wb = { ...blankMarketplaceChannel(), enabled: true };
+  assert.equal(wbDocumentsExcluded(wb), true);
+  assert.equal(wbDocumentsExcluded({ ...wb, attributes: { 15001135: " ", 62945173: [] } }), true);
+  for (const attributes of [
+    { 15001138: "2026-01-01" },
+    { 15003939: [{ value: "BY-123" }] },
+    { 15004284: [{ dictionaryValueId: 25, value: "ЛП-123" }] },
+  ])
+    assert.equal(wbDocumentsExcluded({ ...wb, attributes }), false);
+  assert.equal(wbDocumentsExcluded({ ...wb, excludeDocuments: false }), false);
+  assert.equal(wbDocumentsExcluded(wb, "123"), false);
+  assert.equal(wbDocumentsExcluded({ ...wb, remoteExcludeDocuments: true }, "123"), true);
 });
 test("unselected marketplaces never block incomplete drafts", () =>
   assert.deepEqual(marketplaceMissing(common()), []));

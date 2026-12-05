@@ -6,6 +6,8 @@ export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
 export type MarketplaceChannel = ChannelGallery & {
+  excludeDocuments?: boolean;
+  remoteExcludeDocuments?: boolean;
   staleLinkId?: string;
   confirmedNewArticle?: string;
   name?: string;
@@ -22,6 +24,26 @@ export type MarketplaceChannel = ChannelGallery & {
   category: ChannelCategory;
   attributes?: Record<string, MarketplaceAttributeValue>;
 };
+// Legacy permit characteristics from documents.items.type in the WB Content API.
+const wbPermitCharacteristics = new Set([
+  15001135, 15001136, 15001137, 15001138, 62945173, 15000785, 15004302, 15001574, 15002355,
+  15002356, 15002357, 15003071, 15003939, 15003924, 15003925, 15003920, 15003921, 1897013, 15004284,
+]);
+
+export function wbDocumentsExcluded(ch: MarketplaceChannel, linkedId?: string): boolean {
+  if (ch.excludeDocuments !== undefined) return ch.excludeDocuments;
+  const creating =
+    ch.articleCheck === "absent" ||
+    (ch.mode === "create" && ch.enabled && !linkedId && !ch.existingId);
+  if (!creating) return ch.remoteExcludeDocuments ?? false;
+  return !Object.entries(ch.attributes ?? {}).some(([id, value]) => {
+    if (!wbPermitCharacteristics.has(Number(id))) return false;
+    return Array.isArray(value)
+      ? value.some((entry) => Boolean(entry.value.trim()))
+      : Boolean(value.trim());
+  });
+}
+
 export type MarketplaceCommon = {
   contentFromMarketplace?: boolean;
   name: string;
@@ -68,6 +90,7 @@ export function marketplaceOf(v: DraftVariant): MarketplaceCommon {
       if (!payload.publicationPaused && payload.linkedArticle)
         payload.article = payload.linkedArticle;
     }
+    delete payload.remoteExcludeDocuments;
     delete payload.linkedArticle;
     delete payload.articleCheck;
     delete payload.galleryEdited;

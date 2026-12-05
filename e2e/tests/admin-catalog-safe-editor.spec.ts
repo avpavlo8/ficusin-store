@@ -1949,3 +1949,73 @@ test('@desktop @phone Flowwow links a size whose list thumbnail differs from its
   expect(cmd.galleries).toEqual([]);
   expect(cmd.config.variants.find((v:{variantId:number})=>v.variantId===10).flowwow).toMatchObject({gallery:[own.url],galleryBase:base});
 });
+
+for (const scenario of [
+  {remoteFlag: undefined, change: true},
+  {remoteFlag: false, change: true},
+  {remoteFlag: true, change: true},
+  {remoteFlag: undefined, change: false},
+  {remoteFlag: false, change: false},
+]) {
+  const {remoteFlag, change} = scenario;
+  const existing = remoteFlag !== undefined;
+  const title = existing ? 'existing card with flag ' + remoteFlag : 'new card';
+  test((change ? '@desktop @phone' : '@desktop') + ' WB document exemption on ' + title + (change ? ' when toggled' : ' when untouched'), async ({page}) => {
+    const state = await fixture(page);
+    const label = 'Документы, подтверждающие безопасность, не требуются';
+    await page.route('**/api/v1/admin/products/1/marketplace-cards?*', route => {
+      const q = new URL(route.request().url()).searchParams;
+      const offerId = q.get('article');
+      if (!offerId) return route.fulfill({json: {cards: {}, errors: {}}});
+      const wb = q.get('channel') === 'wb';
+      if (wb && !existing) return route.fulfill({json: {found: false, card: null}});
+      return route.fulfill({json: {found: true, card: {
+        externalIds: {offerId, productId: wb ? '510' : '610'},
+        card: {name: 'Фикус Пумила', description: '', marketplace: {brand: 'Фикусин', tnved: '060290'}, channel: {
+          category: {id: '6627', name: 'Комнатные растения'}, attributes: {}, ...(wb ? {excludeDocuments: remoteFlag} : {}),
+        }},
+      }}});
+    });
+    await page.route('**/api/v1/admin/catalog-editor/references?*', route => {
+      const q = new URL(route.request().url()).searchParams;
+      if (q.get('channel') === 'wb' && q.get('kind') === 'categories')
+        return route.fulfill({json: {data: {data: [{subjectID: 6627, subjectName: 'Комнатные растения'}]}}});
+      if (q.get('kind') === 'attributes')
+        return route.fulfill({json: {data: q.get('channel') === 'wb' ? {data: []} : {result: []}}});
+      return route.fallback();
+    });
+    await open(page);
+    const editor = await edit(page);
+    await editor.getByRole('tab', {name: 'Маркетплейсы'}).click();
+    const ozon = editor.getByRole('region', {name: 'Ozon', exact: true});
+    await ozon.getByLabel('Артикул Ozon', {exact: true}).fill('OZ-D9');
+    await expect(ozon.getByLabel('Название Ozon', {exact: true})).toHaveValue('Фикус Пумила');
+    await expect(ozon.getByRole('checkbox', {name: label})).toHaveCount(0);
+
+    const wb = editor.getByRole('region', {name: 'Wildberries', exact: true});
+    await wb.getByLabel('Артикул Wildberries', {exact: true}).fill('WB-D9');
+    const exemption = wb.getByRole('checkbox', {name: label, exact: true});
+    await expect(exemption).toBeVisible();
+    const initial = remoteFlag ?? true;
+    await expect(exemption).toBeChecked({checked: initial});
+    if (!existing) {
+      await wb.getByRole('combobox', {name: 'Категория Wildberries *'}).click();
+      await wb.getByRole('button', {name: 'Комнатные растения'}).click();
+    }
+    if (change) await exemption.setChecked(!initial);
+    else await wb.getByLabel('Название Wildberries', {exact: true}).fill('Фикус Пумила D9');
+    await saveEditor(editor);
+
+    const {marketplace} = state.plans.get(1).variants.find((v: {variantId: number}) => v.variantId === 10);
+    expect(marketplace.wb.mode).toBe(existing ? 'link' : 'create');
+    if (change) expect(marketplace.wb.excludeDocuments).toBe(!initial);
+    else expect(marketplace.wb).not.toHaveProperty('excludeDocuments');
+    if (existing) expect(marketplace.wb.updateLinkedContent).toBe(true);
+    expect(marketplace.wb).not.toHaveProperty('remoteExcludeDocuments');
+    expect(marketplace.ozon).not.toHaveProperty('excludeDocuments');
+    if (!existing) {
+      await editor.getByRole('tab', {name: 'Маркетплейсы'}).click();
+      await expect(exemption).toBeChecked({checked: change ? !initial : initial});
+    }
+  });
+}

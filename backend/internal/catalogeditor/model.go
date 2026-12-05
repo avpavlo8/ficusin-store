@@ -23,6 +23,7 @@ type GalleryBaseline struct {
 }
 
 type Channel struct {
+	ExcludeDocuments    *bool            `json:"excludeDocuments,omitempty"`
 	Gallery             *[]string        `json:"gallery,omitempty"`
 	GalleryBase         *GalleryBaseline `json:"galleryBase,omitempty"`
 	ConfirmedNewArticle string           `json:"confirmedNewArticle,omitempty"`
@@ -351,15 +352,16 @@ type RemoteGallery struct {
 }
 
 type RemoteIDs struct {
-	Gallery      *RemoteGallery `json:"-"`
-	IsCreated    *bool          `json:"isCreated,omitempty"`
-	UUID         string         `json:"uuid,omitempty"`
-	ImageCount   int            `json:"imageCount,omitempty"`
-	RemoteStatus string         `json:"remoteStatus,omitempty"`
-	ProductID    string         `json:"productId,omitempty"`
-	OfferID      string         `json:"offerId,omitempty"`
-	SKU          string         `json:"sku,omitempty"`
-	Barcode      string         `json:"barcode,omitempty"`
+	WBExcludeDocuments *bool          `json:"-"`
+	Gallery            *RemoteGallery `json:"-"`
+	IsCreated          *bool          `json:"isCreated,omitempty"`
+	UUID               string         `json:"uuid,omitempty"`
+	ImageCount         int            `json:"imageCount,omitempty"`
+	RemoteStatus       string         `json:"remoteStatus,omitempty"`
+	ProductID          string         `json:"productId,omitempty"`
+	OfferID            string         `json:"offerId,omitempty"`
+	SKU                string         `json:"sku,omitempty"`
+	Barcode            string         `json:"barcode,omitempty"`
 }
 
 const GalleryConflictStage = "gallery-conflict"
@@ -370,24 +372,25 @@ const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
 const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
 type Progress struct {
-	GalleryBefore        *[]string          `json:"galleryBefore,omitempty"`
-	PhotoOrderSnapshot   json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
-	PhotoOrderVATRetry   bool               `json:"photoOrderVatRetry,omitempty"`
-	PhotoOrderRepairUsed bool               `json:"photoOrderRepairUsed,omitempty"`
-	LockedReads          int                `json:"lockedReads,omitempty"`
-	WBPhotoMatching      bool               `json:"wbPhotoMatching,omitempty"`
-	PhotoCount           *int               `json:"photoCount,omitempty"`
-	SitePhotos           *SitePhotoBaseline `json:"sitePhotos,omitempty"`
-	PhotoWrite           []string           `json:"photoWrite,omitempty"`
-	ReapplyPayload       bool               `json:"reapplyPayload,omitempty"`
-	Native               json.RawMessage    `json:"native,omitempty"`
-	UpdateRequest        *Request           `json:"updateRequest,omitempty"`
-	Stage                string             `json:"stage,omitempty"`
-	TaskID               int64              `json:"taskId,omitempty"`
-	IDs                  RemoteIDs          `json:"ids"`
-	CreateAttempted      bool               `json:"createAttempted,omitempty"`
-	Ambiguous            bool               `json:"ambiguous,omitempty"`
-	Checks               int                `json:"checks,omitempty"`
+	WBSubmittedDocumentFlag *bool              `json:"wbSubmittedDocumentFlag,omitempty"`
+	GalleryBefore           *[]string          `json:"galleryBefore,omitempty"`
+	PhotoOrderSnapshot      json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
+	PhotoOrderVATRetry      bool               `json:"photoOrderVatRetry,omitempty"`
+	PhotoOrderRepairUsed    bool               `json:"photoOrderRepairUsed,omitempty"`
+	LockedReads             int                `json:"lockedReads,omitempty"`
+	WBPhotoMatching         bool               `json:"wbPhotoMatching,omitempty"`
+	PhotoCount              *int               `json:"photoCount,omitempty"`
+	SitePhotos              *SitePhotoBaseline `json:"sitePhotos,omitempty"`
+	PhotoWrite              []string           `json:"photoWrite,omitempty"`
+	ReapplyPayload          bool               `json:"reapplyPayload,omitempty"`
+	Native                  json.RawMessage    `json:"native,omitempty"`
+	UpdateRequest           *Request           `json:"updateRequest,omitempty"`
+	Stage                   string             `json:"stage,omitempty"`
+	TaskID                  int64              `json:"taskId,omitempty"`
+	IDs                     RemoteIDs          `json:"ids"`
+	CreateAttempted         bool               `json:"createAttempted,omitempty"`
+	Ambiguous               bool               `json:"ambiguous,omitempty"`
+	Checks                  int                `json:"checks,omitempty"`
 }
 type Result struct {
 	ReadyForNextStep     bool // A completed prerequisite permits the next stage without waiting for remote processing.

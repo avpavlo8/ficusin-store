@@ -132,7 +132,7 @@ func (p *CatalogPublisher) verifyWBContent(ctx context.Context, s ce.Progress) (
 	if err != nil {
 		return ce.Result{Progress: s}, err
 	}
-	if name != wantName || description != wantDescription || live.Marketplace.Brand != want.Marketplace.Brand ||
+	if !wbDocumentFlagMatches(want.Channel.ExcludeDocuments, ids.WBExcludeDocuments) || name != wantName || description != wantDescription || live.Marketplace.Brand != want.Marketplace.Brand ||
 		live.Channel.Category.ID != want.Channel.Category.ID || live.Packaging.Length != math.Ceil(want.Packaging.Length) || live.Packaging.Width != math.Ceil(want.Packaging.Width) ||
 		live.Packaging.Height != math.Ceil(want.Packaging.Height) || live.Packaging.Weight != want.Packaging.Weight || !reflect.DeepEqual(attrs, wantAttrs) {
 		if err := p.wbCardErrors(ctx, s.IDs.OfferID); err != nil {

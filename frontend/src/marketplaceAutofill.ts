@@ -50,6 +50,7 @@ export function mergeMarketplaceCards(
           description:
             remote.card.channel.description ?? (source.description || remote.card.description),
         }),
+      ...(channel === "wb" && { remoteExcludeDocuments: remote.card.channel.excludeDocuments }),
       linkedArticle: remoteArticle,
       replaceLink: false,
       mode: "create",
@@ -94,6 +95,8 @@ export function replaceMarketplaceCard(
     ...(channel === "ozon" ? { model: source.model || "", units: source.units || 0 } : {}),
     [channel]: {
       ...local,
+      excludeDocuments: undefined,
+      remoteExcludeDocuments: channel === "wb" ? remote.card.channel.excludeDocuments : undefined,
       gallery: undefined,
       galleryBase: undefined,
       galleryEdited: undefined,
