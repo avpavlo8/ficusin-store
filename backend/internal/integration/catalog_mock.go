@@ -330,7 +330,7 @@ func (m *catalogMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 				if base <= 0 {
 					base = c.Price
 				}
-				cards = append(cards, map[string]any{"nmID": c.ID, "discount": c.Discount, "sizes": []any{map[string]any{"price": base, "discountedPrice": c.Price}}})
+				cards = append(cards, map[string]any{"nmID": c.ID, "discount": c.Discount, "clubDiscount": 0, "currencyIsoCode4217": "RUB", "sizes": []any{map[string]any{"price": base, "discountedPrice": c.Price, "clubDiscountedPrice": c.Price}}})
 			}
 		}
 		out = map[string]any{"data": map[string]any{"listGoods": cards}}

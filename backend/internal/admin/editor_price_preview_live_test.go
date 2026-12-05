@@ -141,6 +141,13 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 			}
 			exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
 			prices["wb"] = line.NextMinor
+			var observed MarketplacePriceObservation
+			must(repo.checkMarketplacePrice(ctx, v, "wb", &observed))
+			var jobs int
+			must(pool.QueryRow(ctx, "SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb'", v).Scan(&jobs))
+			if observed.Status != "matches" || jobs != 0 {
+				t.Fatalf("matching WB seller price scheduled an update: %+v, jobs=%d", observed, jobs)
+			}
 			same, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{change})
 			must(err)
 			if len(same.Prices) != 0 {

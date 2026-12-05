@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -96,7 +97,7 @@ func TestWBProtectionLeavesRetailPriceAndPlatformBenefitsAlone(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/list/goods/filter":
-			fmt.Fprintf(w, `{"data":{"listGoods":[{"nmID":123,"discount":0,"clubDiscount":%d,"sizes":[{"price":1000,"discountedPrice":1000}]}]}}`, club)
+			fmt.Fprintf(w, `{"data":{"listGoods":[{"nmID":123,"currencyIsoCode4217":"RUB","discount":0,"clubDiscount":%d,"sizes":[{"price":1000,"discountedPrice":1000,"clubDiscountedPrice":%d}]}]}}`, club, 10*(100-club))
 		case "/api/v2/upload/task/club-discount":
 			var req struct {
 				Data []map[string]int64 `json:"data"`
@@ -161,5 +162,103 @@ func TestOzonFloorPreservesNeutralPromotionAndBuyerDiscount(t *testing.T) {
 	req := ce.Request{Action: "price", Price: &ce.PriceRequest{Automatic: true, SellerProtection: true, TargetID: "plant", PriceMinor: 100000}}
 	if got := runDiscountSteps(t, p, "ozon", req); got != "synced" || writes != 1 {
 		t.Fatalf("status=%s writes=%d", got, writes)
+	}
+}
+
+func TestWBAutomaticPriceIgnoresFortyPercentPlatformDiscount(t *testing.T) {
+	// WB reports the buyer benefit in sales statistics, separately from seller prices.
+	saleDate := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	writes, priceReads := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes++
+			t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected write", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/supplier/sales":
+			fmt.Fprint(w, `[{"nmId":123,"saleID":"S1","srid":"order1","date":"2026-12-01T12:00:00","spp":40,"priceWithDisc":1000,"finishedPrice":600}]`)
+		case "/api/v2/list/goods/filter":
+			priceReads++
+			fmt.Fprint(w, `{"data":{"listGoods":[{"nmID":123,"currencyIsoCode4217":"RUB","discount":20,"clubDiscount":0,"sizes":[{"price":1250,"discountedPrice":1000,"clubDiscountedPrice":1000}]}]}}`)
+		default:
+			t.Errorf("unexpected read %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	e := NewMarketplaceExecutor("test", "", "")
+	e.wbBase, e.wbReportsBase, e.client = server.URL, server.URL, server.Client()
+	sales, err := e.FetchSales(context.Background(), "wb", saleDate, saleDate.Add(24*time.Hour))
+	if err != nil || len(sales) != 1 || sales[0].GrossRUB != 600 {
+		t.Fatalf("unexpected buyer price: %+v, %v", sales, err)
+	}
+	p := &EditorPricePublisher{Marketplaces: e}
+	target := int64(100000)
+	for _, protection := range []bool{false, true} {
+		req := ce.Request{Action: "price", Price: &ce.PriceRequest{Automatic: true, SellerProtection: protection, PreviousMinor: &target, TargetID: "123", PriceMinor: target}}
+		if got := runDiscountSteps(t, p, "wb", req); got != "synced" {
+			t.Fatalf("protection=%v: %s", protection, got)
+		}
+	}
+	if writes != 0 || priceReads != 2 {
+		t.Fatalf("writes=%d price reads=%d", writes, priceReads)
+	}
+}
+
+func TestWBIncompleteOrInconsistentPricesBlockPreparedWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		value       any
+	}{
+		{"missing currency", "currencyIsoCode4217", nil}, {"wrong currency", "currencyIsoCode4217", "KZT"},
+		{"missing club percentage", "clubDiscount", nil}, {"missing seller percentage", "discount", nil},
+		{"missing club price", "clubDiscountedPrice", nil}, {"club price mismatch", "clubDiscountedPrice", 951},
+		{"missing base", "price", nil}, {"seller price mismatch", "discountedPrice", 999},
+		{"empty amount", "clubDiscountedPrice", ""}, {"fraction of kopeck", "clubDiscountedPrice", 900.001},
+		{"second size missing club price", "sizes", []any{map[string]int{"price": 1000, "discountedPrice": 1000, "clubDiscountedPrice": 900}, map[string]int{"price": 1000, "discountedPrice": 1000}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			size := map[string]any{"price": 1000, "discountedPrice": 1000, "clubDiscountedPrice": 900}
+			card := map[string]any{"nmID": 123, "currencyIsoCode4217": "RUB", "discount": 0, "clubDiscount": 10, "sizes": []any{size}}
+			fields := size
+			if _, ok := card[tc.field]; ok {
+				fields = card
+			}
+			if tc.value == nil {
+				delete(fields, tc.field)
+			} else {
+				fields[tc.field] = tc.value
+			}
+			reads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/list/goods/filter" {
+					t.Errorf("unexpected call: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected call", 400)
+					return
+				}
+				reads++
+				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"listGoods": []any{card}}})
+			}))
+			defer server.Close()
+			e := NewMarketplaceExecutor("test", "", "")
+			e.wbBase, e.client = server.URL, server.Client()
+			p := &EditorPricePublisher{Marketplaces: e}
+			previous := int64(100000)
+			for _, protection := range []bool{false, true} {
+				target := int64(105000)
+				if protection {
+					target = previous
+				}
+				req := ce.Request{Action: "price", Price: &ce.PriceRequest{Automatic: true, SellerProtection: protection, PreviousMinor: &previous, TargetID: "123", PriceMinor: target}}
+				if _, err := p.Advance(context.Background(), "wb", req, ce.Progress{Stage: "price-send", Native: json.RawMessage(`{"Kind":"wb-club"}`)}); err == nil {
+					t.Fatal("unconfirmed read allowed")
+				}
+			}
+			if reads != 2 {
+				t.Fatalf("reads=%d", reads)
+			}
+		})
 	}
 }

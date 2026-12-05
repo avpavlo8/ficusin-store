@@ -2,24 +2,82 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/money"
 )
 
+type wbPriceMinor int64
+
+func (a *wbPriceMinor) UnmarshalJSON(raw []byte) error {
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return err
+	}
+	minor, err := money.Parse(number.String())
+	if err != nil {
+		return err
+	}
+	if minor < 0 {
+		return errors.New("Отрицательная цена размера WB")
+	}
+	*a = wbPriceMinor(minor)
+	return nil
+}
+
 type wbPriceCard struct {
+	Currency     string `json:"currencyIsoCode4217"`
 	ClubDiscount *int64 `json:"clubDiscount"`
 	ID           int64  `json:"nmID"`
 	Discount     *int64 `json:"discount"`
 	Sizes        []struct {
-		Club       *marketplaceNumber `json:"clubDiscountedPrice"`
-		Base       *marketplaceNumber `json:"price"`
-		Discounted *marketplaceNumber `json:"discountedPrice"`
+		Club       *wbPriceMinor `json:"clubDiscountedPrice"`
+		Base       *wbPriceMinor `json:"price"`
+		Discounted *wbPriceMinor `json:"discountedPrice"`
 	} `json:"sizes"`
+}
+
+// Compare the two seller-funded discount steps separately, in kopecks.
+func (c *wbPriceCard) sellerPrice() (ce.SellerPrice, error) {
+	var price ce.SellerPrice
+	if c == nil || len(c.Sizes) == 0 {
+		return price, errors.New("WB не подтвердил размеры товара")
+	}
+	if c.Currency != "RUB" {
+		return price, errors.New("WB не подтвердил валюту RUB")
+	}
+	if c.Discount == nil || c.ClubDiscount == nil || *c.Discount < 0 || *c.Discount >= 100 || *c.ClubDiscount < 0 || *c.ClubDiscount >= 100 {
+		return price, errors.New("WB не подтвердил проценты скидок продавца")
+	}
+	for i, size := range c.Sizes {
+		if size.Base == nil || size.Discounted == nil || size.Club == nil {
+			return ce.SellerPrice{}, errors.New("WB не вернул все цены размера, включая клубную")
+		}
+		base := int64(*size.Base)
+		regular := int64(*size.Discounted)
+		club := int64(*size.Club)
+		expectedRegular := (base*(100-*c.Discount) + 50) / 100
+		expectedClub := (regular*(100-*c.ClubDiscount) + 50) / 100
+		if base == 0 && (*c.Discount != 0 || *c.ClubDiscount != 0) || base > 0 && (regular == 0 || club == 0) {
+			return ce.SellerPrice{}, errors.New("WB не подтвердил нулевую цену размера")
+		}
+		if regular != expectedRegular || club != expectedClub {
+			return ce.SellerPrice{}, errors.New("Цены размера WB расходятся с указанными скидками продавца")
+		}
+		if i > 0 && (regular != price.Minor || club != price.WBClubMinor) {
+			return ce.SellerPrice{}, errors.New("У размеров WB различаются обычные или клубные цены")
+		}
+		price.Minor, price.WBClubMinor = regular, club
+	}
+	price.WBClubDiscount, price.Unset = c.ClubDiscount, price.Minor == 0
+	return price, nil
 }
 
 // Compare every size of the exact nmID: the same final price can be obtained
@@ -35,8 +93,8 @@ func (c *wbPriceCard) priceDifference(base, discount, sellerMinor int64) string 
 		if size.Base == nil || size.Discounted == nil {
 			return fmt.Sprintf("Wildberries не вернул цену размера №%d", i+1)
 		}
-		if *c.Discount != discount || int64(math.Round(float64(*size.Base)*100)) != base*100 || int64(math.Round(float64(*size.Discounted)*100)) != sellerMinor {
-			return fmt.Sprintf("На WB у размера №%d цена %.2f ₽, базовая %.2f ₽, скидка %d%%", i+1, *size.Discounted, *size.Base, *c.Discount)
+		if *c.Discount != discount || int64(*size.Base) != base*100 || int64(*size.Discounted) != sellerMinor {
+			return fmt.Sprintf("На WB у размера №%d цена %.2f ₽, базовая %.2f ₽, скидка %d%%", i+1, money.Rubles(int64(*size.Discounted)), money.Rubles(int64(*size.Base)), *c.Discount)
 		}
 	}
 	return ""
@@ -61,12 +119,16 @@ func (e *MarketplaceExecutor) readWBPriceCard(ctx context.Context, article strin
 	if out.Error {
 		return nil, errors.New(safeRemoteMessage(out.ErrorText))
 	}
+	var match *wbPriceCard
 	for i := range out.Data.Goods {
 		if out.Data.Goods[i].ID == nmID {
-			return &out.Data.Goods[i], nil
+			if match != nil {
+				return nil, errors.New("WB вернул несколько карточек для одного артикула")
+			}
+			match = &out.Data.Goods[i]
 		}
 	}
-	return nil, nil
+	return match, nil
 }
 
 func wbNoPriceChange(message string) bool {

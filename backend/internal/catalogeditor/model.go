@@ -266,7 +266,7 @@ type SellerPrice struct {
 // SellerProtection compares only seller-controlled fields; buyer-specific prices never enter this decision.
 func (s SellerPrice) NeedsProtection(channel string, target int64) bool {
 	if channel == "wb" {
-		return s.WBClubDiscount != nil && *s.WBClubDiscount > 0 && (s.WBClubMinor == 0 || s.WBClubMinor < target)
+		return s.WBClubDiscount != nil && *s.WBClubDiscount > 0 && s.WBClubMinor > 0 && s.WBClubMinor < target
 	}
 	if channel != "ozon" {
 		return false

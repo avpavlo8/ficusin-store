@@ -69,6 +69,9 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		}
 		return p.advanceSellerProtection(ctx, ch, r, s)
 	}
+	if ch == "wb" && r.Price.Automatic && r.Price.PreviousMinor == nil {
+		return result("needs_attention", "Нет подтверждённой предыдущей цены WB")
+	}
 	if r.Price.PreviousMinor != nil && (s.Stage == "" || s.Stage == "price-send") {
 		got, e := p.ReadSellerPrice(ctx, ch, r.Price.TargetID, r.ExistingID)
 		if e != nil {
@@ -374,30 +377,7 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		if err != nil {
 			return price, err
 		}
-		if card != nil && len(card.Sizes) > 0 {
-			for i, size := range card.Sizes {
-				if size.Discounted == nil || *size.Discounted < 0 {
-					return price, errors.New("Wildberries не вернул текущую цену размера")
-				}
-				n := int64(math.Round(float64(*size.Discounted) * 100))
-				if n == 0 && (size.Base == nil || *size.Base != 0) || i > 0 && price.Minor != n {
-					return price, errors.New("Цены размеров Wildberries различаются или не подтверждены")
-				}
-				if size.Club != nil {
-					club, err := money.Exact(float64(*size.Club))
-					if err != nil || club < 0 || (i > 0 && price.WBClubMinor != club) {
-						return price, errors.New("Не подтверждена клубная цена размера WB")
-					}
-					price.WBClubMinor = club
-				} else if i > 0 {
-					price.WBClubMinor = 0
-				}
-				price.Minor = n
-			}
-			price.WBClubDiscount = card.ClubDiscount
-			price.Unset = price.Minor == 0
-			return price, nil
-		}
+		return card.sellerPrice()
 	}
 	return price, errors.New("Площадка не вернула подтверждённую цену товара")
 }
