@@ -2243,7 +2243,7 @@ paths:
       operationId: patch_admin_orders_id
       responses:
         2XX:
-          description: Successful response. Payload and business rules are implemented by the source handler.
+          description: An order cancellation schedules a refund of the remaining online payment. The optional refundWarning string reports a refund requiring attention after cancellation.
         default:
           $ref: "#/components/responses/ValidationError"
       x-source: backend/internal/httpapi/admin.go#updateOrder

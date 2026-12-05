@@ -19,8 +19,14 @@ import (
 var _ pendingPaymentCanceller = (*payment.Service)(nil)
 
 type cancellingPaymentsStub struct {
-	err       error
-	cancelled []int64
+	err         error
+	cancelled   []int64
+	refundCalls int
+}
+
+func (stub *cancellingPaymentsStub) RefundCancellation(context.Context, int64) (payment.Balance, error) {
+	stub.refundCalls++
+	return payment.Balance{}, nil
 }
 
 func (stub *cancellingPaymentsStub) Refund(context.Context, int64) error { return nil }
@@ -71,7 +77,7 @@ func TestManualCancelStopsWhenPaymentCannotBeClosed(t *testing.T) {
 	if response.Code != http.StatusConflict {
 		t.Fatalf("статус ответа %d, ожидали %d", response.Code, http.StatusConflict)
 	}
-	if repository.statusCalls != 0 {
+	if repository.statusCalls != 0 || payments.refundCalls != 0 {
 		t.Fatal("заказ отменён, хотя платёж закрыть не удалось")
 	}
 	if len(payments.cancelled) != 1 || payments.cancelled[0] != 7 {
@@ -91,7 +97,7 @@ func TestManualCancelClosesPaymentFirst(t *testing.T) {
 	if len(payments.cancelled) != 1 {
 		t.Fatalf("платёж закрывали %d раз, ожидали один", len(payments.cancelled))
 	}
-	if repository.statusCalls != 1 {
+	if repository.statusCalls != 1 || payments.refundCalls != 1 {
 		t.Fatalf("заказ обновляли %d раз, ожидали один", repository.statusCalls)
 	}
 }
@@ -107,7 +113,7 @@ func TestOtherStatusesLeavePaymentsAlone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("статус ответа %d, ожидали %d", response.Code, http.StatusOK)
 	}
-	if len(payments.cancelled) != 0 {
+	if len(payments.cancelled) != 0 || payments.refundCalls != 0 {
 		t.Fatalf("сборка заказа тронула платежи: %v", payments.cancelled)
 	}
 	if repository.statusCalls != 1 {
