@@ -1755,7 +1755,9 @@ test('@desktop @phone ручное восстановление порядка �
  expect(calls).toEqual([{body:{variantId:10,action:'restore-photo-order'},method:'POST'}]);expect(f.mutations).toEqual([]);
 });
 
-test('@desktop @phone единая галерея размера собирает фото трёх площадок и сохраняет обложку, область видимости и порядок', async ({page}) => {
+test('@desktop @phone единая галерея размера собирает фото трёх площадок и сохраняет обложку, область видимости и порядок', async ({page},testInfo) => {
+  const desktop=testInfo.project.name==='desktop';
+  if(desktop) await page.setViewportSize({width:1400,height:1200});
   const state = await fixture(page, {variantGalleryPhoto:true});
   const channels = ['ozon','wb','flowwow'] as const;
   const photos = Array.from({length:8},(_,i)=>'https://gallery.example.test/photo-'+(i+1)+'.png');
@@ -1787,10 +1789,29 @@ test('@desktop @phone единая галерея размера собирае�
   const order=await imgUrls();
   expect(order).toContain(photos[0]);
   expect(order).not.toContain(coverCopy);
-  await expect(gallery.getByRole('checkbox',{checked:true})).toHaveCount(7);
+  const thumbnails=rows.locator('.editor-photo-thumb');
+  const flags=gallery.getByRole('button',{name:/^Только для МП: фото /});
+  await expect(flags).toHaveCount(8);
+  await expect(gallery.getByRole('button',{name:/^Только для МП: фото /,pressed:true})).toHaveCount(7);
+  await expect(gallery.getByRole('checkbox')).toHaveCount(0);
+  await expect(gallery.getByRole('button',{name:/^(Сделать фото \d+ обложкой|Переместить фото \d+ (раньше|позже))$/})).toHaveCount(0);
   const imported=order[1], newCover=order.at(-1)!;
-  await gallery.getByRole('checkbox',{name:'Только для МП: фото 2',exact:true}).uncheck();
-  await gallery.getByRole('button',{name:'Сделать фото 8 обложкой',exact:true}).click();
+  await flags.nth(1).click();
+  await expect(flags.nth(1)).toHaveAttribute('aria-pressed','false');
+  if(desktop){
+    await thumbnails.first().dragTo(thumbnails.last());
+    await expect.poll(imgUrls).toEqual([...order.slice(1),order[0]]);
+    await thumbnails.last().dragTo(thumbnails.first());
+    await expect.poll(imgUrls).toEqual(order);
+    await thumbnails.last().dragTo(thumbnails.first());
+  } else {
+    await thumbnails.first().press('Alt+ArrowRight');
+    await expect.poll(imgUrls).toEqual([order[1],order[0],...order.slice(2)]);
+    await thumbnails.nth(1).press('Alt+ArrowLeft');
+    await expect.poll(imgUrls).toEqual(order);
+    await thumbnails.last().press('Enter');
+  }
+  await expect.poll(imgUrls).toEqual([newCover,...order.slice(0,-1)]);
   const removed=order[2];
   const removeIndex=(await imgUrls()).indexOf(removed)+1;
   await gallery.getByRole('button',{name:new RegExp('^Удалить фото '+removeIndex+':')}).click();
@@ -1810,7 +1831,8 @@ test('@desktop @phone единая галерея размера собирае�
     expect(channel.galleryBase).toEqual(cards[ch]);
   }
   await expect(rows).toHaveCount(7);
-  expect(await imgUrls()).not.toContain(removed);
+  expect(await imgUrls()).toEqual(final);
+  await expect(flags.nth(final.indexOf(imported))).toHaveAttribute('aria-pressed','false');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',newCover);
 });
 

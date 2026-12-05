@@ -1475,34 +1475,39 @@
   width: min(32rem, calc(100vw - 2rem));
 }
 
-.editor-photo-options {
+.editor-photo-visibility {
+  position: absolute;
+  bottom: 7px;
+  left: 7px;
   display: grid;
-  gap: 4px;
-  padding-block: 4px;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgb(0 0 0 / 15%);
+  border-radius: 50%;
+  color: #233d31;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 18%);
+  cursor: pointer;
 }
-.editor-photo-options label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
+.editor-photo-visibility[aria-pressed="true"] {
+  color: #fff;
+  background: #284337;
+  border-color: rgb(255 255 255 / 70%);
 }
-.editor-photo-options input {
-  width: auto;
-  margin: 0;
+.editor-photo-visibility:focus-visible {
+  outline: 3px solid #197c51;
+  outline-offset: 2px;
 }
-.editor-photo-options > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
+.editor-photo-visibility:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
-.editor-photo-options button {
-  flex: 1;
-  min-height: 30px;
-  border: 1px solid #dce4d8;
-  border-radius: 4px;
-  background: white;
-  color: inherit;
-}
-.editor-photo-options button:disabled {
-  opacity: 0.42;
+@media (pointer: coarse) {
+  .editor-photo-visibility::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
 }

@@ -5,7 +5,7 @@ export function moveGalleryPhoto(items: DraftMedia[], id: string, targetId: stri
   const moved = items.find((item) => item.id === id);
   if (!moved) return items;
   const rest = items.filter((item) => item.id !== id);
-  const index = rest.findIndex((item) => item.id === targetId);
+  const index = items.findIndex((item) => item.id === targetId);
   if (index < 0) return items;
   return [...rest.slice(0, index), moved, ...rest.slice(index)];
 }

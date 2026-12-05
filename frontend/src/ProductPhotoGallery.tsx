@@ -273,8 +273,8 @@ export function ProductPhotoGallery({
       </div>
       {marketplaceOnly && (
         <p className="editor-secondary">
-          На сайте обложкой станет первое фото без отметки «Только для МП». На площадках обложкой
-          станет первое фото в списке. Flowwow получит первые 6 фото.
+          Перетащите фото, чтобы изменить порядок. Перечёркнутый глаз — только для МП. На сайте
+          обложкой станет первое фото с открытым глазом. Flowwow получит первые 6 фото.
         </p>
       )}
       {status && (
@@ -333,13 +333,8 @@ export function ProductPhotoGallery({
                 if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
                   event.preventDefault();
                   const index = items.findIndex((photo) => photo.id === item.id);
-                  const destination =
-                    event.key === "ArrowLeft" ? items[index - 1] : items[index + 2];
+                  const destination = items[index + (event.key === "ArrowLeft" ? -1 : 1)];
                   if (destination) finish(item.id, destination.id);
-                  else if (event.key === "ArrowRight" && index < items.length - 1) {
-                    onChange([...items.filter((photo) => photo.id !== item.id), item]);
-                    setNotice("Порядок фото обновлён");
-                  }
                 }
               }}
             >
@@ -356,51 +351,40 @@ export function ProductPhotoGallery({
               <RemovePhotoIcon />
             </button>
             {marketplaceOnly && item.type.startsWith("image/") && (
-              <div className="editor-photo-options">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={marketplaceOnly.has(item.id)}
-                    disabled={locked || !canRemove(item)}
-                    aria-label={`Только для МП: фото ${i + 1}`}
-                    onChange={(event) => onScope?.(item, event.target.checked)}
-                  />{" "}
-                  Только для МП
-                </label>
-                <div>
-                  <button
-                    type="button"
-                    aria-label={`Сделать фото ${i + 1} обложкой`}
-                    title="На обложку"
-                    disabled={locked || i === 0}
-                    onClick={() => finish(item.id, null)}
-                  >
-                    ★
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Переместить фото ${i + 1} раньше`}
-                    title="Раньше"
-                    disabled={locked || i === 0}
-                    onClick={() => finish(item.id, items[i - 1].id)}
-                  >
-                    ←
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Переместить фото ${i + 1} позже`}
-                    title="Позже"
-                    disabled={locked || i === items.length - 1}
-                    onClick={() => {
-                      const next = [...items];
-                      [next[i], next[i + 1]] = [next[i + 1], next[i]];
-                      onChange(next);
-                    }}
-                  >
-                    →
-                  </button>
-                </div>
-              </div>
+              <button
+                type="button"
+                className="editor-photo-visibility"
+                aria-label={`Только для МП: фото ${i + 1}`}
+                aria-pressed={marketplaceOnly.has(item.id)}
+                title={
+                  marketplaceOnly.has(item.id)
+                    ? "Только для МП · показать на сайте"
+                    : "Видно на сайте и МП · скрыть с сайта"
+                }
+                disabled={locked || !canRemove(item)}
+                onClick={() => onScope?.(item, !marketplaceOnly.has(item.id))}
+              >
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  {marketplaceOnly.has(item.id) ? (
+                    <path d="m3 3 18 18 M9.8 5.3A10 10 0 0 1 12 5c6 0 10 7 10 7a20 20 0 0 1-3.1 3.9 M6.3 6.8A21 21 0 0 0 2 12s4 7 10 7c1.7 0 3.2-.5 4.5-1.2 M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                  ) : (
+                    <>
+                      <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7Z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </>
+                  )}
+                </svg>
+              </button>
             )}
           </div>
         ))}
