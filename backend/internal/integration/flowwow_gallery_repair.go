@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/url"
+
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -44,6 +43,8 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 	if card.IsArchived || card.IsActive == nil || card.Type != 1 || card.Name != r.Name || card.Description != r.Description {
 		return stop("Связь, название или описание в Flowwow изменились. Проверьте карточку.")
 	}
+	matcher := newCatalogPhotoMatcher(c.imageClient)
+	matcher.flowwow = true
 	schema, err := c.readFlowwowFields(ctx, fmt.Sprint(card.SubCategoryID))
 	if err != nil {
 		return stop("Не удалось проверить доступные поля карточки Flowwow: " + err.Error())
@@ -53,13 +54,13 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 		return stop(err.Error())
 	}
 	if p.Stage == ce.FlowwowRestorePhotoOrder {
-		ordered, err := c.flowwowPhotoPermutation(ctx, expected, card.Images)
+		ordered, err := matcher.flowwowPhotoPermutation(ctx, expected, card.Images)
 		if err != nil {
 			return stop(err.Error())
 		}
-		if slices.Equal(ordered, card.Images) {
+		if c.checkFlowwowStorefront(ctx, matcher, ordered, card).issue == "" {
 			p.Stage = "verify"
-			return ce.Result{Progress: p, Status: "queued", Message: "Фотографии уже в порядке сайта. Проверяем карточку."}, nil
+			return ce.Result{Progress: p, Status: "queued", Message: "Состав фотографий совпадает. Проверяем карточку без повторной отправки."}, nil
 		}
 		item["images"] = ordered
 		p.PhotoOrderSnapshot, err = json.Marshal(flowwowOrderSnapshot{Before: card.Images, Item: item, Active: *card.IsActive, VAT: &card.VAT})
@@ -75,8 +76,12 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 		return stop("Фотографии или доступность карточки изменились после проверки. Порядок не отправлен.")
 	}
 	ordered, err := wireImages(snapshot.Item["images"])
-	if err != nil || !permutationOfSameURLs(card.Images, ordered) {
+	if err != nil || !sameFlowwowPhotoURLs(card.Images, ordered) {
 		return stop("Не удалось подтвердить сохранённый порядок фотографий Flowwow.")
+	}
+	if c.checkFlowwowStorefront(ctx, matcher, ordered, card).issue == "" {
+		p.Stage = "verify"
+		return ce.Result{Progress: p, Status: "queued", Message: "Состав фотографий совпадает. Проверяем карточку Flowwow без повторной отправки."}, nil
 	}
 	if p.PhotoOrderVATRetry {
 		// Resume only the explicitly rejected old replacement. Freshly verify the
@@ -84,7 +89,7 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 		if snapshot.VAT != nil || snapshot.Item["vat"] != "0" || card.VAT != "0" || item["vat"] != nil {
 			return stop("Ставка НДС или правила категории Flowwow изменились. Проверьте карточку.")
 		}
-		confirmed, err := c.flowwowPhotoPermutation(ctx, expected, card.Images)
+		confirmed, err := matcher.flowwowPhotoPermutation(ctx, expected, card.Images)
 		if err != nil {
 			return stop(err.Error())
 		}
@@ -133,8 +138,8 @@ func wireImages(value any) ([]string, error) {
 	}
 	return out, nil
 }
-func permutationOfSameURLs(before, after []string) bool {
-	if len(before) != len(after) || slices.Equal(before, after) {
+func sameFlowwowPhotoURLs(before, after []string) bool {
+	if len(before) != len(after) {
 		return false
 	}
 	a, b := slices.Clone(before), slices.Clone(after)
@@ -143,18 +148,16 @@ func permutationOfSameURLs(before, after []string) bool {
 	return slices.Equal(a, b) && len(slices.Compact(a)) == len(a)
 }
 
-func (c *FlowwowClient) flowwowPhotoPermutation(ctx context.Context, expected, actual []string) ([]string, error) {
+func (matcher *catalogPhotoMatcher) flowwowPhotoPermutation(ctx context.Context, expected, actual []string) ([]string, error) {
 	if len(actual) != len(expected) || len(actual) > ce.FlowwowGalleryLimit {
 		return nil, errors.New("В Flowwow отличается число фотографий. Проверьте галерею.")
 	}
-	matcher := newCatalogPhotoMatcher(c.imageClient)
-	matcher.flowwow = true
 	remote := make([]catalogPhotoSample, len(actual))
 	for j, link := range actual {
-		u, err := url.Parse(link)
-		if err != nil || !publicFlowwowImage(link) || !(u.Hostname() == "flowwow-images.com" || strings.HasSuffix(u.Hostname(), ".flowwow-images.com")) {
+		if !isFlowwowPhotoURL(link) {
 			return nil, errors.New("Flowwow не подтвердил CDN-адрес существующего фото.")
 		}
+		var err error
 		remote[j], err = matcher.sample(ctx, link)
 		if err != nil {
 			return nil, fmt.Errorf("Не удалось прочитать фото Flowwow №%d", j+1)

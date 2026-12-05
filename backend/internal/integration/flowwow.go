@@ -19,11 +19,12 @@ import (
 )
 
 type FlowwowClient struct {
-	imageClient   *http.Client // nil uses the restricted public image downloader
-	token, shopID string
-	client        *http.Client
-	mu            sync.Mutex
-	retryAt       time.Time
+	storefrontClient *http.Client // only transport is shared with the public-page reader
+	imageClient      *http.Client // nil uses the restricted public image downloader
+	token, shopID    string
+	client           *http.Client
+	mu               sync.Mutex
+	retryAt          time.Time
 }
 
 func NewFlowwowClient(token, shopID string) *FlowwowClient {
@@ -486,6 +487,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		}
 		verifyInitialPrice := (r.Action == "create" || r.Action == "resolve") && p.PhotoCount == nil && !p.PhotoOrderRepairUsed
 		var issue string
+		confirmation := "Название, описание и фотографии подтверждены в Flowwow"
 		switch {
 		case remote == nil:
 			issue = "Flowwow пока не возвращает карточку по артикулу"
@@ -503,7 +505,11 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 					return result("verify", "needs_attention", problem), nil
 				}
 			}
-			issue = flowwowGalleryIssue(ctx, nil, flowwowImages(r.Images), remote.Images)
+			gallery := c.verifyFlowwowGallery(ctx, flowwowImages(r.Images), remote)
+			issue = gallery.issue
+			if gallery.confirmation != "" {
+				confirmation = gallery.confirmation
+			}
 		}
 		if issue != "" {
 			if p.Checks >= 100 {
@@ -511,7 +517,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			}
 			return result("verify", "queued", issue+". Проверим снова."), nil
 		}
-		return result("done", "synced", "Название, описание и фотографии подтверждены в Flowwow"), nil
+		return result("done", "synced", confirmation), nil
 	case "done":
 		return result("done", "synced", "Данные Flowwow обновлены"), nil
 	}

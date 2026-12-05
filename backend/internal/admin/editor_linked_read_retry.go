@@ -67,6 +67,8 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 
 func stoppedFlowwowGalleryRead(status, message string, p ce.Progress) bool {
 	return status == "needs_attention" && p.Stage == "verify" && (p.PhotoOrderRepairUsed ||
+		strings.HasPrefix(message, "На витрине Flowwow отличается фото №") ||
+		strings.HasPrefix(message, "В Flowwow не подтверждено фото сайта №") ||
 		strings.HasPrefix(message, "В карточке Flowwow пока отличается фото №") ||
 		strings.HasPrefix(message, "В карточке Flowwow изменён порядок фото, начиная с №"))
 }
