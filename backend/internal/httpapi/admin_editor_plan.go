@@ -156,10 +156,30 @@ func editorPublicationRetryHandler(h adminHandlers) http.HandlerFunc {
 			return
 		}
 		var in struct {
-			VariantID int64 `json:"variantId"`
+			VariantID int64  `json:"variantId"`
+			Action    string `json:"action,omitempty"`
 		}
 		if decodeJSON(r, &in) != nil || in.VariantID <= 0 {
 			writeJSON(w, 400, errorResponse{Error: "Укажите вариант товара"})
+			return
+		}
+		if in.Action != "" {
+			if in.Action != "restore-photo-order" || r.PathValue("channel") != "flowwow" {
+				writeJSON(w, 400, errorResponse{Error: "Неизвестное действие обмена"})
+				return
+			}
+			repo, ok := h.repository.(interface {
+				RestoreFlowwowPhotoOrder(context.Context, admin.Actor, int64, int64) error
+			})
+			if !ok {
+				writeJSON(w, 503, errorResponse{Error: "Восстановление порядка фото недоступно"})
+				return
+			}
+			if e := repo.RestoreFlowwowPhotoOrder(r.Context(), actor, product, in.VariantID); e != nil {
+				h.failed(w, "restore Flowwow photo order", e)
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"queued": true})
 			return
 		}
 		repo, ok := h.repository.(interface {

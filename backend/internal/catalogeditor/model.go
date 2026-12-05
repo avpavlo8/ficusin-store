@@ -335,21 +335,26 @@ type RemoteIDs struct {
 
 const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
 
+const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
+const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
+
 type Progress struct {
-	LockedReads     int                `json:"lockedReads,omitempty"`
-	WBPhotoMatching bool               `json:"wbPhotoMatching,omitempty"`
-	PhotoCount      *int               `json:"photoCount,omitempty"`
-	SitePhotos      *SitePhotoBaseline `json:"sitePhotos,omitempty"`
-	PhotoWrite      []string           `json:"photoWrite,omitempty"`
-	ReapplyPayload  bool               `json:"reapplyPayload,omitempty"`
-	Native          json.RawMessage    `json:"native,omitempty"`
-	UpdateRequest   *Request           `json:"updateRequest,omitempty"`
-	Stage           string             `json:"stage,omitempty"`
-	TaskID          int64              `json:"taskId,omitempty"`
-	IDs             RemoteIDs          `json:"ids"`
-	CreateAttempted bool               `json:"createAttempted,omitempty"`
-	Ambiguous       bool               `json:"ambiguous,omitempty"`
-	Checks          int                `json:"checks,omitempty"`
+	PhotoOrderSnapshot   json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
+	PhotoOrderRepairUsed bool               `json:"photoOrderRepairUsed,omitempty"`
+	LockedReads          int                `json:"lockedReads,omitempty"`
+	WBPhotoMatching      bool               `json:"wbPhotoMatching,omitempty"`
+	PhotoCount           *int               `json:"photoCount,omitempty"`
+	SitePhotos           *SitePhotoBaseline `json:"sitePhotos,omitempty"`
+	PhotoWrite           []string           `json:"photoWrite,omitempty"`
+	ReapplyPayload       bool               `json:"reapplyPayload,omitempty"`
+	Native               json.RawMessage    `json:"native,omitempty"`
+	UpdateRequest        *Request           `json:"updateRequest,omitempty"`
+	Stage                string             `json:"stage,omitempty"`
+	TaskID               int64              `json:"taskId,omitempty"`
+	IDs                  RemoteIDs          `json:"ids"`
+	CreateAttempted      bool               `json:"createAttempted,omitempty"`
+	Ambiguous            bool               `json:"ambiguous,omitempty"`
+	Checks               int                `json:"checks,omitempty"`
 }
 type Result struct {
 	RetryAfter           time.Duration

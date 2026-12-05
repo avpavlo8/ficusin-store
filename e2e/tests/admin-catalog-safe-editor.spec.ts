@@ -1702,3 +1702,22 @@ test('@desktop @phone восстановление чтения использу
  expect(calls).toHaveLength(2);
  expect(f.mutations).toEqual([]);
 });
+
+test('@desktop @phone ручное восстановление порядка фотографий отправляет только выбранную карточку Flowwow', async ({page}) => {
+ const f=await fixture(page);
+ const calls: unknown[]=[];
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+   config:{variants:[]},links:{10:{flowwow:'silver'}},articles:{},barcodes:{},publicationMode:'live',
+   publications:[{variantId:10,channel:'flowwow',externalIds:{productId:'11',offerId:'silver'},canRestorePhotoOrder:calls.length===0,status:calls.length?'queued':'needs_attention',message:calls.length?'Проверяем порядок фото':'В карточке Flowwow пока отличается фото №1'}],
+ }}));
+ await page.route('**/api/v1/admin/products/1/editor-publications/flowwow/retry',route=>{
+   calls.push({body:route.request().postDataJSON(),method:route.request().method()});
+   return route.fulfill({json:{queued:true}});
+ });
+ await page.goto('/admin?section=products&product=1');const editor=page.locator('.editor-page');
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ const button=editor.getByRole('button',{name:'Восстановить порядок фото Flowwow'});
+ await expect(button).toBeVisible();expect(calls).toEqual([]);
+ await button.click();await expect(button).toHaveCount(0);await expect(editor.getByText('Flowwow: Проверяем порядок фото',{exact:false})).toBeVisible();
+ expect(calls).toEqual([{body:{variantId:10,action:'restore-photo-order'},method:'POST'}]);expect(f.mutations).toEqual([]);
+});

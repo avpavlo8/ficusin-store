@@ -209,6 +209,7 @@ export function ProductCreationPage({
       status: string;
       message: string;
       canRetryRead?: boolean;
+      canRestorePhotoOrder?: boolean;
       externalIds?: { productId: string; offerId?: string };
     }>
   >([]);
@@ -511,6 +512,7 @@ export function ProductCreationPage({
           status: string;
           message: string;
           canRetryRead?: boolean;
+          canRestorePhotoOrder?: boolean;
           externalIds?: { productId: string; offerId?: string };
         }>;
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
@@ -656,13 +658,17 @@ export function ProductCreationPage({
       clearTimeout(timer);
     };
   }, [productId, update, remoteLoaded, collectionsRevision, publicationRevision]);
-  async function retryPublication(variantId: number, channel: string) {
+  async function retryPublication(
+    variantId: number,
+    channel: string,
+    action?: "restore-photo-order",
+  ) {
     setRetryingPublication(true);
     setPublicationRetryError(undefined);
     try {
       await api(`/api/v1/admin/products/${productId}/editor-publications/${channel}/retry`, {
         method: "POST",
-        body: JSON.stringify({ variantId }),
+        body: JSON.stringify({ variantId, action }),
       });
       setChannelStatuses((rows) =>
         rows.map((row) =>
@@ -671,6 +677,7 @@ export function ProductCreationPage({
                 ...row,
                 status: "queued",
                 canRetryRead: false,
+                canRestorePhotoOrder: false,
                 message: "Обновление поставлено в очередь.",
               }
             : row,
@@ -2690,6 +2697,28 @@ export function ProductCreationPage({
                             {status.channel === "saby"
                               ? "Повторить обмен с СБИС"
                               : "Повторить проверку"}
+                          </button>
+                        </>
+                      )}
+                    {canManage &&
+                      publicationMode === "live" &&
+                      status.channel === "flowwow" &&
+                      status.canRestorePhotoOrder && (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            className="admin-action"
+                            disabled={saving || retryingPublication}
+                            onClick={() =>
+                              void retryPublication(
+                                status.variantId,
+                                "flowwow",
+                                "restore-photo-order",
+                              )
+                            }
+                          >
+                            Восстановить порядок фото Flowwow
                           </button>
                         </>
                       )}

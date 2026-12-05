@@ -14,6 +14,12 @@ import (
 )
 
 func TestFlowwowVerificationDoesNotBlockWBOnLiveDatabase(t *testing.T) {
+	for _, stage := range []string{"update", FlowwowSendPhotoOrder} {
+		t.Run(stage, func(t *testing.T) { checkExpiredFlowwowWrite(t, stage) })
+	}
+}
+
+func checkExpiredFlowwowWrite(t *testing.T, expiredStage string) {
 	dsn := os.Getenv("CRM_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("CRM_TEST_DATABASE_URL is not set")
@@ -45,8 +51,8 @@ func TestFlowwowVerificationDoesNotBlockWBOnLiveDatabase(t *testing.T) {
 	// An expired Flowwow write lease must resume through readback in the same
 	// independent lane as an ordinary queued verification.
 	_, err = pool.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,fingerprint,status,payload,progress,next_attempt_at,lease_until)
-		VALUES($1,'flowwow','live','lane-test','processing',jsonb_build_object('variantId',$1::bigint,'action','update'),'{"stage":"update"}','2001-01-01',NOW()-INTERVAL '1 minute'),
-		      ($1,'wb','live','lane-test','queued',jsonb_build_object('variantId',$1::bigint,'action','update'),'{"stage":"wb-content-readback"}',NOW()+INTERVAL '1 hour',NULL)`, variant)
+		VALUES($1,'flowwow','live','lane-test','processing',jsonb_build_object('variantId',$1::bigint,'action','update'),jsonb_build_object('stage',$2::text),'2001-01-01',NOW()-INTERVAL '1 minute'),
+		      ($1,'wb','live','lane-test','queued',jsonb_build_object('variantId',$1::bigint,'action','update'),'{"stage":"wb-content-readback"}',NOW()+INTERVAL '1 hour',NULL)`, variant, expiredStage)
 	if err != nil {
 		t.Fatal(err)
 	}

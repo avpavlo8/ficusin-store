@@ -19,6 +19,7 @@ import (
 )
 
 type FlowwowClient struct {
+	imageClient   *http.Client // nil uses the restricted public image downloader
 	token, shopID string
 	client        *http.Client
 	mu            sync.Mutex
@@ -136,6 +137,7 @@ func (e *FlowwowError) Error() string {
 func (e *FlowwowError) HTTPStatus() int { return e.Status }
 
 type FlowwowProduct struct {
+	URL            string         `json:"url,omitempty"`
 	MinOrder       int            `json:"minOrder"`
 	VAT            string         `json:"vat"`
 	IsPostDelivery bool           `json:"isDeliveryPost"`
@@ -294,6 +296,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 	}
 	if offer == "" || len(offer) > 50 {
 		return ce.Result{}, errors.New("Flowwow: артикул должен содержать от 1 до 50 символов")
+	}
+	if p.Stage == ce.FlowwowRestorePhotoOrder || p.Stage == ce.FlowwowSendPhotoOrder {
+		return c.restorePhotoOrder(ctx, r, p)
 	}
 	switch p.Stage {
 	case "packaging-obsolete":
@@ -472,7 +477,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		if r.ProcurementMeasurements {
 			return flowwowMeasurementReadback(r, p, remote), nil
 		}
-		verifyInitialPrice := (r.Action == "create" || r.Action == "resolve") && p.PhotoCount == nil
+		verifyInitialPrice := (r.Action == "create" || r.Action == "resolve") && p.PhotoCount == nil && !p.PhotoOrderRepairUsed
 		var issue string
 		switch {
 		case remote == nil:
