@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -11,6 +12,12 @@ import (
 )
 
 func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string) error {
+	return r.retryEditorPublication(ctx, actor, productID, variantID, channel, false)
+}
+func (r *PostgresRepository) RestoreFlowwowPhotoOrder(ctx context.Context, actor Actor, productID, variantID int64) error {
+	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", true)
+}
+func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string, restoreOrder bool) error {
 	if !Can(actor.Role, PermissionProductsManage) {
 		return ErrForbidden
 	}
@@ -35,15 +42,16 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 	var status, message, mode string
 	var progress ce.Progress
 	var payload []byte
-	if e = tx.QueryRow(ctx, `SELECT status,message,progress,payload,execution_mode FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variantID, channel).Scan(&status, &message, &progress, &payload, &mode); e == pgx.ErrNoRows {
+	var pending bool
+	if e = tx.QueryRow(ctx, `SELECT status,message,progress,payload,execution_mode,pending_payload IS NOT NULL FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variantID, channel).Scan(&status, &message, &progress, &payload, &mode, &pending); e == pgx.ErrNoRows {
 		return ErrInvalidInput
 	} else if e != nil {
 		return e
 	}
-	if status != "failed" && status != "needs_attention" {
+	if !restoreOrder && status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
 	}
-	if channel == "flowwow" && strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
+	if restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress)) || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
 		if mode != r.editorPublicationMode || mode == "disabled" {
 			return ErrInvalidInput
 		}
@@ -52,7 +60,22 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 			return err
 		}
 		var safe bool
-		progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)
+		if restoreOrder {
+			safe = !pending && canRestoreFlowwowPhotoOrder(productID, variantID, status, message, remote, offer, payload, progress)
+			if safe {
+				gallery, err := editorFlowwowGallery(ctx, tx, productID, variantID)
+				if err != nil {
+					return err
+				}
+				var request ce.Request
+				if json.Unmarshal(payload, &request) != nil || !slices.Equal(gallery, ce.FlowwowSubmittedGallery(request, progress)) {
+					return fmt.Errorf("%w: фотографии на сайте изменились после отправки карточки Flowwow", ErrInvalidInput)
+				}
+				progress.Stage = ce.FlowwowRestorePhotoOrder
+			}
+		} else {
+			progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)
+		}
 		if !safe {
 			return fmt.Errorf("%w: проверьте связь с карточкой и этап обмена перед повторной проверкой", ErrInvalidInput)
 		}
@@ -75,7 +98,11 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 	if e = resumeEditorPublication(ctx, tx, variantID, channel, status, progress, payload); e != nil {
 		return e
 	}
-	if e = insertAudit(ctx, tx, actor, "catalog.editor.publication.retry", "product", fmt.Sprint(productID), nil, map[string]any{"variantId": variantID, "channel": channel}); e != nil {
+	action := "catalog.editor.publication.retry"
+	if restoreOrder {
+		action = "catalog.editor.flowwow.restore_photo_order"
+	}
+	if e = insertAudit(ctx, tx, actor, action, "product", fmt.Sprint(productID), nil, map[string]any{"variantId": variantID, "channel": channel}); e != nil {
 		return e
 	}
 	return tx.Commit(ctx)

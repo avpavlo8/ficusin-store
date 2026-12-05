@@ -4329,7 +4329,7 @@ paths:
       security:
         - Session: []
       x-permissions: [products.read]
-      description: Shared marketplace content, channel-specific categories and typed attributes, verified external IDs and resumable publication status. publicationMode is disabled, mock or live. links maps variant IDs to established channel identifiers. Each channel accepts its own optional article and replaceLink flag. Legacy shared article remains a fallback. An explicit changed channel article resolves an existing seller card or creates a replacement, preserving the previous remote card. Occupied links are rejected before writes. Creation checkboxes never disable established links; updates preserve remote fields and queue the latest pending snapshot. Site gallery additions and confirmed removals are merged into the current vendor gallery. Mock dictionaries and IDs are isolated from live integration data. A publication may include canRetryRead=true when its stored readback receipt still matches the verified channel card.
+      description: Shared marketplace content, channel-specific categories and typed attributes, verified external IDs and resumable publication status. publicationMode is disabled, mock or live. links maps variant IDs to established channel identifiers. Each channel accepts its own optional article and replaceLink flag. Legacy shared article remains a fallback. An explicit changed channel article resolves an existing seller card or creates a replacement, preserving the previous remote card. Occupied links are rejected before writes. Creation checkboxes never disable established links; updates preserve remote fields and queue the latest pending snapshot. Site gallery additions and confirmed removals are merged into the current vendor gallery. Mock dictionaries and IDs are isolated from live integration data. The stage and sentPhotos fields identify the current receipt and its ordered photo URLs for WB and Flowwow. A publication may include canRetryRead=true when its stored readback receipt still matches the verified channel card. canRestorePhotoOrder enables an explicit repair of a submitted Flowwow gallery after an order mismatch.
       responses:
         2XX:
           description: Editor settings or references returned successfully.
@@ -4522,6 +4522,7 @@ paths:
               type: object
               required: [variantId]
               properties:
+                action: { type: string, enum: [restore-photo-order], description: Explicit one-time repair of an existing Flowwow gallery. }
                 variantId: { type: integer, minimum: 1 }
       responses:
         2XX:

@@ -108,7 +108,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			WHERE v.id=pub.variant_id AND v.archived_at IS NULL AND p.status<>'archived')
 		AND (channel IN ('wb','ozon','flowwow') OR (channel='saby' AND $1='live')) AND execution_mode=$1
 		AND ($3='' OR ($3='flowwow-verify')=(channel='flowwow' AND
-			(COALESCE(progress->>'stage','')='verify' OR status='processing' AND COALESCE(progress->>'stage','')='update')))
+			(COALESCE(progress->>'stage','')='verify' OR status='processing' AND COALESCE(progress->>'stage','') IN ('update','flowwow-send-photo-order'))))
 		AND ((status IN ('prepared','queued') AND next_attempt_at<=NOW()) OR (status='processing' AND lease_until<NOW()))
 		ORDER BY ((COALESCE(payload->>'packagingOnly','false')='true'
 			AND (pending_payload IS NULL OR COALESCE(pending_payload->>'packagingOnly','false')='true'))=$2) DESC,
@@ -137,6 +137,19 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
+	}
+	if channel == "flowwow" && (progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder) && status != "processing" {
+		var current bool
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
+   WHERE pub.variant_id=$1 AND pub.channel='flowwow' AND pub.execution_mode=$2 AND pub.pending_payload IS NULL AND l.remote_id=$3 AND l.offer_id=$4)`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID).Scan(&current); e != nil {
+			return e
+		}
+		if !current {
+			if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=jsonb_set(progress,'{stage}','"verify"'),message='Связь или данные карточки изменились. Порядок фото не отправлен.',updated_at=now() WHERE variant_id=$1 AND channel=$2`, variant, channel); e != nil {
+				return e
+			}
+			return tx.Commit(ctx)
+		}
 	}
 	if request.ProcurementMeasurements || request.PackagingOnly {
 		// An Ozon content import includes a readback copy of the current price.
@@ -242,7 +255,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		switch progress.Stage {
 		case "mapping":
 			progress.Stage = "mapping-verify"
-		case "update":
+		case "update", FlowwowSendPhotoOrder:
 			progress.Stage = "verify"
 		}
 	}

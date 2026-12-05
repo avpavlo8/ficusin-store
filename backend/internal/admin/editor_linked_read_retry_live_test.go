@@ -89,6 +89,9 @@ func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
 		for _, entry := range plan.Publications {
 			if entry.Channel == channel {
 				eligible = entry.CanRetryRead
+				if entry.Stage != progress.Stage || channel == "wb" && (len(entry.SentPhotos) != 1 || entry.SentPhotos[0] != progress.PhotoWrite[0]) {
+					t.Fatalf("wrong stored %s stage or photo order: %s %v", channel, entry.Stage, entry.SentPhotos)
+				}
 			}
 		}
 		if !eligible {
@@ -118,6 +121,64 @@ func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
 		if err = repo.RetryEditorPublication(ctx, actor, productID, variantID, channel); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("queued %s accepted again: %v", channel, err)
 		}
+		if channel == "flowwow" {
+			request.Images = []string{"https://example.test/a.jpg", "https://example.test/b.jpg"}
+			for i, link := range request.Images {
+				_, err = pool.Exec(ctx, `INSERT INTO product_media (product_id,variant_id,sort_order,object_key) VALUES($1,$2,$3,$4)`, productID, variantID, i, link)
+				must(err)
+			}
+			raw, err = json.Marshal(request)
+			must(err)
+			n := len(request.Images)
+			progress.PhotoWrite = request.Images
+			progress.PhotoCount = &n
+			progress.Stage = "verify"
+			progress.Ambiguous = false
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',message=$2,progress=$3,payload=$4,pending_payload='{}'::jsonb WHERE variant_id=$1 AND channel='flowwow'`, variantID, flowwowLockedProducts, progress, raw)
+			must(err)
+			if err = repo.RestoreFlowwowPhotoOrder(ctx, actor, productID, variantID); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("restored despite pending revision: %v", err)
+			}
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=NULL,pending_fingerprint=NULL WHERE variant_id=$1 AND channel='flowwow'`, variantID)
+			must(err)
+			plan, err := repo.ReadEditorPlan(ctx, productID)
+			must(err)
+			var offered bool
+			for _, pub := range plan.Publications {
+				if pub.Channel == "flowwow" {
+					offered = pub.CanRestorePhotoOrder
+				}
+			}
+			if !offered {
+				t.Fatal("confirmed repair missing in editor")
+			}
+			must(repo.RestoreFlowwowPhotoOrder(ctx, actor, productID, variantID))
+			if err = repo.RestoreFlowwowPhotoOrder(ctx, actor, productID, variantID); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("duplicate restore accepted: %v", err)
+			}
+			var stage string
+			must(pool.QueryRow(ctx, `SELECT progress->>'stage' FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, variantID).Scan(&stage))
+			if stage != ce.FlowwowRestorePhotoOrder {
+				t.Fatal(stage)
+			}
+			progress.Stage = "verify"
+			progress.PhotoOrderRepairUsed = true
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message='В карточке Flowwow пока отличается фото №1. Проверьте карточку в кабинете Flowwow.' WHERE variant_id=$1 AND channel='flowwow'`, variantID, progress)
+			must(err)
+			plan, err = repo.ReadEditorPlan(ctx, productID)
+			must(err)
+			for _, pub := range plan.Publications {
+				if pub.Channel == "flowwow" && (!pub.CanRetryRead || pub.CanRestorePhotoOrder) {
+					t.Fatalf("already attempted repair should only offer readback: %+v", pub)
+				}
+			}
+			must(repo.RetryEditorPublication(ctx, actor, productID, variantID, channel))
+			must(pool.QueryRow(ctx, `SELECT progress->>'stage' FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, variantID).Scan(&stage))
+			if stage != "verify" {
+				t.Fatalf("retried the mutation after one attempt: %s", stage)
+			}
+		}
+
 		if channel == "wb" {
 			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message='Проверьте цену в кабинете Wildberries' WHERE variant_id=$1 AND channel='wb'`, variantID, progress)
 			must(err)

@@ -31,7 +31,9 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 		p.Stage = ce.WBLinkedGalleryReadback
 		return p, true
 	}
-	if channel != "flowwow" || status != "failed" || !(message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")) {
+	locked := status == "failed" && (message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — "))
+	stoppedGallery := stoppedFlowwowGalleryRead(status, message, p)
+	if channel != "flowwow" || (!locked && !stoppedGallery) || stoppedGallery && len(ce.FlowwowSubmittedGallery(r, p)) == 0 {
 		return p, false
 	}
 	article := strings.TrimSpace(r.SKU)
@@ -61,4 +63,28 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	p.IDs.ProductID = remote
 	p.IDs.OfferID = offer
 	return p, true
+}
+
+func stoppedFlowwowGalleryRead(status, message string, p ce.Progress) bool {
+	return status == "needs_attention" && p.Stage == "verify" && (p.PhotoOrderRepairUsed ||
+		strings.HasPrefix(message, "В карточке Flowwow пока отличается фото №") ||
+		strings.HasPrefix(message, "В карточке Flowwow изменён порядок фото, начиная с №"))
+}
+
+func canRestoreFlowwowPhotoOrder(product, variant int64, status, message, remote, offer string, payload []byte, p ce.Progress) bool {
+	if status == "failed" && p.Stage == ce.FlowwowRestorePhotoOrder && !p.PhotoOrderRepairUsed {
+		p.Stage = "verify"
+	}
+	if p.Stage != "verify" || p.PhotoOrderRepairUsed || (status != "failed" && status != "needs_attention" && status != "queued") {
+		return false
+	}
+	if status == "failed" && !(message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")) {
+		return false
+	}
+	if status != "failed" && !(strings.Contains(message, "фото №") || strings.Contains(message, "порядок фото") || strings.Contains(message, "фото Flowwow")) {
+		return false
+	}
+	_, linked := linkedReadRetry(product, variant, "flowwow", "failed", flowwowLockedProducts, remote, offer, payload, p)
+	var r ce.Request
+	return linked && json.Unmarshal(payload, &r) == nil && len(ce.FlowwowSubmittedGallery(r, p)) > 1
 }

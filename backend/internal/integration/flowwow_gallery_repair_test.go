@@ -1,0 +1,167 @@
+package integration
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+)
+
+func TestFlowwowExplicitGalleryRepair(t *testing.T) {
+	for _, scenario := range []string{"repair", "already correct", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := NewFlowwowClient("mock-token", "42")
+			wanted := []string{}
+			cdn := []string{}
+			images := map[string][]byte{}
+			for i := range 5 {
+				want := fmt.Sprintf("https://site.test/photo-%d.jpg", i)
+				remote := fmt.Sprintf("https://content2.flowwow-images.com/photo-%d.jpg", i)
+				wanted = append(wanted, want)
+				cdn = append(cdn, remote)
+				photo := image.NewRGBA(image.Rect(0, 0, 20, 20))
+				for y := 0; y < 20; y++ {
+					for x := 0; x < 20; x++ {
+						photo.Set(x, y, color.RGBA{R: uint8(i * 43), G: uint8(200 - i*30), B: 13, A: 255})
+					}
+				}
+				var buf bytes.Buffer
+				_ = png.Encode(&buf, photo)
+				images[want] = buf.Bytes()
+				images[remote] = buf.Bytes()
+			}
+			got := append(slices.Clone(cdn[1:]), cdn[0])
+			if scenario == "already correct" {
+				got = slices.Clone(cdn)
+			}
+			if scenario == "ambiguous" {
+				images[cdn[2]] = images[cdn[0]]
+			}
+			if scenario == "missing" {
+				got = got[1:]
+			}
+			jsonResponse := func(v any) *http.Response {
+				b, _ := json.Marshal(v)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b)), Header: http.Header{}}
+			}
+			c.imageClient = &http.Client{Transport: flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+				data := images[r.URL.String()]
+				if len(data) == 0 {
+					t.Fatal("unexpected image " + r.URL.String())
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data)), Header: http.Header{"Content-Type": []string{"image/png"}}}, nil
+			})}
+			reads, writes := 0, 0
+			c.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/apiseller/products":
+					reads++
+					stock := 7
+					if scenario == "changed stock" && reads > 1 {
+						stock = 8
+					}
+					id := 35
+					if scenario == "wrong target" {
+						id = 99
+					}
+					name := "Silver plant"
+					if scenario == "wrong text" {
+						name = "Other"
+					}
+					return jsonResponse(map[string]any{"items": []any{map[string]any{"offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": "1995.00", "discount": "5", "vat": "0", "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42}}}, "total": 1}), nil
+				case "/apiseller/categories/subCategoryProperties":
+					return jsonResponse(map[string]any{"data": []FlowwowField{{Field: "height", Type: "decimal"}}}), nil
+				case "/apiseller/products/update":
+					writes++
+					var b struct {
+						Products []map[string]any `json:"products"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&b); err != nil || len(b.Products) != 1 {
+						t.Fatalf("invalid update: %+v %v", b, err)
+					}
+					item := b.Products[0]
+					order, err := wireImages(item["images"])
+					if err != nil || !slices.Equal(order, cdn) || item["price"] != "1995.00" || item["discount"] != "5" || item["stock"] != float64(7) || item["height"] != float64(42) || item["offerId"] != "sku" || item["vat"] != "0" {
+						t.Fatalf("unsafe update: %+v", item)
+					}
+					if scenario == "rejected" {
+						return jsonResponse(map[string]any{"errors": []any{map[string]any{"message": "недопустимый images"}}}), nil
+					}
+					if scenario == "HTTP rejection" {
+						resp := jsonResponse(map[string]any{"message": "недопустимый images"})
+						resp.StatusCode = 422
+						return resp, nil
+					}
+					if scenario == "mistaken receipt" {
+						return jsonResponse(map[string]any{"data": []any{map[string]any{"productId": 55, "offerId": "sku"}}}), nil
+					}
+					if scenario == "lost reply" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					return jsonResponse(map[string]any{"data": []any{map[string]any{"productId": 35, "offerId": "sku"}}}), nil
+				}
+				t.Fatalf("unexpected request %s", req.URL)
+				return nil, nil
+			})
+			r := ce.Request{Action: "update", ExistingID: "sku", SKU: "sku", Name: "Silver plant", Description: "ABC", Images: wanted}
+			n := len(wanted)
+			p := ce.Progress{Stage: ce.FlowwowRestorePhotoOrder, IDs: ce.RemoteIDs{ProductID: "35", OfferID: "sku"}, PhotoWrite: wanted, PhotoCount: &n}
+			advance := func() ce.Result {
+				out, err := c.Advance(t.Context(), "flowwow", r, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p = out.Progress
+				return out
+			}
+			out := advance()
+			switch scenario {
+			case "already correct":
+				if writes != 0 || p.Stage != "verify" {
+					t.Fatalf("%+v", out)
+				}
+				return
+			case "ambiguous", "missing", "wrong target", "wrong text":
+				if writes != 0 || out.Status != "needs_attention" {
+					t.Fatalf("%+v", out)
+				}
+				return
+			}
+			if p.Stage != ce.FlowwowSendPhotoOrder || !p.PhotoOrderRepairUsed || writes != 0 {
+				t.Fatalf("invalid preparation %+v", out)
+			}
+			out = advance()
+			if scenario == "changed stock" {
+				if writes != 0 || out.Status != "needs_attention" {
+					t.Fatalf("%+v", out)
+				}
+				return
+			}
+			if scenario == "rejected" || scenario == "HTTP rejection" {
+				if writes != 1 || out.Status != "needs_attention" || !strings.Contains(out.Message, "недопустимый images") || p.Ambiguous || !p.PhotoOrderRepairUsed {
+					t.Fatalf("rejection was lost: %+v", out)
+				}
+				return
+			}
+			if writes != 1 || p.Stage != "verify" || p.Ambiguous != (scenario == "lost reply" || scenario == "mistaken receipt") {
+				t.Fatalf("unverified write: %+v", out)
+			}
+			// Simulate the gallery remaining permuted after update. No more writes may follow.
+			// Fake invalid source domains stop photo decoding in the ordinary verifier.
+			got = nil
+			out = advance()
+			if out.Status != "queued" || writes != 1 || p.Stage != "verify" || !strings.Contains(out.Message, "0 фото") {
+				t.Fatalf("replayed write: %+v", out)
+			}
+		})
+	}
+}
