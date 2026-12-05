@@ -8,9 +8,19 @@ import (
 
 // Decode applies the EXIF transform before the pixels are resized or re-encoded.
 func Decode(raw []byte) (image.Image, error) {
-	source, _, err := image.Decode(bytes.NewReader(raw))
+	source, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
+	}
+	if format == "webp" {
+		// x/image/webp returns VP8 studio-range planes in a full-range Go image.
+		// VP8L is decoded directly to RGB and does not need this conversion.
+		switch img := source.(type) {
+		case *image.YCbCr:
+			expandVP8Range(img)
+		case *image.NYCbCrA:
+			expandVP8Range(&img.YCbCr)
+		}
 	}
 	orientation := exifOrientation(exifData(raw))
 	if orientation < 2 || orientation > 8 {
@@ -47,6 +57,21 @@ func Decode(raw []byte) (image.Image, error) {
 		}
 	}
 	return target, nil
+}
+
+func expandVP8Range(img *image.YCbCr) {
+	var luma, chroma [256]byte
+	for i := range luma {
+		luma[i] = byte(min(255, max(0, ((i-16)*255+109)/219)))
+		chroma[i] = byte(min(255, max(0, ((i-16)*255+112)/224)))
+	}
+	for i, y := range img.Y {
+		img.Y[i] = luma[y]
+	}
+	for i, cb := range img.Cb {
+		img.Cb[i] = chroma[cb]
+		img.Cr[i] = chroma[img.Cr[i]]
+	}
 }
 
 func exifData(raw []byte) []byte {

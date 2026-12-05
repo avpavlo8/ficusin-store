@@ -71,6 +71,7 @@ type EditorPlan struct {
 	Variants []EditorVariantPlan `json:"variants"`
 }
 type EditorPublication struct {
+	CanRetryRead  bool                    `json:"canRetryRead,omitempty"`
 	ExternalIDs   catalogeditor.RemoteIDs `json:"externalIds"`
 	ExecutionMode string                  `json:"executionMode"`
 	VariantID     int64                   `json:"variantId"`
@@ -104,11 +105,12 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	// must never lease a job or send a request to the channel.
 	const legacySabyMessage = "Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен."
 	rows, err := r.pool.Query(ctx, `SELECT variant_id,channel,status,message,ids,execution_mode,
-		CASE WHEN inspect THEN payload END, CASE WHEN inspect THEN progress END
+		CASE WHEN inspect THEN payload END, CASE WHEN inspect THEN progress END, remote, offer
 	FROM (
 		SELECT p.*, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
-			p.channel='saby' AND p.status='needs_attention' AND p.message=$2 AS inspect
+			(p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND p.status='failed' OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
 		FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id
+        LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
 		WHERE v.product_id=$1 AND v.archived_at IS NULL
 	) pub ORDER BY variant_id,channel`, productID, legacySabyMessage)
 	if err != nil {
@@ -117,11 +119,18 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	for rows.Next() {
 		var p EditorPublication
 		var payload, progress []byte
-		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode, &payload, &progress); err != nil {
+		var remote, offer string
+		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode, &payload, &progress, &remote, &offer); err != nil {
 			rows.Close()
 			return view, err
 		}
-		if len(payload) > 0 {
+		if p.Channel != "saby" && p.ExecutionMode == r.editorPublicationMode && len(payload) > 0 {
+			var receipt catalogeditor.Progress
+			if json.Unmarshal(progress, &receipt) == nil {
+				_, p.CanRetryRead = linkedReadRetry(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
+			}
+		}
+		if p.Channel == "saby" && len(payload) > 0 {
 			if problem := integration.StoredSabySaveProblem(payload, progress, r.editorSabyPriceListID); problem != "" {
 				p.Message = problem
 			}

@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"os"
 	"testing"
 )
 
@@ -151,5 +152,27 @@ func BenchmarkProductPhotoCopies(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestDecodeLossyWebPColorRange(t *testing.T) {
+	raw, err := os.ReadFile("testdata/color-bars.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	im, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture is a lossy WebP with solid sRGB black, white and orange bars.
+	for i, want := range [][3]int{{0, 0, 0}, {255, 255, 255}, {224, 112, 32}} {
+		r, g, b, _ := im.At(i*32+16, 16).RGBA()
+		got := [3]int{int(r >> 8), int(g >> 8), int(b >> 8)}
+		for c := range got {
+			if got[c] < want[c]-3 || got[c] > want[c]+3 {
+				t.Errorf("bar %d: RGB %v, want %v (within 3 levels)", i, got, want)
+				break
+			}
+		}
 	}
 }

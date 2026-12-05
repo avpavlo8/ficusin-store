@@ -1,0 +1,166 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	var db string
+	must(pool.QueryRow(ctx, `SELECT current_database()`).Scan(&db))
+	if db != "ficusin_local_publisher_test" {
+		t.Skip("requires isolated publisher fixture database")
+	}
+	must(migrate.Apply(ctx, pool, "../../../timeweb/migrations"))
+	tag := fmt.Sprint(time.Now().UnixNano())
+	var actorID, productID, variantID int64
+	must(pool.QueryRow(ctx, `INSERT INTO customers(email,phone,full_name,consent_at) VALUES($1,$2,'Read retry fixture',NOW()) RETURNING id`, tag+"@example.invalid", "+7"+tag[len(tag)-10:]).Scan(&actorID))
+	defer func() {
+		pool.Exec(ctx, `DELETE FROM catalog_editor_remote_links WHERE variant_id=$1`, variantID)
+		pool.Exec(ctx, `DELETE FROM catalog_editor_publications WHERE variant_id=$1`, variantID)
+		pool.Exec(ctx, `DELETE FROM admin_audit_log WHERE actor_customer_id=$1`, actorID)
+		pool.Exec(ctx, `DELETE FROM products WHERE id=$1`, productID)
+		pool.Exec(ctx, `DELETE FROM customers WHERE id=$1`, actorID)
+	}()
+	actor := Actor{CustomerID: actorID, Role: RoleOwner}
+	repo := NewPostgresRepository(pool).WithEditorPublicationMode("mock")
+	product, err := repo.CreateProduct(ctx, actor, ProductCreate{Name: "Read retry " + tag, Description: "Описание", PriceMinor: 10000, CatalogSection: "plants", VariantAttributes: map[string]any{"pot_diameter_cm": 13, "height_cm": 28}})
+	must(err)
+	productID = product.ID
+	variants, err := repo.ListProductVariants(ctx, productID)
+	must(err)
+	if len(variants) != 1 {
+		t.Fatal("fixture variant missing")
+	}
+	variantID = variants[0].ID
+	offer := fmt.Sprintf("silver-%d", variantID)
+	remote := fmt.Sprint(variantID)
+	for _, channel := range []string{"flowwow", "wb"} {
+		request := ce.Request{Action: "update", ProductID: productID, VariantID: variantID, ExistingID: offer, SKU: offer, Channel: ce.Channel{Article: &offer}}
+		ids := ce.RemoteIDs{ProductID: remote, OfferID: offer}
+		progress := ce.Progress{Stage: "verify", IDs: ids, Ambiguous: true}
+		status, message := "failed", flowwowLockedProducts
+		if channel == "wb" {
+			status, message = "needs_attention", "В карточке пока не найдено отправленное фото №1. Проверьте галерею в кабинете Wildberries."
+			request.ExistingID = remote
+			h := request
+			h.Action = "updating"
+			progress.UpdateRequest = &h
+			n := 1
+			progress.PhotoCount = &n
+			progress.PhotoWrite = []string{"https://example.test/a.jpg"}
+			progress.Stage = "price"
+			progress.Checks = 91
+		}
+		raw, err := json.Marshal(request)
+		must(err)
+		_, err = pool.Exec(ctx, `INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,$2,'mock',$3,$4)`, variantID, channel, remote, offer)
+		must(err)
+		_, err = pool.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,status,message,payload,progress,fingerprint,pending_payload,pending_fingerprint) VALUES($1,$2,'mock',$3,$4,$5,$6,$7,'{"name":"pending"}','pending')`, variantID, channel, status, message, raw, progress, editorPublicationFingerprint(channel, raw))
+		must(err)
+		plan, err := repo.ReadEditorPlan(ctx, productID)
+		must(err)
+		eligible := false
+		for _, entry := range plan.Publications {
+			if entry.Channel == channel {
+				eligible = entry.CanRetryRead
+			}
+		}
+		if !eligible {
+			t.Fatalf("%s receipt not offered for retry", channel)
+		}
+		_, err = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET remote_id=remote_id || '0' WHERE variant_id=$1 AND channel=$2`, variantID, channel)
+		must(err)
+		if err = repo.RetryEditorPublication(ctx, actor, productID, variantID, channel); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("changed link %s: %v", channel, err)
+		}
+		_, err = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET remote_id=$3 WHERE variant_id=$1 AND channel=$2`, variantID, channel, remote)
+		must(err)
+		if channel == "flowwow" {
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET progress=jsonb_set(progress,'{lockedReads}','3'),next_attempt_at=NOW()+interval '10 minutes' WHERE variant_id=$1 AND channel=$2`, variantID, channel)
+			must(err)
+		}
+		must(repo.RetryEditorPublication(ctx, actor, productID, variantID, channel))
+		expectedStage := progress.Stage
+		if channel == "wb" {
+			expectedStage = ce.WBLinkedGalleryReadback
+		}
+		var preserved bool
+		must(pool.QueryRow(ctx, `SELECT status='queued' AND progress->>'stage'=$3 AND progress#>>'{ids,productId}'=$4 AND payload=$5::jsonb AND pending_fingerprint='pending' AND (channel<>'flowwow' OR next_attempt_at>NOW()+interval '9 minutes') FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2`, variantID, channel, expectedStage, remote, raw).Scan(&preserved))
+		if !preserved {
+			t.Fatalf("%s retry replaced frozen receipt or pending edit", channel)
+		}
+		if err = repo.RetryEditorPublication(ctx, actor, productID, variantID, channel); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("queued %s accepted again: %v", channel, err)
+		}
+		if channel == "wb" {
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message='Проверьте цену в кабинете Wildberries' WHERE variant_id=$1 AND channel='wb'`, variantID, progress)
+			must(err)
+			plan, err := repo.ReadEditorPlan(ctx, productID)
+			must(err)
+			for _, entry := range plan.Publications {
+				if entry.Channel == "wb" && entry.CanRetryRead {
+					t.Fatal("price issue advertised as a photo readback")
+				}
+			}
+			must(repo.RetryEditorPublication(ctx, actor, productID, variantID, channel))
+			var stage string
+			must(pool.QueryRow(ctx, `SELECT progress->>'stage' FROM catalog_editor_publications WHERE variant_id=$1 AND channel='wb'`, variantID).Scan(&stage))
+			if stage != progress.Stage {
+				t.Fatalf("unrelated price retry changed from %s to %s", progress.Stage, stage)
+			}
+		}
+	}
+}
+
+func TestFlowwowRetryKeepsReadsOnTheirOriginalSideOfTheWrite(t *testing.T) {
+	const remote, offer = "21", "silver"
+	ids := ce.RemoteIDs{ProductID: remote, OfferID: offer}
+	r := ce.Request{ProductID: 1, VariantID: 2, Action: "update", ExistingID: offer, SKU: offer}
+	payload, _ := json.Marshal(r)
+	for _, tc := range []struct {
+		name, stage, operation, next string
+		ids                          ce.RemoteIDs
+		ambiguous, allowed           bool
+	}{
+		{"before first lookup", "", "products", "update", ce.RemoteIDs{}, false, true},
+		{"found before update", "update", "products", "update", ids, false, true},
+		{"post-write lookup", "verify", "products", "verify", ids, true, true},
+		{"unknown write", "update", "products", "", ids, true, false},
+		{"lock in mutation", "update", "products/update", "", ids, false, false},
+		{"changed remote", "verify", "products", "", ce.RemoteIDs{ProductID: "33", OfferID: offer}, true, false},
+		{"receipt without offer", "verify", "products", "", ce.RemoteIDs{ProductID: remote}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ok := linkedReadRetry(1, 2, "flowwow", "failed", "Flowwow: API вернул HTTP 423 ("+tc.operation+")", remote, offer, payload, ce.Progress{IDs: tc.ids, Stage: tc.stage, Ambiguous: tc.ambiguous})
+			if ok != tc.allowed || ok && (p.Stage != tc.next || p.IDs.ProductID != remote || p.IDs.OfferID != offer || p.Ambiguous != tc.ambiguous) {
+				t.Fatalf("eligible=%v, progress=%+v", ok, p)
+			}
+		})
+	}
+}

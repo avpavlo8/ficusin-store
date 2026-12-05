@@ -132,3 +132,42 @@ func (p *CatalogPublisher) verifyWBContent(ctx context.Context, s ce.Progress) (
 	s.Stage, s.Ambiguous = "media", false
 	return result("queued", "Wildberries подтвердил изменения карточки. Проверяем фотографии.")
 }
+
+// A manual check of an exhausted photo receipt must never enter media or price publishing.
+func (p *CatalogPublisher) verifyLinkedWBGallery(ctx context.Context, s ce.Progress) (ce.Result, error) {
+	stop := func(msg string) (ce.Result, error) {
+		return ce.Result{Progress: s, Status: "needs_attention", Message: msg}, nil
+	}
+	h := s.UpdateRequest
+	if h == nil || h.Action != "updating" || s.PhotoCount == nil || s.IDs.ProductID == "" || h.ExistingID != s.IDs.ProductID || s.IDs.OfferID == "" || h.SellerArticle("wb") != s.IDs.OfferID {
+		return stop("Проверьте связь с карточкой Wildberries и состав отправленной галереи.")
+	}
+	ids, err := p.lookupCatalogTarget(ctx, "wb", s.IDs)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Gallery == nil || ids.Gallery.Incomplete {
+		return stop("Wildberries не подтвердил связь с карточкой или полный список фотографий.")
+	}
+	matcher := newCatalogPhotoMatcher(nil)
+	matcher.wildberries = true
+	issue, err := matcher.photoWriteIssue(ctx, ids.Gallery.Photos, s)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	if issue != "" {
+		return stop(issue + ". Проверьте галерею в кабинете Wildberries.")
+	}
+	if !s.WBPhotoMatching && s.SitePhotos != nil {
+		changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, h.Images, s.PhotoWrite)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if len(changes.Added) > 0 || len(changes.Removed) > 0 {
+			return stop("Состав галереи Wildberries отличается от сохранённого. Проверьте фотографии в кабинете.")
+		}
+	}
+	s.Stage = "done"
+	s.Ambiguous = false
+	return ce.Result{Progress: s, Status: "synced", Message: "Wildberries подтвердил фотографии связанной карточки."}, nil
+}

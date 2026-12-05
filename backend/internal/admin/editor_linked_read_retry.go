@@ -1,0 +1,64 @@
+package admin
+
+import (
+	"encoding/json"
+	"strings"
+
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+)
+
+const flowwowLockedProducts = "Flowwow: API вернул HTTP 423 (products)"
+
+func stoppedWBPhotoRead(status, message string, p ce.Progress) bool {
+	return status == "needs_attention" && (p.Stage == "price" || p.Stage == "price-readback") &&
+		p.Checks > 90 && p.PhotoCount != nil && strings.HasSuffix(message, ". Проверьте галерею в кабинете Wildberries.")
+}
+
+// Both the availability hint and the locked retry use the same receipt and current target.
+func linkedReadRetry(product, variant int64, channel, status, message, remote, offer string, payload []byte, p ce.Progress) (ce.Progress, bool) {
+	var r ce.Request
+	if remote == "" || offer == "" || json.Unmarshal(payload, &r) != nil || r.ProductID != product || r.VariantID != variant {
+		return p, false
+	}
+	if channel == "wb" {
+		h := p.UpdateRequest
+		stoppedAfterPhotos := stoppedWBPhotoRead(status, message, p)
+		alreadyReadOnly := (status == "needs_attention" || status == "failed") && p.Stage == ce.WBLinkedGalleryReadback
+		if !(stoppedAfterPhotos || alreadyReadOnly) || p.PhotoCount == nil || h == nil || h.Action != "updating" || h.ExistingID != remote || h.SellerArticle("wb") != offer ||
+			p.IDs.ProductID != remote || p.IDs.OfferID != offer {
+			return p, false
+		}
+		p.Stage = ce.WBLinkedGalleryReadback
+		return p, true
+	}
+	if channel != "flowwow" || status != "failed" || !(message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")) {
+		return p, false
+	}
+	article := strings.TrimSpace(r.SKU)
+	if r.Channel.Article != nil {
+		article = strings.TrimSpace(*r.Channel.Article)
+	}
+	switch r.Action {
+	case "update", "link", "create", "resolve":
+	default:
+		return p, false
+	}
+	if r.Price != nil || article != offer || (r.Action == "update" && r.ExistingID != offer) || (r.Action == "link" && r.Channel.ExistingID != remote) || r.PackagingOnly || r.ProcurementMeasurements {
+		return p, false
+	}
+	if p.Stage == "verify" {
+		return p, p.IDs.ProductID == remote && p.IDs.OfferID == offer
+	}
+	if p.Ambiguous || p.CreateAttempted || r.Action != "update" || (p.Stage != "update" && p.Stage != "") {
+		return p, false
+	}
+	if p.Stage == "update" || p.IDs.ProductID != "" || p.IDs.OfferID != "" {
+		if p.IDs.ProductID != remote || p.IDs.OfferID != offer {
+			return p, false
+		}
+	}
+	p.Stage = "update"
+	p.IDs.ProductID = remote
+	p.IDs.OfferID = offer
+	return p, true
+}

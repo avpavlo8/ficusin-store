@@ -298,3 +298,35 @@ func TestExistingRemoteEmptyDescriptionDoesNotRestoreOldSiteContent(t *testing.T
 		t.Fatal("old site description was restored", variant["description"])
 	}
 }
+
+func TestManualWBPhotoReadbackNeverPublishesMediaOrPrices(t *testing.T) {
+	publisher := NewMockCatalog()
+	transport := publisher.Executor.client.Transport
+	mock := transport.(*catalogMockTransport)
+	request := cardFixture("wb")
+	request.Action = "updating"
+	request.ExistingID = "42"
+	article := request.SellerArticle("wb")
+	count := len(request.Images)
+	progress := ce.Progress{Stage: ce.WBLinkedGalleryReadback, IDs: ce.RemoteIDs{ProductID: "42", OfferID: article}, UpdateRequest: &request, PhotoCount: &count, PhotoWrite: request.Images, WBPhotoMatching: true}
+	publisher.Executor.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/content/v2/get/cards/list" {
+			t.Fatalf("unexpected marketplace request %s", r.URL.Path)
+		}
+		return transport.RoundTrip(r)
+	})
+	for _, images := range [][]string{request.Images[:1], request.Images} {
+		mock.cards["wb:"+article] = mockCard{ID: 42, Offer: article, Images: images}
+		result, err := publisher.Advance(t.Context(), "wb", request, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(images) < count {
+			if result.Status != "needs_attention" || result.Progress.Stage != ce.WBLinkedGalleryReadback {
+				t.Fatalf("incomplete %+v", result)
+			}
+		} else if result.Status != "synced" || result.Progress.Stage != "done" {
+			t.Fatalf("confirmed %+v", result)
+		}
+	}
+}

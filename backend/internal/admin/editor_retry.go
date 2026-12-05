@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/jackc/pgx/v5"
 )
@@ -30,16 +32,30 @@ func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor A
 	if e = ce.GuardContentPriceConflict(ctx, tx, variantID, r.editorPublicationMode); e != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, e)
 	}
-	var status, message string
+	var status, message, mode string
 	var progress ce.Progress
 	var payload []byte
-	if e = tx.QueryRow(ctx, `SELECT status,message,progress,payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variantID, channel).Scan(&status, &message, &progress, &payload); e == pgx.ErrNoRows {
+	if e = tx.QueryRow(ctx, `SELECT status,message,progress,payload,execution_mode FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variantID, channel).Scan(&status, &message, &progress, &payload, &mode); e == pgx.ErrNoRows {
 		return ErrInvalidInput
 	} else if e != nil {
 		return e
 	}
 	if status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
+	}
+	if channel == "flowwow" && strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
+		if mode != r.editorPublicationMode || mode == "disabled" {
+			return ErrInvalidInput
+		}
+		var remote, offer string
+		if err := tx.QueryRow(ctx, `SELECT remote_id,offer_id FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3 FOR SHARE`, variantID, channel, mode).Scan(&remote, &offer); err != nil && err != pgx.ErrNoRows {
+			return err
+		}
+		var safe bool
+		progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)
+		if !safe {
+			return fmt.Errorf("%w: проверьте связь с карточкой и этап обмена перед повторной проверкой", ErrInvalidInput)
+		}
 	}
 	if channel == "ozon" && progress.IDs.OfferID == "" && message == "для ozon допустимо максимум 15 фото" {
 		// Older gallery failures discarded the receipt. Use the immutable
@@ -112,9 +128,11 @@ func resumeEditorPublication(ctx context.Context, tx pgx.Tx, variantID int64, ch
 	if (channel == "wb" || channel == "ozon") && progress.Stage == "gallery-update-unknown" {
 		progress.Stage = "verify-gallery-on-save"
 	}
+	preserveLockBackoff := channel == "flowwow" && progress.LockedReads > 0
+	progress.LockedReads = 0
 	progress.Checks = 0
 	raw, _ := json.Marshal(progress)
-	if _, e := tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='queued',progress=$3,attempts=0,next_attempt_at=NOW(),lease_until=NULL,message='Запрошена повторная проверка',updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variantID, channel, raw); e != nil {
+	if _, e := tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='queued',progress=$3,attempts=0,next_attempt_at=CASE WHEN $4 THEN GREATEST(next_attempt_at,NOW()) ELSE NOW() END,lease_until=NULL,message='Запрошена повторная проверка',updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variantID, channel, raw, preserveLockBackoff); e != nil {
 		return e
 	}
 	return nil

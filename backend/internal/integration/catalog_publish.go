@@ -520,6 +520,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if ch == "wb" && s.Stage == ce.WBLinkedGalleryReadback {
+		return p.verifyLinkedWBGallery(ctx, s)
+	}
 	if ch == "wb" && (s.Stage == "wb-content-readback" || s.Stage == "update" && s.Ambiguous) {
 		return p.verifyWBContent(ctx, s)
 	}
