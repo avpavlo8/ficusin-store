@@ -177,6 +177,35 @@ func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
 			if stage != "verify" {
 				t.Fatalf("retried the mutation after one attempt: %s", stage)
 			}
+			// A prior version sent the zero VAT field, and Flowwow explicitly rejected
+			// exactly that field. Only a manager's fresh command may amend that receipt.
+			const rejectedVAT = `Flowwow: товар не принят — {"vat":"Поле недопустимо"}`
+			progress.PhotoOrderSnapshot, err = json.Marshal(map[string]any{"active": true, "before": []string{"b", "a"}, "item": map[string]any{"vat": "0", "offerId": offer, "images": []string{"a", "b"}}})
+			must(err)
+			for _, ambiguous := range []bool{true, false} {
+				progress.Ambiguous = ambiguous
+				_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message=$3 WHERE variant_id=$1 AND channel='flowwow'`, variantID, progress, rejectedVAT)
+				must(err)
+				err = repo.RestoreFlowwowPhotoOrder(ctx, actor, productID, variantID)
+				if ambiguous {
+					if !errors.Is(err, ErrInvalidInput) {
+						t.Fatalf("ambiguous response authorized mutation: %v", err)
+					}
+				} else {
+					must(err)
+				}
+			}
+			var resumed ce.Progress
+			must(pool.QueryRow(ctx, `SELECT progress FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, variantID).Scan(&resumed))
+			if resumed.Stage != ce.FlowwowSendPhotoOrder || !resumed.PhotoOrderVATRetry || !resumed.PhotoOrderRepairUsed || len(resumed.PhotoOrderSnapshot) == 0 {
+				t.Fatalf("lost original VAT rejection: %+v", resumed)
+			}
+			resumed.Stage = "verify"
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message=$3 WHERE variant_id=$1 AND channel='flowwow'`, variantID, resumed, rejectedVAT)
+			must(err)
+			if err = repo.RestoreFlowwowPhotoOrder(ctx, actor, productID, variantID); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("VAT correction may only run once: %v", err)
+			}
 		}
 
 		if channel == "wb" {

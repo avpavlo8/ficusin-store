@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/url"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 )
 
 type flowwowOrderSnapshot struct {
+	VAT    *string        `json:"vatBefore,omitempty"`
 	Before []string       `json:"before"`
 	Item   map[string]any `json:"item"`
 	Active bool           `json:"active"`
@@ -29,37 +31,24 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 	if (p.Stage == ce.FlowwowSendPhotoOrder) != p.PhotoOrderRepairUsed || len(expected) < 2 || p.IDs.OfferID == "" || p.IDs.ProductID == "" {
 		return stop("Для восстановления порядка нужна подтверждённая отправка галереи этой карточки.")
 	}
-	var response struct {
-		Items []map[string]any `json:"items"`
-		Total int              `json:"total"`
-	}
-	err := c.call(ctx, "POST", "products", map[string]any{"productIds": []int64{mustFlowwowID(p.IDs.ProductID)}, "extended": true, "withArchive": true, "limit": 2}, &response)
+	card, fields, err := c.readGalleryRepairCard(ctx, p.IDs)
 	if err != nil {
 		if p.Stage == ce.FlowwowRestorePhotoOrder {
 			return flowwowProductsReadFailure(p, err)
 		}
 		return stop("Не удалось проверить карточку перед восстановлением порядка: " + err.Error())
 	}
-	if len(response.Items) != 1 || response.Total != 1 {
+	if card == nil {
 		return stop("Flowwow не подтвердил единственную связанную карточку.")
 	}
-	fields := response.Items[0]
-	var card FlowwowProduct
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		return ce.Result{Progress: p}, err
-	}
-	if err = json.Unmarshal(raw, &card); err != nil {
-		return stop("Flowwow вернул неполные данные карточки.")
-	}
-	if card.IsArchived || card.IsActive == nil || card.Type != 1 || fmt.Sprint(card.ProductID) != p.IDs.ProductID || card.OfferID != p.IDs.OfferID || card.Name != r.Name || card.Description != r.Description {
+	if card.IsArchived || card.IsActive == nil || card.Type != 1 || card.Name != r.Name || card.Description != r.Description {
 		return stop("Связь, название или описание в Flowwow изменились. Проверьте карточку.")
 	}
 	schema, err := c.readFlowwowFields(ctx, fmt.Sprint(card.SubCategoryID))
 	if err != nil {
 		return stop("Не удалось проверить доступные поля карточки Flowwow: " + err.Error())
 	}
-	item, err := flowwowGalleryReplacement(fields, card, schema)
+	item, err := flowwowGalleryReplacement(fields, *card, schema)
 	if err != nil {
 		return stop(err.Error())
 	}
@@ -73,7 +62,7 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 			return ce.Result{Progress: p, Status: "queued", Message: "Фотографии уже в порядке сайта. Проверяем карточку."}, nil
 		}
 		item["images"] = ordered
-		p.PhotoOrderSnapshot, err = json.Marshal(flowwowOrderSnapshot{Before: card.Images, Item: item, Active: *card.IsActive})
+		p.PhotoOrderSnapshot, err = json.Marshal(flowwowOrderSnapshot{Before: card.Images, Item: item, Active: *card.IsActive, VAT: &card.VAT})
 		if err != nil {
 			return ce.Result{Progress: p}, err
 		}
@@ -88,6 +77,24 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 	ordered, err := wireImages(snapshot.Item["images"])
 	if err != nil || !permutationOfSameURLs(card.Images, ordered) {
 		return stop("Не удалось подтвердить сохранённый порядок фотографий Flowwow.")
+	}
+	if p.PhotoOrderVATRetry {
+		// Resume only the explicitly rejected old replacement. Freshly verify the
+		// identical pixels, order, commercial data, and the same category rules.
+		if snapshot.VAT != nil || snapshot.Item["vat"] != "0" || card.VAT != "0" || item["vat"] != nil {
+			return stop("Ставка НДС или правила категории Flowwow изменились. Проверьте карточку.")
+		}
+		confirmed, err := c.flowwowPhotoPermutation(ctx, expected, card.Images)
+		if err != nil {
+			return stop(err.Error())
+		}
+		if !slices.Equal(confirmed, ordered) {
+			return stop("Порядок фотографий изменился с момента отклонённой отправки.")
+		}
+		delete(snapshot.Item, "vat")
+	}
+	if snapshot.VAT != nil && *snapshot.VAT != card.VAT {
+		return stop("Ставка НДС в Flowwow изменилась после проверки. Порядок не отправлен.")
 	}
 	// Compare the exact native JSON including prices, availability and category properties.
 	item["images"] = ordered
@@ -219,7 +226,14 @@ func flowwowGalleryReplacement(raw map[string]any, card FlowwowProduct, schema [
 		switch key {
 		case "productId", "url", "categoryId", "currencyCode", "isArchived", "isActive", "available", "shipmentTime", "canRent", "originalId", "isStarred", "stats", "properties", "images":
 			continue
-		case "offerId", "subCategoryId", "name", "description", "price", "discount", "vat", "stock":
+		case "offerId", "subCategoryId", "name", "description", "price", "discount", "stock":
+		case "vat":
+			if declared["vat"].Field == "" {
+				if value == "0" || value == "" {
+					continue
+				}
+				return nil, errField("vat")
+			}
 		case "type":
 			dest = "productType"
 		case "minOrder":
@@ -288,7 +302,7 @@ func flowwowGalleryReplacement(raw map[string]any, card FlowwowProduct, schema [
 	if stock, ok := item["stock"].(float64); ok && stock < 0 {
 		return nil, errField("stock")
 	}
-	if card.VAT != "" && item["vat"] == nil {
+	if declared["vat"].Field != "" && card.VAT != "" && item["vat"] == nil {
 		return nil, errField("vat")
 	}
 	if n, err := strconv.ParseFloat(card.Price, 64); err != nil || n <= 0 {
@@ -299,4 +313,64 @@ func flowwowGalleryReplacement(raw map[string]any, card FlowwowProduct, schema [
 		return nil, err
 	}
 	return item, nil
+}
+
+func (c *FlowwowClient) readGalleryRepairCard(ctx context.Context, ids ce.RemoteIDs) (*FlowwowProduct, map[string]any, error) {
+	var response struct {
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}
+	if err := c.call(ctx, "POST", "products", map[string]any{"productIds": []int64{mustFlowwowID(ids.ProductID)}, "extended": true, "withArchive": true, "limit": 2}, &response); err != nil {
+		return nil, nil, err
+	}
+	if len(response.Items) != 1 || response.Total != 1 {
+		return nil, nil, nil
+	}
+	var card FlowwowProduct
+	var fields map[string]any
+	if err := json.Unmarshal(response.Items[0], &card); err != nil {
+		return nil, nil, err
+	}
+	if fmt.Sprint(card.ProductID) != ids.ProductID || card.OfferID != ids.OfferID {
+		return nil, nil, nil
+	}
+	if err := json.Unmarshal(response.Items[0], &fields); err != nil {
+		return nil, nil, err
+	}
+	return &card, fields, nil
+}
+
+// Verify the values in the fresh native response, including the presence of zero
+// stock. A later sale can legitimately change the stock; only report differences.
+func flowwowPhotoOrderBusinessIssue(p ce.Progress, actual map[string]any) string {
+	var snapshot flowwowOrderSnapshot
+	if json.Unmarshal(p.PhotoOrderSnapshot, &snapshot) != nil {
+		return "Не удалось проверить сохранённые цену, остаток и НДС Flowwow."
+	}
+	for _, key := range []string{"price", "discount", "stock", "vat"} {
+		expected, present := snapshot.Item[key]
+		if key == "vat" && snapshot.VAT != nil {
+			expected, present = *snapshot.VAT, true
+		}
+		if !present {
+			continue
+		}
+		got, ok := actual[key]
+		if ok && reflect.DeepEqual(got, expected) {
+			continue
+		}
+		if key == "price" || key == "discount" {
+			left, ok1 := new(big.Rat).SetString(fmt.Sprint(expected))
+			right, ok2 := new(big.Rat).SetString(fmt.Sprint(got))
+			if ok1 && ok2 && left.Cmp(right) == 0 {
+				continue
+			}
+		}
+		field := map[string]string{"price": "Цена", "discount": "Скидка", "stock": "Остаток", "vat": "НДС"}[key]
+		if !ok || got == nil {
+			return "Flowwow не вернул поле «" + field + "» при проверке порядка фотографий."
+		}
+		return fmt.Sprintf("%s в Flowwow: было %v, сейчас %v. Проверьте карточку.", field, expected, got)
+	}
+	return ""
 }
