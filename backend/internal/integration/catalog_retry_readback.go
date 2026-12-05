@@ -24,12 +24,23 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Gallery == nil || ids.Gallery.Incomplete {
 		return result("needs_attention", "Площадка пока не подтвердила связь и полный список фото.")
 	}
-	matcher := newCatalogPhotoMatcher(nil)
-	matcher.wildberries = channel == "wb"
-	_, added := catalogSitePhotoDelta(s.SitePhotos, r.Images)
-	changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images, added)
-	if err != nil {
-		return ce.Result{Progress: s}, err
+	matcher := p.galleryMatcher(channel)
+	var changes catalogGalleryChanges
+	var added []string
+	if r.Channel.Gallery != nil && !r.PreserveChannelGallery {
+		issue, err := orderedPhotoIssue(ctx, matcher, r.Images, ids.Gallery.Photos)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if issue != "" {
+			return result("needs_attention", issue+". Проверьте галерею перед новой отправкой.")
+		}
+	} else if !r.PreserveChannelGallery {
+		_, added = catalogSitePhotoDelta(s.SitePhotos, r.Images)
+		changes, err = matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
 	}
 	if channel == "wb" {
 		if len(changes.Added)+len(changes.Removed) > 0 {
@@ -149,9 +160,8 @@ func (p *CatalogPublisher) verifyLinkedWBGallery(ctx context.Context, s ce.Progr
 	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Gallery == nil || ids.Gallery.Incomplete {
 		return stop("Wildberries не подтвердил связь с карточкой или полный список фотографий.")
 	}
-	matcher := newCatalogPhotoMatcher(nil)
-	matcher.wildberries = true
-	issue, err := matcher.photoWriteIssue(ctx, ids.Gallery.Photos, s)
+	matcher := p.galleryMatcher("wb")
+	issue, err := publicationPhotoIssue(ctx, matcher, *h, ids.Gallery.Photos, s)
 	if err != nil {
 		return ce.Result{Progress: s}, err
 	}
@@ -159,7 +169,7 @@ func (p *CatalogPublisher) verifyLinkedWBGallery(ctx context.Context, s ce.Progr
 		return stop(issue + ". Проверьте галерею в кабинете Wildberries.")
 	}
 	if !s.WBPhotoMatching && s.SitePhotos != nil {
-		changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, h.Images, s.PhotoWrite)
+		changes, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, h.Images)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}

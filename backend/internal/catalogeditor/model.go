@@ -16,20 +16,28 @@ type Category struct {
 	Name   string `json:"name"`
 	TypeID int64  `json:"typeId,omitempty"`
 }
+type GalleryBaseline struct {
+	ProductID string   `json:"productId"`
+	OfferID   string   `json:"offerId"`
+	Photos    []string `json:"photos"`
+}
+
 type Channel struct {
-	ConfirmedNewArticle string         `json:"confirmedNewArticle,omitempty"`
-	UpdateLinkedContent bool           `json:"updateLinkedContent,omitempty"`
-	PublicationPaused   bool           `json:"publicationPaused,omitempty"`
-	Name                *string        `json:"name,omitempty"`
-	Description         *string        `json:"description,omitempty"`
-	Article             *string        `json:"article,omitempty"`
-	StaleLinkID         string         `json:"staleLinkId,omitempty"`
-	ReplaceLink         bool           `json:"replaceLink,omitempty"`
-	Enabled             bool           `json:"enabled"`
-	Mode                string         `json:"mode"`
-	ExistingID          string         `json:"existingId"`
-	Category            Category       `json:"category"`
-	Attributes          map[string]any `json:"attributes,omitempty"`
+	Gallery             *[]string        `json:"gallery,omitempty"`
+	GalleryBase         *GalleryBaseline `json:"galleryBase,omitempty"`
+	ConfirmedNewArticle string           `json:"confirmedNewArticle,omitempty"`
+	UpdateLinkedContent bool             `json:"updateLinkedContent,omitempty"`
+	PublicationPaused   bool             `json:"publicationPaused,omitempty"`
+	Name                *string          `json:"name,omitempty"`
+	Description         *string          `json:"description,omitempty"`
+	Article             *string          `json:"article,omitempty"`
+	StaleLinkID         string           `json:"staleLinkId,omitempty"`
+	ReplaceLink         bool             `json:"replaceLink,omitempty"`
+	Enabled             bool             `json:"enabled"`
+	Mode                string           `json:"mode"`
+	ExistingID          string           `json:"existingId"`
+	Category            Category         `json:"category"`
+	Attributes          map[string]any   `json:"attributes,omitempty"`
 }
 
 type Marketplace struct {
@@ -280,6 +288,7 @@ type WBInitialPrice struct {
 func (price WBInitialPrice) SellerMinor() int64 { return price.BaseRubles * (100 - price.Discount) }
 
 type Request struct {
+	PreserveChannelGallery  bool                 `json:"preserveChannelGallery,omitempty"`
 	WBInitialPrice          *WBInitialPrice      `json:"wbInitialPrice,omitempty"`
 	OzonUnlistedAttributes  []map[string]any     `json:"ozonUnlistedAttributes,omitempty"`
 	OzonOriginalGroups      []OzonAttributeGroup `json:"ozonOriginalGroups,omitempty"`
@@ -333,12 +342,15 @@ type RemoteIDs struct {
 	Barcode      string         `json:"barcode,omitempty"`
 }
 
+const GalleryConflictStage = "gallery-conflict"
+
 const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
 
 const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
 const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
 type Progress struct {
+	GalleryBefore        *[]string          `json:"galleryBefore,omitempty"`
 	PhotoOrderSnapshot   json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
 	PhotoOrderVATRetry   bool               `json:"photoOrderVatRetry,omitempty"`
 	PhotoOrderRepairUsed bool               `json:"photoOrderRepairUsed,omitempty"`
@@ -358,6 +370,7 @@ type Progress struct {
 	Checks               int                `json:"checks,omitempty"`
 }
 type Result struct {
+	AwaitingStock        bool // Flowwow deferred creation before any seller write.
 	RetryAfter           time.Duration
 	VerifiedSabyIdentity bool // Final native card and its EAN were verified independently of content.
 	Progress             Progress
@@ -401,6 +414,7 @@ type StaleLink struct {
 }
 
 type RemoteCard struct {
+	Gallery     *[]string  `json:"gallery,omitempty"`
 	StaleLink   *StaleLink `json:"-"`
 	Card        Request    `json:"card"`
 	ExternalIDs RemoteIDs  `json:"externalIds"`

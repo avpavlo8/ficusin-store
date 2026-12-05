@@ -1,5 +1,6 @@
+import type { ChannelGallery } from "./marketplaceGallery";
 import type { ArticleCheck } from "./MarketplaceSellerArticle";
-export type FlowwowChannel = {
+export type FlowwowChannel = ChannelGallery & {
   enabled: boolean;
   mode: "create" | "link";
   existingId: string;
@@ -7,6 +8,8 @@ export type FlowwowChannel = {
   name?: string;
   description?: string;
   articleCheck?: ArticleCheck;
+  remoteDimensions?: Record<string, unknown>;
+  articleGeneration?: { candidate: string; error?: string };
   publicationPaused?: boolean;
   replaceLink?: boolean;
   category: { id: string; name: string };
@@ -23,16 +26,20 @@ export type FlowwowField = {
   name: string;
   type: string;
   required: boolean;
+  maxItems?: number;
   dependsOn?: string[];
   minValue?: number;
   maxValue?: number;
   maxDecimalPlaces?: number;
   values?: Array<{ id: number | string; name: string }>;
-  measure?: Array<{ id: number }>;
+  measure?: Array<{ id: number; minValue?: number; maxValue?: number; maxDecimalPlaces?: number }>;
 };
 
 export function flowwowPlan(value: FlowwowChannel) {
   const copy = { ...value };
   delete copy.articleCheck;
+  delete copy.galleryEdited;
+  delete copy.articleGeneration;
+  delete copy.remoteDimensions;
   return copy;
 }

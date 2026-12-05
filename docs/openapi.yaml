@@ -4460,7 +4460,63 @@ paths:
                 required: [found, card]
                 properties:
                   found: { type: boolean }
-                  card: { type: [object, "null"] }
+                  card: { anyOf: [{ $ref: "#/components/schemas/MarketplaceRemoteCard" }, { type: "null" }] }
+        default: { $ref: "#/components/responses/ValidationError" }
+  /admin/catalog-editor/marketplace-gallery:
+    get:
+      operationId: get_admin_catalog_editor_marketplace_gallery
+      x-source: backend/internal/httpapi/admin_marketplace_gallery.go#editorMarketplaceGalleryHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Read complete galleries by seller article before a site variant is persisted and group confidently matching marketplace photos. A supplied channel article selects that exact seller offer. An explicitly empty article skips the channel. Failed reads leave the corresponding target out of cards and add a channel error. Uncertain photo matches remain distinct.
+      parameters:
+        - { in: query, name: galleryMatch, description: Skip visual comparisons for a snapshot-only pre-save check., schema: { type: string, enum: [skip] } }
+        - { in: query, name: wbArticle, schema: { type: string, maxLength: 500 } }
+        - { in: query, name: ozonArticle, schema: { type: string, maxLength: 500 } }
+        - { in: query, name: flowwowArticle, schema: { type: string, maxLength: 500 } }
+      responses:
+        2XX:
+          description: Complete card gallery baselines, groups of equivalent URLs, per-channel lookup failures and non-blocking comparison warnings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cards, groups, errors, warnings]
+                properties:
+                  cards: { type: object, additionalProperties: { $ref: "#/components/schemas/MarketplaceGalleryBaseline" } }
+                  groups: { type: array, items: { type: array, items: { type: string } } }
+                  errors: { type: object, additionalProperties: { type: string } }
+                  warnings: { type: array, items: { type: string } }
+        default: { $ref: "#/components/responses/ValidationError" }
+  /admin/products/{id}/marketplace-gallery:
+    get:
+      operationId: get_admin_products_id_marketplace_gallery
+      x-source: backend/internal/httpapi/admin_marketplace_gallery.go#editorMarketplaceGalleryHandler
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.read]
+      description: Read complete galleries for a single variant and group confidently matching photo URLs across the site, WB, Ozon and Flowwow. A supplied channel article selects that exact seller offer. An explicitly empty article skips the channel. Failed reads leave the corresponding target out of cards and add a channel error. Uncertain photo matches remain distinct.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: query, name: variantId, required: true, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: galleryMatch, description: Skip visual comparisons for a snapshot-only pre-save check., schema: { type: string, enum: [skip] } }
+        - { in: query, name: wbArticle, schema: { type: string, maxLength: 500 } }
+        - { in: query, name: ozonArticle, schema: { type: string, maxLength: 500 } }
+        - { in: query, name: flowwowArticle, schema: { type: string, maxLength: 500 } }
+      responses:
+        2XX:
+          description: Complete card gallery baselines, groups of equivalent URLs, per-channel lookup failures and non-blocking comparison warnings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cards, groups, errors, warnings]
+                properties:
+                  cards: { type: object, additionalProperties: { $ref: "#/components/schemas/MarketplaceGalleryBaseline" } }
+                  groups: { type: array, items: { type: array, items: { type: string } } }
+                  errors: { type: object, additionalProperties: { type: string } }
+                  warnings: { type: array, items: { type: string } }
         default: { $ref: "#/components/responses/ValidationError" }
   /admin/products/{id}/marketplace-cards:
     get:
@@ -4489,8 +4545,8 @@ paths:
                 type: object
                 properties:
                   found: { type: boolean }
-                  card: { type: [object, "null"] }
-                  cards: { type: object, additionalProperties: { type: object } }
+                  card: { anyOf: [{ $ref: "#/components/schemas/MarketplaceRemoteCard" }, { type: "null" }] }
+                  cards: { type: object, additionalProperties: { $ref: "#/components/schemas/MarketplaceRemoteCard" } }
                   errors: { type: object, additionalProperties: { type: string } }
                   staleLinks:
                     type: object
@@ -4960,8 +5016,16 @@ paths:
           schema:
             type: integer
       responses:
-        "200":
-          description: Successful authenticated operation.
+        "201":
+          description: Prepared image copies for the editor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, url]
+                properties:
+                  token: { type: string }
+                  url: { type: string, format: uri }
         default:
           $ref: "#/components/responses/ValidationError"
       requestBody:
@@ -8584,6 +8648,10 @@ components:
       $ref: "#/components/schemas/catalogeditor.Marketplace"
     admin.EditorPhotoRef:
       properties:
+        externalUrl:
+          type: string
+          format: uri
+          description: Explicitly import a public HTTPS photo selected for this size's storefront in photoOrder. Mutually exclusive with mediaId, upload and source.
         mediaId:
           type: integer
         primary:
@@ -8604,6 +8672,16 @@ components:
       $ref: "#/components/schemas/catalogeditor.Saby"
     admin.EditorVariantPlan:
       properties:
+        photoOrder:
+          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. The first six are available to Flowwow.
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            required: [url, marketplaceOnly]
+            properties:
+              url: { type: string, format: uri }
+              marketplaceOnly: { type: boolean }
         articleSelections:
           description: Однократный выбор проверенной карточки или подтверждение создания при нескольких привязках.
           type: object
@@ -8731,8 +8809,32 @@ components:
         typeId:
           type: integer
       type: object
+    MarketplaceRemoteCard:
+      type: object
+      properties:
+        card: { type: object }
+        externalIds: { type: object }
+        gallery:
+          type: array
+          description: Ordered current photos from a complete marketplace read. Omitted if the marketplace did not return a usable snapshot.
+          items: { type: string }
+    MarketplaceGalleryBaseline:
+      type: object
+      required: [productId, offerId, photos]
+      properties:
+        productId: { type: string }
+        offerId: { type: string }
+        photos: { type: array, items: { type: string } }
     catalogeditor.Channel:
       properties:
+        gallery:
+          type: array
+          minItems: 1
+          maxItems: 30
+          uniqueItems: true
+          description: Ordered final photos for this variant and marketplace. Flowwow accepts up to 6, Ozon up to 15, and Wildberries up to 30. Omitted by older clients.
+          items: { type: string, format: uri }
+        galleryBase: { $ref: "#/components/schemas/MarketplaceGalleryBaseline" }
         confirmedNewArticle:
           type: string
         article:

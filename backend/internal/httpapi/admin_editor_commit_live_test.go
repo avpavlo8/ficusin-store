@@ -95,8 +95,8 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	if response.Code != 201 {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	var upload struct{ Token string }
-	if err = json.Unmarshal(response.Body.Bytes(), &upload); err != nil || upload.Token == "" || len(storage.files) != 2 || storage.writes != 2 {
+	var upload struct{ Token, URL string }
+	if err = json.Unmarshal(response.Body.Bytes(), &upload); err != nil || upload.Token == "" || !strings.HasSuffix(upload.URL, upload.Token+"-large.jpg") || len(storage.files) != 2 || storage.writes != 2 {
 		t.Fatal(upload, err)
 	}
 	req = adminRequest(http.MethodPost, path+"/editor-uploads", "")
@@ -104,9 +104,9 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	response = httptest.NewRecorder()
 	router.ServeHTTP(response, req)
-	var repeated struct{ Token string }
+	var repeated struct{ Token, URL string }
 	json.Unmarshal(response.Body.Bytes(), &repeated)
-	if response.Code != 201 || repeated.Token != upload.Token || len(storage.files) != 2 || storage.writes != 2 {
+	if response.Code != 201 || repeated != upload || len(storage.files) != 2 || storage.writes != 2 {
 		t.Fatal(response.Code, repeated)
 	}
 	before, err := repo.ListProductMedia(ctx, product.ID)

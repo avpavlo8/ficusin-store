@@ -57,6 +57,9 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	mock.cards["SITE-1"] = card
 	r.Name = "Новое название"
 	r.Description = "Новое описание"
+	// Values in a previously hydrated editor plan can lag behind seller edits.
+	r.Channel.Attributes["isFlowering"] = true
+	r.Channel.Attributes["complianceDocuments"] = []any{map[string]any{"type": 4, "link": "https://old.example/doc"}}
 	r.PriceMinor = 223344
 	r.Action = "update"
 	p = ce.Progress{}
@@ -141,6 +144,29 @@ func TestFlowwowReadbackReportsSpecificFieldsBeforeCheckingFiles(t *testing.T) {
 	result, err = client.Advance(t.Context(), "flowwow", request, progress)
 	if err != nil || result.Status != "synced" {
 		t.Fatalf("fully verified card did not finish: %+v, %v", result, err)
+	}
+}
+
+func TestFlowwowCreateWithExplicitArticleRejectsExistingCard(t *testing.T) {
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	article := "123456789012"
+	request.Action = "create"
+	request.Channel.Article = &article
+
+	ready, err := client.Advance(t.Context(), "flowwow", request, ce.Progress{})
+	if err != nil || ready.Progress.Stage != "create" {
+		t.Fatalf("available offer: %+v, %v", ready, err)
+	}
+	sent, err := client.Advance(t.Context(), "flowwow", request, ready.Progress)
+	if err != nil || sent.Progress.IDs.OfferID != article || sent.Progress.IDs.ProductID == "" {
+		t.Fatalf("created with different offer: %+v, %v", sent, err)
+	}
+
+	request.Name = "Другой товар"
+	blocked, err := client.Advance(t.Context(), "flowwow", request, ce.Progress{})
+	if err != nil || blocked.Status != "failed" || blocked.Progress.IDs.ProductID != "" || !strings.Contains(blocked.Message, "уже занят") {
+		t.Fatalf("occupied offer adopted: %+v, %v", blocked, err)
 	}
 }
 
@@ -529,5 +555,26 @@ func TestFlowwowProductsLockKeepsReadStageAndBoundsAttempts(t *testing.T) {
 				t.Fatalf("unexpected read count %d", reads)
 			}
 		})
+	}
+}
+
+func TestFlowwowUpdateSwitchesRequiredAlternativeAndPreservesHiddenProperties(t *testing.T) {
+	client := NewFlowwowClient("test-token", "1")
+	client.client.Transport = flowwowRoundTrip(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path != "/apiseller/categories/subCategoryProperties" {
+			t.Fatalf("unexpected read %s", request.URL.Path)
+		}
+		schema := `{"data":[{"name":"Сорт","field":"variety","type":"text","required":true,"dependsOn":["otherName"]},{"name":"Другое название","field":"otherName","type":"text","required":false},{"name":"Изготовитель","field":"manufacturer","type":"text","required":false}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(schema))}, nil
+	})
+	req := flowwowFixtureRequest()
+	req.Channel.Attributes = map[string]any{"variety": nil, "otherName": "Новый сорт", "manufacturer": "Старый снимок"}
+	remote := &FlowwowProduct{Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Properties: map[string]any{"variety": "Прежний сорт", "manufacturer": "Свежий изготовитель"}}
+	payload, err := client.productPayload(t.Context(), req, req.SKU, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := payload["variety"]; sent || payload["otherName"] != "Новый сорт" || payload["manufacturer"] != "Свежий изготовитель" {
+		t.Fatalf("invalid update: %v", payload)
 	}
 }

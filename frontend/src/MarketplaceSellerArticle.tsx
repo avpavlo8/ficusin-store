@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "./adminShared";
+import { useEffect, useEffectEvent, useState } from "react";
+import { lookupMarketplaceArticle } from "./lookupMarketplaceArticle";
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 
 export type ArticleCheck = "pending" | "failed" | "found" | "absent";
@@ -12,6 +12,7 @@ export function MarketplaceSellerArticle({
   onInput,
   onResult,
   onFailure,
+  onLinkedRead,
   verifiedArticle,
   readLinkedArticle,
   existingOnly = false,
@@ -29,10 +30,12 @@ export function MarketplaceSellerArticle({
   onInput: (article: string) => void;
   onResult: (card: RemoteMarketplaceCard | null) => void;
   onFailure: () => void;
+  onLinkedRead?: (card: RemoteMarketplaceCard | null) => void;
 }) {
   const title = { wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel];
-  const callbacks = useRef({ onResult, onFailure });
-  callbacks.current = { onResult, onFailure };
+  const reportResult = useEffectEvent(onResult);
+  const reportFailure = useEffectEvent(onFailure);
+  const reportLinked = useEffectEvent((card: RemoteMarketplaceCard | null) => onLinkedRead?.(card));
   const [failure, setFailure] = useState("");
   const [manualReceipt, setManualReceipt] = useState("");
   const [linkedReceipt, setLinkedReceipt] = useState<{ key: string; error?: string }>();
@@ -47,41 +50,29 @@ export function MarketplaceSellerArticle({
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const path =
-          productId && variantId && variantId > 0
-            ? `/api/v1/admin/products/${productId}/marketplace-cards?variantId=${variantId}&`
-            : "/api/v1/admin/catalog-editor/article?";
-        const result = await api<{ found: boolean; card: RemoteMarketplaceCard | null }>(
-          path + new URLSearchParams({ channel, article: article.trim() }),
-          { signal: controller.signal },
+        const card = await lookupMarketplaceArticle(
+          channel,
+          article.trim(),
+          productId,
+          variantId,
+          controller.signal,
         );
         if (!active) return;
-        if (
-          !(result.found === false && result.card === null) &&
-          !(
-            result.found === true &&
-            result.card?.externalIds?.offerId === article.trim() &&
-            result.card.externalIds.productId &&
-            result.card.card?.channel?.category &&
-            (channel === "flowwow" || result.card.card.marketplace)
-          )
-        ) {
-          throw new Error("Площадка вернула неполную карточку. Повторите поиск.");
-        }
         if (manual) {
-          setManualReceipt(result.card ? identity : "");
-          callbacks.current.onResult(result.card);
+          setManualReceipt(card ? identity : "");
+          reportResult(card);
         } else {
+          reportLinked(card);
           setLinkedReceipt({
             key: linkedKey,
-            ...(!result.card && { error: "Связанная карточка Flowwow не найдена на площадке." }),
+            ...(!card && { error: "Связанная карточка Flowwow не найдена на площадке." }),
           });
         }
       } catch (e) {
         if (active) {
           if (manual) {
             setFailure((e as Error).message);
-            callbacks.current.onFailure();
+            reportFailure();
           } else setLinkedReceipt({ key: linkedKey, error: (e as Error).message });
         }
       }

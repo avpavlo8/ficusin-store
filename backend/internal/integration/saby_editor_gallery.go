@@ -45,14 +45,19 @@ func (p *SabyEditorPublisher) sabyEditorGalleryChanges(ctx context.Context, raw 
 			ids = append(ids, id)
 		}
 	}
-	changes, err := catalogGalleryDelta(ctx, p.ImageClient, candidates, baseline, after)
+	indices, err := newCatalogPhotoMatcher(p.ImageClient).removedIndices(ctx, candidates, removed)
 	if err != nil {
 		return delta, err
 	}
-	for _, i := range changes.Removed {
+	for _, i := range indices {
 		delta.RemovedIDs = append(delta.RemovedIDs, ids[i])
 	}
-	delta.Added = changes.Added
+	for _, source := range added {
+		i := slices.Index(candidates, source)
+		if i < 0 || slices.Contains(indices, i) {
+			delta.Added = append(delta.Added, source)
+		}
+	}
 	return delta, nil
 }
 

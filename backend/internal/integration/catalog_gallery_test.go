@@ -20,13 +20,13 @@ import (
 func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *testing.T) {
 	ctx := context.Background()
 	files := map[string][]byte{}
-	for i, name := range []string{"remove-a", "remove-b", "remove-c", "keep-site", "manual"} {
+	for i, name := range []string{"remove-a", "remove-b", "remove-c", "keep-site", "manual", "new-one", "new-two", "new-three", "new-four"} {
 		for _, size := range []int{80, 120} {
 			img := image.NewRGBA(image.Rect(0, 0, size, size))
 			for y := range size {
 				for x := range size {
 					img.SetRGBA(x, y, color.RGBA{
-						R: byte(30 + i*45 + x*16/size),
+						R: byte(16 + i*24 + x*16/size),
 						G: byte(30 + y*95/size),
 						B: byte(120 + x*28/size),
 						A: 255,
@@ -51,22 +51,29 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 	cdn := "https://seller.example.com/"
 	prior := []string{site + "remove-a-120.jpg", site + "remove-b-120.jpg", site + "remove-c-120.jpg", site + "keep-site-120.jpg"}
 	before := []string{cdn + "manual-80.jpg", cdn + "remove-a-80.jpg", cdn + "keep-site-80.jpg", cdn + "remove-b-80.jpg", cdn + "remove-c-80.jpg"}
-	added := []string{site + "new-one.jpg", site + "new-two.jpg", site + "new-three.jpg", site + "new-four.jpg"}
+	added := []string{site + "new-one-120.jpg", site + "new-two-120.jpg", site + "new-three-120.jpg", site + "new-four-120.jpg"}
 	after := append([]string{prior[3]}, added...)
-	c, err := catalogGalleryDelta(ctx, client, before, &ce.SitePhotoBaseline{Before: prior}, after)
+	c, err := newCatalogPhotoMatcher(client).delta(ctx, before, &ce.SitePhotoBaseline{Before: prior}, after)
 	want := append([]string{before[0], before[2]}, added...)
 	if err != nil || !slices.Equal(c.apply(before), want) || !slices.Equal(c.Removed, []int{1, 3, 4}) {
 		t.Fatalf("unexpected change: %+v, %v", c, err)
 	}
+	t.Run("a first save skips a rehosted photo below the platform limit", func(t *testing.T) {
+		live := []string{cdn + "manual-80.jpg", cdn + "new-one-80.jpg"}
+		changes, err := newCatalogPhotoMatcher(client).delta(ctx, live, nil, added[:2])
+		if err != nil || !slices.Equal(changes.apply(live), []string{live[0], live[1], added[1]}) {
+			t.Fatalf("duplicate or lost cover: %+v, %v", changes, err)
+		}
+	})
 	t.Run("ambiguous legacy matches are not deleted", func(t *testing.T) {
 		ambiguous := append(slices.Clone(before), before[1])
-		if _, err := catalogGalleryDelta(ctx, client, ambiguous, &ce.SitePhotoBaseline{Before: prior}, after); err == nil {
+		if _, err := newCatalogPhotoMatcher(client).delta(ctx, ambiguous, &ce.SitePhotoBaseline{Before: prior}, after); err == nil {
 			t.Fatal("removal accepted two matching photos")
 		}
 	})
 	t.Run("unmodified gallery and order do not upload photos", func(t *testing.T) {
 		reordered := []string{prior[3], prior[0], prior[2], prior[1]}
-		c, err = catalogGalleryDelta(ctx, client, before, &ce.SitePhotoBaseline{Before: prior}, reordered)
+		c, err = newCatalogPhotoMatcher(client).delta(ctx, before, &ce.SitePhotoBaseline{Before: prior}, reordered)
 		if err != nil || !slices.Equal(c.apply(before), before) {
 			t.Fatalf("non-photo edit changed gallery: %+v, %v", c, err)
 		}
@@ -114,8 +121,8 @@ func TestCatalogExistingCardsUseTheirGalleryPolicy(t *testing.T) {
 				req.Images, req.Action = after, "update"
 				s.SitePhotos = &ce.SitePhotoBaseline{Before: before}
 				advance(s, run)
-				if !slices.Equal(m.cards[req.SKU].Images, after) {
-					t.Fatalf("Flowwow did not replace the gallery with the site photos: %v", m.cards[req.SKU].Images)
+				if !slices.Equal(m.cards[req.SKU].Images, append([]string{manual}, after...)) {
+					t.Fatalf("Flowwow lost the seller cover or failed to update owned site photos: %v", m.cards[req.SKU].Images)
 				}
 				return
 			}
@@ -194,7 +201,7 @@ func TestWildberriesMatchesLetterboxedSitePhotoAndDeduplicatesPreviousUpload(t *
 	live := []string{domain + "/manual.jpg", domain + "/wb-old.jpg", domain + "/wb-new.jpg"}
 	matcher := newCatalogPhotoMatcher(client)
 	matcher.wildberries = true
-	changes, err := matcher.delta(context.Background(), live, previous, after, after)
+	changes, err := matcher.delta(context.Background(), live, previous, after)
 	if err != nil || !slices.Equal(changes.Removed, []int{1}) || len(changes.Added) > 0 {
 		t.Fatalf("wrong recovery plan: %+v, %v", changes, err)
 	}

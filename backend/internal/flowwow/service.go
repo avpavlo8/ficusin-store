@@ -25,7 +25,7 @@ func (s *Service) Configured() bool { return s.Client.Configured() }
 
 // NULL indicates missing/stale Saby data. Explicit catalogue deactivation is a
 // separate stop-sale instruction, even when the warehouse has not sent a row.
-const desiredStockSQL = `CASE WHEN p.status<>'published' OR v.is_active=0 OR v.archived_at IS NOT NULL
+const desiredStockSQL = `CASE WHEN p.status NOT IN ('published','draft') OR v.is_active=0 OR v.archived_at IS NOT NULL
  OR EXISTS(SELECT 1 FROM launch_hidden_extra_plant_variants h WHERE h.variant_id=v.id) THEN 0
  ELSE (SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0))::int FROM order_sale_inventory i
  JOIN warehouses w ON w.id=i.warehouse_id AND w.saby_id='saby-ryazan-main' AND w.is_active=1
@@ -70,7 +70,16 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 		if stock != nil && *stock > 0 {
 			attrs["stock"] = *stock
 		} else if p.Stage == "create" || p.Stage == "" && r.Action != "link" && r.Action != "update" {
-			return ce.Result{}, errors.New("Flowwow: у товара нет свежего остатка для создания. Обновите остатки и повторите отправку")
+			message := "Ожидаем поступления. Карточка появится на Flowwow после получения положительного остатка из СБИС."
+			if stock == nil {
+				message = "Ожидаем актуальный остаток из СБИС для создания карточки Flowwow."
+			}
+			wait := ce.Result{AwaitingStock: true, Status: "prepared", Message: message, RetryAfter: time.Minute}
+			if p.Stage == "" && r.Action == "resolve" {
+				r.Channel.Attributes = attrs
+				return s.Client.ResolveOrWaitForStock(ctx, r, wait)
+			}
+			return wait, nil
 		}
 		r.Channel.Attributes = attrs
 	}

@@ -3,7 +3,7 @@ import type { DraftMedia } from "./productCreationDraft";
 import { readDraftMedia } from "./productCreationDraft";
 import { moveGalleryPhoto } from "./galleryOrder";
 
-function Preview({ item }: { item: DraftMedia }) {
+export function PhotoPreview({ item }: { item: DraftMedia }) {
   const [url, setURL] = useState("");
   const [failed, setFailed] = useState(false);
   const [failedSource, setFailedSource] = useState("");
@@ -72,6 +72,13 @@ export function ProductPhotoGallery({
   cover,
   variantLabel,
   inherited,
+  marketplaceOnly,
+  onScope,
+  status,
+  onRefresh,
+  onReset,
+  onApply,
+  onMerge,
   busy,
   disabled = false,
   canRemove = () => true,
@@ -85,6 +92,13 @@ export function ProductPhotoGallery({
   cover?: DraftMedia;
   variantLabel: string;
   inherited: boolean;
+  marketplaceOnly?: Set<string>;
+  onScope?: (item: DraftMedia, flag: boolean) => void;
+  status?: string;
+  onRefresh?: () => void;
+  onReset?: () => void;
+  onApply?: () => void;
+  onMerge?: () => void;
   busy: boolean;
   disabled?: boolean;
   canRemove?: (item: DraftMedia) => boolean;
@@ -209,7 +223,7 @@ export function ProductPhotoGallery({
       >
         {cover ? (
           <>
-            <Preview key={cover.id} item={cover} />
+            <PhotoPreview key={cover.id} item={cover} />
             <span className="editor-cover-info" tabIndex={0} aria-label="Главное фото">
               <span aria-hidden="true">🔥</span>
               <span>Главная</span>
@@ -257,6 +271,37 @@ export function ProductPhotoGallery({
           {inherited ? " · общие фото" : ""}
         </span>
       </div>
+      {marketplaceOnly && (
+        <p className="editor-secondary">
+          Перетащите фото, чтобы изменить порядок. Логотип «Фикусина» — фото видно на сайте и МП,
+          перечёркнутый — только на МП. Flowwow получит первые 6 фото.
+        </p>
+      )}
+      {status && (
+        <p role="status" className="editor-secondary">
+          {status}{" "}
+          {onRefresh && (
+            <button type="button" className="admin-action" onClick={onRefresh}>
+              Перечитать фото площадок
+            </button>
+          )}
+        </p>
+      )}
+      {onApply && (
+        <button type="button" className="admin-action" disabled={locked} onClick={onApply}>
+          Применить общий список
+        </button>
+      )}
+      {onMerge && (
+        <button type="button" className="admin-action" onClick={onMerge}>
+          Объединить с актуальными фото
+        </button>
+      )}
+      {onReset && (
+        <button type="button" className="admin-action" onClick={onReset}>
+          Сбросить выбор и перечитать фото
+        </button>
+      )}
       <div className="editor-gallery-thumbs">
         {photos.map((item, i) => (
           <div
@@ -288,17 +333,12 @@ export function ProductPhotoGallery({
                 if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
                   event.preventDefault();
                   const index = items.findIndex((photo) => photo.id === item.id);
-                  const destination =
-                    event.key === "ArrowLeft" ? items[index - 1] : items[index + 2];
+                  const destination = items[index + (event.key === "ArrowLeft" ? -1 : 1)];
                   if (destination) finish(item.id, destination.id);
-                  else if (event.key === "ArrowRight" && index < items.length - 1) {
-                    onChange([...items.filter((photo) => photo.id !== item.id), item]);
-                    setNotice("Порядок фото обновлён");
-                  }
                 }
               }}
             >
-              <Preview item={item} />
+              <PhotoPreview item={item} />
               {item.type.startsWith("video/") && <span className="editor-video-badge">Видео</span>}
             </button>
             <button
@@ -310,6 +350,23 @@ export function ProductPhotoGallery({
             >
               <RemovePhotoIcon />
             </button>
+            {marketplaceOnly && item.type.startsWith("image/") && (
+              <button
+                type="button"
+                className="editor-photo-visibility"
+                aria-label={`Только для МП: фото ${i + 1}`}
+                aria-pressed={marketplaceOnly.has(item.id)}
+                title={
+                  marketplaceOnly.has(item.id)
+                    ? "Только для МП · показать на сайте"
+                    : "Видно на сайте и МП · скрыть с сайта"
+                }
+                disabled={locked || !canRemove(item)}
+                onClick={() => onScope?.(item, !marketplaceOnly.has(item.id))}
+              >
+                <span aria-hidden="true" />
+              </button>
+            )}
           </div>
         ))}
         <label

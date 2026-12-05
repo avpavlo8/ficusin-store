@@ -32,11 +32,11 @@ export async function stageEditorPhoto(productId: number, item: DraftMedia) {
   }
   const form = new FormData();
   form.append("file", image, item.name);
-  const result = await api<{ token: string }>(
+  const result = await api<{ token: string; url?: string }>(
     `/api/v1/admin/products/${productId}/editor-uploads`,
     { method: "POST", body: form, signal: AbortSignal.timeout(120000) },
   );
   if (!result.token)
     throw new Error("Сервер не подтвердил подготовку фотографии. Нажмите «Сохранить» ещё раз.");
-  return result.token;
+  return result;
 }

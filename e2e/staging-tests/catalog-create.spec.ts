@@ -114,7 +114,10 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
   expect(media[0].primary).toBe(true);
   const ownMediaResponse = await context.request.get(`/api/v1/admin/variants/${variants[0].id}/media`);
   expect(ownMediaResponse.ok()).toBeTruthy();
-  expect((await ownMediaResponse.json()).media, "common cover is not duplicated as an owned variant photo").toEqual([]);
+  const ownMedia = (await ownMediaResponse.json()).media;
+  expect(ownMedia).toHaveLength(1);
+  expect(ownMedia[0]).toMatchObject({id:media[0].id,url:media[0].url,primary:true});
+  expect(media[0].variantId).toBe(variants[0].id);
   const image = await context.request.get(media[0].url);
   expect(image.ok()).toBeTruthy();
   expect(image.headers()["content-type"]).toContain("image/");

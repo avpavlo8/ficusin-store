@@ -26,6 +26,7 @@ type ShipmentQuoteService interface {
 }
 
 type PostgresRepository struct {
+	editorSiteURL            string
 	editorPriceReader        sellerPriceReader
 	editorSabyMetadata       catalogeditor.SabyMetadataReader
 	editorSabyPriceListID    int64
@@ -51,6 +52,11 @@ func (repository *PostgresRepository) WithPriceChannelsConfigured(configured map
 func (repository *PostgresRepository) WithShipmentQuotes(service ShipmentQuoteService) *PostgresRepository {
 	repository.shipmentQuotes = service
 	return repository
+}
+
+func (r *PostgresRepository) WithEditorSiteURL(siteURL string) *PostgresRepository {
+	r.editorSiteURL = siteURL
+	return r
 }
 
 func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
