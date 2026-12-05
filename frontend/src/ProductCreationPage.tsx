@@ -3002,6 +3002,7 @@ export function ProductCreationPage({
                         key={variant.id}
                         productId={productId || undefined}
                         variantId={variant.serverId}
+                        siteAttributes={{ ...content.attributes, ...variant.attributes }}
                         siteName={content.name}
                         siteDescription={content.description}
                         value={variant.flowwow || blankFlowwow()}

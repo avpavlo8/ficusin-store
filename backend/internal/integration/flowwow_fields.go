@@ -48,22 +48,6 @@ func ValidateFlowwowFields(fields []FlowwowField, item map[string]any) error {
 			continue
 		}
 		invalid := func() error { return fmt.Errorf("Flowwow: проверьте значение «%s»", f.Name) }
-		number := func(v any) bool {
-			n, ok := v.(float64)
-			if !ok || math.IsNaN(n) || math.IsInf(n, 0) {
-				return false
-			}
-			if f.Min != nil && n < *f.Min || f.Max != nil && n > *f.Max {
-				return false
-			}
-			if f.Decimals != nil {
-				m := math.Pow10(*f.Decimals)
-				if math.Abs(n*m-math.Round(n*m)) > 0.000001 {
-					return false
-				}
-			}
-			return true
-		}
 		selected := func(v any) bool {
 			for _, x := range f.Values {
 				if fmt.Sprint(v) == fmt.Sprint(x.ID) {
@@ -112,18 +96,27 @@ func ValidateFlowwowFields(fields []FlowwowField, item map[string]any) error {
 				return invalid()
 			}
 		case "decimal":
-			if f.Field == "price" {
+			if f.Field == "price" || f.Field == "discount" {
 				if text, ok := value.(string); ok {
-					value, _ = strconv.ParseFloat(text, 64)
+					n, err := strconv.ParseFloat(text, 64)
+					if err != nil {
+						return invalid()
+					}
+					value = n
 				}
 			}
-			if !number(value) {
+			if !flowwowNumber(value, f.Min, f.Max, f.Decimals) {
 				return invalid()
 			}
 		case "measure":
 			m, ok := value.(map[string]any)
-			if !ok || !number(m["val"]) || !unit(m["measure"]) {
+			if !ok || !flowwowNumber(m["val"], f.Min, f.Max, f.Decimals) || !unit(m["measure"]) {
 				return invalid()
+			}
+			for _, u := range f.Measure {
+				if m["measure"] == float64(u.ID) && !flowwowNumber(m["val"], u.Min, u.Max, u.Decimals) {
+					return invalid()
+				}
 			}
 		case "select":
 			if !selected(value) {
@@ -131,7 +124,7 @@ func ValidateFlowwowFields(fields []FlowwowField, item map[string]any) error {
 			}
 		case "multiselect", "multitext", "image", "consist":
 			a, ok := value.([]any)
-			if !ok || len(a) == 0 {
+			if !ok || len(a) == 0 || f.MaxItems > 0 && len(a) > f.MaxItems {
 				return invalid()
 			}
 			for _, v := range a {
@@ -165,6 +158,18 @@ func ValidateFlowwowFields(fields []FlowwowField, item map[string]any) error {
 	}
 	return nil
 }
+func flowwowNumber(v any, minValue, maxValue *float64, places *int) bool {
+	n, ok := v.(float64)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || minValue != nil && n < *minValue || maxValue != nil && n > *maxValue {
+		return false
+	}
+	if places != nil && *places >= 0 && *places < 16 {
+		m := math.Pow10(*places)
+		return math.Abs(n*m-math.Round(n*m)) <= 0.000001
+	}
+	return true
+}
+
 func publicFlowwowImage(s string) bool {
 	u, e := url.Parse(s)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {

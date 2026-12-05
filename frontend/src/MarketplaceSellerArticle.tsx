@@ -12,6 +12,7 @@ export function MarketplaceSellerArticle({
   onInput,
   onResult,
   onFailure,
+  onLinkedRead,
   verifiedArticle,
   readLinkedArticle,
   existingOnly = false,
@@ -29,10 +30,12 @@ export function MarketplaceSellerArticle({
   onInput: (article: string) => void;
   onResult: (card: RemoteMarketplaceCard | null) => void;
   onFailure: () => void;
+  onLinkedRead?: (card: RemoteMarketplaceCard | null) => void;
 }) {
   const title = { wb: "Wildberries", ozon: "Ozon", flowwow: "Flowwow" }[channel];
   const reportResult = useEffectEvent(onResult);
   const reportFailure = useEffectEvent(onFailure);
+  const reportLinked = useEffectEvent((card: RemoteMarketplaceCard | null) => onLinkedRead?.(card));
   const [failure, setFailure] = useState("");
   const [manualReceipt, setManualReceipt] = useState("");
   const [linkedReceipt, setLinkedReceipt] = useState<{ key: string; error?: string }>();
@@ -59,6 +62,7 @@ export function MarketplaceSellerArticle({
           setManualReceipt(card ? identity : "");
           reportResult(card);
         } else {
+          reportLinked(card);
           setLinkedReceipt({
             key: linkedKey,
             ...(!card && { error: "Связанная карточка Flowwow не найдена на площадке." }),

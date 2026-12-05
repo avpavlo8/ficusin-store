@@ -273,8 +273,8 @@ export function ProductPhotoGallery({
       </div>
       {marketplaceOnly && (
         <p className="editor-secondary">
-          Перетащите фото, чтобы изменить порядок. Перечёркнутый глаз — только для МП. На сайте
-          обложкой станет первое фото с открытым глазом. Flowwow получит первые 6 фото.
+          Перетащите фото, чтобы изменить порядок. Логотип «Фикусина» — фото видно на сайте и МП,
+          перечёркнутый — только на МП. Flowwow получит первые 6 фото.
         </p>
       )}
       {status && (
@@ -364,26 +364,7 @@ export function ProductPhotoGallery({
                 disabled={locked || !canRemove(item)}
                 onClick={() => onScope?.(item, !marketplaceOnly.has(item.id))}
               >
-                <svg
-                  width="20"
-                  height="20"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  {marketplaceOnly.has(item.id) ? (
-                    <path d="m3 3 18 18 M9.8 5.3A10 10 0 0 1 12 5c6 0 10 7 10 7a20 20 0 0 1-3.1 3.9 M6.3 6.8A21 21 0 0 0 2 12s4 7 10 7c1.7 0 3.2-.5 4.5-1.2 M9.9 9.9a3 3 0 0 0 4.2 4.2" />
-                  ) : (
-                    <>
-                      <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7Z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </>
-                  )}
-                </svg>
+                <span aria-hidden="true" />
               </button>
             )}
           </div>

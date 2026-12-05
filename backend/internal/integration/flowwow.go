@@ -597,20 +597,26 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			return nil, errors.New("Flowwow: API не позволяет менять подкатегорию существующей карточки")
 		}
 	}
-	raw, e := c.Reference(ctx, "attributes", category)
+	fields, e := c.readFlowwowFields(ctx, category)
 	if e != nil {
 		return nil, e
 	}
-	var schema struct {
-		Data []FlowwowField `json:"data"`
-	}
-	if json.Unmarshal(raw, &schema) != nil || len(schema.Data) == 0 {
-		return nil, errors.New("Flowwow: не получены правила подкатегории")
-	}
 	item := map[string]any{}
 	allowed := map[string]bool{}
+	// The form hydrates old plans with full marketplace snapshots. Optional
+	// properties hidden in the editor belong to the latest remote card, since
+	// this is a full replacement request.
+	editable := map[string]bool{"stock": true, "productionTime": true, "height": true, "width": true}
+	for _, f := range fields {
+		if f.Required {
+			editable[f.Field] = true
+			for _, alternative := range f.DependsOn {
+				editable[alternative] = true
+			}
+		}
+	}
 	// Only fields allowed by the current category are retained from the remote card.
-	for _, f := range schema.Data {
+	for _, f := range fields {
 		allowed[f.Field] = true
 		if remote != nil && remote.Properties[f.Field] != nil {
 			value := remote.Properties[f.Field]
@@ -621,16 +627,39 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 			}
 			item[f.Field] = value
 		}
-		if v, ok := r.Channel.Attributes[f.Field]; ok {
+		if v, ok := r.Channel.Attributes[f.Field]; ok && (remote == nil || editable[f.Field] || r.ProcurementMeasurements || r.PackagingOnly) {
 			if n, ok := v.(float64); f.Type == "bool" && ok && (n == 0 || n == 1) {
 				v = n == 1
 			}
-			item[f.Field] = v
+			if v == nil {
+				delete(item, f.Field)
+			} else {
+				item[f.Field] = v
+			}
 		}
 		if r.ProcurementMeasurements && measurements != nil {
 			if code, value := flowwowPlantMeasurement(f, r.SiteAttributes); code != "" {
 				item[f.Field] = value
 				measurements[f.Field] = code
+			}
+		}
+	}
+	if !r.PackagingOnly && !r.ProcurementMeasurements {
+		for _, f := range fields {
+			if flowwowPresent(r.Channel.Attributes[f.Field]) {
+				continue
+			}
+			alternative := false
+			for _, dep := range f.DependsOn {
+				if flowwowPresent(item[dep]) {
+					alternative = true
+					break
+				}
+			}
+			if !alternative {
+				if _, value := flowwowEditorDimension(f, r.SiteAttributes); value != nil {
+					item[f.Field] = value
+				}
 			}
 		}
 	}
@@ -651,10 +680,10 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		}
 	}
 	if r.PackagingOnly || (!r.ProcurementMeasurements && item["isPostDelivery"] == true) {
-		fields := flowwowPostalMeasurements(schema.Data, r.Packaging)
-		if len(fields) != 0 {
+		packagingFields := flowwowPostalMeasurements(fields, r.Packaging)
+		if len(packagingFields) != 0 {
 			delete(item, "approximateWeight")
-			for field, value := range fields {
+			for field, value := range packagingFields {
 				item[field] = value
 				if measurements != nil {
 					measurements[field] = "packaging"
@@ -685,15 +714,22 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	if r.ProcurementMeasurements && len(measurements) == 0 {
 		return nil, errFlowwowPlantMeasurementsUnavailable
 	}
-	if (r.PriceMinor <= 0 && remote == nil) || strings.TrimSpace(r.Name) == "" || len([]rune(r.Name)) > 255 || len([]rune(r.Description)) > 5000 || len(r.Images) == 0 {
-		return nil, errors.New("Flowwow: нужны название до 255 символов, описание до 5000, положительная цена и фото")
+	switch {
+	case strings.TrimSpace(r.Name) == "" || len([]rune(r.Name)) > 255:
+		return nil, errors.New("Flowwow: введите название до 255 символов")
+	case len([]rune(r.Description)) > 5000:
+		return nil, errors.New("Flowwow: сократите описание до 5000 символов")
+	case remote == nil && r.PriceMinor <= 0:
+		return nil, errors.New("Flowwow: для создания нужна положительная цена")
+	case len(r.Images) == 0:
+		return nil, errors.New("Flowwow: добавьте фотографию")
 	}
 	for _, image := range r.Images {
 		if !publicFlowwowImage(image) {
 			return nil, errors.New("Flowwow: фотографии должны иметь публичные HTTPS-ссылки")
 		}
 	}
-	if e = ValidateFlowwowFields(schema.Data, item); e != nil {
+	if e = ValidateFlowwowFields(fields, item); e != nil {
 		return nil, e
 	}
 	return item, nil
@@ -735,10 +771,15 @@ type FlowwowField struct {
 		ID   any    `json:"id"`
 		Name string `json:"name"`
 	} `json:"values"`
-	Measure []struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
-	} `json:"measure"`
+	Measure []FlowwowMeasure `json:"measure"`
+}
+
+type FlowwowMeasure struct {
+	ID       int64    `json:"id"`
+	Name     string   `json:"name"`
+	Min      *float64 `json:"minValue"`
+	Max      *float64 `json:"maxValue"`
+	Decimals *int     `json:"maxDecimalPlaces"`
 }
 
 func (c *FlowwowClient) SyncStock(ctx context.Context, offer, remoteID string, stock int) error {

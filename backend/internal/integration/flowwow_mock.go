@@ -44,6 +44,9 @@ func (m *flowwowMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		response.(map[string]any)["data"] = append(response.(map[string]any)["data"].([]any), map[string]any{"name": "Цветущее растение", "field": "isFlowering", "type": "bool"})
 		if m.postal || r.URL.Query().Get("subCategoryId") == "14" {
 			data := response.(map[string]any)["data"].([]any)
+			if r.URL.Query().Get("subCategoryId") == "14" {
+				data = append(data, map[string]any{"name": "Ширина", "field": "width", "type": "measure", "measure": []any{map[string]any{"id": 3}}})
+			}
 			data = append(data, map[string]any{"name": "Почтовая доставка", "field": "isPostDelivery", "type": "bool"})
 			for _, field := range []string{"postLength", "postWidth", "postHeight", "postWeight"} {
 				unit := 3

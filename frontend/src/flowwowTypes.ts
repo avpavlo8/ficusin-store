@@ -8,6 +8,7 @@ export type FlowwowChannel = ChannelGallery & {
   name?: string;
   description?: string;
   articleCheck?: ArticleCheck;
+  remoteDimensions?: Record<string, unknown>;
   articleGeneration?: { candidate: string; error?: string };
   publicationPaused?: boolean;
   replaceLink?: boolean;
@@ -25,12 +26,13 @@ export type FlowwowField = {
   name: string;
   type: string;
   required: boolean;
+  maxItems?: number;
   dependsOn?: string[];
   minValue?: number;
   maxValue?: number;
   maxDecimalPlaces?: number;
   values?: Array<{ id: number | string; name: string }>;
-  measure?: Array<{ id: number }>;
+  measure?: Array<{ id: number; minValue?: number; maxValue?: number; maxDecimalPlaces?: number }>;
 };
 
 export function flowwowPlan(value: FlowwowChannel) {
@@ -38,5 +40,6 @@ export function flowwowPlan(value: FlowwowChannel) {
   delete copy.articleCheck;
   delete copy.galleryEdited;
   delete copy.articleGeneration;
+  delete copy.remoteDimensions;
   return copy;
 }

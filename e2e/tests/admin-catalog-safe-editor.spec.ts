@@ -538,12 +538,15 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
    if(query.get('channel')==='flowwow' && (query.get('article')==='FW-SITE-10' || /^\d{12}$/.test(query.get('article')||'')))return route.fulfill({json:{found:false,card:null}});
    return route.fallback();
  });
- await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'subCategoryId',name:'ID подкатегории',type:'decimal',required:true},{field:'manufacturer',name:'Изготовитель',type:'text',required:false},{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'subCategoryId',name:'ID подкатегории',type:'decimal',required:true},{field:'manufacturer',name:'Изготовитель',type:'text',required:false},{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:6},{id:3}]},{field:'width',name:'Ширина Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
  await open(page);const editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  const channel=editor.getByRole('region',{name:'Flowwow',exact:true});
  await channel.getByLabel('Артикул Flowwow',{exact:true}).fill('FW-SITE-10');
  await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
  await channel.getByLabel('Подкатегория Flowwow').selectOption(categoryId);
+ await expect(channel.getByLabel('Высота Flowwow: значение',{exact:true})).toHaveValue('40');
+ await expect(channel.getByLabel('Высота Flowwow: единица измерения',{exact:true})).toHaveValue('3');
+ await expect(channel.getByLabel('Ширина Flowwow: значение',{exact:true})).toHaveValue('11');
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
  await channel.getByRole('button',{name:'Сгенерировать артикул'}).click();
  const articleInput=channel.getByLabel('Артикул Flowwow',{exact:true});
@@ -1556,16 +1559,50 @@ test('@desktop found Flowwow article restores its texts and category fields',asy
  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
    const q=new URL(route.request().url()).searchParams;
    if(q.get('channel')!=='flowwow') return route.fallback();
-   return route.fulfill({json:{found:true,card:{externalIds:{offerId:'fw-linked',productId:'702'},card:{name:'Самшит для Flowwow',description:'Собственное описание',channel:{category:{id:'101',name:''},attributes:{extra:{id:99}}}}}}});
+   return route.fulfill({json:{found:true,card:{externalIds:{offerId:'fw-linked',productId:'702'},card:{name:'Самшит для Flowwow',description:'Собственное описание',channel:{category:{id:'101',name:''},attributes:{extra:{id:99},height:{val:91,measure:3},width:{val:75,measure:3}}}}}}});
  });
- await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:[{field:'height',name:'Высота',type:'measure',required:true,measure:[{id:3}]}]}}));
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:[{field:'height',name:'Высота',type:'measure',required:true,measure:[{id:3}]},{field:'width',name:'Ширина',type:'measure',required:true,measure:[{id:3}]}]}}));
  await open(page);const e=await edit(page);await e.getByRole('tab',{name:'Маркетплейсы'}).click();
  const fw=e.getByRole('region',{name:'Flowwow',exact:true});await fw.getByLabel('Артикул Flowwow',{exact:true}).fill('fw-linked');
  await expect(fw.getByLabel('Название Flowwow',{exact:true})).toHaveValue('Самшит для Flowwow');
  await expect(fw.getByLabel('Описание Flowwow',{exact:true})).toHaveValue('Собственное описание');
- await fw.getByRole('spinbutton',{name:'Высота: значение',exact:true}).fill('45');
+ const height=fw.getByLabel('Высота: значение',{exact:true}), width=fw.getByLabel('Ширина: значение',{exact:true});
+ await expect(height).toHaveValue('40');
+ await expect(width).toHaveValue('11');
+ await height.fill('45');
+ await e.getByRole('tab',{name:'Товар',exact:true}).click();
+ await e.getByLabel('Высота',{exact:true}).fill('50');
+ await e.getByLabel('Диаметр горшка',{exact:true}).fill('14');
+ await e.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ await expect(height).toHaveValue('45');
+ await expect(width).toHaveValue('14');
+ await fw.getByRole('button',{name:'Взять из размера: Высота',exact:true}).click();
+ await expect(height).toHaveValue('50');
+ await height.fill('45');
  await saveEditor(e);const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
+ expect(v.flowwow).not.toHaveProperty('remoteDimensions');
+ expect(v.flowwow.attributes).not.toHaveProperty('width');
  expect(v.flowwow).toMatchObject({name:'Самшит для Flowwow',description:'Собственное описание',existingId:'702',attributes:{height:{val:45,measure:3},extra:{id:99}}});
+});
+
+test('@desktop Flowwow показывает сохранённый размер площадки, пока общая характеристика пустая',async({page})=>{
+ const f=await fixture(page);
+ const first=f.variants.get(1)![0];Object.assign(first.attributes,{height_cm:null});
+ const offerId='8900301',card={externalIds:{offerId,productId:'702'},card:{name:'Самшит',description:'',channel:{category:{id:'101',name:'Растения'},attributes:{height:{val:91,measure:3},width:{val:75,measure:3}}}}};
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:{variants:[]},links:{10:{flowwow:offerId}},barcodes:{},publications:[],publicationMode:'mock'}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('channel')==='flowwow'?{found:true,card}:{cards:{},errors:{}}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',route=>route.fulfill({json:{cards:{},errors:{}}}));
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Растения'}]}]}:{data:[{field:'height',name:'Высота',type:'measure',required:false,measure:[{id:3}]},{field:'width',name:'Ширина',type:'measure',required:false,measure:[{id:3}]}]}}));
+ await open(page);const e=await edit(page);
+ await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const fw=e.getByRole('region',{name:'Flowwow',exact:true});const height=fw.getByLabel('Высота: значение',{exact:true});
+ await expect(height).toHaveValue('91');
+ await expect(fw.getByLabel('Ширина: значение',{exact:true})).toHaveValue('11');
+ await e.getByRole('tab',{name:'Товар',exact:true}).click();
+ await e.getByLabel('Высота',{exact:true}).fill('52');
+ await e.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ await expect(height).toHaveValue('52');
+ await expect(fw.getByRole('button',{name:'Взять из размера: Высота'})).toHaveCount(0);
 });
 
 test('@desktop @phone ранний ввод цены после открытия по ссылке сохраняет цену загруженного размера',async({page})=>{
@@ -1856,4 +1893,37 @@ test('@desktop общий список из 18 фото даёт сократи�
   await save.click();
   await expect(editor.getByRole('alert').first()).toContainText(/изменил|изменен|перечит/i);
   expect(state.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
+});
+
+test('@desktop Flowwow linked editor follows required fields, alternatives and document limits',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
+   if(new URL(route.request().url()).searchParams.get('channel')!=='flowwow') return route.fallback();
+   return route.fulfill({json:{found:true,card:{externalIds:{offerId:'80',productId:'702'},card:{name:'Самшит',description:'Описание',channel:{category:{id:'101',name:''},attributes:{manufacturer:'Сохранено в Flowwow',variety:'Прежний сорт'}}}}}});
+ });
+ const fields=[
+  {field:'manufacturer',name:'Изготовитель',type:'text',required:false},
+  {field:'description',name:'Описание',type:'text',required:false},
+  {field:'additionalImages',name:'Дополнительные фотографии',type:'image',required:true},
+  {field:'complianceDocuments',name:'Документы соответствия',type:'compliance_documents',required:true,values:[{id:4,name:'Сертификат'}],maxItems:1},
+  {field:'variety',name:'Сорт',type:'text',required:true,dependsOn:['alternativeName']},
+  {field:'alternativeName',name:'Альтернативное название сорта',type:'text',required:false}
+ ];
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>route.fulfill({json:new URL(route.request().url()).searchParams.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:101,name:'Горшечные'}]}]}:{data:fields}}));
+ await open(page);const e=await edit(page);await e.getByRole('tab',{name:'Маркетплейсы'}).click();
+ const fw=e.getByRole('region',{name:'Flowwow',exact:true});await fw.getByLabel('Артикул Flowwow',{exact:true}).fill('80');
+ const extraPhotos=fw.getByRole('textbox',{name:/Дополнительные фотографии/});
+ await expect(extraPhotos).toHaveAttribute('aria-required','true');
+ await expect(fw.getByText('Изготовитель',{exact:true})).toHaveCount(0);
+ await expect(fw.getByLabel('Описание Flowwow',{exact:true})).not.toHaveAttribute('aria-required','true');
+ await expect(fw.getByLabel('Название Flowwow',{exact:true})).toHaveAttribute('aria-required','true');
+ await fw.getByLabel('Альтернативное название сорта',{exact:true}).fill('Ficus pumila');
+ await expect(fw.getByRole('textbox',{name:/^Сорт/})).toHaveValue('');
+ await extraPhotos.fill('https://photo.example/one.jpg\nhttps://photo.example/two.jpg');
+ await fw.getByRole('button',{name:'Добавить документ'}).click();
+ await fw.getByLabel('Документ 1: тип',{exact:true}).selectOption('4');
+ await fw.getByLabel('Документ 1: ссылка',{exact:true}).fill('https://docs.example/certificate');
+ await expect(fw.getByRole('button',{name:'Добавить документ'})).toHaveCount(0);
+ await saveEditor(e);const v=f.plans.get(1).variants.find((x:any)=>x.variantId===10);
+ expect(v.flowwow.attributes).toMatchObject({variety:null,alternativeName:'Ficus pumila',additionalImages:['https://photo.example/one.jpg','https://photo.example/two.jpg'],complianceDocuments:[{type:4,link:'https://docs.example/certificate'}]});
 });

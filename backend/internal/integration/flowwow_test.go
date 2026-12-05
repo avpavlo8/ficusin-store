@@ -57,6 +57,9 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	mock.cards["SITE-1"] = card
 	r.Name = "Новое название"
 	r.Description = "Новое описание"
+	// Values in a previously hydrated editor plan can lag behind seller edits.
+	r.Channel.Attributes["isFlowering"] = true
+	r.Channel.Attributes["complianceDocuments"] = []any{map[string]any{"type": 4, "link": "https://old.example/doc"}}
 	r.PriceMinor = 223344
 	r.Action = "update"
 	p = ce.Progress{}
