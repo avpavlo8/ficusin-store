@@ -556,7 +556,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return ce.Result{Progress: s, Status: "needs_attention", Message: "После потери ответа Wildberries не подтвердил фотографии созданной карточки."}, nil
 		}
 		s.Stage, s.Ambiguous = "price", false
-		return ce.Result{Progress: s, Status: "queued", Message: "Wildberries подтвердил отправленные фото. Ожидается первичная отправка цены."}, nil
+		return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Wildberries подтвердил отправленные фото. Ожидается первичная отправка цены."}, nil
 	}
 	if s.Stage == "verify-gallery-on-save" {
 		return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
@@ -616,7 +616,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.IDs = found
 			s.Stage = "update"
 			s.CreateAttempted = true
-			return ce.Result{Progress: s, Status: "queued", Message: "Новая связь проверена. Подготовлено обновление найденной карточки."}, nil
+			return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Новая связь проверена. Подготовлено обновление найденной карточки."}, nil
 		}
 		cat, _ := strconv.ParseInt(r.Channel.Category.ID, 10, 64)
 		raw, err := p.Executor.ReadEditorReference(ctx, ch, "attributes", cat, r.Channel.Category.TypeID, 0, "")
@@ -634,7 +634,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		r.Action = "creating"
 		s.UpdateRequest = &r
 		s.Stage = "check"
-		return ce.Result{Progress: s, Status: "queued", Message: "Артикул свободен. Подготовлено создание новой карточки."}, nil
+		return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Артикул свободен. Подготовлено создание новой карточки."}, nil
 	}
 	if (r.Action == "resolve" || r.Action == "link" && r.Channel.UpdateLinkedContent) && s.UpdateRequest != nil {
 		r = *s.UpdateRequest
@@ -655,7 +655,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.IDs = ids
 			s.Stage = "update"
 			s.CreateAttempted = true
-			return ce.Result{Progress: s, Status: "queued", Message: "Обновляем связанную карточку. Создание новой не требуется."}, nil
+			return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Обновляем связанную карточку. Создание новой не требуется."}, nil
 		}
 		r = *s.UpdateRequest
 	}
@@ -668,6 +668,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	}
 	result := func(status, message string) (ce.Result, error) {
 		return ce.Result{Progress: s, Status: status, Message: message}, nil
+	}
+	ready := func(message string) (ce.Result, error) {
+		return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: message}, nil
 	}
 	if r.Channel.Mode == "link" {
 		ids, e := p.lookup(ctx, ch, strings.TrimSpace(r.Channel.ExistingID), false)
@@ -709,7 +712,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 			s.UpdateRequest, s.Stage, s.CreateAttempted = &hydrated, "update", true
 			s.SitePhotos = &ce.SitePhotoBaseline{Before: r.Images, Unmanaged: r.Images}
-			return result("queued", "Связь проверена. Подготовлено обновление заполненных полей.")
+			return ready("Связь проверена. Подготовлено обновление заполненных полей.")
 		}
 		return result("linked", "Товар найден и связан. Данные площадки не изменялись.")
 	}
@@ -796,7 +799,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if ch == "ozon" && s.ReapplyPayload {
 				s.Stage = "update"
 				s.Ambiguous = false
-				return result("queued", "Созданная этой попыткой карточка проверена. Отправим исправленные данные.")
+				return ready("Созданная этой попыткой карточка проверена. Отправим исправленные данные.")
 			} else if ch == "wb" {
 				if r.PackagingOnly {
 					s.Stage = "packaging-readback"
@@ -823,7 +826,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			} else {
 				s.Stage = "ozon-readback"
 			}
-			return result("queued", "Карточка найдена. Проверяем результат.")
+			return ready("Карточка найдена. Проверяем результат.")
 		}
 		if s.Stage == "reconcile" || s.ReapplyPayload {
 			s.Stage = "reconcile"
@@ -839,7 +842,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("queued", "Ожидаем появления карточки на площадке.")
 		}
 		s.Stage = "create"
-		return result("queued", "Проверка пройдена. Карточка ожидает отправки.")
+		return ready("Проверка пройдена. Карточка ожидает отправки.")
 	case "create", "update":
 		updating := s.Stage == "update"
 		ownedUncreatedUpdate := false
@@ -1076,7 +1079,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				} else if r.ProcurementMeasurements {
 					s.Stage = "measurements-readback"
 				}
-				return result("queued", "Ozon импортировал карточку. Проверяем данные и модерацию.")
+				return ready("Ozon импортировал карточку. Проверяем данные и модерацию.")
 			}
 		}
 		s.Checks++
@@ -1152,7 +1155,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	case "media":
 		if r.PreserveChannelGallery {
 			s.Stage = "price"
-			return result("queued", "Сохраняем текущую галерею Wildberries.")
+			return ready("Сохраняем текущую галерею Wildberries.")
 		}
 		id, _ := strconv.ParseInt(s.IDs.ProductID, 10, 64)
 		media := r.Images

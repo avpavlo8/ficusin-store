@@ -478,6 +478,9 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		}
 	}
 	delay := max(20*time.Second, result.RetryAfter)
+	if result.ReadyForNextStep && result.Status == "queued" && result.Progress.Stage != progress.Stage {
+		delay = max(0, result.RetryAfter)
+	}
 	if mode == "mock" {
 		delay = 0
 	}
