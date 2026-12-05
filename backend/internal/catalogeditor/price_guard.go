@@ -22,6 +22,15 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 	if r.Price == nil || r.Price.TargetID == "" || r.Price.PriceMinor <= 0 {
 		return "Нет точной цены или идентификатора канала", nil
 	}
+	if r.Price.Automatic {
+		var enabled bool
+		if err := q.QueryRow(ctx, "SELECT marketplace_price_auto_enabled($1,$2)", r.VariantID, channel).Scan(&enabled); err != nil {
+			return "", err
+		}
+		if !enabled {
+			return "Автоматическое обновление цены отключено", nil
+		}
+	}
 	if channel == "wb" {
 		var compare int64
 		if r.Price.CompareAtMinor != nil {
@@ -61,6 +70,22 @@ func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel,
 		}
 		if !mapped {
 			return "Связь площадки изменилась", nil
+		}
+		if r.Price.Automatic {
+			var shared bool
+			err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_product_directory d
+ LEFT JOIN catalog_editor_remote_links l ON l.variant_id=d.variant_id AND l.channel=$2 AND l.execution_mode=$3
+ WHERE d.variant_id<>$1 AND d.active AND (CASE WHEN l.variant_id IS NOT NULL THEN
+ $4=CASE WHEN $2='wb' THEN l.remote_id ELSE l.offer_id END
+ WHEN $3='mock' THEN false
+ WHEN $2='wb' THEN $4=ANY(CASE WHEN cardinality(d.wb_nm_ids)>0 THEN d.wb_nm_ids ELSE d.wb_articles END)
+ ELSE $4=ANY(d.ozon_articles) END))`, r.VariantID, channel, mode, r.Price.TargetID).Scan(&shared)
+			if err != nil {
+				return "", err
+			}
+			if shared {
+				return "Карточка площадки связана с несколькими размерами", nil
+			}
 		}
 		if origin == "formula" {
 			wanted, compare, available, e := PriceFormula(ctx, q, r.VariantID, channel, current)

@@ -4400,6 +4400,7 @@ paths:
                           flowwow: { $ref: "#/components/schemas/FlowwowChannel" }
                           ozonPrice: { type: string }
                           wbPrice: { type: string }
+                          priceSyncExcluded: { type: array, items: { type: string, enum: [wb, ozon, flowwow] } }
                           priceMode:
                             type: string
                             enum: [auto, manual]
@@ -8556,6 +8557,9 @@ components:
           items:
             $ref: "#/components/schemas/admin.EditorGallery"
           type: array
+        preserveManualWB:
+          type: array
+          items: { type: integer, format: int64 }
         priceApproval:
           type: string
         product:
@@ -8615,6 +8619,7 @@ components:
           $ref: "#/components/schemas/admin.EditorMarketplace"
         ozonPrice:
           type: string
+        priceSyncExcluded: { type: array, items: { type: string, enum: [wb, ozon, flowwow] } }
         priceMode:
           type: string
         saby:

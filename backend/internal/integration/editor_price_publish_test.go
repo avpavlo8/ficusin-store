@@ -58,7 +58,7 @@ func TestEditorPriceKeepsWBTupleAndOzonOldPrice(t *testing.T) {
 					if readPrice {
 						old = 2000
 					}
-					fmt.Fprintf(w, `{"items":[{"offer_id":"123","price":{"price":"1500","old_price":%q}}]}`, strconv.Itoa(old))
+					fmt.Fprintf(w, `{"items":[{"offer_id":"123","price":{"price":"1500","marketing_seller_price":"1300","old_price":%q}}]}`, strconv.Itoa(old))
 				default:
 					t.Errorf("unexpected price operation %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -69,6 +69,12 @@ func TestEditorPriceKeepsWBTupleAndOzonOldPrice(t *testing.T) {
 			e.wbBase = server.URL
 			e.ozonBase = server.URL
 			p := &EditorPricePublisher{Marketplaces: e}
+			if ch == "ozon" {
+				price, err := p.ReadSellerPrice(context.Background(), ch, "123", "")
+				if err != nil || price.Minor != 150000 || price.PromotionMinor != 130000 {
+					t.Fatalf("seller and promotional prices: %+v %v", price, err)
+				}
+			}
 			compare := int64(200000)
 			r := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: "123", PriceMinor: 150000, CompareAtMinor: &compare}}
 			state := ce.Progress{}

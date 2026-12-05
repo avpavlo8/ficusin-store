@@ -69,16 +69,6 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   expect((await preview.json()).prices).toEqual(expect.arrayContaining([
     expect.objectContaining({variantId,channel:"flowwow",previousMinor:149099,nextMinor:120100}),
   ]));
-  const dialog=page.getByRole("dialog",{name:"Изменение цен продавца"});
-  await expect(dialog.getByRole("columnheader",{name:"Было",exact:true})).toBeVisible();
-  await expect(dialog.getByRole("columnheader",{name:"Станет",exact:true})).toBeVisible();
-  const flowwow=dialog.getByRole("row").filter({hasText:"Flowwow"});
-  await expect(flowwow).toBeVisible();
-  expect((await flowwow.getByRole("cell").allTextContents()).slice(-2).map(text=>text.replace(/[^\d,]/g,""))).toEqual(["1490,99","1201,00"]);
-  await dialog.getByRole("button",{name:"Отмена"}).click();
-  expect((await remote()).price).toBe("1490.99");
-  await save.click();
-  await dialog.getByRole("button",{name:"Сохранить и отправить"}).click();
   await expect(page.locator(".catalog-action-notice")).toContainText("Сохранено на сайте");
   const site=await (await request.get(root+"/variants")).json();
   expect(Math.round(site.variants.find((row:{id:number})=>row.id===variantId).price*100)).toBe(100001);

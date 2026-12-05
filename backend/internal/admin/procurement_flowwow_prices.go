@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -86,9 +87,9 @@ func (r *PostgresRepository) procurementFlowwowRows(ctx context.Context, tx pgx.
 		err := row.Scan(&e.Item.VariantID, &e.ProductID, &e.Item.Name, &e.Price.Retail, &e.Archived, &e.Price.Target, &e.Price.Offer, &plan, &e.JobStatus, &e.JobMessage, &e.JobVariant, &e.JobSite, &e.JobAmount, &e.JobOffer, &e.JobID, &e.JobRevision, &e.JobStage, &e.JobAmbiguous)
 		e.Price.Channel = "flowwow"
 		e.Price.VariantID = e.Item.VariantID
-		for _, v := range plan.Variants {
+		for _, v := range canonicalEditableEditorPlan(plan).Variants {
 			if v.VariantID == e.Item.VariantID {
-				e.Paused = v.PublicationPaused("flowwow")
+				e.Paused = v.PublicationPaused("flowwow") || v.PriceMode == "manual" || slices.Contains(v.PriceSyncExcluded, "flowwow")
 				break
 			}
 		}

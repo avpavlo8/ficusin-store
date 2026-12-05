@@ -122,6 +122,16 @@ func TestProcurementPriceActionsUseSitePriceThresholdOnLiveDatabase(t *testing.T
 				if len(items) != 0 {
 					t.Fatalf("site price change within threshold created actions: %+v", batch.Items)
 				}
+				if _, err = pool.Exec(ctx, "UPDATE marketplace_price_checks SET due_at=now()+interval '1 hour' WHERE variant_id=$1", variantID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = store.ApproveBatch(ctx, Actor{CustomerID: actorID, Role: "owner"}, batch.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+				var due int
+				if err = pool.QueryRow(ctx, "SELECT count(*) FROM marketplace_price_checks WHERE variant_id=$1 AND due_at<=now()", variantID).Scan(&due); err != nil || due != 3 {
+					t.Fatalf("site approval should schedule all three price checks even inside threshold: %d %v", due, err)
+				}
 				return
 			}
 			if len(items) != 2 {

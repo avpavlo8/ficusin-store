@@ -22,7 +22,7 @@ export type FlowwowPrice = {
 };
 
 type Preview = { items: FlowwowPrice[]; fingerprint?: string };
-type PublicationTarget = "ready" | "failed";
+type PublicationTarget = "failed";
 
 export function useProcurementFlowwowPrices(orderId: number, siteNotice?: object) {
   const path = `/api/v1/admin/procurement/orders/${orderId}/flowwow-prices`;
@@ -72,22 +72,20 @@ export function useProcurementFlowwowPrices(orderId: number, siteNotice?: object
   const hasFailures = preview?.items.some(({ status }) => status === "failed") ?? false;
   const canRefresh = !loading && !sending;
   const canSubmit = canRefresh && !loadError && !!preview?.fingerprint;
-  const canSend = canSubmit && preview.items.some(({ status }) => status === "ready");
   const canRetry = canSubmit && hasFailures;
-  async function submit(target: PublicationTarget) {
-    if (!(target === "ready" ? canSend : canRetry) || !preview?.fingerprint || activeSend.current)
-      return;
+  async function retryFailed() {
+    if (!canRetry || !preview?.fingerprint || activeSend.current) return;
     const controller = new AbortController();
     activeSend.current = controller;
     activeRead.current?.abort();
-    setSending(target);
+    setSending("failed");
     setSendError("");
     try {
       const result = await api<Preview>(path, {
         method: "POST",
         body: JSON.stringify({
           fingerprint: preview.fingerprint,
-          ...(target === "failed" ? { retryFailed: true } : {}),
+          retryFailed: true,
         }),
         signal: controller.signal,
       });
@@ -106,9 +104,7 @@ export function useProcurementFlowwowPrices(orderId: number, siteNotice?: object
   }
   return {
     preview,
-    publish: () => submit("ready"),
-    retryFailed: () => submit("failed"),
-    canSend,
+    retryFailed,
     canRetry,
     canRefresh,
     hasFailures,

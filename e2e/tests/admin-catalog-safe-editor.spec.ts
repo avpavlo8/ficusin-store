@@ -1222,7 +1222,7 @@ test('@desktop @phone медленная загрузка настроек и о
  expect(f.mutations.filter(row=>row.path.endsWith('/editor-commit'))).toHaveLength(1);
 });
 
-test('@desktop @phone одна проверка цены выбранного варианта, отмена сохраняет черновик',async({page})=>{
+test('@desktop @phone одно сохранение проверяет цену и отправляет выбранный вариант',async({page})=>{
  const f=await fixture(page);const previews:any[]=[];
  await page.route('**/api/v1/admin/products/1/editor-price-preview',route=>{
    previews.push(route.request().postDataJSON());
@@ -1232,13 +1232,25 @@ test('@desktop @phone одна проверка цены выбранного в
  const price=e.getByLabel('Цена на сайте, ₽ *',{exact:true});await price.fill('1750');await e.getByLabel('Длина летней упаковки, см',{exact:true}).fill('30');
  const save=e.getByRole('button',{name:'Сохранить',exact:true});await save.click();
  const d=page.getByRole('dialog',{name:'Изменение цен продавца'});
- await expect(d.getByRole('row').filter({hasText:'Wildberries'})).toContainText('D17');
- await expect(d.getByText('Ozon',{exact:true})).toBeVisible();await expect(d.getByRole('row').filter({hasText:'Flowwow'})).toHaveCount(0);await expect(d.getByRole('status')).toContainText('тариф не задан');
- await d.getByRole('button',{name:'Отмена'}).click();await expect(price).toHaveValue('1750');expect(f.mutations).toHaveLength(0);
- await save.click();await d.getByRole('button',{name:'Сохранить и отправить'}).click();await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await edit(page);
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ await edit(page);
  await expect.poll(()=>f.mutations.filter(x=>x.path.endsWith('/editor-commit')).length).toBe(1);const command=f.mutations.find(x=>x.path.endsWith('/editor-commit'))?.body;
- expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(2).fill({variants:[{variantId:11,sitePriceMinor:175000,excludedChannels:[],attributes:{package_length_cm:30}}]}));
- await saveEditor(e);expect(previews).toHaveLength(2);await expect(d).toHaveCount(0);
+ expect(command.priceApproval).toBe('approval-11');expect(previews).toEqual(Array(1).fill({variants:[{variantId:11,sitePriceMinor:175000,excludedChannels:[],attributes:{package_length_cm:30}}]}));
+ await saveEditor(e);expect(previews).toHaveLength(1);await expect(d).toHaveCount(0);
+});
+
+test('@desktop @phone скидка WB сохраняется при включённых автоценах Ozon и Flowwow',async({page})=>{
+ const f=await fixture(page);
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:{variants:[]},links:{11:{wb:'123456'}},articles:{11:{wb:'товар-D17'}},publications:[],publicationMode:'mock',barcodes:{}}}));
+ await open(page);const editor=await edit(page);await editor.getByRole('button',{name:/^D17/}).click();
+ const channels=editor.getByRole('group',{name:'Автоматически обновлять цену'});
+ await channels.getByLabel('Wildberries',{exact:true}).uncheck();
+ await expect(channels.getByLabel('Ozon',{exact:true})).toBeChecked();
+ await expect(channels.getByLabel('Flowwow',{exact:true})).toBeChecked();
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
+ expect(f.calls.filter(path=>path.endsWith('/editor-price-preview'))).toHaveLength(0);
+ expect(f.mutations.find(row=>row.path.endsWith('/editor-commit'))?.body.config.variants.find((v:{variantId:number})=>v.variantId===11).priceSyncExcluded).toEqual(['wb']);
 });
 
 for (const scenario of ['выше расчёта', 'ниже ручной цены', 'не установлена', 'совпадает', 'временно недоступна'] as const) {
@@ -1274,26 +1286,12 @@ for (const scenario of ['выше расчёта', 'ниже ручной цен
   const save = editor.getByRole('button',{name:'Сохранить',exact:true});
   await save.click();
   const dialog = page.getByRole('dialog',{name:'Изменение цен продавца'});
-  if (different) {
-    await expect(dialog.getByRole('columnheader',{name:'Было',exact:true})).toBeVisible();
-    await expect(dialog.getByRole('columnheader',{name:'Станет',exact:true})).toBeVisible();
-    const row = dialog.getByRole('row').filter({hasText:'Wildberries'});
-    const rub = (minor:number) => new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format(minor/100);
-    await expect(row.getByRole('cell')).toHaveText(['D17','Wildberries',previous ? rub(previous) : 'Цена не установлена',rub(next)]);
-    await expect(row.getByRole('cell').nth(2)).toHaveCSS('background-color','rgb(255, 243, 204)');
-    await expect(row.getByRole('cell').nth(3)).toHaveCSS('background-color','rgb(226, 242, 231)');
-    if(scenario==='выше расчёта') await dialog.press('Escape');
-    else await dialog.getByRole('button',{name:'Отмена'}).click();
-    await expect(description).toHaveValue('Исправленное описание');
-    expect(f.mutations).toHaveLength(0);
-    await save.click();
-    await dialog.getByRole('button',{name:'Сохранить и отправить'}).click();
-  }
+  await expect(dialog).toHaveCount(0);
   const notice = page.locator('.catalog-action-notice');
   await expect(notice).toContainText('Сохранено на сайте');
   if (unavailable) await expect(notice).toContainText('цену продавца проверить не удалось');
-  expect(requests).toEqual(Array(different ? 2 : 1).fill({variants:[{
-    variantId:11,sitePriceMinor:149000,excludedChannels:[],checkWBPrice:true,...(manual && {wbPriceMinor:250000}),
+  expect(requests).toEqual(Array(1).fill({variants:[{
+    variantId:11,sitePriceMinor:149000,excludedChannels:manual ? ["ozon","flowwow"] : [],checkWBPrice:true,...(manual && {wbPriceMinor:250000}),
   }]}));
   const commits = f.mutations.filter(row => row.path.endsWith('/editor-commit'));
   expect(commits).toHaveLength(1);

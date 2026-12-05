@@ -251,12 +251,14 @@ type Packaging struct {
 	Weight float64 `json:"weightGrams"`
 }
 type SellerPrice struct {
-	Unset    bool // A matching WB card explicitly reported zero for all sizes.
-	Minor    int64
-	Shop     string
-	Category int64
+	PromotionMinor int64 // Seller-funded promotional price, when supplied separately.
+	Unset          bool  // A matching WB card explicitly reported zero for all sizes.
+	Minor          int64
+	Shop           string
+	Category       int64
 }
 type PriceRequest struct {
+	Automatic        bool   `json:"automatic,omitempty"`
 	WBPreviousLinkID string `json:"wbPreviousLinkId,omitempty"`
 	PreviousMinor    *int64 `json:"previousMinor,omitempty"`
 	AfterContent     bool   `json:"afterContent,omitempty"`

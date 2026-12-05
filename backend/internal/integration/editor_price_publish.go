@@ -215,25 +215,31 @@ func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch st
 	return math.Abs(price-item.NewValue) < .01 && math.Abs(old-float64(expectedOld)) < .01, nil
 }
 func (e *MarketplaceExecutor) readEditorOzonPrice(ctx context.Context, offer string) (float64, float64, error) {
+	price, old, _, err := e.ozonSellerPriceFields(ctx, offer)
+	return price, old, err
+}
+
+func (e *MarketplaceExecutor) ozonSellerPriceFields(ctx context.Context, offer string) (float64, float64, float64, error) {
 	var out struct {
 		Items []struct {
 			Offer string `json:"offer_id"`
 			Price struct {
 				Price marketplaceNumber `json:"price"`
+				Promo marketplaceNumber `json:"marketing_seller_price"`
 				Old   marketplaceNumber `json:"old_price"`
 			} `json:"price"`
 		} `json:"items"`
 	}
 	body := map[string]any{"filter": map[string]any{"offer_id": []string{offer}, "visibility": "ALL"}, "limit": 100, "cursor": ""}
 	if err := e.requestRead(ctx, http.MethodPost, e.ozonBase+"/v5/product/info/prices", body, map[string]string{"Client-Id": e.ozonClientID, "Api-Key": e.ozonAPIKey}, &out); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	for _, item := range out.Items {
 		if item.Offer == offer && float64(item.Price.Price) > 0 {
-			return float64(item.Price.Price), float64(item.Price.Old), nil
+			return float64(item.Price.Price), float64(item.Price.Old), float64(item.Price.Promo), nil
 		}
 	}
-	return 0, 0, fmt.Errorf("Не найдена цена существующего артикула Ozon")
+	return 0, 0, 0, fmt.Errorf("Не найдена цена существующего артикула Ozon")
 }
 
 // A missing capability before HTTP is a known rejection. Keep an already
@@ -333,7 +339,8 @@ func (p *EditorPricePublisher) ReadSellerPrice(ctx context.Context, ch, target, 
 		return price, errors.New("Нет доступа к ценам площадки")
 	}
 	if ch == "ozon" {
-		value, _, err := p.Marketplaces.readEditorOzonPrice(ctx, target)
+		value, _, promo, err := p.Marketplaces.ozonSellerPriceFields(ctx, target)
+		price.PromotionMinor = int64(math.Round(promo * 100))
 		price.Minor = int64(math.Round(value * 100))
 		return price, err
 	}
