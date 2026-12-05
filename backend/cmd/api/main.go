@@ -330,7 +330,15 @@ func main() {
 	analyticsStore := commerceanalytics.NewStore(pool)
 	metrikaWorker := analyticsStore.WithMetrika(cfg.MetrikaMPToken, cfg.SiteURL, func() string { return shopSettings.All()[settings.MetrikaID] })
 	go metrikaWorker.Run(ctx, logger)
-	operationsProbe := operations.NewProbe(pool).WithAlerts(telegramClient)
+	alertClient := telegramClient
+	if cfg.Environment == "production" && cfg.TelegramAlertChatID != "" {
+		alertClient, err = integration.NewTelegramClient(cfg.TelegramAlertChatID, cfg.TelegramBotToken)
+		if err != nil {
+			logger.Error("Telegram alert configuration failed", "error", err)
+			os.Exit(1)
+		}
+	}
+	operationsProbe := operations.NewProbe(pool).WithAlerts(alertClient)
 	go avitoService.Run(ctx)
 	chatStore := chat.NewStore(pool).WithFileStorage(privateStorage)
 	if pushService != nil {
