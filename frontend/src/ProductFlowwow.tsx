@@ -415,9 +415,15 @@ export function ProductFlowwow({
             Boolean(value.articleGeneration && !value.articleGeneration.error)
           }
           onClick={() => {
-            const digits = crypto.getRandomValues(new Uint32Array(2));
-            const candidate =
-              String(100000 + (digits[0] % 900000)) + String(digits[1] % 1000000).padStart(6, "0");
+            // Five random bytes cover every 12-digit number equally. Retry
+            // values outside the desired range instead of reducing them modulo it.
+            const bytes = new Uint8Array(5);
+            let number: number;
+            do {
+              crypto.getRandomValues(bytes);
+              number = bytes.reduce((n, byte) => n * 256 + byte, 0);
+            } while (number < 100_000_000_000 || number > 999_999_999_999);
+            const candidate = String(number);
             change({ articleGeneration: { candidate } });
           }}
         >
