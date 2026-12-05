@@ -14,13 +14,21 @@ import (
 // PricePublicationStep shares adapters and mode gates with card publication,
 // but owns immutable, approved commands. It never creates/upserts card links.
 func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string) error {
-	if publisher == nil || mode != "live" && mode != "mock" {
+	err := pricePublicationStep(ctx, pool, publisher, mode)
+	if err == errNoPublication {
 		return nil
+	}
+	return err
+}
+
+func pricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publisher, mode string) error {
+	if publisher == nil || mode != "live" && mode != "mock" {
+		return errNoPublication
 	}
 	var id, product, variant int64
 	err := pool.QueryRow(ctx, `SELECT job.id,v.product_id,job.variant_id FROM catalog_editor_price_publications job JOIN product_variants v ON v.id=job.variant_id WHERE EXISTS(SELECT 1 FROM products p WHERE p.id=v.product_id AND p.status<>'archived') AND v.archived_at IS NULL AND execution_mode=$1 AND approved_at IS NOT NULL AND ((status='queued' AND next_attempt_at<=NOW()) OR(status='processing' AND lease_until<NOW())) ORDER BY next_attempt_at,job.id LIMIT 1`, mode).Scan(&id, &product, &variant)
 	if err == pgx.ErrNoRows {
-		return nil
+		return errNoPublication
 	}
 	if err != nil {
 		return err
@@ -42,7 +50,7 @@ func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 	var attempts int
 	err = tx.QueryRow(ctx, `SELECT channel,status,target_id,price_origin,payload,progress,attempts,fingerprint,encode(sha256(convert_to(payload::text,'UTF8')),'hex') FROM catalog_editor_price_publications WHERE id=$1 AND execution_mode=$2 AND approved_at IS NOT NULL AND ((status='queued' AND next_attempt_at<=NOW()) OR(status='processing' AND lease_until<NOW())) FOR UPDATE SKIP LOCKED`, id, mode).Scan(&channel, &status, &target, &origin, &raw, &state, &attempts, &fingerprint, &currentHash)
 	if err == pgx.ErrNoRows {
-		return nil
+		return errNoPublication
 	}
 	if err != nil {
 		return err
@@ -135,8 +143,16 @@ func PricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 	return err
 }
 
-func logPriceStep(ctx context.Context, pool *pgxpool.Pool, p Publisher, mode string, logger *slog.Logger) {
-	if err := PricePublicationStep(ctx, pool, p, mode); err != nil && ctx.Err() == nil {
-		logger.Error("catalog editor price publication", "error", err)
+func runDuePriceSteps(ctx context.Context, pool *pgxpool.Pool, p Publisher, mode string, logger *slog.Logger, limit int) {
+	for range limit {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := pricePublicationStep(ctx, pool, p, mode); err != nil {
+			if err != errNoPublication && ctx.Err() == nil {
+				logger.Error("catalog editor price publication", "error", err)
+			}
+			return
+		}
 	}
 }

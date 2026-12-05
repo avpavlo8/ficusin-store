@@ -55,7 +55,7 @@ func runPublicationLane(ctx context.Context, pool *pgxpool.Pool, publisher Publi
 	}
 	for {
 		if lane != flowwowCardVerification {
-			logPriceStep(ctx, pool, publisher, mode, logger)
+			runDuePriceSteps(ctx, pool, publisher, mode, logger, limit)
 		}
 		for i := 0; i < limit && ctx.Err() == nil; i++ {
 			seasonFirst := slot == 3
