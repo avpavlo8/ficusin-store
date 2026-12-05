@@ -21,6 +21,7 @@ const units: Record<number, string> = {
 const managed = new Set([
   "offerId",
   "productType",
+  "subCategoryId",
   "name",
   "description",
   "price",
@@ -125,6 +126,10 @@ export function ProductFlowwow({
       clearTimeout(timer);
     };
   }, [value.category.id, revision, showFields]);
+  const creating = value.mode === "create" && (!linked || value.replaceLink);
+  const requiredAlternatives = new Set(
+    fields.filter((f) => f.required && !managed.has(f.field)).flatMap((f) => f.dependsOn ?? []),
+  );
   const change = (patch: Partial<FlowwowChannel>) => onChange({ ...value, ...patch });
   const attribute = (field: string, v: unknown) => {
     const attributes = { ...value.attributes };
@@ -358,7 +363,11 @@ export function ProductFlowwow({
           )}
           <div className="admin-form-grid">
             {fields
-              .filter((f) => !managed.has(f.field))
+              .filter(
+                (f) =>
+                  !managed.has(f.field) &&
+                  (!creating || f.required || requiredAlternatives.has(f.field)),
+              )
               .map((f) => (
                 <label key={f.field}>
                   {f.name}

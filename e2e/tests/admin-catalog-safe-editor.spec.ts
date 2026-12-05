@@ -526,13 +526,15 @@ for(const categoryId of ['14','101']) test(`@desktop @phone Flowwow channel save
    if(query.get('channel')==='flowwow' && query.get('article')==='FW-SITE-10')return route.fulfill({json:{found:false,card:null}});
    return route.fallback();
  });
- await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'subCategoryId',name:'ID подкатегории',type:'decimal',required:true},{field:'manufacturer',name:'Изготовитель',type:'text',required:false},{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
  await open(page);const editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  const channel=editor.getByRole('region',{name:'Flowwow',exact:true});
  await channel.getByLabel('Артикул Flowwow',{exact:true}).fill('FW-SITE-10');
  await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
  await channel.getByLabel('Подкатегория Flowwow').selectOption(categoryId);
  await channel.getByRole('spinbutton',{name:'Высота Flowwow: значение',exact:true}).fill('35');
+ await expect(channel.getByText('ID подкатегории',{exact:false})).toHaveCount(0);
+ await expect(channel.getByText('Изготовитель',{exact:true})).toHaveCount(0);
  await editor.getByRole('tab',{name:'Товар',exact:true}).click();
  const retail=editor.getByLabel('Цена на сайте, ₽ *',{exact:true});
  const price=editor.getByLabel('Цена Flowwow, ₽',{exact:true});
