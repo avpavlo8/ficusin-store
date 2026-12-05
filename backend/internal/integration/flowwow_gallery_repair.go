@@ -191,6 +191,15 @@ func flowwowGalleryReplacement(raw map[string]any, card FlowwowProduct, schema [
 	}
 	item := map[string]any{}
 	copyField := func(key string, value any) error {
+		// ProductShortDto returns minOrder as an integer, and the same category
+		// property as an integer string. Preserve the declared numeric value.
+		if text, ok := value.(string); key == "minOrderCount" && ok {
+			n, err := strconv.ParseUint(text, 10, 32)
+			if err != nil {
+				return errField(key)
+			}
+			value = float64(n)
+		}
 		if f := declared[key]; f.Type == "bool" {
 			if n, ok := value.(float64); ok && (n == 0 || n == 1) {
 				value = n == 1

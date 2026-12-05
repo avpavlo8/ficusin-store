@@ -77,9 +77,9 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 					if scenario == "wrong text" {
 						name = "Other"
 					}
-					return jsonResponse(map[string]any{"items": []any{map[string]any{"offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": "1995.00", "discount": "5", "vat": "0", "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42}}}, "total": 1}), nil
+					return jsonResponse(map[string]any{"items": []any{map[string]any{"offerId": "sku", "productId": id, "type": 1, "name": name, "description": "ABC", "price": "1995.00", "discount": "5", "vat": "0", "minOrder": 1, "stock": stock, "images": got, "isActive": true, "isArchived": false, "subCategoryId": 14, "properties": map[string]any{"height": 42, "minOrderCount": "1"}}}, "total": 1}), nil
 				case "/apiseller/categories/subCategoryProperties":
-					return jsonResponse(map[string]any{"data": []FlowwowField{{Field: "height", Type: "decimal"}}}), nil
+					return jsonResponse(map[string]any{"data": []FlowwowField{{Field: "height", Type: "decimal"}, {Field: "minOrderCount", Type: "decimal"}}}), nil
 				case "/apiseller/products/update":
 					writes++
 					var b struct {
@@ -90,7 +90,7 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 					}
 					item := b.Products[0]
 					order, err := wireImages(item["images"])
-					if err != nil || !slices.Equal(order, cdn) || item["price"] != "1995.00" || item["discount"] != "5" || item["stock"] != float64(7) || item["height"] != float64(42) || item["offerId"] != "sku" || item["vat"] != "0" {
+					if err != nil || !slices.Equal(order, cdn) || item["price"] != "1995.00" || item["discount"] != "5" || item["stock"] != float64(7) || item["height"] != float64(42) || item["minOrderCount"] != float64(1) || item["offerId"] != "sku" || item["vat"] != "0" {
 						t.Fatalf("unsafe update: %+v", item)
 					}
 					if scenario == "rejected" {
