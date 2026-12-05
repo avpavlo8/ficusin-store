@@ -1671,3 +1671,34 @@ for (const state of ['missing','replaced','replaced-same-price','network-error']
   expect(commits[0].body.config.variants.find((v:{variantId:number})=>v.variantId===10).marketplace.wb.staleLinkId).toBeUndefined();
  });
 }
+
+test('@desktop @phone восстановление чтения использует выбранный канал и вариант без пересохранения', async ({page}) => {
+ const f=await fixture(page);
+ const calls: Array<{channel:string,body:unknown,method:string}>=[];
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+   config:{variants:[]},links:{10:{wb:'943',flowwow:'silver'}},articles:{},barcodes:{},publicationMode:'live',
+   publications:['wb','flowwow','ozon'].map(channel=>({
+     variantId:10,channel,externalIds:{productId:'943',offerId:'silver'},
+     canRetryRead:channel!=='ozon' && !calls.some(item=>item.channel===channel),
+     status:calls.some(item=>item.channel===channel)?'synced':channel==='flowwow'?'failed':'needs_attention',
+     message:calls.some(item=>item.channel===channel)?'Проверка завершена':channel==='flowwow'?'Flowwow: API вернул HTTP 423 (products)':'Фотография пока не подтверждена',
+   })),
+ }}));
+ await page.route('**/api/v1/admin/products/1/editor-publications/*/retry',route=>{
+   calls.push({channel:route.request().url().split('/').at(-2)!,body:route.request().postDataJSON(),method:route.request().method()});
+   return route.fulfill({json:{queued:true}});
+ });
+ await page.goto('/admin?section=products&product=1');
+ const editor=page.locator('.editor-page');
+ await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
+ for(const [channel,name] of [['wb','Wildberries'],['flowwow','Flowwow']]){
+   const line=editor.getByRole('status').filter({hasText:name+':'});
+   await line.getByRole('button',{name:'Повторить проверку'}).click();
+   await expect(line).toContainText('Проверка завершена');
+   await expect(line.getByRole('button')).toHaveCount(0);
+   expect(calls.at(-1)).toEqual({channel,body:{variantId:10},method:'POST'});
+ }
+ await expect(editor.getByRole('status').filter({hasText:'Ozon:'}).getByRole('button')).toHaveCount(0);
+ expect(calls).toHaveLength(2);
+ expect(f.mutations).toEqual([]);
+});

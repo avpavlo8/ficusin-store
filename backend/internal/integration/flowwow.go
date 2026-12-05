@@ -65,22 +65,26 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 	if e != nil {
 		return errors.New("Flowwow: ответ не прочитан")
 	}
-	if resp.StatusCode == 429 {
+	retryDelay := time.Duration(0)
+	if resp.StatusCode == 429 || (resp.StatusCode == 423 && path == "products") {
 		delay := time.Minute
 		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds < 86400 {
 			delay = time.Duration(seconds) * time.Second
 		} else if until, e := http.ParseTime(resp.Header.Get("Retry-After")); e == nil {
 			delay = time.Until(until)
 		}
-		c.mu.Lock()
-		until := time.Now().Add(delay)
-		if until.After(c.retryAt) {
-			c.retryAt = until
+		retryDelay = delay
+		if resp.StatusCode == 429 {
+			c.mu.Lock()
+			until := time.Now().Add(delay)
+			if until.After(c.retryAt) {
+				c.retryAt = until
+			}
+			c.mu.Unlock()
 		}
-		c.mu.Unlock()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		failure := &FlowwowError{Status: resp.StatusCode}
+		failure := &FlowwowError{Status: resp.StatusCode, retryDelay: retryDelay}
 		if resp.StatusCode == http.StatusLocked {
 			failure.Operation = requestPath(path)
 		}
@@ -113,9 +117,10 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 }
 
 type FlowwowError struct {
-	Status    int
-	Message   string
-	Operation string
+	retryDelay time.Duration
+	Status     int
+	Message    string
+	Operation  string
 }
 
 func (e *FlowwowError) Error() string {
@@ -240,6 +245,21 @@ func (c *FlowwowClient) batch(ctx context.Context, method, path, key string, ite
 
 // Advance uses the existing durable publication lease. The create boundary is
 // persisted by the worker BEFORE POST; an unknown response is only reconciled.
+// A products lock happens before any write at this step. Preserve the stage:
+// update still requires its guarded preparation, verify can only read.
+func flowwowProductsReadFailure(p ce.Progress, err error) (ce.Result, error) {
+	var locked *FlowwowError
+	if !errors.As(err, &locked) || locked.Status != http.StatusLocked || locked.Operation != "products" {
+		return ce.Result{Progress: p}, err
+	}
+	p.LockedReads++
+	status := "queued"
+	if p.LockedReads >= 3 {
+		status = "failed"
+	}
+	return ce.Result{Progress: p, Status: status, Message: err.Error(), RetryAfter: max(time.Duration(p.LockedReads)*time.Minute, locked.retryDelay)}, nil
+}
+
 func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Request, p ce.Progress) (ce.Result, error) {
 	result := func(stage, status, message string) ce.Result {
 		p.Stage = stage
@@ -287,6 +307,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		}
 		remote, e := c.find(ctx, offer, productID)
 		if e != nil {
+			if r.Action == "update" {
+				return flowwowProductsReadFailure(p, e)
+			}
 			return ce.Result{}, e
 		}
 		if remote != nil {
@@ -351,7 +374,7 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			var e error
 			remote, e = c.find(ctx, offer, "")
 			if e != nil {
-				return ce.Result{}, e
+				return flowwowProductsReadFailure(p, e)
 			}
 			if remote == nil || remote.IsArchived || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
 				return result("update", "needs_attention", "Связь карточки Flowwow изменилась; проверьте её перед обновлением"), nil
@@ -424,11 +447,12 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 		}
 		p.IDs = ce.RemoteIDs{ProductID: fmt.Sprint(b.Data[0].ProductID), OfferID: offer}
 		p.Checks = 0
+		p.LockedReads = 0
 		return result("verify", "queued", "Flowwow принял данные; проверяем карточку"), nil
 	case "verify":
 		remote, e := c.find(ctx, offer, "")
 		if e != nil {
-			return ce.Result{}, e
+			return flowwowProductsReadFailure(p, e)
 		}
 		p.Checks++
 		if r.PackagingOnly {

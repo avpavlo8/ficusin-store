@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -496,5 +497,37 @@ func TestFoundFlowwowArticleKeepsItsOwnTextsAndUnknownProperties(t *testing.T) {
 	_, err = c.Advance(t.Context(), "flowwow", r, p)
 	if err == nil || !strings.Contains(err.Error(), "retiredProperty") || m.cards[r.SKU].Properties["retiredProperty"] != "retained" {
 		t.Fatalf("unrecognised property lost: %v", err)
+	}
+}
+
+func TestFlowwowProductsLockKeepsReadStageAndBoundsAttempts(t *testing.T) {
+	for _, stage := range []string{"", "update", "verify"} {
+		t.Run("stage-"+stage, func(t *testing.T) {
+			c := NewFlowwowClient("private-token", "1")
+			reads := 0
+			c.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/apiseller/products" {
+					t.Fatalf("unexpected operation %s", r.URL.Path)
+				}
+				reads++
+				hdr := http.Header{}
+				hdr.Set("Retry-After", "180")
+				return &http.Response{StatusCode: 423, Body: io.NopCloser(strings.NewReader("{}")), Header: hdr}, nil
+			})
+			r := flowwowFixtureRequest()
+			r.Action = "update"
+			r.ExistingID = r.SKU
+			p := ce.Progress{Stage: stage, IDs: ce.RemoteIDs{ProductID: "413", OfferID: r.SKU}, Ambiguous: stage == "verify"}
+			for n := 1; n <= 3; n++ {
+				result, err := c.Advance(t.Context(), "flowwow", r, p)
+				if err != nil || result.Progress.Stage != stage || result.Progress.Ambiguous != p.Ambiguous || result.Progress.IDs.ProductID != "413" || result.Progress.LockedReads != n || result.RetryAfter < 180*time.Second || (result.Status == "queued") != (n < 3) || n == 3 && result.Status != "failed" {
+					t.Fatalf("attempt %d: %+v, %v", n, result, err)
+				}
+				p = result.Progress
+			}
+			if reads != 3 {
+				t.Fatalf("unexpected read count %d", reads)
+			}
+		})
 	}
 }

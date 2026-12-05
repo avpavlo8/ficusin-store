@@ -208,6 +208,7 @@ export function ProductCreationPage({
       channel: string;
       status: string;
       message: string;
+      canRetryRead?: boolean;
       externalIds?: { productId: string; offerId?: string };
     }>
   >([]);
@@ -509,6 +510,7 @@ export function ProductCreationPage({
           channel: string;
           status: string;
           message: string;
+          canRetryRead?: boolean;
           externalIds?: { productId: string; offerId?: string };
         }>;
         links: Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>;
@@ -665,7 +667,12 @@ export function ProductCreationPage({
       setChannelStatuses((rows) =>
         rows.map((row) =>
           row.variantId === variantId && row.channel === channel
-            ? { ...row, status: "queued", message: "Обновление поставлено в очередь." }
+            ? {
+                ...row,
+                status: "queued",
+                canRetryRead: false,
+                message: "Обновление поставлено в очередь.",
+              }
             : row,
         ),
       );
@@ -2655,10 +2662,13 @@ export function ProductCreationPage({
                       : status.externalIds?.productId && <> · ID {status.externalIds.productId}</>}
                     {canManage &&
                       publicationMode === "live" &&
-                      ((status.channel === "saby" &&
-                        status.status === "needs_attention" &&
-                        status.externalIds?.productId &&
-                        status.externalIds.productId === sabyLinks[String(status.variantId)]?.id) ||
+                      ((status.canRetryRead &&
+                        (status.channel === "flowwow" || status.channel === "wb")) ||
+                        (status.channel === "saby" &&
+                          status.status === "needs_attention" &&
+                          status.externalIds?.productId &&
+                          status.externalIds.productId ===
+                            sabyLinks[String(status.variantId)]?.id) ||
                         (status.channel === "wb" &&
                           status.status === "failed" &&
                           linkedMarketplaces.wb &&

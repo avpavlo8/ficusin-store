@@ -444,7 +444,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 
 		}
 	}
-	delay := 20 * time.Second
+	delay := max(20*time.Second, result.RetryAfter)
 	if mode == "mock" {
 		delay = 0
 	}
@@ -599,7 +599,7 @@ func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, 
 func publicationPollStage(stage string) bool {
 	switch stage {
 	case "reconcile", "ozon-poll", "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
-		"measurements-readback", "wb-content-readback", "wb-media-readback", "price-readback", "verify", "mapping-verify", "move-verify":
+		WBLinkedGalleryReadback, "measurements-readback", "wb-content-readback", "wb-media-readback", "price-readback", "verify", "mapping-verify", "move-verify":
 		return true
 	}
 	return false

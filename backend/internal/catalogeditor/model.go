@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Category struct {
@@ -331,7 +332,11 @@ type RemoteIDs struct {
 	SKU          string         `json:"sku,omitempty"`
 	Barcode      string         `json:"barcode,omitempty"`
 }
+
+const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
+
 type Progress struct {
+	LockedReads     int                `json:"lockedReads,omitempty"`
 	WBPhotoMatching bool               `json:"wbPhotoMatching,omitempty"`
 	PhotoCount      *int               `json:"photoCount,omitempty"`
 	SitePhotos      *SitePhotoBaseline `json:"sitePhotos,omitempty"`
@@ -347,6 +352,7 @@ type Progress struct {
 	Checks          int                `json:"checks,omitempty"`
 }
 type Result struct {
+	RetryAfter           time.Duration
 	VerifiedSabyIdentity bool // Final native card and its EAN were verified independently of content.
 	Progress             Progress
 	Status               string
