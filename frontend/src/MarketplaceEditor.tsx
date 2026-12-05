@@ -8,7 +8,12 @@ import { NumericInput } from "./NumericInput";
 import { ChannelReferencePicker } from "./ChannelReferencePicker";
 import { api } from "./adminShared";
 import { MarketplaceAttributeField, MarketplaceDictionary } from "./MarketplaceAttributeField";
-import type { MarketplaceCommon, MarketplaceChannel, OzonAttribute } from "./catalogEditorChannels";
+import {
+  wbDocumentsExcluded,
+  type MarketplaceCommon,
+  type MarketplaceChannel,
+  type OzonAttribute,
+} from "./catalogEditorChannels";
 
 function ChannelAttributes({
   description,
@@ -232,6 +237,8 @@ export function MarketplaceEditor({
               gallery: undefined,
               galleryBase: undefined,
               galleryEdited: undefined,
+              excludeDocuments: undefined,
+              remoteExcludeDocuments: undefined,
               confirmedNewArticle: undefined,
               staleLinkId: undefined,
               publicationPaused: !article.trim() && (Boolean(linked[channel]) || undefined),
@@ -376,6 +383,18 @@ export function MarketplaceEditor({
                     </>
                   )}
 
+                  {channel === "wb" && (
+                    <label className="wide editor-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={wbDocumentsExcluded(ch, linked.wb)}
+                        onChange={(event) =>
+                          editContent({ wb: { ...ch, excludeDocuments: event.target.checked } })
+                        }
+                      />
+                      Документы, подтверждающие безопасность, не требуются
+                    </label>
+                  )}
                   <ChannelAttributes
                     description={
                       value.contentFromMarketplace

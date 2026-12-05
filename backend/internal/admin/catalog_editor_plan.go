@@ -708,6 +708,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					}
 				}
 			}
+			if channel == "wb" && action == "link" && ch.ExcludeDocuments != nil {
+				ch.UpdateLinkedContent = true
+			}
 			if ch.Gallery != nil {
 				channelImages = *ch.Gallery
 				if action == "link" {

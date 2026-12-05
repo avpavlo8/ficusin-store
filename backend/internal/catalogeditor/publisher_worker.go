@@ -487,15 +487,21 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		if err != nil && err != pgx.ErrNoRows {
 			return err
 		}
-		if err == nil {
-			var next Request
-			if DecodePublicationRequest(channel, pendingRaw, &next) == nil {
-				if nextProgress, ready := PendingPublicationProgress(channel, result.Status, request, next, result.Progress); ready {
-					nextProgress.SitePhotos = CarrySitePhotos(channel, result.Status, request, next, result.Progress)
-					progressRaw, _ := json.Marshal(nextProgress)
-					if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,progress=$3,status='prepared',message='Сохранены новые изменения, ожидают отправки',pending_payload=NULL,pending_fingerprint=NULL,next_attempt_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, progressRaw); e != nil {
-						return e
-					}
+		var next Request
+		decodedPending := err == nil && DecodePublicationRequest(channel, pendingRaw, &next) == nil
+		canConsumeChoice := err == pgx.ErrNoRows || decodedPending && (next.Channel.ExcludeDocuments == nil || next.PackagingOnly || next.ProcurementMeasurements)
+		if canConsumeChoice && channel == "wb" && (result.Status == "created" || result.Status == "synced") &&
+			request.Channel.ExcludeDocuments != nil && !request.PackagingOnly && !request.ProcurementMeasurements {
+			if err := consumeWBDocumentSelection(ctx, tx, product, variant, request, result.Progress.IDs); err != nil {
+				return err
+			}
+		}
+		if decodedPending {
+			if nextProgress, ready := PendingPublicationProgress(channel, result.Status, request, next, result.Progress); ready {
+				nextProgress.SitePhotos = CarrySitePhotos(channel, result.Status, request, next, result.Progress)
+				progressRaw, _ := json.Marshal(nextProgress)
+				if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,progress=$3,status='prepared',message='Сохранены новые изменения, ожидают отправки',pending_payload=NULL,pending_fingerprint=NULL,next_attempt_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, progressRaw); e != nil {
+					return e
 				}
 			}
 		}
