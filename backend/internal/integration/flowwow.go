@@ -328,6 +328,9 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 			if remote.IsArchived {
 				return result("", "failed", "Карточка Flowwow в архиве. Создание дубликата остановлено."), nil
 			}
+			if r.Action == "create" && r.Channel.Article != nil {
+				return result("", "failed", "Этот артикул Flowwow уже занят. Для новой карточки сгенерируйте другой артикул."), nil
+			}
 			if remote.Type != 1 {
 				return result("", "failed", "Через API можно связать только обычный товар Flowwow"), nil
 			}

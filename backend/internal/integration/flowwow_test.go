@@ -144,6 +144,29 @@ func TestFlowwowReadbackReportsSpecificFieldsBeforeCheckingFiles(t *testing.T) {
 	}
 }
 
+func TestFlowwowCreateWithExplicitArticleRejectsExistingCard(t *testing.T) {
+	client := NewMockFlowwowClient()
+	request := flowwowFixtureRequest()
+	article := "123456789012"
+	request.Action = "create"
+	request.Channel.Article = &article
+
+	ready, err := client.Advance(t.Context(), "flowwow", request, ce.Progress{})
+	if err != nil || ready.Progress.Stage != "create" {
+		t.Fatalf("available offer: %+v, %v", ready, err)
+	}
+	sent, err := client.Advance(t.Context(), "flowwow", request, ready.Progress)
+	if err != nil || sent.Progress.IDs.OfferID != article || sent.Progress.IDs.ProductID == "" {
+		t.Fatalf("created with different offer: %+v, %v", sent, err)
+	}
+
+	request.Name = "Другой товар"
+	blocked, err := client.Advance(t.Context(), "flowwow", request, ce.Progress{})
+	if err != nil || blocked.Status != "failed" || blocked.Progress.IDs.ProductID != "" || !strings.Contains(blocked.Message, "уже занят") {
+		t.Fatalf("occupied offer adopted: %+v, %v", blocked, err)
+	}
+}
+
 func TestFlowwowReplacementVerifiesFirstPriceOnlyForNewCard(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockFlowwowClient()
