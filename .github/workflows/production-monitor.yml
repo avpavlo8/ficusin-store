@@ -4,17 +4,38 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      test_delivery:
+        description: Send a test alert to the operations channel
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: production-monitor
+  group: production-monitor-${{ inputs.test_delivery && 'delivery-test' || 'checks' }}
   cancel-in-progress: true
 
 jobs:
+  delivery-test:
+    if: inputs.test_delivery
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Send test alert
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ vars.TELEGRAM_ALERT_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ALERT_EVENT: test
+        run: python3 scripts/notify-production-telegram.py
+
   critical-reads:
+    if: ${{ !inputs.test_delivery }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -151,7 +172,7 @@ jobs:
         if: always() && (steps.incident.outputs.notify == 'failure' || steps.recovery.outputs.notify == 'recovery')
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_ALERT_CHAT_ID: ${{ vars.PRODUCTION_TELEGRAM_CHAT_ID || '-5430918511' }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ vars.TELEGRAM_ALERT_CHAT_ID || vars.PRODUCTION_TELEGRAM_CHAT_ID || '-5430918511' }}
           ALERT_EVENT: ${{ steps.incident.outputs.notify || steps.recovery.outputs.notify }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/notify-production-telegram.py

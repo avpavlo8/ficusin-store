@@ -12,6 +12,14 @@ import (
 
 const snapshotSQL = `
 WITH
+sync_lanes AS (
+  SELECT channel, resource, status, last_attempt_at, lease_until,
+         GREATEST(next_attempt_at,cooldown_until) AS due_at
+  FROM procurement_integration_sync_state WHERE channel IN ('saby','ozon')
+  UNION ALL
+  SELECT 'wb', resource, status, last_attempt_at, locked_until, next_attempt_at
+  FROM procurement_wb_sync_state
+),
 inventory_totals AS (
   SELECT variant_id, SUM(reserved_qty)::bigint AS quantity
   FROM inventory
@@ -181,6 +189,20 @@ FROM (
          EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(r.created_at)))::bigint
   FROM payment_refunds r JOIN payments p ON p.id=r.payment_id
   WHERE p.provider_test IS DISTINCT FROM TRUE AND r.status='succeeded' AND (r.receipt_status IN ('canceled','unknown','legacy_unverified') OR (r.receipt_status='pending' AND r.created_at<CURRENT_TIMESTAMP-INTERVAL '3 days'))
+  UNION ALL
+  SELECT 'sync_' || channel || '_' || resource || '_' || problem, 'warning', 1::bigint,
+         EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - since))::bigint
+  FROM (
+    SELECT channel, resource,
+      CASE WHEN status='error' THEN 'failed'
+           WHEN status='running' AND lease_until < CURRENT_TIMESTAMP THEN 'stalled'
+           WHEN status IN ('pending','queued','ok') AND due_at < CURRENT_TIMESTAMP - INTERVAL '15 minutes' THEN 'overdue'
+      END AS problem,
+      CASE WHEN status='error' THEN last_attempt_at
+           WHEN status='running' THEN lease_until
+           ELSE due_at END AS since
+    FROM sync_lanes
+  ) sync WHERE problem IS NOT NULL
   UNION ALL
   SELECT 'expired_procurement_lock', 'warning', COUNT(*)::bigint,
          EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(locked_until)))::bigint

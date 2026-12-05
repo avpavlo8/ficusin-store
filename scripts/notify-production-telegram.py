@@ -12,13 +12,15 @@ def main():
     if not token or not chat:
         raise RuntimeError("Telegram alert configuration missing")
     event = os.environ.get("ALERT_EVENT", "")
-    if event not in {"failure", "recovery"}:
+    if event not in {"failure", "recovery", "test"}:
         raise RuntimeError("Unknown alert event")
     run_url = os.environ.get("RUN_URL", "")
     if not run_url.startswith("https://github.com/avpavlo8/ficusin-store/actions/runs/"):
         raise RuntimeError("Invalid monitor run URL")
     text = ("Фикусин: внешняя проверка сайта не прошла. Проверьте доступность магазина. "
             if event == "failure" else "Фикусин: внешняя проверка сайта восстановилась. ") + run_url
+    if event == "test":
+        text = "Фикусин · проверка доставки технических уведомлений. Канал подключён. " + run_url
     payload = json.dumps({"chat_id": chat, "text": text, "disable_web_page_preview": True}).encode()
     request = urllib.request.Request(
         "https://api.telegram.org/bot" + token + "/sendMessage",

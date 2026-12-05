@@ -55,6 +55,12 @@ func (probe *Probe) deliverAlert(ctx context.Context, sender AlertSender, read f
 	}
 	// First healthy startup is silent; recovery after a problem is actionable.
 	if !(previous == "" && snapshot.Status == "ok") {
+		if snapshot.Status == "ok" {
+			_, checks, _ := strings.Cut(previous, "|")
+			if checks != "" {
+				message = "Фикусин: восстановились проверки " + checks + "."
+			}
+		}
 		if err = sender.SendOperations(ctx, message); err != nil {
 			return err
 		}
@@ -64,8 +70,21 @@ func (probe *Probe) deliverAlert(ctx context.Context, sender AlertSender, read f
 }
 func alertMessage(snapshot Snapshot) (string, string) {
 	codes := []string{}
+	var details []string
 	for _, check := range snapshot.Checks {
 		codes = append(codes, check.Severity+":"+check.Code)
+		label := check.Code
+		if parts := strings.Split(check.Code, "_"); len(parts) == 4 && parts[0] == "sync" {
+			resource := map[string]string{"sales": "продажи", "catalog": "каталог"}[parts[2]]
+			problem := map[string]string{"failed": "ошибка загрузки", "stalled": "запуск завис", "overdue": "пропущен запуск"}[parts[3]]
+			label = strings.ToUpper(parts[1]) + " · " + resource + " · " + problem
+		} else {
+			label += fmt.Sprintf(" · затронуто %d", check.Affected)
+		}
+		if check.OldestSeconds != nil {
+			label += fmt.Sprintf(" · %d мин", *check.OldestSeconds/60)
+		}
+		details = append(details, label)
 	}
 	sort.Strings(codes)
 	fingerprint := snapshot.Status + "|" + strings.Join(codes, ",")
@@ -74,5 +93,5 @@ func alertMessage(snapshot Snapshot) (string, string) {
 	}
 	// Only controlled invariant codes leave the server. No order IDs, names,
 	// provider payloads, logs or customer data are included.
-	return fingerprint, fmt.Sprintf("Фикусин: операционные проверки — %s. Требуется проверка: %s. Подробности — в защищённой панели управления.", snapshot.Status, strings.Join(codes, ", "))
+	return fingerprint, fmt.Sprintf("Фикусин: операционные проверки — %s. Требуется проверка: %s. Подробности — в защищённой панели управления.", snapshot.Status, strings.Join(details, "\n"))
 }
