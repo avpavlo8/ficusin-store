@@ -55,9 +55,27 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
     }
   }
   await checkExchange("initial-link",()=>expect.poll(async()=> (await (await request.get(root+"/editor-plan")).json()).links[String(variantId)]?.flowwow,{timeout:60_000}).toBe(offer));
-  expect(await remote()).toMatchObject({productId:remoteId,subCategoryId:14,price:"1490.99"});
-  await page.goto(`/admin?section=products&product=${productId}&editor=product`);
-  await expect(editor.getByRole("tab", {name:"Товар",exact:true})).toHaveAttribute("aria-selected", "true");
+  expect(await remote()).toMatchObject({productId:remoteId,subCategoryId:14});
+  const reopen = async () => {
+    await page.goto(`/admin?section=products&product=${productId}&editor=product`);
+    await expect(editor.getByRole("tab", {name:"Товар",exact:true})).toHaveAttribute("aria-selected", "true");
+  };
+  // The initial save can wake the price check before the link worker commits.
+  // Saving the linked card schedules the check against its confirmed identity.
+  await reopen();
+  const linkedSave = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === root + "/editor-commit");
+  await editor.getByRole("button", {name:"Сохранить",exact:true}).click();
+  const savedLink = await linkedSave;
+  expect(savedLink.ok(), await savedLink.text()).toBe(true);
+  await checkExchange("initial-seller-price", () => expect.poll(async () => {
+    const response = await request.get(root + "/editor-prices");
+    expect(response.ok()).toBe(true);
+    return (await response.json()).prices;
+  }, {timeout:90_000}).toEqual(expect.arrayContaining([
+    expect.objectContaining({variantId,channel:"flowwow",priceMinor:179000,status:"synced"}),
+  ])));
+  expect(Number((await remote())?.price)).toBe(1790);
+  await reopen();
   await editor.getByLabel("Цена на сайте, ₽ *",{exact:true}).fill("1000.01");
   await expect(editor.getByLabel("Цена Flowwow, ₽",{exact:true})).toHaveValue("1201");
   const save=editor.getByRole("button",{name:"Сохранить",exact:true});
@@ -67,7 +85,7 @@ export async function verifyFlowwowPrice(page:Page, context:BrowserContext, prod
   ]);
   expect(preview.ok(), await preview.text()).toBe(true);
   expect((await preview.json()).prices).toEqual(expect.arrayContaining([
-    expect.objectContaining({variantId,channel:"flowwow",previousMinor:149099,nextMinor:120100}),
+    expect.objectContaining({variantId,channel:"flowwow",previousMinor:179000,nextMinor:120100}),
   ]));
   await expect(page.locator(".catalog-action-notice")).toContainText("Сохранено на сайте");
   const site=await (await request.get(root+"/variants")).json();
