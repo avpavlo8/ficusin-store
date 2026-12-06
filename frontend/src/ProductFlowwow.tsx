@@ -429,6 +429,10 @@ export function ProductFlowwow({
             Boolean(value.articleGeneration && !value.articleGeneration.error)
           }
           onClick={() => {
+            if (value.articleGeneration?.retryable) {
+              change({ articleGeneration: { candidate: value.articleGeneration.candidate } });
+              return;
+            }
             // Five random bytes cover every 12-digit number equally. Retry
             // values outside the desired range instead of reducing them modulo it.
             const bytes = new Uint8Array(5);
@@ -443,12 +447,18 @@ export function ProductFlowwow({
         >
           {value.articleGeneration && !value.articleGeneration.error
             ? "Проверяем новый артикул…"
-            : "Сгенерировать артикул"}
+            : value.articleGeneration?.retryable
+              ? "Повторить проверку артикула"
+              : "Сгенерировать артикул"}
         </button>
       )}
-      {value.articleGeneration?.error && (
-        <p role="alert">
-          {value.articleGeneration.error}{" "}
+      {value.articleGeneration && (
+        <p role={value.articleGeneration.error ? "alert" : "status"}>
+          Артикул {value.articleGeneration.candidate}.{" "}
+          {value.articleGeneration.error ||
+            (value.articleGeneration.retrySeconds
+              ? `Flowwow ограничил частоту запросов. Повторим проверку через ${value.articleGeneration.retrySeconds} сек.`
+              : "Проверяем доступность на Flowwow.")}{" "}
           <button
             type="button"
             className="admin-action"

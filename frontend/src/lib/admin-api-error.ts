@@ -4,6 +4,7 @@ export function adminApiError(
   method = "GET",
   serverMessage?: string,
   requestId?: string | null,
+  retryAfter?: string | null,
 ): Error {
   const generic = !serverMessage || serverMessage === "Не удалось выполнить операцию";
   const message = generic
@@ -22,6 +23,6 @@ export function adminApiError(
     new Error(
       `${message}. HTTP ${status}, ${method.toUpperCase()} ${endpoint}${requestId ? `. Код запроса: ${requestId}` : ""}`,
     ),
-    { status, userMessage: generic ? undefined : message },
+    { status, retryAfter, userMessage: generic ? undefined : message },
   );
 }

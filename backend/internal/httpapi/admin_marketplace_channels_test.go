@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -117,6 +119,41 @@ func TestMarketplaceCardsSeparatesStaleWBLinkFromReadErrors(t *testing.T) {
 				t.Fatalf("body %s", response.Body.String())
 			}
 		})
+	}
+}
+
+type limitedArticleReader struct {
+	flowwowReadStub
+	status int
+}
+
+func (s *limitedArticleReader) Error() string             { return "Flowwow throttled" }
+func (s *limitedArticleReader) HTTPStatus() int           { return s.status }
+func (s *limitedArticleReader) RetryAfter() time.Duration { return 14500 * time.Millisecond }
+func (s *limitedArticleReader) ReadEditorCardByArticle(context.Context, string, string) (*ce.RemoteCard, error) {
+	return nil, fmt.Errorf("поиск: %w", s)
+}
+
+func TestFlowwowArticleLookupReturnsRetryAfter(t *testing.T) {
+	for _, path := range []string{"/api/v1/admin/catalog-editor/article?channel=flowwow&article=85", "/api/v1/admin/products/1/marketplace-cards?variantId=10&channel=flowwow&article=85"} {
+		for _, status := range []int{429, 503} {
+			reader := &limitedArticleReader{status: status}
+			deps := adminDependencies(&marketplaceChannelsRepository{}, admin.RoleOwner, "owner@example.invalid")
+			deps.Flowwow = reader
+			response := httptest.NewRecorder()
+			NewRouter(discardLogger(), deps).ServeHTTP(response, adminRequest(http.MethodGet, path, ""))
+			wantStatus, wantHeader := http.StatusTooManyRequests, "15"
+			if status != http.StatusTooManyRequests {
+				wantStatus, wantHeader = http.StatusBadGateway, ""
+			}
+			if response.Code != wantStatus || response.Header().Get("Retry-After") != wantHeader {
+				t.Errorf("%s upstream %d: status %d, Retry-After %q", path, status, response.Code, response.Header().Get("Retry-After"))
+			}
+			var result errorResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Error == "" {
+				t.Fatalf("missing JSON error: %v", err)
+			}
+		}
 	}
 }
 

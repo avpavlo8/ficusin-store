@@ -85,6 +85,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
       options?.method,
       result.error,
       response.headers.get("x-request-id"),
+      response.headers.get("retry-after"),
     );
   return result;
 }

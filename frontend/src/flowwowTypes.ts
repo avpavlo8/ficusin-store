@@ -9,7 +9,12 @@ export type FlowwowChannel = ChannelGallery & {
   description?: string;
   articleCheck?: ArticleCheck;
   remoteDimensions?: Record<string, unknown>;
-  articleGeneration?: { candidate: string; error?: string };
+  articleGeneration?: {
+    candidate: string;
+    error?: string;
+    retryable?: boolean;
+    retrySeconds?: number;
+  };
   publicationPaused?: boolean;
   replaceLink?: boolean;
   category: { id: string; name: string };
