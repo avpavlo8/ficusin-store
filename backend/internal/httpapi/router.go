@@ -458,6 +458,8 @@ type requestMetricsWriter struct {
 	writeDuration time.Duration
 }
 
+func (writer *requestMetricsWriter) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
+
 func (writer *requestMetricsWriter) WriteHeader(status int) {
 	if writer.status != 0 {
 		return

@@ -73,7 +73,8 @@ func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSour
 		}
 		timeout := 24 * time.Second
 		if importPhotos {
-			timeout = 90 * time.Second
+			timeout = 55 * time.Second
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 2*time.Second))
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
