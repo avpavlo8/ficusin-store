@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -87,17 +86,6 @@ func validateEditorChannelGallery(channel string, ch EditorChannel) error {
 	return nil
 }
 
-func sameEditorGallery(a, b EditorChannel) bool {
-	if a.Gallery == nil || b.Gallery == nil || !slices.Equal(*a.Gallery, *b.Gallery) {
-		return false
-	}
-	x, y := a.GalleryBase, b.GalleryBase
-	if x == nil || y == nil {
-		return x == y
-	}
-	return x.ProductID == y.ProductID && x.OfferID == y.OfferID && slices.Equal(x.Photos, y.Photos)
-}
-
 func verifyEditorGalleryTarget(channel, action, linked string, ch EditorChannel) error {
 	b := ch.GalleryBase
 	if action == "create" || action == "resolve" {
@@ -123,7 +111,7 @@ func canReviseEditorGallery(channel, status, message string, previous ce.Progres
 		return false
 	}
 	if previous.Stage == ce.GalleryConflictStage {
-		return true
+		return channel != "wb" || previous.UpdateRequest == nil || !ch.SameGallery(previous.UpdateRequest.Channel)
 	}
 	// Older workers stopped Ozon updates at this exact pre-import check.
 	return channel == "ozon" && previous.Stage == "update" && previous.TaskID == 0 &&

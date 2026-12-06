@@ -16,15 +16,56 @@ func completeEditorGallery(g *ce.RemoteGallery) *[]string {
 	return &photos
 }
 
+// A WB slot identifies a position. Only a source saved before submission
+// can prove what the seller selected for that position.
+func missingWBOriginal(wanted []string, baseline *ce.GalleryBaseline) string {
+	for i, source := range wanted {
+		if wbPhotoSlotURL(source) || baseline != nil && slices.Contains(baseline.Photos, source) {
+			return fmt.Sprintf("Нет сохранённого исходника фото №%d. Проверьте этот кадр в кабинете Wildberries.", i+1)
+		}
+	}
+	return ""
+}
+
+// New submissions have immutable sources. Old receipts must be checked
+// locally before polling WB, even if its gallery is still incomplete.
+func wbReceiptPhotoWarning(r ce.Request, s ce.Progress) string {
+	if s.UpdateRequest != nil {
+		r = *s.UpdateRequest
+	}
+	switch s.Stage {
+	case "price":
+		if r.Action != "updating" {
+			return "" // A new card still needs its price submitted.
+		}
+	case ce.GalleryConflictStage:
+		if s.PhotoCount == nil {
+			return "" // A conflict detected before submission has no photo receipt.
+		}
+	case "price-readback", ce.WBLinkedGalleryReadback, "verify-gallery-on-save", "wb-media-readback":
+	default:
+		return ""
+	}
+	if len(s.WBSubmittedPhotos) > 0 {
+		return missingWBOriginal(s.WBSubmittedPhotos, nil)
+	}
+	if s.Stage != "wb-media-readback" && (r.PreserveChannelGallery || r.Channel.Gallery == nil) {
+		return ""
+	}
+	return missingWBOriginal(r.Images, r.Channel.GalleryBase)
+}
+
 // Rehosted URLs must match at the requested position, including the cover.
 func orderedPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, wanted, actual []string) (string, error) {
+	if matcher.wildberries && !matcher.exactURLs {
+		if issue := missingWBOriginal(wanted, nil); issue != "" {
+			return issue, nil
+		}
+	}
 	if len(actual) != len(wanted) || len(wanted) == 0 {
 		return fmt.Sprintf("В карточке %d фото, ожидалось %d", len(actual), len(wanted)), nil
 	}
 	for i, source := range wanted {
-		if matcher.wildberries && !matcher.exactURLs && wbPhotoSlotURL(source) {
-			return fmt.Sprintf("Нет сохранённого исходника фото №%d до изменения галереи Wildberries", i+1), nil
-		}
 		if source == actual[i] {
 			continue
 		}
@@ -45,13 +86,9 @@ func publicationPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, r 
 		return orderedPhotoIssue(ctx, matcher, s.WBSubmittedPhotos, actual)
 	}
 	if r.Channel.Gallery != nil && !r.PreserveChannelGallery {
-		// Previously submitted receipts have no independent copy for a native slot.
-		// This also covers a WB CDN alias that was present in the editor baseline.
 		if matcher.wildberries && !matcher.exactURLs && r.Channel.GalleryBase != nil {
-			for i, source := range r.Images {
-				if !wbPhotoSlotURL(source) && slices.Contains(r.Channel.GalleryBase.Photos, source) && slices.Contains(actual, source) {
-					return fmt.Sprintf("Нет сохранённого исходника фото №%d до изменения галереи Wildberries", i+1), nil
-				}
+			if issue := missingWBOriginal(r.Images, r.Channel.GalleryBase); issue != "" {
+				return issue, nil
 			}
 		}
 		return orderedPhotoIssue(ctx, matcher, r.Images, actual)
