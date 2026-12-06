@@ -477,28 +477,32 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 
 		}
 	}
-	delay := max(20*time.Second, result.RetryAfter)
-	if mode == "mock" {
-		delay = 0
-	}
+	delay := publicationDelay(mode, progress.Stage, result)
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
 	}
-	if result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
+	galleryConflict := channel == "wb" && result.Status == "needs_attention" && result.Progress.Stage == GalleryConflictStage
+	if galleryConflict || result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
 		var pendingRaw []byte
 		err := tx.QueryRow(ctx, `SELECT pending_payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND pending_fingerprint IS NOT NULL`, variant, channel).Scan(&pendingRaw)
 		if err != nil && err != pgx.ErrNoRows {
 			return err
 		}
-		if err == nil {
-			var next Request
-			if DecodePublicationRequest(channel, pendingRaw, &next) == nil {
-				if nextProgress, ready := PendingPublicationProgress(channel, result.Status, request, next, result.Progress); ready {
-					nextProgress.SitePhotos = CarrySitePhotos(channel, result.Status, request, next, result.Progress)
-					progressRaw, _ := json.Marshal(nextProgress)
-					if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,progress=$3,status='prepared',message='Сохранены новые изменения, ожидают отправки',pending_payload=NULL,pending_fingerprint=NULL,next_attempt_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, progressRaw); e != nil {
-						return e
-					}
+		var next Request
+		decodedPending := err == nil && DecodePublicationRequest(channel, pendingRaw, &next) == nil
+		canConsumeChoice := err == pgx.ErrNoRows || decodedPending && (next.Channel.ExcludeDocuments == nil || next.PackagingOnly || next.ProcurementMeasurements)
+		if canConsumeChoice && channel == "wb" && (result.Status == "created" || result.Status == "synced") &&
+			request.Channel.ExcludeDocuments != nil && !request.PackagingOnly && !request.ProcurementMeasurements {
+			if err := consumeWBDocumentSelection(ctx, tx, product, variant, request, result.Progress.IDs); err != nil {
+				return err
+			}
+		}
+		if decodedPending {
+			if nextProgress, ready := PendingPublicationProgress(channel, result.Status, request, next, result.Progress); ready {
+				nextProgress.SitePhotos = CarrySitePhotos(channel, result.Status, request, next, result.Progress)
+				progressRaw, _ := json.Marshal(nextProgress)
+				if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,progress=$3,attempts=CASE WHEN $4 THEN 0 ELSE attempts END,status='prepared',message='Сохранены новые изменения, ожидают отправки',pending_payload=NULL,pending_fingerprint=NULL,next_attempt_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, progressRaw, galleryConflict); e != nil {
+					return e
 				}
 			}
 		}
@@ -627,6 +631,16 @@ func saveLiveRemoteLink(ctx context.Context, tx pgx.Tx, product, variant int64, 
 		}
 	}
 	return nil
+}
+
+func publicationDelay(mode, previousStage string, result Result) time.Duration {
+	if mode == "mock" {
+		return 0
+	}
+	if result.ReadyForNextStep && result.Status == "queued" && result.Progress.Stage != previousStage {
+		return max(0, result.RetryAfter)
+	}
+	return max(20*time.Second, result.RetryAfter)
 }
 
 func publicationPollStage(stage string) bool {

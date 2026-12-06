@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -83,19 +82,18 @@ func validateEditorChannelGallery(channel string, ch EditorChannel) error {
 		if err != nil || n <= 0 || strings.TrimSpace(b.OfferID) == "" || b.Photos == nil || len(b.Photos) > 100 {
 			return fmt.Errorf("%w: перечитайте действующую галерею %s", ErrInvalidInput, channel)
 		}
+		if b.PhotoSources != nil {
+			if channel != "wb" || len(b.PhotoSources) > 30 || len(b.PhotoSources) != len(b.Photos) {
+				return fmt.Errorf("%w: перечитайте исходные фото Wildberries", ErrInvalidInput)
+			}
+			for _, source := range b.PhotoSources {
+				if err := validateEditorPhotoURL(source); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
-}
-
-func sameEditorGallery(a, b EditorChannel) bool {
-	if a.Gallery == nil || b.Gallery == nil || !slices.Equal(*a.Gallery, *b.Gallery) {
-		return false
-	}
-	x, y := a.GalleryBase, b.GalleryBase
-	if x == nil || y == nil {
-		return x == y
-	}
-	return x.ProductID == y.ProductID && x.OfferID == y.OfferID && slices.Equal(x.Photos, y.Photos)
 }
 
 func verifyEditorGalleryTarget(channel, action, linked string, ch EditorChannel) error {
@@ -123,7 +121,7 @@ func canReviseEditorGallery(channel, status, message string, previous ce.Progres
 		return false
 	}
 	if previous.Stage == ce.GalleryConflictStage {
-		return true
+		return channel != "wb" || previous.UpdateRequest == nil || !ch.SameGallery(previous.UpdateRequest.Channel)
 	}
 	// Older workers stopped Ozon updates at this exact pre-import check.
 	return channel == "ozon" && previous.Stage == "update" && previous.TaskID == 0 &&
@@ -134,19 +132,26 @@ func canReviseEditorGallery(channel, status, message string, previous ce.Progres
 func validateEditorPhotoURLs(photos []string) error {
 	seen := map[string]bool{}
 	for _, image := range photos {
-		u, err := url.Parse(image)
-		if err != nil || len(image) > 8192 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || editorVideoURL(u.Path) {
-			return fmt.Errorf("%w: нужна публичная HTTPS-ссылка на фотографию", ErrInvalidInput)
-		}
-		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-		ip := net.ParseIP(host)
-		if !strings.Contains(host, ".") && ip == nil || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".local") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
-			return fmt.Errorf("%w: локальная фотография недоступна на площадке", ErrInvalidInput)
+		if err := validateEditorPhotoURL(image); err != nil {
+			return err
 		}
 		if seen[image] {
 			return fmt.Errorf("%w: в галерее повторяется фотография", ErrInvalidInput)
 		}
 		seen[image] = true
+	}
+	return nil
+}
+
+func validateEditorPhotoURL(image string) error {
+	u, err := url.Parse(image)
+	if err != nil || len(image) > 8192 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || editorVideoURL(u.Path) {
+		return fmt.Errorf("%w: нужна публичная HTTPS-ссылка на фотографию", ErrInvalidInput)
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	ip := net.ParseIP(host)
+	if !strings.Contains(host, ".") && ip == nil || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".local") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+		return fmt.Errorf("%w: локальная фотография недоступна на площадке", ErrInvalidInput)
 	}
 	return nil
 }

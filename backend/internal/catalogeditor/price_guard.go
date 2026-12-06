@@ -161,6 +161,14 @@ func PriceContentBusy(ctx context.Context, q PriceQuery, variant int64, channel,
         AND (status IN('prepared','queued','processing','needs_attention')
           OR (status NOT IN('synced','created','linked','cancelled')
             AND (progress->>'ambiguous'='true' OR progress->>'createAttempted'='true')))
+        AND NOT(channel='flowwow' AND pending_payload IS NULL
+          AND ((status='needs_attention' AND COALESCE(progress->>'stage','')='verify')
+            OR (status='failed' AND COALESCE(progress->>'stage','')='update'))
+          AND COALESCE(progress->>'ambiguous','false')<>'true'
+          AND EXISTS (SELECT 1 FROM catalog_editor_remote_links link
+            WHERE link.variant_id=$1 AND link.channel='flowwow' AND link.execution_mode=$3
+              AND link.remote_id=progress#>>'{ids,productId}' AND link.offer_id=progress#>>'{ids,offerId}'
+              AND link.remote_id<>'' AND link.offer_id<>''))
         AND NOT(channel='saby' AND status='needs_attention'
           AND COALESCE(progress->>'stage','')='verify-main-price'
           AND COALESCE(progress#>>'{native,created}','')='true'
@@ -187,14 +195,11 @@ func PriceFormula(ctx context.Context, q PriceQuery, variant int64, channel stri
 	return procurement.EditorRetailMarketplacePrice(ctx, q, variant, channel, site)
 }
 
-var ErrFlowwowFirstPriceUnavailable = errors.New("не задан тариф первой цены Flowwow для комнатных растений")
+var ErrFlowwowFirstPriceUnavailable = errors.New("для выбранной подкатегории не настроена цена Flowwow")
 
 // FlowwowFirstPrice freezes the first seller price in a new publication. The
-// markup is currently authorized only for this shop's potted-plant category.
+// editor and the publication worker use the same seller pricing policy.
 func FlowwowFirstPrice(ctx context.Context, q PriceQuery, shop string, category, retail int64) (int64, error) {
-	if shop != "255831" || category != 14 {
-		return retail, nil
-	}
 	amount, err := FlowwowRetailPrice(ctx, q, shop, category, retail)
 	if err != nil {
 		return 0, err
@@ -214,7 +219,15 @@ func FlowwowRetailPrice(ctx context.Context, q PriceQuery, shop string, category
 			THEN $3::numeric * (100 + retail_markup_percent) / 10000
 			ELSE ($3::numeric/100)*100000000/(100000000-(fixed_bps+variable_bps)*(10000+vat_bps))
 		END))::bigint
-		FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=$2`, shop, category, retail).Scan(&amount)
+		FROM (
+			SELECT retail_markup_percent, fixed_bps, variable_bps, vat_bps, 1 AS priority
+			  FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=$2
+			UNION ALL
+			SELECT t.retail_markup_percent, NULL, NULL, NULL, 2
+			  FROM flowwow_retail_markup_categories c
+			  JOIN flowwow_item_tariffs t ON t.shop_id=c.shop_id AND t.category_id=c.markup_category_id
+			 WHERE c.shop_id=$1 AND c.category_id=$2 AND t.retail_markup_percent IS NOT NULL
+		) AS pricing ORDER BY priority LIMIT 1`, shop, category, retail).Scan(&amount)
 	if err == pgx.ErrNoRows {
 		return 0, nil
 	}

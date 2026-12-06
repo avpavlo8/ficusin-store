@@ -30,3 +30,9 @@ export function attributeRole(a: OzonAttribute, channel: "wb" | "ozon"): string 
     return "common";
   return "";
 }
+
+export function marketplaceSiteAttribute(name: string) {
+  if (/упаков/i.test(name)) return;
+  if (/диаметр/i.test(name) && /горш|кашпо/i.test(name)) return "pot_diameter_cm";
+  if (/высота растения|высота цветка/i.test(name)) return "height_cm";
+}

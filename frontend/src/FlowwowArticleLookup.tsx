@@ -21,7 +21,7 @@ export function FlowwowArticleLookup({
     let timer: ReturnType<typeof setTimeout>;
     async function check(retried: boolean) {
       try {
-        const card = await lookupMarketplaceArticle(
+        const { card } = await lookupMarketplaceArticle(
           "flowwow",
           candidate,
           productId,

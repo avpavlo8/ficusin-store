@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -41,6 +42,12 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	}
 	actor := Actor{CustomerID: customer, Role: RoleOwner}
 	client := integration.NewMockFlowwowClient()
+	references := fw.Service{Pool: pool, Mode: "mock", Client: client}
+	for _, category := range []string{"14", "431", "101"} {
+		if _, err := references.Reference(ctx, "attributes", category); err != nil {
+			t.Fatal(err)
+		}
+	}
 	repo := NewPostgresRepository(pool).WithEditorPublicationMode("mock").WithEditorFlowwowShop(client.ShopID())
 	p, e := repo.CreateProduct(ctx, actor, ProductCreate{Name: "Flowwow site " + tag, Description: "Site description", PriceMinor: 123400, CatalogSection: "plants", VariantAttributes: map[string]any{"pot_diameter_cm": 13, "height_cm": 30}})
 	if e != nil {
@@ -62,6 +69,62 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "14"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
+	t.Run("required attributes block plans without publishing or changing the site draft", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_references SET payload=jsonb_set(payload,'{data}',(payload->'data') || '[{"name":"Место выращивания","type":"text","field":"place","required":true}]'::jsonb) WHERE channel='flowwow' AND scope=$1`, ce.FlowwowReferenceScope("mock", client.ShopID(), "14")); err != nil {
+			t.Fatal(err)
+		}
+		v := plan.Variants[0]
+		v.Flowwow.Attributes = map[string]any{"place": "   "}
+		save := func(submit bool) error {
+			return repo.saveEditorPlanTx(ctx, tx, actor, p.ID, EditorPlan{Variants: []EditorVariantPlan{v}}, submit, true)
+		}
+		for _, submit := range []bool{false, true} {
+			if err := save(submit); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "Место выращивания") {
+				t.Fatalf("submit=%v: %v", submit, err)
+			}
+		}
+		v.Flowwow.Enabled = false
+		if err := save(false); err != nil {
+			t.Fatal(err)
+		}
+		v.Flowwow.Enabled = true
+		v.Flowwow.Attributes["place"] = "Теплица"
+		if err := save(false); err != nil {
+			t.Fatal(err)
+		}
+		v.Flowwow.Enabled = false
+		for _, channel := range []string{"ozon", "wb"} {
+			category := "99999"
+			ch := EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: category, TypeID: 123}}
+			blank := "  "
+			ch.Description = &blank
+			v.Marketplace = EditorMarketplace{Brand: "Фикус", TNVED: "0602909900", Article: "test", Model: "Фикус", Units: 1}
+			if channel == "ozon" {
+				v.Marketplace.Ozon = ch
+			} else {
+				v.Marketplace.WB = ch
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO catalog_editor_references(channel,kind,scope,payload) VALUES ($1,'mock/attributes',$2,'{"data":[{"name":"Описание","required":true,"id":2},{"name":"Высота растения","required":true,"id":3}]}') ON CONFLICT(channel,kind,scope) DO UPDATE SET fetched_at=now(),payload=EXCLUDED.payload`, channel, category+":123:0:"); err != nil {
+				t.Fatal(err)
+			}
+			if err := save(false); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "Описание") {
+				t.Fatalf("%s required blank override: %v", channel, err)
+			}
+			if channel == "ozon" {
+				v.Marketplace.Ozon.Description = nil
+			} else {
+				v.Marketplace.WB.Description = nil
+			}
+			if err := save(false); err != nil {
+				t.Fatalf("%s fallback: %v", channel, err)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name, shop, category, action string
 		want                         int64
@@ -69,11 +132,13 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		{"new plant", client.ShopID(), "14", "create", 148100},
 		{"new replacement", client.ShopID(), "14", "resolve", 148100},
 		{"existing card", client.ShopID(), "14", "update", 123400},
-		{"other category", client.ShopID(), "101", "create", 123400},
+		{"ficus", client.ShopID(), "431", "create", 148100},
+		{"other category", client.ShopID(), "101", "create", -1},
+		{"resolve with unpriced category", client.ShopID(), "101", "resolve", 0},
 		{"resolve without category", client.ShopID(), "", "resolve", 0},
 		{"invalid resolve category", client.ShopID(), "abc", "resolve", -1},
 		{"invalid new category", client.ShopID(), "-9", "create", -1},
-		{"other shop", "123456", "14", "create", 123400},
+		{"other shop", "123456", "14", "create", -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := pool.Begin(ctx)
@@ -269,6 +334,9 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `DELETE FROM flowwow_retail_markup_categories WHERE shop_id=$1 AND markup_category_id=14`, client.ShopID()); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM flowwow_item_tariffs WHERE shop_id=$1 AND category_id=14`, client.ShopID()); err != nil {
 			t.Fatal(err)
 		}
@@ -541,6 +609,10 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	}
 	if _, e = pool.Exec(ctx, `DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND execution_mode='live'`, id); e != nil {
 		t.Fatal(e)
+	}
+	references.Mode = "disabled"
+	if _, err := references.Reference(ctx, "attributes", plan.Variants[0].Flowwow.Category.ID); err != nil {
+		t.Fatal(err)
 	}
 	repo.WithEditorPublicationMode("disabled")
 	plan.Variants[0].Flowwow.Enabled = true

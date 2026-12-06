@@ -63,6 +63,9 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 }
 
 func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.Request, ids ce.RemoteIDs, card map[string]any) (ce.Request, ce.RemoteIDs, error) {
+	if r.ProcurementMeasurements || r.PackagingOnly {
+		r.ApplySiteName, r.ApplySiteDescription = false, false
+	}
 	if r.ProcurementMeasurements {
 		// Use the card's current content and transport dimensions. The only
 		// overrides below are the checked physical attributes from procurement.
@@ -76,14 +79,14 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 		r.Channel, r.Marketplace = ce.Channel{}, ce.Marketplace{}
 		r.SiteAttributes = nil
 	}
-	if r.Name == "" {
+	if r.Channel.Name == nil && !r.ApplySiteName {
 		key := "name"
 		if ch == "wb" {
 			key = "title"
 		}
 		r.Name, _ = card[key].(string)
 	}
-	if r.Description == "" {
+	if r.Channel.Description == nil && !r.ApplySiteDescription {
 		r.Description, _ = card["description"].(string)
 	}
 	configuredCategory := r.Channel.Category.ID != ""
@@ -216,7 +219,7 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 		v := values[0]
 		switch a.Role(ch) {
 		case "description":
-			if r.Description == "" {
+			if r.Description == "" && !r.ApplySiteDescription {
 				r.Description = v.Value
 			}
 		case "brand":
@@ -327,6 +330,7 @@ func (p *CatalogPublisher) wbEditorCard(ctx context.Context, card *wbCatalogCard
 	if err != nil {
 		return ce.RemoteCard{}, err
 	}
+	r.Channel.ExcludeDocuments = ids.WBExcludeDocuments
 	// The editor read includes the current seller price. Content publishing
 	// uses hydrateSnapshot directly and never needs the pricing API.
 	priceCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

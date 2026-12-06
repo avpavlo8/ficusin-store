@@ -1,9 +1,10 @@
+import { ChannelReferencePicker } from "./ChannelReferencePicker";
 import { flowwowDimension, isFlowwowDimension, changeDimensionUnit } from "./flowwowDimensions";
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { AutoTextarea } from "./AutoTextarea";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { CatalogChannel } from "./CatalogChannel";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { api } from "./adminShared";
 import type { FlowwowChannel, FlowwowField } from "./flowwowTypes";
 const units: Record<number, string> = {
@@ -39,7 +40,8 @@ export function ProductFlowwow({
   variantId,
   siteName,
   siteAttributes,
-  siteDescription,
+  onDescriptionRequired,
+  onRemoteDescription,
   stock,
   onChange,
 }: {
@@ -49,7 +51,8 @@ export function ProductFlowwow({
   variantId?: number;
   siteName: string;
   siteAttributes: Record<string, unknown>;
-  siteDescription: string;
+  onDescriptionRequired: (required: boolean) => void;
+  onRemoteDescription: (description: string | undefined) => void;
   stock: number;
   onChange: (value: FlowwowChannel) => void;
 }) {
@@ -146,9 +149,20 @@ export function ProductFlowwow({
   const requiredAlternatives = new Set(
     fields.filter((f) => f.required).flatMap((f) => f.dependsOn ?? []),
   );
-  const descriptionRequired = fields.some(
-    (f) => f.field === "description" && f.required && !f.dependsOn?.length,
-  );
+  const reportDescription = useEffectEvent(onDescriptionRequired);
+  useEffect(() => {
+    reportDescription(
+      showFields &&
+        fields.some((f) => f.field === "description" && f.required && !f.dependsOn?.length),
+    );
+    return () => reportDescription(false);
+  }, [fields, showFields]);
+  const reportRemote = useEffectEvent(onRemoteDescription);
+  const remoteDescription = live ? linkedCard?.card.description : undefined;
+  useEffect(() => {
+    reportRemote(remoteDescription);
+    return () => reportRemote(undefined);
+  }, [remoteDescription]);
   const change = (patch: Partial<FlowwowChannel>) => onChange({ ...value, ...patch });
   const attribute = (field: string, v: unknown) => {
     const attributes = { ...value.attributes };
@@ -463,47 +477,26 @@ export function ProductFlowwow({
               aria-required="true"
               maxLength={255}
               rows={1}
-              value={value.name ?? siteName}
+              value={value.name ?? (live ? linkedCard?.card.name : undefined) ?? siteName}
               onChange={(e) => change({ name: e.target.value })}
-            />
-          </label>
-          <label>
-            Описание Flowwow{descriptionRequired ? " *" : ""}
-            <AutoTextarea
-              aria-label="Описание Flowwow"
-              aria-required={descriptionRequired}
-              maxLength={5000}
-              rows={3}
-              value={value.description ?? siteDescription}
-              onChange={(e) => change({ description: e.target.value })}
             />
           </label>
           <p className="editor-secondary">Остаток {stock} шт.</p>
 
-          <label>
-            Подкатегория Flowwow *
-            <select
-              aria-label="Подкатегория Flowwow"
-              aria-required="true"
-              disabled={Boolean(
-                ((linked && !value.replaceLink) || value.articleCheck === "found") && category.id,
-              )}
-              value={category.id}
-              onChange={(e) =>
-                change({
-                  category: categories.find((c) => c.id === e.target.value) || { id: "", name: "" },
-                  attributes: {},
-                })
-              }
-            >
-              <option value="">Выберите подкатегорию</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ChannelReferencePicker
+            channel="flowwow"
+            label="Подкатегория Flowwow *"
+            ariaLabel="Подкатегория Flowwow"
+            items={categories}
+            required
+            disabled={Boolean(
+              ((linked && !value.replaceLink) || value.articleCheck === "found") && category.id,
+            )}
+            value={categories.find((option) => option.id === category.id) ?? category}
+            onChange={(next) => {
+              if (next.id !== category.id) change({ category: next, attributes: {} });
+            }}
+          />
           {loading && <p role="status">Загружаем поля Flowwow…</p>}
           {error && (
             <p role="alert">

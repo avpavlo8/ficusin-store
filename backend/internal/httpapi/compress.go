@@ -44,6 +44,8 @@ type gzipResponseWriter struct {
 	status int
 }
 
+func (writer *gzipResponseWriter) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
+
 func (writer *gzipResponseWriter) WriteHeader(status int) {
 	if writer.status != 0 {
 		return

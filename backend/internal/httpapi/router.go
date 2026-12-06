@@ -97,7 +97,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	)
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/editor-plan", editorPlanHandler(adminAPI))
 	mux.HandleFunc("GET /api/v1/admin/catalog-editor/article", editorArticleHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow))
-	galleryHandler := editorMarketplaceGalleryHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow, dependencies.SiteURL, integration.EditorGalleryGroups)
+	galleryHandler := editorMarketplaceGalleryHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow, dependencies.SiteURL, integration.EditorGalleryGroups, (&integration.CatalogPublisher{WBPhotoStorage: dependencies.ProductPhotos}).ImportWBPhotos)
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-gallery", galleryHandler)
 	mux.HandleFunc("GET /api/v1/admin/catalog-editor/marketplace-gallery", galleryHandler)
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-cards", editorMarketplaceCardsHandler(adminAPI, dependencies.EditorReferences, dependencies.Flowwow))
@@ -457,6 +457,8 @@ type requestMetricsWriter struct {
 	firstByte     time.Time
 	writeDuration time.Duration
 }
+
+func (writer *requestMetricsWriter) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
 
 func (writer *requestMetricsWriter) WriteHeader(status int) {
 	if writer.status != 0 {

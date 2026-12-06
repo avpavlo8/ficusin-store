@@ -405,10 +405,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, v.VariantID, sharedName, sharedDescription, productID).Scan(&productName, &description); err != nil {
 			return err
 		}
-		var sabyID, sku string
+		var sabyID, sku, sizeLabel string
 		var price int64
 		var attrs map[string]any
-		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),sku,base_price_minor,COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1 AND product_id=$2 FOR UPDATE`, v.VariantID, productID).Scan(&sabyID, &sku, &price, &attrs); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),sku,base_price_minor,label,COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1 AND product_id=$2 FOR UPDATE`, v.VariantID, productID).Scan(&sabyID, &sku, &price, &sizeLabel, &attrs); err != nil {
 			return fmt.Errorf("%w: вариант не принадлежит карточке", ErrInvalidInput)
 		}
 		if v.PhotoOrder != nil {
@@ -426,11 +426,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 		}
-		if !submit {
-			continue
-		}
-		if err = catalogeditor.GuardContentPriceConflict(ctx, tx, v.VariantID, mode); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		if submit {
+			if err = catalogeditor.GuardContentPriceConflict(ctx, tx, v.VariantID, mode); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			}
 		}
 		linked, err := editorLinkedChannels(ctx, tx, v.VariantID, r.editorPublicationMode)
 		if err != nil {
@@ -453,7 +452,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			}
 			replacing[channel] = article != strings.TrimSpace(*ch.Article)
 			if channel == "wb" && ch.StaleLinkID != "" {
-				if !resumeFailed {
+				if submit && !resumeFailed {
 					return fmt.Errorf("%w: подтвердите цену восстановления через сохранение редактора", ErrInvalidInput)
 				}
 				if _, err := strconv.ParseUint(ch.StaleLinkID, 10, 64); err != nil || ch.StaleLinkID != linked[channel] || article != strings.TrimSpace(*ch.Article) {
@@ -498,21 +497,47 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			validation.Marketplace.Ozon.Enabled = true
 		}
 		if linked["wb"] != "" {
-			validation.Marketplace.WB.Enabled = v.Marketplace.WB.StaleLinkID != "" || linked["wb"] == "!ambiguous" && v.selectsNewArticle("wb", v.Marketplace.WB)
+			validation.Marketplace.WB.Enabled = v.Marketplace.WB.Enabled && replacing["wb"] || v.Marketplace.WB.StaleLinkID != "" || linked["wb"] == "!ambiguous" && v.selectsNewArticle("wb", v.Marketplace.WB)
 		}
 		if linked["ozon"] != "" {
-			validation.Marketplace.Ozon.Enabled = linked["ozon"] == "!ambiguous" && v.selectsNewArticle("ozon", v.Marketplace.Ozon)
+			validation.Marketplace.Ozon.Enabled = v.Marketplace.Ozon.Enabled && replacing["ozon"] || linked["ozon"] == "!ambiguous" && v.selectsNewArticle("ozon", v.Marketplace.Ozon)
 		}
 		// A replacement can resolve to an existing Flowwow card, whose category
 		// is then authoritative. The adapter requires a category before creating.
+		if linked["flowwow"] != "" && !replacing["flowwow"] {
+			validation.Flowwow.Enabled = false
+		}
 		if replacing["flowwow"] && v.Flowwow.Mode != "link" && v.Flowwow.Category.ID == "" {
 			validation.Flowwow.Enabled = false
 		}
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
-			return err
+			return fmt.Errorf("размер %s: %w", sizeLabel, err)
 		}
-		if err = validateEditorDictionaries(ctx, tx, validation, r.editorPublicationMode, attrs); err != nil {
-			return err
+		var packaging catalogeditor.Packaging
+		if submit || validation.Flowwow.Enabled && validation.Flowwow.Mode != "link" {
+			if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer'),COALESCE(shipping_package_dimension($1,'package_length_cm'),0),COALESCE(shipping_package_dimension($1,'package_width_cm'),0),COALESCE(shipping_package_dimension($1,'package_height_cm'),0),COALESCE(variant_numeric_attribute($1,'package_weight_grams'),0)`, v.VariantID).Scan(&packaging.Season, &packaging.Length, &packaging.Width, &packaging.Height, &packaging.Weight); err != nil {
+				return err
+			}
+		}
+		content := catalogeditor.Request{Packaging: packaging, Name: productName, Description: description, Marketplace: v.Marketplace, SiteAttributes: attrs}
+		if err = validateEditorDictionaries(ctx, tx, validation, r.editorPublicationMode, content, submit); err != nil {
+			return fmt.Errorf("размер %s: %w", sizeLabel, err)
+		}
+		if validation.Flowwow.Enabled && validation.Flowwow.Mode != "link" {
+			if err = r.validateFlowwowCreation(ctx, tx, productID, validation, content); err != nil {
+				return fmt.Errorf("размер %s: %w", sizeLabel, err)
+			}
+		}
+		for channel, ch := range map[string]EditorChannel{"wb": v.Marketplace.WB, "ozon": v.Marketplace.Ozon, "flowwow": v.Flowwow} {
+			activeLink := ch.Mode == "link" || linked[channel] != "" && linked[channel] != "!ambiguous" && !replacing[channel]
+			if !ch.PublicationPaused && activeLink {
+				if err := r.validateLinkedRequiredEdits(ctx, tx, channel, ch, attrs); err != nil {
+					return fmt.Errorf("размер %s: %w", sizeLabel, err)
+				}
+			}
+		}
+		if !submit {
+			continue
 		}
 
 		if v.Saby.Mode == "link" {
@@ -626,10 +651,6 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if e != nil {
 			return e
 		}
-		var packaging catalogeditor.Packaging
-		if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer'),COALESCE(shipping_package_dimension($1,'package_length_cm'),0),COALESCE(shipping_package_dimension($1,'package_width_cm'),0),COALESCE(shipping_package_dimension($1,'package_height_cm'),0),COALESCE(variant_numeric_attribute($1,'package_weight_grams'),0)`, v.VariantID).Scan(&packaging.Season, &packaging.Length, &packaging.Width, &packaging.Height, &packaging.Weight); err != nil {
-			return err
-		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
 			newFromConflict := linked[channel] == "!ambiguous" && v.selectsNewArticle(channel, ch)
@@ -707,6 +728,16 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 						return err
 					}
 				}
+			}
+			if channel == "saby" && action != "link" {
+				channelImages, err = editorSitePhotos(ctx, tx, productID, v.VariantID, r.editorSiteURL, 0)
+				if err != nil {
+					return err
+				}
+				ch.Gallery = &channelImages
+			}
+			if channel == "wb" && action == "link" && ch.ExcludeDocuments != nil {
+				ch.UpdateLinkedContent = true
 			}
 			if ch.Gallery != nil {
 				channelImages = *ch.Gallery
@@ -811,9 +842,12 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 						}
 						amount, err := catalogeditor.FlowwowFirstPrice(ctx, tx, r.editorFlowwowShop, categoryID, price)
 						if errors.Is(err, catalogeditor.ErrFlowwowFirstPriceUnavailable) {
-							return fmt.Errorf("%w: %w", ErrInvalidInput, err)
-						}
-						if err != nil {
+							if action != "resolve" {
+								return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+							}
+							// Resolution may link an existing card without setting its price.
+							// A zero price prevents creating an unpriced replacement.
+						} else if err != nil {
 							return err
 						}
 						payload["priceMinor"] = amount
@@ -832,10 +866,17 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if priorErr != nil && priorErr != pgx.ErrNoRows {
 				return priorErr
 			}
-			if ch.Gallery != nil {
+			if channel != "saby" && action == "update" && priorMode == mode && priorErr == nil {
+				var previous catalogeditor.Request
+				finished := priorStatus == "synced" || priorStatus == "linked" || priorStatus == "created" || priorStatus == "simulated"
+				if json.Unmarshal(priorPayload, &previous) == nil && previous.ProductID == productID && previous.VariantID == v.VariantID && editorSyncTargetMatches(channel, existing, previous, priorProgress, finished) {
+					editorSiteTextIntent(payload, previous, productName, description, !finished)
+				}
+			}
+			if channel != "saby" && ch.Gallery != nil {
 				var previous catalogeditor.Request
 				resumingTarget := action == "update" && priorMode == mode && priorErr == nil && json.Unmarshal(priorPayload, &previous) == nil &&
-					sameEditorGallery(ch, previous.Channel) &&
+					ch.SameGallery(previous.Channel) &&
 					(priorStatus == "synced" || priorStatus == "linked" || priorStatus == "created" || priorStatus == "simulated" || previous.PreserveChannelGallery) &&
 					editorSyncTargetMatches(channel, existing, previous, priorProgress, true)
 				if resumingTarget {
@@ -944,6 +985,11 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 	fingerprintPayload := map[string]any{}
 	_ = json.Unmarshal(raw, &fingerprintPayload)
 	if channel == "saby" {
+		// Reconcile old append-only receipts once, even when site photos did
+		// not change. Images already encode the ordered contents.
+		if ch, ok := fingerprintPayload["channel"].(map[string]any); ok && ch["gallery"] != nil {
+			fingerprintPayload["replaceSiteGallery"] = true
+		}
 		for _, key := range []string{"action", "existingId", "sabyId", "sabyUUID", "actorId", "marketplace", "channel", "ozonPrice", "wbPrice", "vat", "season"} {
 			delete(fingerprintPayload, key)
 		}
@@ -958,7 +1004,7 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 		}
 	}
 	if channel != "saby" {
-		for _, key := range []string{"action", "existingId", "schema", "saby", "sabyId", "sabyUUID", "actorId", "barcode", "preserveChannelGallery"} {
+		for _, key := range []string{"action", "existingId", "schema", "saby", "sabyId", "sabyUUID", "actorId", "barcode", "preserveChannelGallery", "applySiteName", "applySiteDescription"} {
 			delete(fingerprintPayload, key)
 		}
 		if c, ok := fingerprintPayload["channel"].(map[string]any); ok {

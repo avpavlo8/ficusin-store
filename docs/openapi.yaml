@@ -582,7 +582,7 @@ paths:
       tags: [Administration]
       security: [{ Session: [] }]
       x-permissions: [products.read]
-      description: Calculate a seller price in kopecks. The default tariff quote returns zero when no tariff is configured. For creation, the verified plant category uses the configured tariff and other categories or shops use the site retail price. A missing required creation tariff returns 503.
+      description: Calculate a seller price in kopecks. Creation and subsequent price changes use the same shop pricing policy. The quote returns zero when neither an exact tariff nor a configured plant markup applies.
       parameters:
         - { in: query, name: category, required: true, schema: { type: integer, minimum: 1 } }
         - { in: query, name: retailMinor, required: true, schema: { type: integer, minimum: 1, maximum: 100000000000 } }
@@ -4481,6 +4481,7 @@ paths:
       x-permissions: [products.read]
       description: Read complete galleries by seller article before a site variant is persisted and group confidently matching marketplace photos. A supplied channel article selects that exact seller offer. An explicitly empty article skips the channel. Failed reads leave the corresponding target out of cards and add a channel error. Uncertain photo matches remain distinct.
       parameters:
+        - { in: query, name: importWBPhotos, description: Save immutable copies of the current WB photos for editing or pre-save comparison. Requires products.edit., schema: { type: string, enum: ["1"] } }
         - { in: query, name: galleryMatch, description: Skip visual comparisons for a snapshot-only pre-save check., schema: { type: string, enum: [skip] } }
         - { in: query, name: wbArticle, schema: { type: string, maxLength: 500 } }
         - { in: query, name: ozonArticle, schema: { type: string, maxLength: 500 } }
@@ -4510,6 +4511,7 @@ paths:
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer } }
         - { in: query, name: variantId, required: true, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: importWBPhotos, description: Save immutable copies of the current WB photos for editing or pre-save comparison. Requires products.edit., schema: { type: string, enum: ["1"] } }
         - { in: query, name: galleryMatch, description: Skip visual comparisons for a snapshot-only pre-save check., schema: { type: string, enum: [skip] } }
         - { in: query, name: wbArticle, schema: { type: string, maxLength: 500 } }
         - { in: query, name: ozonArticle, schema: { type: string, maxLength: 500 } }
@@ -4617,7 +4619,7 @@ paths:
       security:
         - Session: []
       x-permissions: [products.read]
-      description: Shared catalog channel content and channel-specific categories, links and test-publication status. Dictionary requests use read-only vendor APIs and a 24-hour cache.
+      description: Shared catalog channel content and channel-specific categories, links and test-publication status. Dictionary requests use read-only vendor APIs and a 24-hour cache. For Ozon, kind=models returns the current seller catalog model names for one page as data.models and the next data.cursor. Model pages are read live.
       parameters:
         - {
             in: query,
@@ -4631,7 +4633,7 @@ paths:
             schema:
               {
                 type: string,
-                enum: [categories, attributes, values, brand, tnved, existing],
+                enum: [categories, attributes, values, brand, tnved, existing, models],
               },
           }
         - { in: query, name: category, schema: { type: integer } }
@@ -8848,6 +8850,11 @@ components:
         productId: { type: string }
         offerId: { type: string }
         photos: { type: array, items: { type: string } }
+        photoSources:
+          type: array
+          maxItems: 30
+          description: Immutable image URLs captured from WB in the same order as photos. Omitted on older snapshots.
+          items: { type: string, format: uri }
     catalogeditor.Channel:
       properties:
         gallery:
@@ -8885,6 +8892,9 @@ components:
             - type: "null"
         publicationPaused:
           type: boolean
+        excludeDocuments:
+          type: boolean
+          description: For Wildberries only. Explicit seller choice for documents.excludeDocuments on this variant. When omitted, a new WB card without documents defaults to true. An existing card keeps its current setting.
         updateLinkedContent:
           type: boolean
           description: The manager edited content after selecting an exact existing card.

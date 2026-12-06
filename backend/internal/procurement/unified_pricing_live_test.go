@@ -101,6 +101,34 @@ func TestUnifiedPreviewAndCalculationUseSameWeightedCostWithoutPublishing(t *tes
 		raw, _ := json.Marshal(boxes)
 		t.Fatalf("ignored PIM: %s", raw)
 	}
+	// An approved purchase must never override a quote derived from current retail.
+	_, err = tx.Exec(ctx, "SAVEPOINT approved_prices")
+	must(err)
+	var batch int64
+	_, err = tx.Exec(ctx, `UPDATE procurement_orders SET calculated_at=now(),calculation_version=$2 WHERE id=$1`, order, live.Version)
+	must(err)
+	must(tx.QueryRow(ctx, `INSERT INTO procurement_action_batches(procurement_order_id,kind,channel,status,approved_at,calculated_at,calculation_version)
+	VALUES($1,'prices','site','completed',now(),now(),$2) RETURNING id`, order, live.Version).Scan(&batch))
+	quotes := UnifiedChannelQuotes(live, 200, boxes[variant])
+	encoded, err := json.Marshal(quotes)
+	must(err)
+	retail := *quotes["site"].PriceRUB
+	_, err = tx.Exec(ctx, `UPDATE procurement_order_lines SET channel_quotes=$2,proposed_retail_rub=$3 WHERE procurement_order_id=$1`, order, encoded, retail)
+	must(err)
+	_, err = tx.Exec(ctx, `INSERT INTO procurement_action_items(batch_id,procurement_order_line_id,channel,external_article,new_value,status)
+	SELECT $1,min(id),'site','fixture',$3,'completed' FROM procurement_order_lines WHERE procurement_order_id=$2`, batch, order, retail)
+	must(err)
+	for _, channel := range []string{"wb", "ozon"} {
+		price, compare, ok, err := EditorRetailMarketplacePrice(ctx, tx, variant, channel, retail*100)
+		must(err)
+		want, err := previewUnitPrice(live, UnitPriceInput{Mode: "retail", RetailRUB: float64(retail), Package: boxes[variant]})
+		must(err)
+		if !ok || price != *want.Quotes[channel].PriceRUB*100 || (channel == "wb" && compare != 0) {
+			t.Fatalf("unexpected site-based %s price: %d / %d", channel, price, compare)
+		}
+	}
+	_, err = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT approved_prices")
+	must(err)
 	// Winter pricing must not reuse a summer box or seasonless marketplace evidence.
 	_, err = tx.Exec(ctx, `INSERT INTO settings(key,value) VALUES('cdek.packaging_season','winter') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`)
 	must(err)

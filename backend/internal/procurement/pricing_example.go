@@ -44,8 +44,7 @@ func (store *PostgresStore) PreviewUnitPrice(ctx context.Context, input UnitPric
 	return previewUnitPrice(settings, input)
 }
 
-// EditorRetailMarketplacePrice uses the same retail preview as the product form.
-// Purchase-cost quotes belong to procurement and cannot validate a retail edit.
+// The editor, periodic reconciliation and pre-send guard share one target.
 func EditorRetailMarketplacePrice(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64) (int64, int64, bool, error) {
 	return EditorRetailPriceWithPackage(ctx, db, variantID, channel, retailMinor, nil)
 }
@@ -70,6 +69,11 @@ func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variant
 	quote := preview.Quotes[channel]
 	if quote.PriceRUB == nil || len(quote.Missing) != 0 {
 		return 0, 0, false, nil
+	}
+	// WB accepts whole percentage discounts. A synthetic strike price can
+	// change the seller price displayed by the editor.
+	if channel == "wb" {
+		return *quote.PriceRUB * 100, 0, true, nil
 	}
 	return *quote.PriceRUB * 100, CompareAtPrice(*quote.PriceRUB, settings.MarketplaceStrikeMarkup) * 100, true, nil
 }

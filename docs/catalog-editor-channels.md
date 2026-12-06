@@ -33,7 +33,7 @@ The site and Saby controls apply to a new site product. Managers choose marketpl
 
 Publication leases, attempts and progress are persisted. The latest edit is queued in a separate pending snapshot while an earlier operation is in flight, and promoted once the receipt is resolved. Lost create responses and expired create leases are reconciled by exact article plus barcode, never blindly resent. An unresolved creation becomes `needs_attention`. Confirmed validation failures can be corrected and saved; `POST /admin/products/{id}/editor-publications/{channel}/retry` resumes failed work without losing receipts. External links are unique per marketplace and mode. Publication success means a card exists; it does not assert moderation approval, required documents, sale eligibility or stock availability.
 
-The product tab groups the gallery, Saby and prices for the selected size. Marketplace configuration has three separate panels in Ozon, Wildberries and Flowwow order. The first Flowwow publication for a potted plant in shop 255831 (subcategory 14) freezes the same locally calculated tariff quote shown in the editor and used for subsequent price confirmations. Opening the form or changing its input does not contact the seller or create a price confirmation. An unknown subcategory or missing tariff leaves the quote empty.
+The product tab groups the gallery, Saby and prices for the selected size. Marketplace configuration has three separate panels in Ozon, Wildberries and Flowwow order. The first Flowwow publication for a potted plant in shop 255831 (including subcategory 431, Ficus) freezes the same locally calculated tariff quote shown in the editor and used for subsequent price confirmations. Opening the form or changing its input does not contact the seller or create a price confirmation. An unknown subcategory or missing tariff leaves the quote empty.
 
 ## Existing-card prices
 
@@ -101,6 +101,8 @@ Exact article selection now replaces the editor's common name/description, brand
 
 На вкладке «Товар» выберите размер. В блоке фотографий собраны кадры сайта и связанных карточек Ozon, Wildberries и Flowwow. Редактор распознаёт совпадающие снимки и добавляет уникальные фотографии площадок с флагом «Только для МП». Нажмите логотип «Фикусина» на фотографии, чтобы переключить видимость. Обычный логотип означает, что кадр виден на сайте и площадках, перечёркнутый — только на площадках. Перетащите миниатюру мышью на нужное место. Чтобы опубликовать инфографику только на площадках, загрузите её в этот же список и поставьте флаг.
 
+В СБИС отправляются фотографии сайта для выбранного размера в порядке редактора. Первый снимок становится обложкой. Фото с отметкой «Только для МП» исключаются.
+
 Измените порядок, обложку или состав и сохраните товар. Если текущий объединённый список уже подходит, нажмите «Применить общий список» и сохраните товар. Ozon и Wildberries получают список в выбранном порядке, Flowwow получает первые шесть снимков. Первый кадр становится обложкой площадок. На витрине обложкой будет первый кадр без флага. У Ozon лимит 15 фотографий, у Wildberries 30. Если список слишком длинный для подключённой площадки, редактор предложит сократить его. Перед заменой галереи проверяется, что связанная карточка и ранее прочитанный набор фото по-прежнему актуальны.
 
 ## Flowwow
@@ -126,7 +128,7 @@ remaining order/reservation scope.
 
 Квитанция расчёта действует 30 минут для данного пользователя, карточки и её ревизии. Одно сохранение записывает розничную цену и подтверждённые задания. При повторном сохранении после отказа возобновляется последнее задание этого канала. Если площадка могла принять команду, сначала проверяется её результат. Выбранные цены для Flowwow обрабатываются отдельно от обмена остатками.
 
-Для магазина «Фикусин», Рязань (Flowwow shop 255831), в подкатегории 14 «Цветы в горшках» цена равна розничной цене сайта с наценкой 20% и округлением вверх до целого рубля. Например, 1 000,01 ₽ дают 1 201 ₽. Та же формула используется перед отправкой подтверждённой цены.
+Для магазина «Фикусин», Рязань (Flowwow shop 255831), в подкатегории 14 «Цветы в горшках» и привязанных видовых подкатегориях, включая 431 «Фикус», цена равна розничной цене сайта с наценкой 20% и округлением вверх до целого рубля. Например, 1 000,01 ₽ дают 1 201 ₽. Та же формула используется перед отправкой подтверждённой цены.
 
 ### Смена сезона упаковки
 
@@ -148,4 +150,20 @@ remaining order/reservation scope.
 
 Если введён новый артикул и площадка подтвердила его отсутствие, менеджер может нажать «Создать по этому артикулу» и заполнить обычные поля создания. Для такой карточки выделяется отдельный штрихкод. Перед отправкой обработчик ещё раз проверяет артикул. Если он занят, создание останавливается.
 
+Перед сохранением редактор проверяет обязательные характеристики выбранных площадок для каждого активного размера. В сообщении указываются площадка, вариант и недостающие поля.
+
+Если прежний номер WB устарел, ручной поиск по сохранённому артикулу повторяет проверку привязки. При подтверждённом отсутствии карточка помечается «Новая», при найденной замене показывается карточка с актуальным номером WB.
+
+Для каждого размера описание общее для Ozon, Wildberries и Flowwow, а название общее для Ozon и Wildberries. Название Flowwow вводится отдельно. Если ранее на площадках были разные тексты, изменение общего поля применяет введённое значение к выбранным площадкам. Открытие формы сохраняет прежние значения.
+
+Подкатегорию Flowwow можно найти по словам из названия группы или самой подкатегории.
+
+В поле «Название модели» редактор предлагает названия из карточек продавца на Ozon. Можно выбрать существующую модель или ввести новую.
+
+Когда редактор загружает галерею Wildberries, он сохраняет каждое фото в хранилище «Фикусина». В общем списке можно выбрать эту копию, перетащить её и использовать для других площадок. Если загрузить кадр не удалось, редактор покажет причину. Повторите загрузку галереи.
+
+Если для сверки старой отправки Wildberries отсутствует исходник, обмен сразу завершает ожидание и указывает номер фотографии для ручной проверки.
+
 Когда Wildberries долго не подтверждает фото уже обновлённого товара, в редакторе доступно действие «Повторить проверку». Оно сверяет текущий nmID, артикул и галерею с сохранённой отправкой. Если площадка подтвердила состав галереи, проверка завершается. При расхождении сотрудник видит причину и может сверить карточку в кабинете Wildberries. Новые правки, сохранённые во время проверки, сохраняют свою очередь.
+
+В разделе Wildberries для новой карточки без реквизитов разрешительных документов автоматически включается «Документы, подтверждающие безопасность, не требуются». Снятая менеджером отметка передаётся как `documents.excludeDocuments: false`. При обновлении существующей карточки обработчик сохраняет документы WB и применяет явно выбранное значение.

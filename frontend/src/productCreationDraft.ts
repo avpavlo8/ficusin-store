@@ -20,6 +20,7 @@ export type DraftMedia = {
   serverId?: number;
 };
 export type DraftVariant = {
+  marketplaceTextEdits?: import("./marketplaceTexts").MarketplaceTextEdits;
   photoOrder?: PhotoOrder;
   photoOrderEdited?: boolean;
   photoBases?: GallerySources["cards"];

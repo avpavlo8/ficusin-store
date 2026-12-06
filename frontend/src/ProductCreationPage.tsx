@@ -1,9 +1,11 @@
+import { projectMarketplaceTexts } from "./marketplaceTexts";
 import { readGallerySources } from "./readGallerySources";
 import {
   photoChannels,
   photoChannelNames,
   noGallerySources,
   needsCommonPhotoOrder,
+  needsWBImport,
   galleryQuery,
   unifiedPhotoOrder,
   orderMedia,
@@ -15,7 +17,6 @@ import { galleryPhoto, galleryPhotoRef, galleryLimits } from "./marketplaceGalle
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { FlowwowArticleLookup } from "./FlowwowArticleLookup";
-import { ProductFlowwow } from "./ProductFlowwow";
 import { flowwowPlan, blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
   mergeMarketplaceCards,
@@ -65,7 +66,6 @@ import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
   marketplaceOf,
   sabyOf,
-  marketplaceMissing,
   blankCategory,
   type MarketplaceCommon,
   type SabyEditorConfig,
@@ -880,17 +880,7 @@ export function ProductCreationPage({
             }
             verified[channel] = card.externalIds.offerId;
           }
-          const selectedContent = editorContent(current, row);
-          const initialContent = serverVariants.current.find(
-            (item) => item.id === variantId,
-          )?.contentOverrides;
-          const merged = mergeMarketplaceCards(value, cards, {
-            name: selectedContent.name,
-            description: selectedContent.description,
-            originalName: initialContent?.name ?? original.current?.name,
-            originalDescription: initialContent?.description ?? original.current?.description,
-            sku: row.sku,
-          });
+          const merged = mergeMarketplaceCards(value, cards);
           const recoveredWB =
             recovering && (stale.status === "missing" || verified.wb === stale.article);
           if (recoveredWB) {
@@ -1252,6 +1242,12 @@ export function ProductCreationPage({
             clean.variants = [
               {
                 ...selectedDraft,
+                // The committed plan now owns the resolved per-channel texts.
+                ...(selectedDraft.marketplaceTextEdits && {
+                  marketplaceTextEdits: undefined,
+                  marketplaceInitialized: false,
+                  flowwow: undefined,
+                }),
                 id: `variant-${selectedId}`,
                 photoOrderEdited: undefined,
                 photoBases: undefined,
@@ -1355,6 +1351,7 @@ export function ProductCreationPage({
       serverVariants.current.filter((row) => row.archived).map((row) => row.id),
     );
     const variants = (latest.current.variants || [])
+      .map((row) => projectMarketplaceTexts(row, channelLinks[String(row.serverId)] || {}))
       .filter((row) => !row.archived && !archivedIds.has(row.serverId ?? 0))
       .map((row) => ({ ...row, label: categoryVariantName(row, section) }));
     const variant =
@@ -1741,6 +1738,14 @@ export function ProductCreationPage({
             .filter(Boolean)
             .join(" ");
           if (failure) throw new Error(failure);
+          if (needsWBImport(row, live))
+            throw new Error(
+              row.photoOrderEdited
+                ? "В списке осталось прежнее фото Wildberries без сохранённой копии. Удалите его или замените файлом."
+                : "Для размера " +
+                  row.label +
+                  " проверьте актуальные фото Wildberries и примените общий список.",
+            );
           if (row.photoOrderEdited && !sameGalleryBases(row.photoBases || {}, live.cards)) {
             refreshGallery((n) => n + 1);
             throw new Error(
@@ -1967,39 +1972,18 @@ export function ProductCreationPage({
       setSaving(false);
     }
   };
-  function submitEditor() {
-    const missing = canManage
-      ? variants
-          .filter((row) => !row.removePending && !row.archived)
-          .flatMap((row) => {
-            if (row.flowwow?.articleGeneration)
-              return [`проверка нового артикула Flowwow для ${row.label}`];
-            const pending = [row.marketplace.wb, row.marketplace.ozon, row.flowwow].find(
-              (c) => c?.articleCheck === "pending" || c?.articleCheck === "failed",
-            );
-            if (pending) return [`проверка артикула «${pending.article}»`];
-            const m = marketplaceOf(row),
-              links = channelLinks[String(row.serverId)] || {};
-            return marketplaceMissing(m, links);
-          })
-      : [];
-    if (missing.length) {
-      setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
+  async function submitEditor(approvedPrices?: EditorPricePreview) {
+    setSaving(true);
+    try {
+      const { validateEditorSubmission } = await import("./editorRequiredAttributes");
+      await validateEditorSubmission(() => latest.current, channelLinks, canManage, api);
+    } catch (error) {
+      setRemoteError((error as Error).message);
       return;
+    } finally {
+      setSaving(false);
     }
-    const invalidPrice = variants.find(
-      (item) =>
-        !item.archived &&
-        !item.removePending &&
-        (!item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0),
-    );
-    if (invalidPrice) {
-      setRemoteError(
-        `Укажите цену на сайте для варианта «${invalidPrice.label || "Диаметр не указан"}».`,
-      );
-      return;
-    }
-    if (product) void apply();
+    if (product) void apply(undefined, approvedPrices);
     else void createProduct();
   }
   const saveDisabled =
@@ -2196,7 +2180,7 @@ export function ProductCreationPage({
               onCancel={() => setPricePreview(undefined)}
               onConfirm={() => {
                 setPricePreview(undefined);
-                void apply(undefined, pricePreview);
+                void submitEditor(pricePreview);
               }}
             />
           )}
@@ -3069,6 +3053,7 @@ export function ProductCreationPage({
               >
                 <Suspense fallback={<p role="status">Загружаем настройки площадок…</p>}>
                   <MarketplaceEditor
+                    key={variant.id}
                     verifiedArticles={
                       verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
                     }
@@ -3077,6 +3062,12 @@ export function ProductCreationPage({
                     linked={linkedMarketplaces}
                     candidates={articleCandidates[String(variant.serverId)]}
                     value={marketplace}
+                    edits={variant.marketplaceTextEdits}
+                    onTextEdit={(field, text) =>
+                      changeVariant({
+                        marketplaceTextEdits: { ...variant.marketplaceTextEdits, [field]: text },
+                      })
+                    }
                     onArticleInput={(channel, article) => {
                       if (linkedMarketplaces[channel] === "!ambiguous")
                         editedConflictArticles.current.set(
@@ -3103,23 +3094,18 @@ export function ProductCreationPage({
                     }}
                     name={content.name}
                     description={content.description}
-                    flowwow={
-                      <ProductFlowwow
-                        key={variant.id}
-                        productId={productId || undefined}
-                        variantId={variant.serverId}
-                        siteAttributes={{ ...content.attributes, ...variant.attributes }}
-                        siteName={content.name}
-                        siteDescription={content.description}
-                        value={variant.flowwow || blankFlowwow()}
-                        linked={linkedMarketplaces.flowwow}
-                        stock={
-                          serverVariants.current.find((row) => row.id === variant.serverId)
-                            ?.stock ?? 0
-                        }
-                        onChange={(flowwow) => changeVariant({ flowwow })}
-                      />
-                    }
+                    flowwow={{
+                      productId: productId || undefined,
+                      variantId: variant.serverId,
+                      siteAttributes: { ...content.attributes, ...variant.attributes },
+                      siteName: content.name,
+                      value: variant.flowwow || blankFlowwow(),
+                      linked: linkedMarketplaces.flowwow,
+                      stock:
+                        serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
+                        0,
+                      onChange: (flowwow) => changeVariant({ flowwow }),
+                    }}
                   />
                 </Suspense>
               </fieldset>

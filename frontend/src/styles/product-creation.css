@@ -1193,6 +1193,17 @@
   max-width: 100%;
   box-sizing: border-box;
 }
+.editor-marketplace-panel label.editor-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.editor-marketplace-panel .editor-checkbox input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
 .editor-marketplace-common {
   min-width: 0;
   border: 0;

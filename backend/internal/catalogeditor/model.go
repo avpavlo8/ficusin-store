@@ -17,12 +17,14 @@ type Category struct {
 	TypeID int64  `json:"typeId,omitempty"`
 }
 type GalleryBaseline struct {
-	ProductID string   `json:"productId"`
-	OfferID   string   `json:"offerId"`
-	Photos    []string `json:"photos"`
+	ProductID    string   `json:"productId"`
+	OfferID      string   `json:"offerId"`
+	Photos       []string `json:"photos"`
+	PhotoSources []string `json:"photoSources,omitempty"`
 }
 
 type Channel struct {
+	ExcludeDocuments    *bool            `json:"excludeDocuments,omitempty"`
 	Gallery             *[]string        `json:"gallery,omitempty"`
 	GalleryBase         *GalleryBaseline `json:"galleryBase,omitempty"`
 	ConfirmedNewArticle string           `json:"confirmedNewArticle,omitempty"`
@@ -66,6 +68,23 @@ func (m Marketplace) SellerArticle(channel string) string {
 	}
 	return strings.TrimSpace(m.Article)
 }
+func (r Request) CatalogContent() (string, string) {
+	n, d := r.Marketplace.Name, r.Marketplace.Description
+	if strings.TrimSpace(n) == "" && !r.Marketplace.ContentFromMarketplace {
+		n = r.Name
+	}
+	if strings.TrimSpace(d) == "" && !r.Marketplace.ContentFromMarketplace {
+		d = r.Description
+	}
+	if r.Channel.Name != nil {
+		n = *r.Channel.Name
+	}
+	if r.Channel.Description != nil {
+		d = *r.Channel.Description
+	}
+	return strings.TrimSpace(n), strings.TrimSpace(d)
+}
+
 func (r Request) SellerArticle(channel string) string {
 	if r.Channel.Article != nil {
 		return strings.TrimSpace(*r.Channel.Article)
@@ -308,6 +327,8 @@ type WBInitialPrice struct {
 func (price WBInitialPrice) SellerMinor() int64 { return price.BaseRubles * (100 - price.Discount) }
 
 type Request struct {
+	ApplySiteName           bool                 `json:"applySiteName,omitempty"`
+	ApplySiteDescription    bool                 `json:"applySiteDescription,omitempty"`
 	PreserveChannelGallery  bool                 `json:"preserveChannelGallery,omitempty"`
 	WBInitialPrice          *WBInitialPrice      `json:"wbInitialPrice,omitempty"`
 	OzonUnlistedAttributes  []map[string]any     `json:"ozonUnlistedAttributes,omitempty"`
@@ -351,15 +372,16 @@ type RemoteGallery struct {
 }
 
 type RemoteIDs struct {
-	Gallery      *RemoteGallery `json:"-"`
-	IsCreated    *bool          `json:"isCreated,omitempty"`
-	UUID         string         `json:"uuid,omitempty"`
-	ImageCount   int            `json:"imageCount,omitempty"`
-	RemoteStatus string         `json:"remoteStatus,omitempty"`
-	ProductID    string         `json:"productId,omitempty"`
-	OfferID      string         `json:"offerId,omitempty"`
-	SKU          string         `json:"sku,omitempty"`
-	Barcode      string         `json:"barcode,omitempty"`
+	WBExcludeDocuments *bool          `json:"-"`
+	Gallery            *RemoteGallery `json:"-"`
+	IsCreated          *bool          `json:"isCreated,omitempty"`
+	UUID               string         `json:"uuid,omitempty"`
+	ImageCount         int            `json:"imageCount,omitempty"`
+	RemoteStatus       string         `json:"remoteStatus,omitempty"`
+	ProductID          string         `json:"productId,omitempty"`
+	OfferID            string         `json:"offerId,omitempty"`
+	SKU                string         `json:"sku,omitempty"`
+	Barcode            string         `json:"barcode,omitempty"`
 }
 
 const GalleryConflictStage = "gallery-conflict"
@@ -369,27 +391,38 @@ const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
 const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
 const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
+type FlowwowSubmittedText struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
 type Progress struct {
-	GalleryBefore        *[]string          `json:"galleryBefore,omitempty"`
-	PhotoOrderSnapshot   json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
-	PhotoOrderVATRetry   bool               `json:"photoOrderVatRetry,omitempty"`
-	PhotoOrderRepairUsed bool               `json:"photoOrderRepairUsed,omitempty"`
-	LockedReads          int                `json:"lockedReads,omitempty"`
-	WBPhotoMatching      bool               `json:"wbPhotoMatching,omitempty"`
-	PhotoCount           *int               `json:"photoCount,omitempty"`
-	SitePhotos           *SitePhotoBaseline `json:"sitePhotos,omitempty"`
-	PhotoWrite           []string           `json:"photoWrite,omitempty"`
-	ReapplyPayload       bool               `json:"reapplyPayload,omitempty"`
-	Native               json.RawMessage    `json:"native,omitempty"`
-	UpdateRequest        *Request           `json:"updateRequest,omitempty"`
-	Stage                string             `json:"stage,omitempty"`
-	TaskID               int64              `json:"taskId,omitempty"`
-	IDs                  RemoteIDs          `json:"ids"`
-	CreateAttempted      bool               `json:"createAttempted,omitempty"`
-	Ambiguous            bool               `json:"ambiguous,omitempty"`
-	Checks               int                `json:"checks,omitempty"`
+	FlowwowSubmittedText *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
+
+	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
+	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`
+	WBSubmittedDocumentFlag *bool              `json:"wbSubmittedDocumentFlag,omitempty"`
+	GalleryBefore           *[]string          `json:"galleryBefore,omitempty"`
+	PhotoOrderSnapshot      json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
+	PhotoOrderVATRetry      bool               `json:"photoOrderVatRetry,omitempty"`
+	PhotoOrderRepairUsed    bool               `json:"photoOrderRepairUsed,omitempty"`
+	LockedReads             int                `json:"lockedReads,omitempty"`
+	WBPhotoMatching         bool               `json:"wbPhotoMatching,omitempty"`
+	PhotoCount              *int               `json:"photoCount,omitempty"`
+	SitePhotos              *SitePhotoBaseline `json:"sitePhotos,omitempty"`
+	PhotoWrite              []string           `json:"photoWrite,omitempty"`
+	ReapplyPayload          bool               `json:"reapplyPayload,omitempty"`
+	Native                  json.RawMessage    `json:"native,omitempty"`
+	UpdateRequest           *Request           `json:"updateRequest,omitempty"`
+	Stage                   string             `json:"stage,omitempty"`
+	TaskID                  int64              `json:"taskId,omitempty"`
+	IDs                     RemoteIDs          `json:"ids"`
+	CreateAttempted         bool               `json:"createAttempted,omitempty"`
+	Ambiguous               bool               `json:"ambiguous,omitempty"`
+	Checks                  int                `json:"checks,omitempty"`
 }
 type Result struct {
+	ReadyForNextStep     bool // A completed prerequisite permits the next stage without waiting for remote processing.
 	AwaitingStock        bool // Flowwow deferred creation before any seller write.
 	RetryAfter           time.Duration
 	VerifiedSabyIdentity bool // Final native card and its EAN were verified independently of content.
@@ -438,4 +471,8 @@ type RemoteCard struct {
 	StaleLink   *StaleLink `json:"-"`
 	Card        Request    `json:"card"`
 	ExternalIDs RemoteIDs  `json:"externalIds"`
+}
+
+func FlowwowReferenceScope(mode, shop, category string) string {
+	return fmt.Sprintf("%s:%s:%s", mode, shop, category)
 }

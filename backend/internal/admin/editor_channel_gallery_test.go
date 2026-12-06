@@ -35,7 +35,7 @@ func TestEditorChannelGalleryBindsToExactChannelAndVariant(t *testing.T) {
 	p := EditorPlan{Variants: []EditorVariantPlan{{VariantID: 1, Flowwow: EditorChannel{Article: &offer, Gallery: &photos, GalleryBase: base}}}}
 	current := EditorPlan{Variants: []EditorVariantPlan{{VariantID: 1, Flowwow: EditorChannel{Article: &offer}}, {VariantID: 2, Flowwow: EditorChannel{Article: &offer}}}}
 	inheritEditorChannelGalleries(&current, p)
-	if !sameEditorGallery(current.Variants[0].Flowwow, p.Variants[0].Flowwow) || current.Variants[0].Marketplace.Ozon.Gallery != nil || current.Variants[1].Flowwow.Gallery != nil {
+	if !current.Variants[0].Flowwow.SameGallery(p.Variants[0].Flowwow) || current.Variants[0].Marketplace.Ozon.Gallery != nil || current.Variants[1].Flowwow.Gallery != nil {
 		t.Fatal("gallery lost or leaked into another target")
 	}
 	ch := current.Variants[0].Flowwow
@@ -104,5 +104,29 @@ func TestEditorUnifiedGalleryLimits(t *testing.T) {
 				t.Fatalf("unexpected publication limit result %v", err)
 			}
 		})
+	}
+}
+
+func TestEditorWBGalleryBaselineCopies(t *testing.T) {
+	photos := []string{"https://shop.example/good.webp"}
+	base := ce.GalleryBaseline{ProductID: "73", OfferID: "sku", Photos: photos, PhotoSources: slices.Clone(photos)}
+	ch := EditorChannel{Gallery: &photos, GalleryBase: &base}
+	if err := validateEditorChannelGallery("wb", ch); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEditorChannelGallery("ozon", ch); err == nil {
+		t.Fatal("WB photo snapshots leaked to Ozon")
+	}
+	for _, sources := range [][]string{{}, {"https://localhost/a.webp"}, {"https://127.0.0.1/a.webp"}, {"http://shop.example/a.png"}} {
+		invalid := base
+		invalid.PhotoSources = sources
+		mutated := ch
+		mutated.GalleryBase = &invalid
+		if err := validateEditorChannelGallery("wb", mutated); err == nil {
+			t.Fatalf("invalid photo baseline accepted %v", sources)
+		}
+		if mutated.SameGallery(ch) {
+			t.Fatal("changed snapshot confused with previous choice")
+		}
 	}
 }

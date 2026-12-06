@@ -141,7 +141,13 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				skip(channel, "выполняется отдельная сверка размеров")
 				continue
 			}
-			if retry && prior.Action != "update" {
+			// A persisted link proves that even a historical creation now
+			// addresses an existing card. Never revise an uncertain create.
+			failedSabyRead := retry && channel == "saby" && status == "failed" && progress.Stage == "hydrate" &&
+				!progress.Ambiguous && linked != "" && linked == progress.IDs.ProductID &&
+				(prior.Action == "create" || prior.Action == "update") &&
+				(prior.SabyID == "" || prior.SabyID == linked) && (prior.ExistingID == "" || prior.ExistingID == linked)
+			if retry && prior.Action != "update" && !failedSabyRead {
 				if linked != "" && progress.IDs.ProductID != linked && progress.IDs.OfferID != linked {
 					skip(channel, "связь изменилась; проверьте соответствие карточек")
 					continue
@@ -160,7 +166,7 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				skip(channel, "предыдущая отправка требует проверки; новые данные сохранены на сайте")
 				continue
 			}
-			if linked == "" || !editorSyncTargetMatches(channel, linked, prior, progress, finished) {
+			if linked == "" || !editorSyncTargetMatches(channel, linked, prior, progress, finished || failedSabyRead) {
 				skip(channel, "связь изменилась; владелец должен проверить настройку")
 				continue
 			}
@@ -175,11 +181,30 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				base = pending
 				preserveGallery = next.PreserveChannelGallery
 			}
-			updated, e := editorSyncContent(ctx, tx, base, productID, variant, channel, linked, name, description, attrs, preserveGallery)
+			updated, e := r.editorSyncContent(ctx, tx, base, productID, variant, channel, linked, name, description, attrs, preserveGallery, !finished || len(pending) > 0)
 			if e != nil {
 				return out, e
 			}
 			hash := editorPublicationFingerprint(channel, updated)
+			// A failed initial read of the confirmed Saby update has made no
+			// content write. Retry the current site gallery on the same identity.
+			if failedSabyRead && hash != oldHash {
+				var next ce.Request
+				if err = json.Unmarshal(updated, &next); err != nil {
+					return out, err
+				}
+				if fresh, ok := ce.SabyPublicationRevision(status, prior, next, progress); ok {
+					receipt, err := json.Marshal(fresh)
+					if err != nil {
+						return out, err
+					}
+					if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=$3,fingerprint=$4,pending_payload=NULL,pending_fingerprint=NULL,progress=$5,status='queued',attempts=0,lease_until=NULL,message='Проверяем актуальные фотографии сайта',next_attempt_at=NOW(),updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, updated, hash, receipt); err != nil {
+						return out, err
+					}
+					out.Queued++
+					continue
+				}
+			}
 			if retry {
 				if err = resumeEditorPublication(ctx, tx, variant, channel, status, progress, raw); err != nil {
 					return out, err
@@ -227,7 +252,7 @@ func editorSyncTargetMatches(channel, linked string, request ce.Request, progres
 	return progress.IDs.ProductID == linked
 }
 
-func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any, preserveGallery bool) ([]byte, error) {
+func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any, preserveGallery, carryTextIntent bool) ([]byte, error) {
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, variant, name, description, productID).Scan(&name, &description); err != nil {
 		return nil, err
 	}
@@ -238,6 +263,13 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		return nil, err
 	}
 	oldName, oldDescription := payload["name"], payload["description"]
+	if channel != "saby" {
+		var previous ce.Request
+		if err := json.Unmarshal(raw, &previous); err != nil {
+			return nil, err
+		}
+		editorSiteTextIntent(payload, previous, name, description, carryTextIntent)
+	}
 	payload["action"], payload["existingId"] = "update", linked
 	// A completed repair authorizes only its original resolve operation. A
 	// later content-only save targets the newly confirmed binding.
@@ -266,7 +298,18 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 	images := []string{}
 	var err error
 	config, _ := payload["channel"].(map[string]any)
-	if _, explicit := config["gallery"].([]any); explicit {
+	if channel == "saby" {
+		images, err = editorSitePhotos(ctx, tx, productID, variant, r.editorSiteURL, 0)
+		if err != nil {
+			return nil, err
+		}
+		if config == nil {
+			config = make(map[string]any)
+			payload["channel"] = config
+		}
+		config["gallery"] = images
+		delete(payload, "preserveChannelGallery")
+	} else if _, explicit := config["gallery"].([]any); explicit {
 		var stored ce.Request
 		if err := json.Unmarshal(raw, &stored); err != nil {
 			return nil, err
@@ -282,7 +325,7 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		}
 	} else {
 		seen := map[string]bool{}
-		rows, err := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id=$2 OR p.variant_id IS NULL AND ($3::text<>'saby' OR NOT EXISTS(SELECT 1 FROM product_variants WHERE id=$2 AND site_gallery_explicit))) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, variant, channel)
+		rows, err := tx.Query(ctx, `SELECT COALESCE(m.large_url,p.object_key) FROM product_media p LEFT JOIN media_mirror m ON m.source_url=p.object_key WHERE p.product_id=$1 AND (p.variant_id=$2 OR p.variant_id IS NULL) ORDER BY (p.variant_id IS NULL AND p.is_primary<>0) DESC,p.is_primary DESC,p.sort_order,p.id`, productID, variant)
 		if err != nil {
 			return nil, err
 		}
@@ -314,4 +357,18 @@ func editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, va
 		payload["packaging"] = ce.Packaging{Season: season, Length: length, Width: width, Height: height, Weight: weight}
 	}
 	return json.Marshal(payload)
+}
+
+// These flags describe a change to the inherited site text for this publication,
+// independently of the persistent per-channel overrides. Carry unconfirmed edits
+// into replacement snapshots when another field changes before dispatch.
+func editorSiteTextIntent(payload map[string]any, previous ce.Request, name, description string, carry bool) {
+	delete(payload, "applySiteName")
+	delete(payload, "applySiteDescription")
+	if previous.Name != name || carry && previous.ApplySiteName {
+		payload["applySiteName"] = true
+	}
+	if previous.Description != description || carry && previous.ApplySiteDescription {
+		payload["applySiteDescription"] = true
+	}
 }
