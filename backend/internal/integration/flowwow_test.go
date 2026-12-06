@@ -515,6 +515,24 @@ func TestFoundFlowwowArticleKeepsItsOwnTextsAndUnknownProperties(t *testing.T) {
 	if err != nil || remote.Name != name || remote.Description != desc {
 		t.Fatalf("channel content missing: %+v %v", remote, err)
 	}
+	// Further saves inherit the remote text until that particular site field changes.
+	r.Channel.Name, r.Channel.Description = nil, nil
+	r.Description = "Новое описание на сайте"
+	for _, changeDescription := range []bool{false, true} {
+		r.ApplySiteDescription = changeDescription
+		p = ce.Progress{}
+		for range 3 {
+			advance()
+		}
+		want := desc
+		if changeDescription {
+			want = r.Description
+		}
+		remote, err = c.find(t.Context(), r.SKU, "")
+		if err != nil || remote == nil || remote.Name != name || remote.Description != want {
+			t.Fatalf("changed description %t: %+v %v", changeDescription, remote, err)
+		}
+	}
 	m := c.client.Transport.(*flowwowMockTransport)
 	card := m.cards[r.SKU]
 	card.Properties["retiredProperty"] = "retained"

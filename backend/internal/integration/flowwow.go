@@ -454,10 +454,10 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			}
 		} else {
 			if remote != nil {
-				if r.Channel.Name == nil {
+				if r.Channel.Name == nil && !r.ApplySiteName {
 					r.Name = remote.Name
 				}
-				if r.Channel.Description == nil {
+				if r.Channel.Description == nil && !r.ApplySiteDescription {
 					r.Description = remote.Description
 				}
 				p.FlowwowSubmittedText = &ce.FlowwowSubmittedText{Name: r.Name, Description: r.Description}

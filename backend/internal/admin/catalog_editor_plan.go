@@ -866,6 +866,13 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if priorErr != nil && priorErr != pgx.ErrNoRows {
 				return priorErr
 			}
+			if channel != "saby" && action == "update" && priorMode == mode && priorErr == nil {
+				var previous catalogeditor.Request
+				finished := priorStatus == "synced" || priorStatus == "linked" || priorStatus == "created" || priorStatus == "simulated"
+				if json.Unmarshal(priorPayload, &previous) == nil && previous.ProductID == productID && previous.VariantID == v.VariantID && editorSyncTargetMatches(channel, existing, previous, priorProgress, finished) {
+					editorSiteTextIntent(payload, previous, productName, description, !finished)
+				}
+			}
 			if channel != "saby" && ch.Gallery != nil {
 				var previous catalogeditor.Request
 				resumingTarget := action == "update" && priorMode == mode && priorErr == nil && json.Unmarshal(priorPayload, &previous) == nil &&
@@ -997,7 +1004,7 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 		}
 	}
 	if channel != "saby" {
-		for _, key := range []string{"action", "existingId", "schema", "saby", "sabyId", "sabyUUID", "actorId", "barcode", "preserveChannelGallery"} {
+		for _, key := range []string{"action", "existingId", "schema", "saby", "sabyId", "sabyUUID", "actorId", "barcode", "preserveChannelGallery", "applySiteName", "applySiteDescription"} {
 			delete(fingerprintPayload, key)
 		}
 		if c, ok := fingerprintPayload["channel"].(map[string]any); ok {

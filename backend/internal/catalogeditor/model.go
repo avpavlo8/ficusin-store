@@ -327,6 +327,8 @@ type WBInitialPrice struct {
 func (price WBInitialPrice) SellerMinor() int64 { return price.BaseRubles * (100 - price.Discount) }
 
 type Request struct {
+	ApplySiteName           bool                 `json:"applySiteName,omitempty"`
+	ApplySiteDescription    bool                 `json:"applySiteDescription,omitempty"`
 	PreserveChannelGallery  bool                 `json:"preserveChannelGallery,omitempty"`
 	WBInitialPrice          *WBInitialPrice      `json:"wbInitialPrice,omitempty"`
 	OzonUnlistedAttributes  []map[string]any     `json:"ozonUnlistedAttributes,omitempty"`
