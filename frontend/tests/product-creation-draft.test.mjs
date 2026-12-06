@@ -7,15 +7,13 @@ import {
 } from "../src/productCreationDraft.ts";
 
 test("current drafts and old Saby journals retain useful content and canonical IDs", (t) => {
-  let stored;
+  const values = new Map();
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: {
-      getItem: () => stored ?? null,
-      setItem: (_, value) => {
-        stored = value;
-      },
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
     },
   });
   t.after(() => {
@@ -40,16 +38,19 @@ test("current drafts and old Saby journals retain useful content and canonical I
     ozon: { price: "4321.45" },
     saby: { mode: "link", selected: { id: "retired-ui-id", code: "OLD" }, initialStock: "999" },
   };
-  stored = JSON.stringify({
-    ...emptyProductDraft(),
-    version: 1,
-    name: "Сохранённое растение",
-    media,
-    variants: [variant],
-    selectedVariantId: "variant-10",
-    saby: variant.saby,
-    channelTab: "wb",
-  });
+  values.set(
+    "ficusin:product-creation-draft:v1",
+    JSON.stringify({
+      ...emptyProductDraft(),
+      version: 1,
+      name: "Сохранённое растение",
+      media,
+      variants: [variant],
+      selectedVariantId: "variant-10",
+      saby: variant.saby,
+      channelTab: "wb",
+    }),
+  );
   const restored = loadProductDraft();
   assert.equal(restored.error, "");
   assert.equal(restored.draft.name, "Сохранённое растение");

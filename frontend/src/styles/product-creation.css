@@ -1568,30 +1568,49 @@
 }
 
 .editor-channel-covers {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  min-width: 0;
-  gap: 0.6rem;
-}
-.editor-channel-covers > button {
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
   display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
-  text-align: left;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
-.editor-channel-covers > button span {
-  font-size: 0.82em;
+#gallery-cover-label {
+  flex-basis: 100%;
+  font-weight: 600;
 }
-.editor-channel-covers > button[aria-pressed="true"],
+.editor-cover-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0.35rem 0.7rem 0.35rem 0.45rem;
+  border: 1px solid #cbd6cc;
+  border-radius: 0.75rem;
+  background: white;
+  color: #284534;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.editor-cover-control .catalog-channel img {
+  width: 26px;
+  height: 26px;
+}
+.editor-cover-control:hover:enabled,
+.editor-cover-control[aria-pressed="true"] {
+  border-color: #347452;
+  background: #edf5ee;
+}
+.editor-cover-control:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.editor-cover-control:focus-visible,
 .editor-photo-thumb[aria-pressed="true"] {
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
 .editor-cover-choice {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1610,4 +1629,34 @@
 .editor-photo-thumb[aria-pressed] {
   cursor: pointer;
   touch-action: manipulation;
+}
+
+.editor-model-picker > input {
+  width: 100%;
+  padding-inline-end: 2rem;
+}
+.editor-model-picker::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0.9rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  border: solid #596a5d;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+.editor-model-picker .editor-reference-options {
+  position: absolute;
+  z-index: 4;
+  inset-inline: 0;
+  top: 100%;
+  max-height: min(15rem, 32dvh);
+  overscroll-behavior: contain;
+  box-shadow: 0 6px 16px #203d2d18;
+}
+.editor-model-picker [data-active] {
+  outline: 2px solid #347452;
+  outline-offset: -2px;
 }

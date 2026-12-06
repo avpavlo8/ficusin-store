@@ -96,38 +96,55 @@ func publicationPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, r 
 	return matcher.photoWriteIssue(ctx, actual, s)
 }
 
+const wbGalleryRecovery = "Откройте карточку товара заново, проверьте актуальные фото Wildberries и сохраните нужную галерею."
+
 // Before any replacement, compare the live remote identity and images with
 // what the manager saw. A previous successful write can already be visible.
-func galleryReplacementConflict(ctx context.Context, matcher *catalogPhotoMatcher, r ce.Request, s ce.Progress, ids ce.RemoteIDs) string {
+func galleryReplacementConflict(ctx context.Context, matcher *catalogPhotoMatcher, r ce.Request, s ce.Progress, ids ce.RemoteIDs) (string, error) {
 	if r.Channel.Gallery == nil || r.PreserveChannelGallery {
-		return ""
+		return "", nil
 	}
 	if r.Channel.GalleryBase == nil && (r.Action == "updating" || r.Action == "link" || r.Action == "update" || r.Action == "resolve") {
-		return "Перед заменой галереи откройте текущую карточку площадки и проверьте её фотографии."
+		return "Перед заменой галереи откройте текущую карточку площадки и проверьте её фотографии.", nil
 	}
 	if ids.Gallery == nil || ids.Gallery.Incomplete {
-		return "Площадка не вернула полный список фото. Обновите карточку перед заменой галереи."
+		return "Площадка не вернула полный список фото. Обновите карточку перед заменой галереи.", nil
 	}
 	before := s.GalleryBefore
 	if base := r.Channel.GalleryBase; base != nil {
 		if base.ProductID != ids.ProductID || base.OfferID != ids.OfferID {
-			return "Изменилась привязка галереи. Откройте актуальную карточку площадки."
+			return "Изменилась привязка галереи. Откройте актуальную карточку площадки.", nil
 		}
 		before = &base.Photos
 	}
+	var changedPosition int
 	if before != nil && slices.Equal(*before, ids.Gallery.Photos) {
 		base := r.Channel.GalleryBase
 		if base == nil || base.PhotoSources == nil || len(*before) == 0 {
-			return ""
+			return "", nil
 		}
-		if matcher.matchesWBPhotoSnapshot(ctx, base.PhotoSources, ids.Gallery.Photos) {
-			return ""
+		position, err := matcher.changedWBPhoto(ctx, base.PhotoSources, ids.Gallery.Photos)
+		if err != nil {
+			return "", err
+		}
+		changedPosition = position
+		if position == 0 {
+			return "", nil
 		}
 	}
 
 	issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, s)
 	if err == nil && issue == "" {
-		return ""
+		return "", nil
 	}
-	return "Галерея площадки изменилась. Откройте актуальные фото и повторите выбор."
+	if matcher.wildberries {
+		if err != nil {
+			return "", err
+		}
+		if changedPosition != 0 {
+			return fmt.Sprintf("Фото Wildberries №%d изменилось после выбора галереи. %s", changedPosition, wbGalleryRecovery), nil
+		}
+		return "Галерея Wildberries изменилась после выбора. " + wbGalleryRecovery, nil
+	}
+	return "Галерея площадки изменилась. Откройте актуальные фото и повторите выбор.", nil
 }

@@ -84,6 +84,9 @@ import type { AdminVariant } from "./AdminPim";
 import type { ProductMedia } from "./adminTypes";
 import {
   draftStorageKey,
+  draftResetKey,
+  draftGeneration,
+  discardProductDraft,
   loadProductDraft,
   loadEditorDraft,
   saveProductDraft,
@@ -167,6 +170,14 @@ export function ProductCreationPage({
   const storageKey = product
     ? `ficusin:product-edit-draft:v2:${accountId}:${product.id}`
     : draftStorageKey;
+  const [generation] = useState(() => {
+    try {
+      return draftGeneration(storageKey);
+    } catch {
+      return null;
+    }
+  });
+  const discarding = useRef(false);
   const [initial] = useState(() => {
     if (!product) return loadProductDraft(storageKey, emptyProductDraft());
     return loadEditorDraft(
@@ -297,7 +308,12 @@ export function ProductCreationPage({
   const serverVariantMedia = useRef(new Map<number, ProductMedia[]>());
   const update = useCallback(
     (patch: Partial<ProductCreationDraft>) => {
-      if (writeBlocked.current || pendingRef.current) return false;
+      if (writeBlocked.current || pendingRef.current || discarding.current) return false;
+      try {
+        if (draftGeneration(storageKey) !== generation) return false;
+      } catch {
+        /* Report a failed journal write below. */
+      }
       const next = { ...latest.current, ...patch, updatedAt: new Date().toISOString() };
       const previousRevision = latest.current.baseRevision;
       const previousSaveId = latest.current.pendingSave?.saveId;
@@ -315,7 +331,7 @@ export function ProductCreationPage({
               return false;
           }
         }
-        saveProductDraft(next, storageKey);
+        if (!saveProductDraft(next, storageKey, generation)) return false;
         setSaveError("");
         return true;
       } catch {
@@ -323,11 +339,20 @@ export function ProductCreationPage({
         return false;
       }
     },
-    [storageKey],
+    [storageKey, generation],
   );
   useEffect(() => {
     const receive = (event: StorageEvent) => {
-      if (productId) return; // Open tabs keep the version and values they actually read.
+      if (
+        event.key === draftResetKey(storageKey) &&
+        event.newValue !== generation &&
+        !pendingRef.current
+      ) {
+        discarding.current = true;
+        location.reload();
+        return;
+      }
+      if (discarding.current || productId) return; // Open tabs keep the version and values they actually read.
       if (event.key !== storageKey || !event.newValue) return;
       const data = loadProductDraft(storageKey);
       if (data.error) {
@@ -341,7 +366,7 @@ export function ProductCreationPage({
     };
     window.addEventListener("storage", receive);
     return () => window.removeEventListener("storage", receive);
-  }, [storageKey, productId]);
+  }, [storageKey, productId, generation]);
   useEffect(() => {
     let active = true;
     api<{ categories: Category[] }>("/api/v1/admin/categories", {
@@ -523,6 +548,7 @@ export function ProductCreationPage({
   useEffect(() => {
     if (!saveError && !mediaBusy && !saving) return;
     const protect = (event: BeforeUnloadEvent) => {
+      if (discarding.current) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -1148,6 +1174,35 @@ export function ProductCreationPage({
     url.searchParams.delete("step");
     history.replaceState(null, "", url.pathname + url.search);
   };
+  const discard = async () => {
+    if (saving || mediaBusy || pendingRef.current || discarding.current) return;
+    const createdId = !productId && latest.current.remoteCreatedProductId;
+    const message =
+      productId || createdId
+        ? "Отменить несохранённые изменения и открыть последнюю сохранённую версию товара?"
+        : "Отменить несохранённые изменения и открыть пустую карточку нового товара?";
+    if (!window.confirm(message)) return;
+    discarding.current = true;
+    try {
+      await discardProductDraft(storageKey, generation);
+    } catch (error) {
+      discarding.current = false;
+      setSaveError((error as Error).message || "Не удалось очистить локальный черновик.");
+      return;
+    }
+    if (createdId) location.assign(`/admin?section=products&product=${createdId}`);
+    else location.reload();
+  };
+  const discardButton = (
+    <button
+      type="button"
+      className="admin-action"
+      disabled={saving || mediaBusy}
+      onClick={() => void discard()}
+    >
+      Отменить изменения
+    </button>
+  );
   const close = () => {
     if (mediaBusy || saving) return;
     if (update({})) onClose();
@@ -2023,6 +2078,7 @@ export function ProductCreationPage({
     }
   };
   async function submitEditor(approvedPrices?: EditorPricePreview) {
+    if (discarding.current) return;
     setSaving(true);
     try {
       const { validateEditorSubmission } = await import("./editorRequiredAttributes");
@@ -2193,6 +2249,7 @@ export function ProductCreationPage({
     return (
       <div className="product-creation-page editor-page">
         <p role="alert">{saveError || initial.error}</p>
+        {discardButton}
         <button type="button" className="admin-action" onClick={onClose}>
           Закрыть редактор
         </button>
@@ -2203,6 +2260,7 @@ export function ProductCreationPage({
       <div className="product-creation-page editor-page">
         <h1>{draft.name}</h1>
         <p>У товара нет рабочих вариантов.</p>
+        {discardButton}
         {canManage && (
           <button type="button" className="admin-primary" onClick={addVariant}>
             Добавить вариант
@@ -2302,6 +2360,7 @@ export function ProductCreationPage({
           </p>
         </div>
         <div className="editor-heading-actions">
+          {discardButton}
           <span role="status">
             {saveError
               ? "Не сохранено"

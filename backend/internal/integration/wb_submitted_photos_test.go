@@ -125,11 +125,11 @@ func TestWBSubmittedPhotosSurviveNumberedSlotReassignment(t *testing.T) {
 	// Seller changed an unrelated slot after the baseline. Only the exact submitted result qualifies.
 	changed := ce.RemoteIDs{ProductID: ids.ProductID, OfferID: ids.OfferID, Gallery: &ce.RemoteGallery{Photos: []string{slot1, "https://basket-02.wbbasket.ru/other.webp"}}}
 	files[changed.Gallery.Photos[1]] = files[slot2]
-	if conflict := galleryReplacementConflict(t.Context(), pub.galleryMatcher("wb"), request, receipt, changed); conflict != "" {
+	if conflict, err := galleryReplacementConflict(t.Context(), pub.galleryMatcher("wb"), request, receipt, changed); err != nil || conflict != "" {
 		t.Fatal(conflict)
 	}
 	files[changed.Gallery.Photos[1]] = files[slot1]
-	if conflict := galleryReplacementConflict(t.Context(), pub.galleryMatcher("wb"), request, receipt, changed); conflict == "" {
+	if conflict, err := galleryReplacementConflict(t.Context(), pub.galleryMatcher("wb"), request, receipt, changed); err != nil || conflict == "" {
 		t.Fatal("accepted changed gallery")
 	}
 }
