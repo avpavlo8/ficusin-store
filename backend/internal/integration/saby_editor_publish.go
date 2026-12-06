@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -162,7 +163,13 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		}
 		// A queued create can inherit a verified card ID from the previous
 		// revision. Its gallery then follows the same rules as any linked card.
-		if !native.Created {
+		if r.Channel.Gallery != nil {
+			gallery, err := p.sabyOrderedGallery(ctx, card, r.Images)
+			if err != nil {
+				return result("needs_attention", err.Error())
+			}
+			native.Gallery = &gallery
+		} else if !native.Created {
 			gallery, err := p.sabyEditorGalleryChanges(ctx, card.value("ImageData"), s.SitePhotos, r.Images)
 			if err != nil {
 				return ce.Result{Progress: s}, err
@@ -404,6 +411,9 @@ func validateSabyEditorPublishRequest(r ce.Request) error {
 	if err := validateSabyEditorEAN13(r.Barcode); err != nil {
 		return err
 	}
+	if r.Channel.Gallery != nil && !slices.Equal(*r.Channel.Gallery, r.Images) {
+		return errors.New("Заказанный состав фотографий СБИС отличается от публичной галереи размера")
+	}
 	if r.Action != "update" && len(r.Images) > 30 {
 		return errors.New("Для СБИС можно добавить до 30 фотографий")
 	}
@@ -500,6 +510,10 @@ func sabyEditorPreparedProblem(native sabyEditorPublishState, r ce.Request, id s
 	}
 	if native.Gallery != nil {
 		photosPrepared = len(native.Images) == len(native.Gallery.Added) && len(native.ImageIDs) >= len(native.Images)
+	}
+	if r.Channel.Gallery != nil && !r.ProcurementMeasurements {
+		photosPrepared = native.Gallery != nil && native.Gallery.Order != nil &&
+			len(native.ImageIDs) == len(r.Images) && len(native.Images) == len(native.Gallery.Added)
 	}
 	if r.ProcurementMeasurements {
 		prepared, err := parseSabyEditorNativeRecord(native.PreparedData)

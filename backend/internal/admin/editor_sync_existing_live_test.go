@@ -134,7 +134,7 @@ func TestManagerExistingEditorSyncOnLiveDatabase(t *testing.T) {
 	}
 	// Saby uses the canonical numeric identity, its UUID proof, and the pot
 	// suffix while retaining category/folder and price from the active plan.
-	sabyID := "editor-sync-saby-" + tag
+	sabyID := fmt.Sprint(3000000000000 + variant)
 	exec(`UPDATE product_variants SET saby_id=$2 WHERE id=$1`, variant, sabyID)
 	prior.Action, prior.ExistingID, prior.SabyID = "update", sabyID, sabyID
 	prior.SabyUUID = "1a034658-824a-4000-8000-000000000001"
@@ -150,6 +150,43 @@ func TestManagerExistingEditorSyncOnLiveDatabase(t *testing.T) {
 	}
 	if updated.Action != "update" || updated.ExistingID != sabyID || updated.SabyID != sabyID || updated.SabyUUID != prior.SabyUUID || updated.Name != product.Name+" D13" || updated.Description != "Newer content" || updated.Saby.Category.ID != "1041" || updated.Saby.Folder.ID != "3333" || updated.PriceMinor != 10000 {
 		t.Fatalf("unsafe Saby update: %+v", updated)
+	}
+	if updated.Channel.Gallery == nil || len(*updated.Channel.Gallery) != 0 || len(updated.Images) != 0 {
+		t.Fatalf("the size only contains a video, expected an explicitly empty Saby gallery, got %+v", updated)
+	}
+	// A manager's Save after a failed hydrate takes the latest site media,
+	// preserving the known native ID without replaying the obsolete image list.
+	exec(`INSERT INTO product_media(product_id,variant_id,object_key,sort_order) VALUES($1,$2,'https://example.test/actual.jpg',2)`, product.ID, variant)
+	for _, action := range []string{"update", "create"} {
+		old := updated
+		old.Action = action
+		if action == "create" {
+			old.ExistingID = ""
+			old.SabyID = ""
+		}
+		oldRaw, err := json.Marshal(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE catalog_editor_publications SET status='failed',payload=$3,fingerprint=$4,progress=jsonb_build_object('stage','hydrate','ids',jsonb_build_object('productId',$2::text,'offerId','known-code','uuid',$5::text)) WHERE variant_id=$1 AND channel='saby'`, variant, sabyID, oldRaw, editorPublicationFingerprint("saby", oldRaw), prior.SabyUUID)
+		var revision int64
+		var saveID string
+		if err = pool.QueryRow(ctx, "SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1", product.ID).Scan(&revision, &saveID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = repo.CommitEditor(ctx, manager, product.ID, EditorCommit{SaveID: saveID, Base: &revision}); err != nil {
+			t.Fatal(err)
+		}
+		var fresh ce.Request
+		var receipt ce.Progress
+		var pendingPhoto bool
+		if err = pool.QueryRow(ctx, "SELECT payload,progress,pending_payload IS NOT NULL,status FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'", variant).Scan(&fresh, &receipt, &pendingPhoto, &status); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"https://example.test/actual.jpg"}
+		if status != "queued" || pendingPhoto || receipt.Stage != "hydrate" || receipt.IDs.ProductID != sabyID || receipt.IDs.UUID != prior.SabyUUID || fresh.ExistingID != sabyID || fresh.Action != "update" || fresh.Channel.Gallery == nil || !reflect.DeepEqual(*fresh.Channel.Gallery, want) || !reflect.DeepEqual(fresh.Images, want) {
+			t.Fatalf("stale Saby retry: status=%s pending=%v progress=%+v request=%+v", status, pendingPhoto, receipt, fresh)
+		}
 	}
 	exec(`UPDATE product_variants SET archived_at=NOW() WHERE id=$1`, variant)
 	result, err = repo.SyncExistingEditorPlan(ctx, manager, product.ID)

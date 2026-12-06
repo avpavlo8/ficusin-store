@@ -372,6 +372,8 @@ const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
 const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
 type Progress struct {
+	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
+	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`
 	WBSubmittedDocumentFlag *bool              `json:"wbSubmittedDocumentFlag,omitempty"`
 	GalleryBefore           *[]string          `json:"galleryBefore,omitempty"`
 	PhotoOrderSnapshot      json.RawMessage    `json:"photoOrderSnapshot,omitempty"`

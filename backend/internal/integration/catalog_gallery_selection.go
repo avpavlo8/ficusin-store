@@ -22,11 +22,14 @@ func orderedPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, wanted
 		return fmt.Sprintf("В карточке %d фото, ожидалось %d", len(actual), len(wanted)), nil
 	}
 	for i, source := range wanted {
+		if matcher.wildberries && !matcher.exactURLs && wbPhotoSlotURL(source) {
+			return fmt.Sprintf("Нет сохранённого исходника фото №%d до изменения галереи Wildberries", i+1), nil
+		}
 		if source == actual[i] {
 			continue
 		}
 		issue := fmt.Sprintf("Площадка пока не подтвердила фото №%d в выбранном порядке", i+1)
-		if slices.Contains(wanted, actual[i]) {
+		if !matcher.wildberries && slices.Contains(wanted, actual[i]) {
 			return issue, nil
 		}
 		matches, err := matcher.matches(ctx, source, actual[i:i+1])
@@ -38,7 +41,19 @@ func orderedPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, wanted
 }
 
 func publicationPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, r ce.Request, actual []string, s ce.Progress) (string, error) {
+	if matcher.wildberries && len(s.WBSubmittedPhotos) > 0 {
+		return orderedPhotoIssue(ctx, matcher, s.WBSubmittedPhotos, actual)
+	}
 	if r.Channel.Gallery != nil && !r.PreserveChannelGallery {
+		// Previously submitted receipts have no independent copy for a native slot.
+		// This also covers a WB CDN alias that was present in the editor baseline.
+		if matcher.wildberries && !matcher.exactURLs && r.Channel.GalleryBase != nil {
+			for i, source := range r.Images {
+				if !wbPhotoSlotURL(source) && slices.Contains(r.Channel.GalleryBase.Photos, source) && slices.Contains(actual, source) {
+					return fmt.Sprintf("Нет сохранённого исходника фото №%d до изменения галереи Wildberries", i+1), nil
+				}
+			}
+		}
 		return orderedPhotoIssue(ctx, matcher, r.Images, actual)
 	}
 	return matcher.photoWriteIssue(ctx, actual, s)
@@ -67,7 +82,7 @@ func galleryReplacementConflict(ctx context.Context, matcher *catalogPhotoMatche
 		return ""
 	}
 
-	issue, err := orderedPhotoIssue(ctx, matcher, r.Images, ids.Gallery.Photos)
+	issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, s)
 	if err == nil && issue == "" {
 		return ""
 	}

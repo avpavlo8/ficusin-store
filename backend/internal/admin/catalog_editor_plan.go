@@ -708,6 +708,13 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					}
 				}
 			}
+			if channel == "saby" && action != "link" {
+				channelImages, err = editorSitePhotos(ctx, tx, productID, v.VariantID, r.editorSiteURL, 0)
+				if err != nil {
+					return err
+				}
+				ch.Gallery = &channelImages
+			}
 			if channel == "wb" && action == "link" && ch.ExcludeDocuments != nil {
 				ch.UpdateLinkedContent = true
 			}
@@ -835,7 +842,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if priorErr != nil && priorErr != pgx.ErrNoRows {
 				return priorErr
 			}
-			if ch.Gallery != nil {
+			if channel != "saby" && ch.Gallery != nil {
 				var previous catalogeditor.Request
 				resumingTarget := action == "update" && priorMode == mode && priorErr == nil && json.Unmarshal(priorPayload, &previous) == nil &&
 					sameEditorGallery(ch, previous.Channel) &&
@@ -947,6 +954,11 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 	fingerprintPayload := map[string]any{}
 	_ = json.Unmarshal(raw, &fingerprintPayload)
 	if channel == "saby" {
+		// Reconcile old append-only receipts once, even when site photos did
+		// not change. Images already encode the ordered contents.
+		if ch, ok := fingerprintPayload["channel"].(map[string]any); ok && ch["gallery"] != nil {
+			fingerprintPayload["replaceSiteGallery"] = true
+		}
 		for _, key := range []string{"action", "existingId", "sabyId", "sabyUUID", "actorId", "marketplace", "channel", "ozonPrice", "wbPrice", "vat", "season"} {
 			delete(fingerprintPayload, key)
 		}

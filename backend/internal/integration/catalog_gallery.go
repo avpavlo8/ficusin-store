@@ -109,7 +109,7 @@ func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
 
 // The mock seller returns submitted URLs verbatim. It never fetches or rehosts photos.
 func (p *CatalogPublisher) galleryMatcher(channel string) *catalogPhotoMatcher {
-	m := newCatalogPhotoMatcher(nil)
+	m := newCatalogPhotoMatcher(p.photoClient)
 	m.wildberries = channel == "wb"
 	m.exactURLs = p.Mock
 	return m

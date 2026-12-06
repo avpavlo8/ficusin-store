@@ -27,8 +27,8 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 	matcher := p.galleryMatcher(channel)
 	var changes catalogGalleryChanges
 	var added []string
-	if r.Channel.Gallery != nil && !r.PreserveChannelGallery {
-		issue, err := orderedPhotoIssue(ctx, matcher, r.Images, ids.Gallery.Photos)
+	if len(s.WBSubmittedPhotos) > 0 && channel == "wb" || r.Channel.Gallery != nil && !r.PreserveChannelGallery {
+		issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, s)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}

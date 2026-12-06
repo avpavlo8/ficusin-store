@@ -74,8 +74,20 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 			return nil, nil, err
 		}
 	}
-	if (state.Created && len(r.Images) == 0) || (state.Gallery != nil && !state.Gallery.changed()) {
+	if (state.Created && len(r.Images) == 0 && r.Channel.Gallery == nil) || (state.Gallery != nil && !state.Gallery.changed()) {
 		return fields, nil, nil
+	}
+	if state.Gallery != nil && state.Gallery.Order != nil {
+		current, err := sabyGalleryBaseHash(card)
+		if err != nil || current != state.Gallery.BaseHash {
+			return nil, nil, errors.New("Галерея СБИС изменилась во время подготовки фотографий. Обновите карточку")
+		}
+		images, ids, err := sabyOrderedImageData(card.value("ImageData"), state.Images, *state.Gallery.Order)
+		if err != nil {
+			return nil, nil, err
+		}
+		fields["ImageData"] = images
+		return fields, ids, nil
 	}
 	images, ids, err := sabyEditorImageDataWithDelta(card.value("ImageData"), state.Images, state.Gallery)
 	if err != nil {
@@ -285,7 +297,7 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 			return errors.New("СБИС не подтвердил цену выбранного прайс-листа")
 		}
 	}
-	if (state.Created && len(r.Images) == 0) || (state.Gallery != nil && !state.Gallery.changed()) {
+	if (state.Created && len(r.Images) == 0 && r.Channel.Gallery == nil) || (state.Gallery != nil && !state.Gallery.changed()) {
 		return nil
 	}
 	images, err := parseSabyEditorNativeRecordSet(card.value("ImageData"))
