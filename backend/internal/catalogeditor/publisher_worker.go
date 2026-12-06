@@ -481,7 +481,8 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
 	}
-	if result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
+	galleryConflict := channel == "wb" && result.Status == "needs_attention" && result.Progress.Stage == GalleryConflictStage
+	if galleryConflict || result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
 		var pendingRaw []byte
 		err := tx.QueryRow(ctx, `SELECT pending_payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND pending_fingerprint IS NOT NULL`, variant, channel).Scan(&pendingRaw)
 		if err != nil && err != pgx.ErrNoRows {
@@ -500,7 +501,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			if nextProgress, ready := PendingPublicationProgress(channel, result.Status, request, next, result.Progress); ready {
 				nextProgress.SitePhotos = CarrySitePhotos(channel, result.Status, request, next, result.Progress)
 				progressRaw, _ := json.Marshal(nextProgress)
-				if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,progress=$3,status='prepared',message='Сохранены новые изменения, ожидают отправки',pending_payload=NULL,pending_fingerprint=NULL,next_attempt_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, progressRaw); e != nil {
+				if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,progress=$3,attempts=CASE WHEN $4 THEN 0 ELSE attempts END,status='prepared',message='Сохранены новые изменения, ожидают отправки',pending_payload=NULL,pending_fingerprint=NULL,next_attempt_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, progressRaw, galleryConflict); e != nil {
 					return e
 				}
 			}

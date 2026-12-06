@@ -1,5 +1,19 @@
 package catalogeditor
 
+import "slices"
+
+// SameGallery compares an explicit selection and the remote snapshot used to authorize it.
+func (a Channel) SameGallery(b Channel) bool {
+	if a.Gallery == nil || b.Gallery == nil || !slices.Equal(*a.Gallery, *b.Gallery) {
+		return false
+	}
+	x, y := a.GalleryBase, b.GalleryBase
+	if x == nil || y == nil {
+		return x == y
+	}
+	return x.ProductID == y.ProductID && x.OfferID == y.OfferID && slices.Equal(x.Photos, y.Photos)
+}
+
 // PendingPublicationProgress promotes a saved revision only after the old
 // operation is finished, or before any uncertain creation could have occurred.
 // A rejected Ozon draft retains its creation proof and starts with a read.
@@ -18,6 +32,26 @@ func PendingPublicationProgress(channel, status string, previous, next Request, 
 			return Progress{}, false
 		}
 		return SabyPublicationRevision(status, previous, next, receipt)
+	}
+	if status == "needs_attention" && channel == "wb" && receipt.Stage == GalleryConflictStage {
+		oldGallery := previous.Channel
+		if receipt.UpdateRequest != nil {
+			oldGallery = receipt.UpdateRequest.Channel
+		}
+		base := next.Channel.GalleryBase
+		ids := receipt.IDs
+		// A replacement saved during the old read must go through a fresh
+		// update against the same card and its manager-approved baseline.
+		if receipt.Ambiguous || receipt.ReapplyPayload || next.Action != "update" ||
+			next.PackagingOnly || next.ProcurementMeasurements || next.Price != nil || next.WBInitialPrice != nil ||
+			next.PreserveChannelGallery || next.Channel.SameGallery(oldGallery) || next.Channel.Gallery == nil || len(*next.Channel.Gallery) == 0 ||
+			base == nil || base.Photos == nil || ids.ProductID == "" || ids.OfferID == "" ||
+			next.ExistingID != ids.ProductID || base.ProductID != ids.ProductID ||
+			next.SellerArticle("wb") != ids.OfferID || base.OfferID != ids.OfferID ||
+			!slices.Equal(next.Images, *next.Channel.Gallery) {
+			return Progress{}, false
+		}
+		return Progress{}, true
 	}
 	if status == "created" || status == "synced" || status == "linked" {
 		return Progress{}, true

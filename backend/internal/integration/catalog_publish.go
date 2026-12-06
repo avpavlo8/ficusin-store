@@ -548,6 +548,17 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if ch == "wb" && !p.Mock {
+		if warning := wbReceiptPhotoWarning(r, s); warning != "" {
+			h := s.UpdateRequest
+			if h != nil && h.Action == "updating" && h.Price == nil && h.WBInitialPrice == nil && !h.PackagingOnly && !h.ProcurementMeasurements &&
+				!s.Ambiguous && !s.ReapplyPayload && s.IDs.ProductID != "" && h.ExistingID == s.IDs.ProductID &&
+				s.IDs.OfferID != "" && h.SellerArticle("wb") == s.IDs.OfferID && s.PhotoCount != nil {
+				s.Stage = ce.GalleryConflictStage
+			}
+			return ce.Result{Progress: s, Status: "needs_attention", Message: warning}, nil
+		}
+	}
 	if ch == "wb" && s.Stage == ce.WBLinkedGalleryReadback {
 		return p.verifyLinkedWBGallery(ctx, s)
 	}

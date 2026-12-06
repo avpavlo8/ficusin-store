@@ -80,6 +80,33 @@ func TestPendingWBRevisionRunsAfterDefinitivePreflightFailureOnLocalDatabase(t *
 		t.Fatal("mock protocol leaked a production link")
 	}
 
+	// A correction can arrive while a legacy update is still verifying a WB slot.
+	// The receipt names the same remote card and the next request has a new source.
+	target := progress.IDs
+	slot := []string{"https://wb.example/slot/1"}
+	original := []string{"https://site.example/plant.jpg"}
+	oldUpdate := next
+	oldUpdate.Action, oldUpdate.ExistingID = "update", target.ProductID
+	oldUpdate.Images, oldUpdate.Channel.Gallery = slot, &slot
+	oldUpdate.Channel.GalleryBase = &ce.GalleryBaseline{ProductID: target.ProductID, OfferID: target.OfferID, Photos: slot}
+	replacement := oldUpdate
+	replacement.Images, replacement.Channel.Gallery = original, &original
+	hydrated := oldUpdate
+	hydrated.Action = "updating"
+	oldUpdateRaw, _ := json.Marshal(oldUpdate)
+	replacementRaw, _ := json.Marshal(replacement)
+	_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET payload=$2,fingerprint='slot',progress='{}',status='prepared',pending_payload=$3,pending_fingerprint='original',attempts=8,next_attempt_at=NOW() WHERE variant_id=$1 AND channel='wb'`, variant, oldUpdateRaw, replacementRaw)
+	must(err)
+	blocked := editorPublisherFunc(func(_ context.Context, _ string, _ ce.Request, _ ce.Progress) (ce.Result, error) {
+		return ce.Result{Status: "needs_attention", Progress: ce.Progress{Stage: ce.GalleryConflictStage, UpdateRequest: &hydrated, IDs: target}}, nil
+	})
+	must(ce.PublicationStep(ctx, pool, blocked, "mock"))
+	var attempts int
+	must(pool.QueryRow(ctx, `SELECT payload,status,pending_payload IS NOT NULL,attempts FROM catalog_editor_publications WHERE variant_id=$1 AND channel='wb'`, variant).Scan(&current, &status, &pending, &attempts))
+	if pending || status != "prepared" || attempts != 0 || len(current.Images) != 1 || current.Images[0] != original[0] {
+		t.Fatalf("WB source correction did not get its own attempt: status=%s attempts=%d pending=%v images=%v", status, attempts, pending, current.Images)
+	}
+
 	// An accepted upload with an unknown result is different: an uncorrelated
 	// error-list message must never clear its create-attempt receipt.
 	unknown := ce.Progress{Stage: "reconcile", CreateAttempted: true, Ambiguous: true}

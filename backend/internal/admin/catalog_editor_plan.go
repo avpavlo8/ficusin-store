@@ -845,7 +845,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			if channel != "saby" && ch.Gallery != nil {
 				var previous catalogeditor.Request
 				resumingTarget := action == "update" && priorMode == mode && priorErr == nil && json.Unmarshal(priorPayload, &previous) == nil &&
-					sameEditorGallery(ch, previous.Channel) &&
+					ch.SameGallery(previous.Channel) &&
 					(priorStatus == "synced" || priorStatus == "linked" || priorStatus == "created" || priorStatus == "simulated" || previous.PreserveChannelGallery) &&
 					editorSyncTargetMatches(channel, existing, previous, priorProgress, true)
 				if resumingTarget {

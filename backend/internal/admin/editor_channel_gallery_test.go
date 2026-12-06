@@ -35,7 +35,7 @@ func TestEditorChannelGalleryBindsToExactChannelAndVariant(t *testing.T) {
 	p := EditorPlan{Variants: []EditorVariantPlan{{VariantID: 1, Flowwow: EditorChannel{Article: &offer, Gallery: &photos, GalleryBase: base}}}}
 	current := EditorPlan{Variants: []EditorVariantPlan{{VariantID: 1, Flowwow: EditorChannel{Article: &offer}}, {VariantID: 2, Flowwow: EditorChannel{Article: &offer}}}}
 	inheritEditorChannelGalleries(&current, p)
-	if !sameEditorGallery(current.Variants[0].Flowwow, p.Variants[0].Flowwow) || current.Variants[0].Marketplace.Ozon.Gallery != nil || current.Variants[1].Flowwow.Gallery != nil {
+	if !current.Variants[0].Flowwow.SameGallery(p.Variants[0].Flowwow) || current.Variants[0].Marketplace.Ozon.Gallery != nil || current.Variants[1].Flowwow.Gallery != nil {
 		t.Fatal("gallery lost or leaked into another target")
 	}
 	ch := current.Variants[0].Flowwow

@@ -133,3 +133,43 @@ func TestWBSubmittedPhotosSurviveNumberedSlotReassignment(t *testing.T) {
 		t.Fatal("accepted changed gallery")
 	}
 }
+
+func TestWBLegacyGalleryMissingSourceTakesPrecedence(t *testing.T) {
+	pub := NewMockCatalog()
+	pub.Mock = false
+	request := cardFixture("wb")
+	request.Action = "updating"
+	request.ExistingID = "42"
+	ids := ce.RemoteIDs{ProductID: request.ExistingID, OfferID: request.SellerArticle("wb")}
+
+	count := 11
+	wanted, actual := make([]string, count), make([]string, count)
+	for i := range count {
+		wanted[i] = fmt.Sprintf("https://images.example.test/source-%d.png", i+1)
+		actual[i] = fmt.Sprintf("https://basket-01.wbbasket.ru/vol1/part1/card/images/big/%d.webp", i+1)
+	}
+	// The eleventh source was the old contents of slot five. Its URL now
+	// serves a different frame, and the original receipt has no durable copy.
+	wanted[10] = actual[4]
+	request.Images = wanted
+	request.Channel.Gallery = &wanted
+	request.Channel.GalleryBase = &ce.GalleryBaseline{ProductID: ids.ProductID, OfferID: ids.OfferID, Photos: actual}
+	// The receipt alone proves #11 cannot be verified. No remote lookup or
+	// comparison of earlier frames is needed, even for an incomplete gallery.
+	pub.Executor.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected marketplace request %s", r.URL.Path)
+		return nil, nil
+	})
+	for _, stage := range []string{"price", "price-readback", ce.WBLinkedGalleryReadback} {
+		t.Run(stage, func(t *testing.T) {
+			receipt := ce.Progress{Stage: stage, IDs: ids, UpdateRequest: &request, PhotoCount: &count, PhotoWrite: wanted, WBPhotoMatching: true}
+			got, err := pub.Advance(t.Context(), "wb", request, receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "needs_attention" || got.Progress.Stage != ce.GalleryConflictStage || !strings.Contains(got.Message, "№11") || !strings.Contains(strings.ToLower(got.Message), "исходник") {
+				t.Fatalf("first read after submission returned %s: %s", got.Status, got.Message)
+			}
+		})
+	}
+}

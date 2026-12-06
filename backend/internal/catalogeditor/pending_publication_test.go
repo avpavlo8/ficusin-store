@@ -40,3 +40,38 @@ func TestPendingPublicationDoesNotDiscardUnknownCreation(t *testing.T) {
 		t.Fatal("native Saby revision incorrectly required a marketplace article")
 	}
 }
+
+func TestPendingWBGalleryRevisionRequiresNewSelectionOnSameCard(t *testing.T) {
+	oldPhotos, newPhotos := []string{"old-slot"}, []string{"source"}
+	old := Request{ProductID: 11, VariantID: 12, Action: "update", ExistingID: "321", Barcode: "2000000000015", Marketplace: Marketplace{Article: "seller"}, Channel: Channel{Gallery: &oldPhotos, GalleryBase: &GalleryBaseline{ProductID: "321", OfferID: "seller", Photos: oldPhotos}}}
+	verified := old
+	verified.Action = "updating"
+	for _, tc := range []struct {
+		name   string
+		modify func(*Request, *Progress)
+		ok     bool
+	}{
+		{"fresh selection", nil, true},
+		{"same selection", func(r *Request, p *Progress) { r.Channel.Gallery = &oldPhotos; r.Images = oldPhotos }, false},
+		{"unrelated identity", func(r *Request, p *Progress) { r.ExistingID = "322" }, false},
+		{"uncertain receipt", func(r *Request, p *Progress) { p.Ambiguous = true }, false},
+		{"creation", func(r *Request, p *Progress) { r.Action = "create" }, false},
+		{"unverified projection", func(r *Request, p *Progress) { r.Images = oldPhotos }, false},
+		{"preserve only", func(r *Request, p *Progress) { r.PreserveChannelGallery = true }, false},
+		{"other attention", func(r *Request, p *Progress) { p.Stage = "verify" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := old
+			next.Channel.Gallery = &newPhotos
+			next.Images = newPhotos
+			p := Progress{Stage: GalleryConflictStage, UpdateRequest: &verified, IDs: RemoteIDs{ProductID: "321", OfferID: "seller"}}
+			if tc.modify != nil {
+				tc.modify(&next, &p)
+			}
+			got, ok := PendingPublicationProgress("wb", "needs_attention", old, next, p)
+			if ok != tc.ok || got.Stage != "" || got.UpdateRequest != nil {
+				t.Fatalf("promotion=%t receipt=%+v", ok, got)
+			}
+		})
+	}
+}
