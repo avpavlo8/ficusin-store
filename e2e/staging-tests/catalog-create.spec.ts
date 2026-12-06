@@ -73,7 +73,18 @@ test("real staging: route editor draft, photos, seasonal boxes and outbound isol
     await field.fill(`QA-${channel}-${Date.now()}`);
     await expect(editor.getByText("Новая", {exact:true})).toBeVisible();
     if (channel === "Flowwow") {
-      await editor.getByLabel("Подкатегория Flowwow", {exact:true}).selectOption("14");
+      const categories = await context.request.get("/api/v1/admin/flowwow/references?kind=categories");
+      expect(categories.ok()).toBeTruthy();
+      type Group = { name: string; subCategories: { subCategoryId: number; name: string }[] };
+      const groups: Group[] = (await categories.json()).data;
+      const option = groups.flatMap(group => group.subCategories.map(sub => ({
+        id: sub.subCategoryId, name: group.name + " / " + sub.name,
+      }))).find(sub => sub.id === 14);
+      expect(option, "Flowwow reference has the configured plant category").toBeDefined();
+      const picker = editor.getByRole("combobox", {name:"Подкатегория Flowwow",exact:true});
+      await picker.fill(option!.name);
+      await editor.getByRole("option", {name:option!.name,exact:true}).click();
+      await expect(picker).toHaveValue(option!.name);
       await editor.getByRole("tab", {name:"Товар",exact:true}).click();
       // The form's initial site price is 1490.99; the configured markup rounds up to 1790.
       await expect(editor.getByLabel("Цена Flowwow, ₽", {exact:true})).toHaveValue("1790");

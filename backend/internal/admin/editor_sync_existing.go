@@ -181,7 +181,7 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				base = pending
 				preserveGallery = next.PreserveChannelGallery
 			}
-			updated, e := r.editorSyncContent(ctx, tx, base, productID, variant, channel, linked, name, description, attrs, preserveGallery)
+			updated, e := r.editorSyncContent(ctx, tx, base, productID, variant, channel, linked, name, description, attrs, preserveGallery, !finished || len(pending) > 0)
 			if e != nil {
 				return out, e
 			}
@@ -252,7 +252,7 @@ func editorSyncTargetMatches(channel, linked string, request ce.Request, progres
 	return progress.IDs.ProductID == linked
 }
 
-func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any, preserveGallery bool) ([]byte, error) {
+func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, raw []byte, productID, variant int64, channel, linked, name, description string, attrs map[string]any, preserveGallery, carryTextIntent bool) ([]byte, error) {
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, variant, name, description, productID).Scan(&name, &description); err != nil {
 		return nil, err
 	}
@@ -263,6 +263,13 @@ func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, r
 		return nil, err
 	}
 	oldName, oldDescription := payload["name"], payload["description"]
+	if channel != "saby" {
+		var previous ce.Request
+		if err := json.Unmarshal(raw, &previous); err != nil {
+			return nil, err
+		}
+		editorSiteTextIntent(payload, previous, name, description, carryTextIntent)
+	}
 	payload["action"], payload["existingId"] = "update", linked
 	// A completed repair authorizes only its original resolve operation. A
 	// later content-only save targets the newly confirmed binding.
@@ -350,4 +357,18 @@ func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, r
 		payload["packaging"] = ce.Packaging{Season: season, Length: length, Width: width, Height: height, Weight: weight}
 	}
 	return json.Marshal(payload)
+}
+
+// These flags describe a change to the inherited site text for this publication,
+// independently of the persistent per-channel overrides. Carry unconfirmed edits
+// into replacement snapshots when another field changes before dispatch.
+func editorSiteTextIntent(payload map[string]any, previous ce.Request, name, description string, carry bool) {
+	delete(payload, "applySiteName")
+	delete(payload, "applySiteDescription")
+	if previous.Name != name || carry && previous.ApplySiteName {
+		payload["applySiteName"] = true
+	}
+	if previous.Description != description || carry && previous.ApplySiteDescription {
+		payload["applySiteDescription"] = true
+	}
 }

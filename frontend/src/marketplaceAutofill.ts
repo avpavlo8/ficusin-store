@@ -12,13 +12,6 @@ export type RemoteMarketplaceCard = {
 export function mergeMarketplaceCards(
   current: MarketplaceCommon,
   cards: Partial<Record<"wb" | "ozon", RemoteMarketplaceCard>>,
-  site: {
-    name: string;
-    description: string;
-    originalName?: string;
-    originalDescription?: string;
-    sku: string;
-  },
 ): MarketplaceCommon {
   const merged: MarketplaceCommon = {
     ...current,
@@ -39,17 +32,11 @@ export function mergeMarketplaceCards(
     merged[channel] = {
       ...local,
       article: remoteArticle || local.article,
-      ...(local.name === undefined &&
-        !current.name &&
-        site.name === site.originalName && {
-          name: remote.card.channel.name ?? (source.name || remote.card.name),
-        }),
-      ...(local.description === undefined &&
-        !current.description &&
-        site.description === site.originalDescription && {
-          description:
-            remote.card.channel.description ?? (source.description || remote.card.description),
-        }),
+      remoteText: {
+        name: remote.card.channel.name ?? (source.name || remote.card.name),
+        description:
+          remote.card.channel.description ?? (source.description || remote.card.description),
+      },
       ...(channel === "wb" && { remoteExcludeDocuments: remote.card.channel.excludeDocuments }),
       linkedArticle: remoteArticle,
       replaceLink: false,
