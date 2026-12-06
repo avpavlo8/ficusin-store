@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   galleryQuery,
   coverFirst,
+  coverPhotoRefs,
+  displayedPhotoCovers,
   coverEditsAfterArticleChange,
   coverEditGallery,
   remainingPhotoCovers,
@@ -199,4 +201,33 @@ test("replacing an article discards only its old target's cover edit", () => {
     coverEditsAfterArticleChange({ ...draft, marketplace: row.marketplace }, changed),
     {},
   );
+});
+
+test("explicit covers and their CDN aliases are exclusive while the inherited first photo stays visible", () => {
+  const sources = { cards: {}, groups: [["site-second", "ozon-copy"]] };
+  const draft = {
+    ...row,
+    photoOrder: [visible("first"), visible("site-second"), visible("third")],
+    photoCovers: { ozon: "ozon-copy", wb: "third" },
+  };
+  const order = unifiedPhotoOrder([], draft, sources);
+  assert.deepEqual(order, [visible("first"), exclusive("site-second"), exclusive("third")]);
+  assert.deepEqual(displayedPhotoCovers(draft.photoCovers, order, sources), {
+    ozon: "site-second",
+    wb: "third",
+  });
+  assert.ok(coverPhotoRefs({ wb: "third" }, sources).has("third"));
+  assert.deepEqual(
+    unifiedPhotoOrder(
+      [],
+      { ...draft, photoOrderEdited: true, photoCovers: {}, hiddenCoverPhotos: ["third"] },
+      sources,
+    ),
+    [visible("first"), visible("site-second"), exclusive("third")],
+  );
+});
+
+test("an explicit cover remains editable after removing the last site photo without a live card", () => {
+  const draft = { ...row, photoCovers: { wb: "local-copy" } };
+  assert.deepEqual(unifiedPhotoOrder([], draft, { cards: {} }), [exclusive("local-copy")]);
 });

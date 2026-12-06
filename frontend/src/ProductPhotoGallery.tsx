@@ -122,6 +122,7 @@ export function ProductPhotoGallery({
   const touch = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
   const [choosing, choose] = useState<CoverChannel | null>(null);
   const photos = items;
+  const fixedCovers = new Set(Object.values(covers || {}));
   const chooseCover = (ref: string) => {
     if (!choosing || locked) return;
     if (onChannelCover?.(choosing, ref) === false) return;
@@ -134,7 +135,11 @@ export function ProductPhotoGallery({
       const photo = items.find((row) => row.id === id);
       if (photo?.type.startsWith("image/")) {
         onCover(photo);
-        setNotice("Обложка обновлена");
+        setNotice(
+          marketplaceOnly?.has(photo.id)
+            ? "Обновлён порядок фото маркетплейсов"
+            : "Обложка обновлена",
+        );
       }
       setDragged(null);
       setOver(null);
@@ -221,7 +226,7 @@ export function ProductPhotoGallery({
       aria-label="Фото и видео товара"
     >
       <div className="editor-gallery-heading">
-        <h2>Обложка</h2>
+        <h2>{marketplaceOnly ? "Обложка сайта" : "Обложка"}</h2>
       </div>
       <div
         className={`editor-gallery-cover${over === "cover" ? " is-drag-over" : ""}`}
@@ -273,7 +278,11 @@ export function ProductPhotoGallery({
               <circle cx="8" cy="8" r="1.5" />
               <path d="m3 17 5-5 4 4 4-5 5 6" />
             </svg>
-            <span>Перетащите сюда фото для обложки</span>
+            <span>
+              {photos.length && marketplaceOnly
+                ? "Нет фото для сайта"
+                : "Перетащите сюда фото для обложки"}
+            </span>
           </div>
         )}
         {over === "cover" && <span className="editor-cover-drop-label">Сделать обложкой</span>}
@@ -288,7 +297,8 @@ export function ProductPhotoGallery({
       {marketplaceOnly && (
         <p className="editor-secondary">
           Перетащите фото, чтобы изменить порядок. Логотип «Фикусина» — фото видно на сайте и МП,
-          перечёркнутый — только на МП. Flowwow получит первые 6 фото.
+          перечёркнутый — только на МП. Обложки, выбранные для Ozon и Wildberries, скрыты на сайте и
+          в СБИС. Flowwow получит первые 6 фото.
         </p>
       )}
       {onChannelCover && photos.some((item) => item.type.startsWith("image/")) && (
@@ -376,7 +386,7 @@ export function ProductPhotoGallery({
               }
               aria-pressed={
                 choosing
-                  ? (covers?.[choosing] || (cover && galleryPhotoRef(cover))) ===
+                  ? (covers?.[choosing] || (photos[0] && galleryPhotoRef(photos[0]))) ===
                     galleryPhotoRef(item)
                   : undefined
               }
@@ -433,11 +443,13 @@ export function ProductPhotoGallery({
                 aria-label={`Только для МП: фото ${i + 1}`}
                 aria-pressed={marketplaceOnly.has(item.id)}
                 title={
-                  marketplaceOnly.has(item.id)
-                    ? "Только для МП · показать на сайте"
-                    : "Видно на сайте и МП · скрыть с сайта"
+                  fixedCovers.has(galleryPhotoRef(item))
+                    ? "Обложка площадки видна только на маркетплейсах. Чтобы показать фото на сайте и в СБИС, сначала снимите назначение обложки."
+                    : marketplaceOnly.has(item.id)
+                      ? "Только для МП · показать на сайте"
+                      : "Видно на сайте и МП · скрыть с сайта"
                 }
-                disabled={locked || !canRemove(item)}
+                disabled={locked || !canRemove(item) || fixedCovers.has(galleryPhotoRef(item))}
                 onClick={() => onScope?.(item, !marketplaceOnly.has(item.id))}
               >
                 <span aria-hidden="true" />

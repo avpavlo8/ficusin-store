@@ -23,6 +23,7 @@ export type DraftVariant = {
   marketplaceTextEdits?: import("./marketplaceTexts").MarketplaceTextEdits;
   photoOrder?: PhotoOrder;
   photoCovers?: PhotoCovers;
+  hiddenCoverPhotos?: string[];
   photoCoverEdits?: Partial<
     Record<CoverChannel, { gallery: string[]; base?: import("./marketplaceGallery").GalleryBase }>
   >;
@@ -54,6 +55,7 @@ export type DraftVariant = {
   media?: DraftMedia[];
   mediaInitialized?: boolean;
   mediaCustomized?: boolean;
+  siteGalleryExplicit?: boolean;
   sabyId?: string;
   ozon: ChannelDraft;
   wb: ChannelDraft;

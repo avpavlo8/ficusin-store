@@ -19,9 +19,10 @@ func TestEditorMarketplacePhotoCovers(t *testing.T) {
 	check("wb", b, a, c)
 	check("ozon", c, a, b)
 	check("flowwow", a, b, c)
-	check("saby", a, c)
-	if !slices.Equal(editorOrderedURLs(v.PhotoOrder, true), []string{a, c}) {
-		t.Fatal("storefront projection changed")
+	check("saby", a)
+	v.markMarketplaceCovers()
+	if !slices.Equal(editorOrderedURLs(v.PhotoOrder, true), []string{a}) {
+		t.Fatal("marketplace cover became visible on the storefront")
 	}
 	checkPlan := func(variant EditorVariantPlan, valid bool) {
 		t.Helper()

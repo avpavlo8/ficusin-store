@@ -41,6 +41,7 @@ async function fixture(page:Page,{total=2,failSave=false,loseCreateResponse=fals
   const obsolete=new Set<number>();
   for(const g of command.galleries){
    const variantId=ids.get(g.variantId)||g.variantId||undefined;
+   if(variantId) Object.assign(rows.find(row=>row.id===variantId)!,{siteGalleryExplicit:true});
    const own=media.filter(row=>row.productId===id&&row.variantId===variantId);
    const wanted=g.photos.map((ref:{mediaId:number;upload?:string;primary?:boolean},i:number)=>{
     let row=own.find(item=>item.id===ref.mediaId);
@@ -1967,7 +1968,7 @@ test('@desktop @phone единая галерея размера собирае�
   await expect(rows).toHaveCount(7);
   expect(await imgUrls()).toEqual(final);
   await expect(flags.nth(final.indexOf(imported))).toHaveAttribute('aria-pressed','false');
-  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',newCover);
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',final.find(url=>url===photos[0]||url===imported)!);
 });
 
 test('@desktop общий список из 18 фото даёт сократить выбор для Ozon и защищает внешние изменения', async({page})=>{
@@ -2178,20 +2179,26 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
   if(reorder){
     await gallery.locator('input[type=file]').setInputFiles({name:'Инфографика WB.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')});
     await expect(rows).toHaveCount(5);
-    await gallery.getByRole('button',{name:'Только для МП: фото 5',exact:true}).click();
     await chooseCover('Wildberries',5);
     await chooseCover('Ozon',3);
     await rows.nth(3).locator('.editor-photo-thumb').press('Enter');
     await expect(rows.first().locator('img')).toHaveAttribute('src',photos[3]);
   } else await chooseCover('Wildberries',2);
+  const scopeFlag=(n:number)=>gallery.getByRole('button',{name:'Только для МП: фото '+n,exact:true});
+  await expect(scopeFlag(reorder?5:2)).toHaveAttribute('aria-pressed','true');
+  await expect(scopeFlag(reorder?5:2)).toBeDisabled();
+  if(reorder) await expect(scopeFlag(4)).toHaveAttribute('aria-pressed','true');
   await saveEditor(editor);
   const commit=state.mutations.find(row=>row.path.endsWith('/editor-commit'))!.body;
   const variant=commit.config.variants.find((row:{variantId:number})=>row.variantId===10);
   expect(variant.photoCovers).toEqual(reorder?{wb:uploadURL,ozon:photos[2]}:{wb:photos[1]});
   expect(variant.marketplace.wb.galleryBase).toEqual(cards.wb);
+  const siteURLs=state.media.filter(row=>row.variantId===10).sort((a,b)=>a.sortOrder-b.sortOrder).map(row=>row.url);
+  expect(siteURLs).toEqual(reorder?[photos[3],photos[0],photos[1]]:[photos[0],photos[2],photos[3]]);
+  await expect(cover('Wildberries')).toBeEnabled();
   if(reorder){
     const common=[photos[3],photos[0],photos[1],photos[2],uploadURL];
-    expect(variant.photoOrder.at(-1)).toEqual({url:uploadURL,marketplaceOnly:true});
+    expect(variant.photoOrder.filter((p:{marketplaceOnly:boolean})=>p.marketplaceOnly).map((p:{url:string})=>p.url)).toEqual([photos[2],uploadURL]);
     expect(variant.photoOrder.map((p:{url:string})=>p.url)).toEqual(common);
     expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[3],photos[0],photos[1],photos[2]]);
     expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[3],photos[0],photos[1],uploadURL]);
@@ -2203,8 +2210,11 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     expect(variant.marketplace.wb.gallery).toEqual([photos[1],photos[0]]);
     expect(variant.marketplace.ozon.gallery).toBeUndefined();
     expect(variant.flowwow.gallery).toBeUndefined();
-    expect(commit.galleries).toEqual([]);
-    await expect(cover('Wildberries')).toContainText('Фото 2');
+    const wbIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
+    expect(wbIndex).toBeGreaterThan(0);
+    await expect(scopeFlag(wbIndex)).toHaveAttribute('aria-pressed','true');
+    await expect(scopeFlag(wbIndex)).toBeDisabled();
+    await expect(cover('Wildberries')).toContainText('Фото '+wbIndex);
     await cover('Wildberries').click();
     await gallery.getByRole('button',{name:'Как в общей галерее',exact:true}).click();
     await saveEditor(editor);
@@ -2212,7 +2222,62 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     expect(reset.photoCovers).toEqual({});
     expect(reset.marketplace.wb.gallery).toEqual([photos[0],photos[1]]);
     expect(reset.photoOrder).toBeUndefined();
+    const restoredIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
+    await expect(scopeFlag(restoredIndex)).toBeEnabled();
+    await expect(scopeFlag(restoredIndex)).toHaveAttribute('aria-pressed','true');
+    expect(state.media.some(row=>row.variantId===10&&row.url===photos[1])).toBe(false);
   }
+});
+
+
+test('@desktop ранее сохранённая обложка WB скрывается при открытии и обычном сохранении товара',async({page})=>{
+  const state=await fixture(page,{variantGalleryPhoto:true});
+  const old=state.media.find(item=>item.variantId===10)!;
+  const site={...old,id:102003,primary:false,sortOrder:1,url:old.url+'&site=1'};
+  state.media.push(site);
+  state.plans.set(1,{variants:[{variantId:10,photoCovers:{wb:old.url},photoOrder:[old,site].map(({url})=>({url,marketplaceOnly:false}))}]});
+  await open(page);
+  const editor=await edit(page),gallery=editor.locator('#product-media');
+  await expect(gallery.getByRole('button',{name:'Только для МП: фото 1',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',site.url);
+  await editor.getByLabel('Название товара *',{exact:true}).fill('Аглаонема Мария D11');
+  await saveEditor(editor);
+  const command=state.mutations.find(row=>row.path.endsWith('/editor-commit'))!.body;
+  expect(command.config.variants.find((v:any)=>v.variantId===10).photoOrder).toEqual([
+    {url:old.url,marketplaceOnly:true},{url:site.url,marketplaceOnly:false},
+  ]);
+  expect(state.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual([site.url]);
+  await expect(gallery.getByRole('button',{name:'Обложка Wildberries',exact:true})).toContainText('Фото 1');
+});
+
+test('@desktop @phone единственная унаследованная обложка МП скрыта на сайте и остаётся доступной в редакторе',async({page})=>{
+  const state=await fixture(page);
+  const photo=state.media.find(item=>item.productId===1)!.url;
+  const cards={ozon:{productId:'9002',offerId:'OZ-D11',photos:[photo]}};
+  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+    config:state.plans.get(1)||{variants:[]},links:{10:{ozon:'OZ-D11'}},articles:{10:{ozon:'OZ-D11'}},barcodes:{},publications:[],publicationMode:'mock',
+  }}));
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',route=>route.fulfill({json:{
+    cards:new URL(route.request().url()).searchParams.get('variantId')==='10'?cards:{},groups:[],errors:{},
+  }}));
+  await open(page);
+  const editor=await edit(page),gallery=editor.locator('#product-media');
+  await gallery.getByRole('button',{name:'Обложка Ozon',exact:true}).click();
+  await gallery.getByRole('button',{name:'Обложка Ozon: фото 1',exact:true}).click();
+  const flag=gallery.getByRole('button',{name:'Только для МП: фото 1',exact:true});
+  await expect(flag).toHaveAttribute('aria-pressed','true');
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveCount(0);
+  await saveEditor(editor);
+  const command=state.mutations.find(row=>row.path.endsWith('/editor-commit'))!.body;
+  expect(command.galleries.some((g:any)=>g.variantId===10&&g.photos.length===0)).toBe(true);
+  expect(command.galleries.some((g:any)=>g.variantId===11)).toBe(false);
+  const variant=command.config.variants.find((v:any)=>v.variantId===10);
+  expect(variant.photoCovers).toEqual({ozon:photo});
+  expect(variant.marketplace.ozon.gallery).toEqual([photo]);
+  await expect(flag).toBeDisabled();
+  await expect(flag).toHaveAttribute('aria-pressed','true');
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveCount(0);
+  await expect(gallery.locator('.editor-photo-thumb img')).toHaveAttribute('src',photo);
 });
 
 

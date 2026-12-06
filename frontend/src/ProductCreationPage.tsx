@@ -3,6 +3,9 @@ import { readGallerySources } from "./readGallerySources";
 import {
   photoChannels,
   coverFirst,
+  coverPhotoRefs,
+  displayedPhotoCovers,
+  coverScopedOrder,
   coverEditsAfterArticleChange,
   resolvePhotoCovers,
   remainingPhotoCovers,
@@ -491,8 +494,16 @@ export function ProductCreationPage({
             (item) =>
               item.id !== `cover-${productId}` && (!item.serverId || !ownedIds.has(item.serverId)),
           ),
-          variants: latest.current.variants?.map((item) =>
-            item.serverId && !item.mediaInitialized
+          variants: latest.current.variants?.map((item) => {
+            const siteGalleryExplicit = serverVariants.current.find(
+              (v) => v.id === item.serverId,
+            )?.siteGalleryExplicit;
+            if (
+              siteGalleryExplicit !== undefined &&
+              item.siteGalleryExplicit !== siteGalleryExplicit
+            )
+              item = { ...item, siteGalleryExplicit };
+            return item.serverId && !item.mediaInitialized
               ? {
                   ...item,
                   media: [
@@ -501,8 +512,8 @@ export function ProductCreationPage({
                   ],
                   mediaInitialized: true,
                 }
-              : item,
-          ),
+              : item;
+          }),
         });
         setLoading(false);
         setRemoteLoaded(true);
@@ -1056,9 +1067,11 @@ export function ProductCreationPage({
   const packagingSchema = schema.filter(
     (item) => item.scope === "variant" && /^(package_|shipping_)/.test(item.code),
   );
-  const ownGallery = Boolean(variant.mediaCustomized || variant.media?.length);
+  const ownGallery = Boolean(
+    variant.siteGalleryExplicit || variant.mediaCustomized || variant.media?.length,
+  );
   const siteGallery = canManage
-    ? variant.media?.length || variant.mediaCustomized
+    ? ownGallery
       ? variant.media || []
       : draft.media
     : variantGallery(draft, variant.id);
@@ -1135,6 +1148,8 @@ export function ProductCreationPage({
         `Для ${photoChannelNames[channel]} оставьте не более ${galleryLimits[channel]} фото. Сейчас в списке ${order.length}.`,
     )
     .join(" ");
+  const displayedCovers = displayedPhotoCovers(variant.photoCovers, order, sources);
+  const explicitCoverRefs = coverPhotoRefs(variant.photoCovers, sources);
   const scope = new Set(order.filter((p) => p.marketplaceOnly).map((p) => p.url));
   function changeUnified(items: DraftMedia[], only = scope) {
     const nextOrder = items
@@ -1147,9 +1162,10 @@ export function ProductCreationPage({
           ? {
               ...row,
               photoOrder: nextOrder,
-              photoCovers: remainingPhotoCovers(row.photoCovers, nextOrder),
+              photoCovers: remainingPhotoCovers(displayedCovers, nextOrder),
               photoOrderEdited: true,
               photoCoverEdits: undefined,
+              hiddenCoverPhotos: undefined,
               photoBases: sources.cards,
               media: [
                 ...(row.media || []).filter((p) => !p.type.startsWith("video/")),
@@ -1319,6 +1335,7 @@ export function ProductCreationPage({
                 photoOrderEdited: undefined,
                 photoCoverEdits: undefined,
                 photoCovers: undefined,
+                hiddenCoverPhotos: undefined,
                 photoBases: undefined,
                 photoOrder: undefined,
                 serverId: selectedId,
@@ -1714,6 +1731,7 @@ export function ProductCreationPage({
         items: DraftMedia[],
         known: ProductMedia[],
         explicit = false,
+        materializeEmpty = false,
       ) => {
         const cover = explicit
           ? items.find((p) => p.type.startsWith("image/"))
@@ -1725,6 +1743,7 @@ export function ProductCreationPage({
             ? photo.id === cover.id || Boolean(cover.source && cover.source === photo.source)
             : Boolean(known.find((row) => row.id === photo.serverId)?.primary);
         if (
+          !(materializeEmpty && !items.length) &&
           items.length === known.length &&
           items.every(
             (photo, i) =>
@@ -1776,6 +1795,12 @@ export function ProductCreationPage({
           );
         return url;
       };
+      const excludedCoverRefs = (row: DraftVariant) =>
+        coverPhotoRefs(
+          row.photoCovers,
+          row.id === latest.current.selectedVariantId ? read?.data : undefined,
+          row.hiddenCoverPhotos,
+        );
       const projection = new Map<string, { order: PhotoOrder; cards: GallerySources["cards"] }>();
       await prepareGallery(0, latest.current.media, serverMedia.current);
       for (const row of variants) {
@@ -1795,6 +1820,11 @@ export function ProductCreationPage({
                 (links[channel] && links[channel] !== "!ambiguous"))
             );
           });
+        const sourceMedia =
+          row.media?.length || row.mediaCustomized || row.siteGalleryExplicit
+            ? row.media || []
+            : latest.current.media;
+        const excluded = excludedCoverRefs(row);
         if (canManage && (row.photoOrderEdited || newPhotoTarget)) {
           const live = await readGallerySources(
             targetProduct.id,
@@ -1823,8 +1853,6 @@ export function ProductCreationPage({
                 " и перечитайте фото.",
             );
           }
-          const sourceMedia =
-            row.media?.length || row.mediaCustomized ? row.media || [] : latest.current.media;
           const selected = unifiedPhotoOrder(
             sourceMedia.filter((item) => item.type.startsWith("image/")),
             row,
@@ -1840,7 +1868,35 @@ export function ProductCreationPage({
           projection.set(row.id, { order: urls, cards: live.cards });
           const visible = items.filter((_, i) => !selected[i].marketplaceOnly);
           const videos = sourceMedia.filter((item) => item.type.startsWith("video/"));
-          await prepareGallery(id, [...visible, ...videos], oldMedia, true);
+          await prepareGallery(
+            id,
+            [...visible, ...videos],
+            oldMedia,
+            true,
+            !row.siteGalleryExplicit,
+          );
+        } else if (canManage && excluded.size) {
+          const visible = sourceMedia.filter(
+            (item) => !item.type.startsWith("image/") || !excluded.has(galleryPhotoRef(item)),
+          );
+          if (
+            visible.length !== sourceMedia.length ||
+            row.photoOrder ||
+            (!sourceMedia.length && !row.siteGalleryExplicit)
+          ) {
+            const saved =
+              row.photoOrder &&
+              coverScopedOrder(row.photoOrder, excluded).filter((p) => !p.marketplaceOnly);
+            const items = saved
+              ? [
+                  ...orderMedia(saved, sourceMedia),
+                  ...sourceMedia.filter((item) => item.type.startsWith("video/")),
+                ]
+              : visible;
+            await prepareGallery(id, items, oldMedia, true, !row.siteGalleryExplicit);
+          } else if (row.mediaInitialized) {
+            await prepareGallery(id, variantMediaToPersist(latest.current, row.id), oldMedia);
+          }
         } else if (row.mediaInitialized) {
           await prepareGallery(id, variantMediaToPersist(latest.current, row.id), oldMedia);
         }
@@ -1849,7 +1905,9 @@ export function ProductCreationPage({
         .filter((row) => !row.archived && !row.removePending)
         .map((row) => ({
           variantId: variantIds.get(row.id)!,
-          photoOrder: projection.get(row.id)?.order ?? row.photoOrder,
+          photoOrder:
+            projection.get(row.id)?.order ??
+            (row.photoOrder && coverScopedOrder(row.photoOrder, excludedCoverRefs(row))),
           photoCovers: row.photoCovers && { ...row.photoCovers },
           priceMode: row.marketplacePriceMode || "auto",
           priceSyncExcluded: row.priceSyncExcluded,
@@ -2571,14 +2629,18 @@ export function ProductCreationPage({
             key={variant.id}
             items={gallery}
             cover={
-              canManage ? gallery.find((p) => p.type.startsWith("image/")) : commonCover(draft)
+              canManage
+                ? gallery.find((p) => p.type.startsWith("image/") && !scope.has(galleryPhotoRef(p)))
+                : variant.siteGalleryExplicit
+                  ? gallery.find((p) => p.type.startsWith("image/"))
+                  : commonCover(draft)
             }
             marketplaceOnly={
               canManage
                 ? new Set(gallery.filter((p) => scope.has(galleryPhotoRef(p))).map((p) => p.id))
                 : undefined
             }
-            covers={variant.photoCovers}
+            covers={displayedCovers}
             onChannelCover={
               canManage
                 ? (channel: CoverChannel, ref: string) => {
@@ -2598,6 +2660,12 @@ export function ProductCreationPage({
                     else delete covers[channel];
                     changeVariant({
                       photoCovers: covers,
+                      hiddenCoverPhotos: [
+                        ...coverPhotoRefs(covers, sources, [
+                          ...(variant.hiddenCoverPhotos || []),
+                          ...explicitCoverRefs,
+                        ]),
+                      ],
                       photoCoverEdits: {
                         ...variant.photoCoverEdits,
                         [channel]: {
@@ -2610,6 +2678,7 @@ export function ProductCreationPage({
                 : undefined
             }
             onScope={(item, flag) => {
+              if (!flag && explicitCoverRefs.has(galleryPhotoRef(item))) return;
               const next = new Set(scope);
               if (flag) next.add(galleryPhotoRef(item));
               else next.delete(galleryPhotoRef(item));

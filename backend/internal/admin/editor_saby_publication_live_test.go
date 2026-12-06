@@ -127,6 +127,97 @@ func TestSabyEditorPublicationLocalDatabase(t *testing.T) {
 		save()
 		check()
 	})
+	t.Run("marketplace cover-only save narrows inherited site and Saby galleries", func(t *testing.T) {
+		repo, product, plan := newCard("mock")
+		v := &plan.Variants[0]
+		const cover = "https://images.example.test/wb-cover.jpg"
+		const detail = "https://images.example.test/detail.jpg"
+		const tile = "https://images.example.test/wb-cover-thumb.jpg"
+		var other int64
+		must(pool.QueryRow(ctx, `INSERT INTO product_variants(product_id,label) VALUES($1,'sibling') RETURNING id`, product.ID).Scan(&other))
+		source := "gallery-test://" + tag
+		exec(`INSERT INTO media_mirror(source_url,large_url,card_url) VALUES($1,$2,$3)`, source, cover, tile)
+		defer pool.Exec(ctx, "DELETE FROM media_mirror WHERE source_url=$1", source)
+		exec(`INSERT INTO product_media(product_id,object_key,sort_order) VALUES($1,$2,0),($1,$3,1)`, product.ID, source, detail)
+		gallery := []string{tile, detail}
+		v.Marketplace.WB.Gallery = &gallery
+		v.PhotoCovers = map[string]string{"wb": tile}
+		check := func(want ...string) {
+			t.Helper()
+			rows, err := repo.ListProductVariants(ctx, product.ID)
+			must(err)
+			for _, row := range rows {
+				if row.ID == v.VariantID && (!row.SiteGalleryExplicit || !slices.Equal(row.Images, want)) {
+					t.Fatalf("site %+v, want %v", row, want)
+				}
+				if row.ID == other && (row.SiteGalleryExplicit || len(row.Images) > 0) {
+					t.Fatalf("sibling stopped inheriting: %+v", row)
+				}
+			}
+			var req ce.Request
+			must(pool.QueryRow(ctx, "SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'", v.VariantID).Scan(&req))
+			if req.Channel.Gallery == nil || !slices.Equal(*req.Channel.Gallery, want) || !slices.Equal(req.Images, want) {
+				t.Fatalf("unexpected Saby images %v gallery %v, want %v", req.Images, req.Channel.Gallery, want)
+			}
+		}
+		_, err := repo.SaveEditorPlan(ctx, actor, product.ID, plan, true)
+		must(err)
+		check(detail)
+		// A stored plan predating the exclusion may still have the cover in
+		// its local media rows. A site-only save must remove it again.
+		exec(`INSERT INTO product_media(product_id,variant_id,object_key) VALUES($1,$2,$3)`, product.ID, v.VariantID, source)
+		_, err = repo.SyncExistingEditorPlan(ctx, actor, product.ID)
+		must(err)
+		check(detail)
+		// A content-only caller cannot use an empty media mutation plus
+		// a previously saved cover to detach the rest of the parent's photos.
+		exec("DELETE FROM product_media WHERE variant_id=$1", v.VariantID)
+		exec("UPDATE product_variants SET site_gallery_explicit=false WHERE id=$1", v.VariantID)
+		var save string
+		var revision int64
+		must(pool.QueryRow(ctx, `SELECT gen_random_uuid()::text,editor_revision FROM products WHERE id=$1`, product.ID).Scan(&save, &revision))
+		_, err = repo.CommitEditor(ctx, actor, product.ID, EditorCommit{SaveID: save, Base: &revision, Galleries: []EditorGallery{{VariantID: v.VariantID}}})
+		must(err)
+		check(detail)
+		// Both common photos are now vendor covers; the site and Saby must
+		// receive an explicit empty gallery even though the parent has photos.
+		v.PhotoOrder = &[]EditorOrderedPhoto{{URL: tile}, {URL: detail}}
+		v.PhotoCovers["ozon"] = detail
+		view, err := repo.SaveEditorPlan(ctx, actor, product.ID, plan, true)
+		must(err)
+		check()
+		for _, photo := range *view.Config.Variants[0].PhotoOrder {
+			if !photo.MarketplaceOnly {
+				t.Fatalf("cover lost scope: %+v", photo)
+			}
+		}
+		var parentCount int
+		must(pool.QueryRow(ctx, "SELECT count(*) FROM product_media WHERE product_id=$1 AND variant_id IS NULL", product.ID).Scan(&parentCount))
+		if parentCount != 2 {
+			t.Fatalf("shared gallery changed: %d", parentCount)
+		}
+	})
+	t.Run("explicit empty legacy size after clearing a cover stays empty", func(t *testing.T) {
+		repo, product, plan := newCard("mock")
+		v := &plan.Variants[0]
+		v.PhotoCovers = map[string]string{}
+		exec(`INSERT INTO product_media(product_id,object_key) VALUES($1,'https://images.example.test/shared.jpg')`, product.ID)
+		var save string
+		var revision int64
+		must(pool.QueryRow(ctx, `SELECT gen_random_uuid()::text,editor_revision FROM products WHERE id=$1`, product.ID).Scan(&save, &revision))
+		_, err := repo.CommitEditor(ctx, actor, product.ID, EditorCommit{SaveID: save, Base: &revision, Config: &plan, Galleries: []EditorGallery{{VariantID: v.VariantID}}})
+		must(err)
+		rows, err := repo.ListProductVariants(ctx, product.ID)
+		must(err)
+		if !rows[0].SiteGalleryExplicit || len(rows[0].Images) != 0 {
+			t.Fatalf("explicit empty variant lost: %+v", rows[0])
+		}
+		var request ce.Request
+		must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'`, v.VariantID).Scan(&request))
+		if request.Channel.Gallery == nil || len(*request.Channel.Gallery) != 0 || len(request.Images) != 0 {
+			t.Fatalf("Saby inherited deleted gallery: %+v", request.Images)
+		}
+	})
 	t.Run("disabled snapshots never run until their own explicit live save", func(t *testing.T) {
 		repo, product, plan := newCard("disabled")
 		otherRepo, other, otherPlan := newCard("disabled")

@@ -25,12 +25,33 @@ func (v *EditorVariantPlan) galleryChannel(channel string) *EditorChannel {
 	}
 }
 
+func (v EditorVariantPlan) isMarketplaceCover(url string) bool {
+	return url != "" && (url == v.PhotoCovers["wb"] || url == v.PhotoCovers["ozon"])
+}
+
+// Old editor plans may have stored a selectable marketplace cover as a site photo.
+func (v *EditorVariantPlan) markMarketplaceCovers() {
+	if v.PhotoOrder == nil || len(v.PhotoCovers) == 0 {
+		return
+	}
+	order := slices.Clone(*v.PhotoOrder)
+	for i, photo := range order {
+		if v.isMarketplaceCover(photo.URL) {
+			order[i].MarketplaceOnly = true
+		}
+	}
+	v.PhotoOrder = &order
+}
+
 // Keep the relative order of every non-cover photo, including marketplace-only
 // images. The editor's common order and other channels remain independent.
 func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) *[]string {
 	gallery := ch.Gallery
 	if v.PhotoOrder != nil {
 		urls := editorOrderedURLs(v.PhotoOrder, channel == "saby")
+		if channel == "saby" {
+			urls = slices.DeleteFunc(urls, v.isMarketplaceCover)
+		}
 		if channel == "flowwow" && len(urls) > ce.FlowwowGalleryLimit {
 			urls = urls[:ce.FlowwowGalleryLimit]
 		}
@@ -250,6 +271,69 @@ func checkEditorPhotoProjection(ctx context.Context, tx pgx.Tx, productID int64,
 	}
 	if index != len(wanted) {
 		return fmt.Errorf("%w: видимые фотографии размера должны совпадать с галереей сайта", ErrEditorConflict)
+	}
+	_, err = tx.Exec(ctx, `UPDATE product_variants SET site_gallery_explicit=true WHERE product_id=$1 AND id=$2 AND NOT site_gallery_explicit`, productID, v.VariantID)
+	return err
+}
+
+// Detach this size from the common gallery if it contains a vendor-specific
+// cover. Other sizes can still inherit the original, including its order.
+func excludeEditorMarketplaceCovers(ctx context.Context, tx pgx.Tx, productID int64, v EditorVariantPlan, siteURL string) error {
+	if len(v.PhotoCovers) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `SELECT p.id,p.variant_id IS NOT NULL,v.site_gallery_explicit,
+        p.object_key,COALESCE(m.large_url,''),COALESCE(m.card_url,'')
+        FROM product_variants v JOIN product_media p ON p.product_id=v.product_id AND (p.variant_id IS NULL OR p.variant_id=v.id)
+        LEFT JOIN media_mirror m ON m.source_url=p.object_key
+        WHERE v.product_id=$1 AND v.id=$2
+        AND NOT EXISTS (SELECT 1 FROM catalog_supplementary_media s WHERE s.product_id=p.product_id AND s.object_key=p.object_key)
+        ORDER BY p.sort_order,p.id`, productID, v.VariantID)
+	if err != nil {
+		return err
+	}
+	var remove, inherit []int64
+	var own, explicit, matched bool
+	for rows.Next() {
+		var id int64
+		var local bool
+		var raw, large, card string
+		if err := rows.Scan(&id, &local, &explicit, &raw, &large, &card); err != nil {
+			rows.Close()
+			return err
+		}
+		own = own || local
+		if !local && explicit {
+			continue
+		}
+		covered := v.isMarketplaceCover(editorPhotoAlias(siteURL, raw)) || v.isMarketplaceCover(editorPhotoAlias(siteURL, large)) || v.isMarketplaceCover(editorPhotoAlias(siteURL, card))
+		if covered {
+			matched = true
+			if local {
+				remove = append(remove, id)
+			}
+		} else if !local {
+			inherit = append(inherit, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !matched {
+		return nil
+	}
+	if !own && !explicit && len(inherit) > 0 {
+		_, err = tx.Exec(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,alt_text,sort_order,is_primary)
+            SELECT product_id,$2,object_key,alt_text,sort_order,is_primary FROM product_media WHERE product_id=$1 AND id=ANY($3) ORDER BY sort_order,id`, productID, v.VariantID, inherit)
+		if err != nil {
+			return err
+		}
+	}
+	if len(remove) > 0 {
+		if _, err = tx.Exec(ctx, `DELETE FROM product_media WHERE product_id=$1 AND variant_id=$2 AND id=ANY($3)`, productID, v.VariantID, remove); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE product_variants SET site_gallery_explicit=true WHERE product_id=$1 AND id=$2 AND NOT site_gallery_explicit`, productID, v.VariantID)
 	return err

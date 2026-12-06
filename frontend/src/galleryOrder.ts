@@ -22,9 +22,12 @@ const samePhoto = (a: DraftMedia, b: DraftMedia) =>
 export function variantGallery(draft: ProductCreationDraft, variantId: string): DraftMedia[] {
   const variant = draft.variants?.find((item) => item.id === variantId);
   const photos =
-    variant?.mediaCustomized || variant?.media?.length ? variant.media || [] : draft.media;
+    variant?.siteGalleryExplicit || variant?.mediaCustomized || variant?.media?.length
+      ? variant.media || []
+      : draft.media;
   const cover = commonCover(draft);
-  if (!cover || photos.some((item) => samePhoto(item, cover))) return photos;
+  if (variant?.siteGalleryExplicit || !cover || photos.some((item) => samePhoto(item, cover)))
+    return photos;
   // A variant with its own photos also displays the shared product cover.
   return [cover, ...photos];
 }

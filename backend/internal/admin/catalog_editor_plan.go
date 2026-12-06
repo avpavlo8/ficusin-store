@@ -137,6 +137,9 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil && err != pgx.ErrNoRows {
 		return view, err
 	}
+	for i := range view.Config.Variants {
+		view.Config.Variants[i].markMarketplaceCovers()
+	}
 	// Diagnose old stopped jobs from their stored data. Opening the editor
 	// must never lease a job or send a request to the channel.
 	const legacySabyMessage = "Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен."
@@ -399,6 +402,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		return err
 	}
 	inheritEditorChannelGalleries(&plan, stored)
+	for i := range plan.Variants {
+		plan.Variants[i].markMarketplaceCovers()
+	}
 	if err := ValidateEditorPlan(plan, false); err != nil {
 		return err
 	}
@@ -412,6 +418,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		var attrs map[string]any
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),sku,base_price_minor,label,COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1 AND product_id=$2 FOR UPDATE`, v.VariantID, productID).Scan(&sabyID, &sku, &price, &sizeLabel, &attrs); err != nil {
 			return fmt.Errorf("%w: вариант не принадлежит карточке", ErrInvalidInput)
+		}
+		if err := excludeEditorMarketplaceCovers(ctx, tx, productID, v, r.editorSiteURL); err != nil {
+			return err
 		}
 		if v.PhotoOrder != nil {
 			if err := retainMarketplaceGalleryUploads(ctx, tx, actor, productID, editorOrderedURLs(v.PhotoOrder, false)); err != nil {
@@ -719,23 +728,19 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				continue
 			}
 			channelImages := images
-			gallery := v.publicationGallery(channel, ch)
 			if channel == "saby" {
-				if gallery != nil {
-					channelImages = *gallery
-				}
-			} else {
-				ch.Gallery = gallery
-				if err := validateEditorChannelGallery(channel, ch); err != nil {
-					return err
-				}
-			}
-			if channel == "saby" && action != "link" {
 				channelImages, err = editorSitePhotos(ctx, tx, productID, v.VariantID, r.editorSiteURL, 0)
 				if err != nil {
 					return err
 				}
-				ch.Gallery = &channelImages
+				if action != "link" {
+					ch.Gallery = &channelImages
+				}
+			} else {
+				ch.Gallery = v.publicationGallery(channel, ch)
+				if err := validateEditorChannelGallery(channel, ch); err != nil {
+					return err
+				}
 			}
 			if channel == "wb" && action == "link" && ch.ExcludeDocuments != nil {
 				ch.UpdateLinkedContent = true
