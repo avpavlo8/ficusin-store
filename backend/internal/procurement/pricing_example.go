@@ -4,6 +4,8 @@ import (
 	"context"
 	"math/big"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type PricingVersion struct {
@@ -44,8 +46,7 @@ func (store *PostgresStore) PreviewUnitPrice(ctx context.Context, input UnitPric
 	return previewUnitPrice(settings, input)
 }
 
-// EditorRetailMarketplacePrice uses the same retail preview as the product form.
-// Purchase-cost quotes belong to procurement and cannot validate a retail edit.
+// The editor, periodic reconciliation and pre-send guard share one target.
 func EditorRetailMarketplacePrice(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64) (int64, int64, bool, error) {
 	return EditorRetailPriceWithPackage(ctx, db, variantID, channel, retailMinor, nil)
 }
@@ -62,6 +63,38 @@ func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variant
 	}
 	if !box.valid() || retailMinor <= 0 {
 		return 0, 0, false, nil
+	}
+	// Reuse the approved procurement quote while its site price, formula
+	// version and parcel still apply. Reversing a rounded retail price can
+	// produce a different target, and procurement sends no strike price.
+	if settings.Economics.Unified != nil && settings.Economics.Unified.Enabled {
+		var amount int64
+		err := db.QueryRow(ctx, `WITH latest AS (
+			SELECT b.calculation_version, b.calculated_at, b.procurement_order_id,
+				l.channel_quotes, l.proposed_retail_rub, i.new_value
+			FROM procurement_order_lines l
+			JOIN procurement_action_items i ON i.procurement_order_line_id=l.id
+			JOIN procurement_action_batches b ON b.id=i.batch_id
+			WHERE l.canonical_variant_id=$1 AND i.channel='site' AND i.status='completed'
+				AND b.approved_at IS NOT NULL AND b.status<>'cancelled'
+			ORDER BY b.approved_at DESC,b.id DESC LIMIT 1
+		)
+		SELECT (q->>'priceRub')::bigint FROM latest s
+		JOIN procurement_orders o ON o.id=s.procurement_order_id
+		CROSS JOIN LATERAL (SELECT s.channel_quotes->$2::text AS q) quote
+		WHERE s.calculation_version=$3 AND o.calculation_version=s.calculation_version AND o.calculated_at=s.calculated_at
+			AND s.new_value*100=$4 AND s.proposed_retail_rub=s.new_value
+			AND (s.channel_quotes#>>'{site,priceRub}')::numeric=s.new_value
+			AND q->>'model'='unified' AND (q->>'priceRub')::bigint>0
+			AND (q#>>'{package,lengthCm}')::numeric=$5 AND (q#>>'{package,widthCm}')::numeric=$6
+			AND (q#>>'{package,heightCm}')::numeric=$7`,
+			variantID, channel, settings.Version, retailMinor, box.LengthCM, box.WidthCM, box.HeightCM).Scan(&amount)
+		if err == nil {
+			return amount * 100, 0, true, nil
+		}
+		if err != pgx.ErrNoRows {
+			return 0, 0, false, err
+		}
 	}
 	preview, err := previewUnitPrice(settings, UnitPriceInput{Mode: "retail", RetailRUB: float64(retailMinor) / 100, Package: &box})
 	if err != nil {
