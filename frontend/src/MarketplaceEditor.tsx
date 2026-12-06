@@ -1,6 +1,7 @@
-import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
+import { OzonModelField } from "./OzonModelField";
+import { replaceMarketplaceCard, type RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
-import { attributeRole } from "./marketplaceAttributes";
+import { attributeRole, marketplaceSiteAttribute } from "./marketplaceAttributes";
 import { CatalogChannel } from "./CatalogChannel";
 import { useEffect, useState, type ReactNode } from "react";
 import { AutoTextarea } from "./AutoTextarea";
@@ -53,7 +54,7 @@ function ChannelAttributes({
     (a) =>
       (a.is_required || a.required) &&
       !attributeRole(a, channel) &&
-      !/диаметр.*горш|диаметр.*кашпо/i.test(a.name),
+      !marketplaceSiteAttribute(a.name),
   );
   const descriptionRequired =
     value.mode === "create" &&
@@ -286,8 +287,30 @@ export function MarketplaceEditor({
                 variantId={variantId}
                 onInput={editArticle}
                 onFailure={() => change({ ...ch, articleCheck: "failed" })}
-                onResult={(remote) => {
-                  if (remote) onCardResolved(channel, remote);
+                onResult={(remote, previousId) => {
+                  const recovered =
+                    channel === "wb" &&
+                    !!previousId &&
+                    previousId === linked.wb &&
+                    ch.article?.trim() === ch.linkedArticle;
+                  if (remote && recovered) {
+                    const next = replaceMarketplaceCard(value, channel, remote);
+                    if (next !== value)
+                      onChange({
+                        ...next,
+                        wb: { ...next.wb, staleLinkId: previousId, replaceLink: true },
+                      });
+                  } else if (remote) onCardResolved(channel, remote);
+                  else if (recovered)
+                    change({
+                      ...ch,
+                      mode: "create",
+                      enabled: true,
+                      existingId: "",
+                      replaceLink: true,
+                      staleLinkId: previousId,
+                      articleCheck: "absent",
+                    });
                   else if (
                     channel === "wb" &&
                     linked.wb &&
@@ -364,13 +387,10 @@ export function MarketplaceEditor({
 
                   {channel === "ozon" && (
                     <>
-                      <label>
-                        Название модели *
-                        <input
-                          value={value.model}
-                          onChange={(e) => editContent({ model: e.target.value })}
-                        />
-                      </label>
+                      <OzonModelField
+                        value={value.model}
+                        onChange={(model) => editContent({ model })}
+                      />
                       <label>
                         Единиц в одном товаре *
                         <NumericInput

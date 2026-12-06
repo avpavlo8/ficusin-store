@@ -33,20 +33,7 @@ func catalogPrice(raw string) (float64, error) {
 	return p, nil
 }
 func catalogContent(r ce.Request) (string, string) {
-	n, d := r.Marketplace.Name, r.Marketplace.Description
-	if strings.TrimSpace(n) == "" && !r.Marketplace.ContentFromMarketplace {
-		n = r.Name
-	}
-	if strings.TrimSpace(d) == "" && !r.Marketplace.ContentFromMarketplace {
-		d = r.Description
-	}
-	if r.Channel.Name != nil {
-		n = *r.Channel.Name
-	}
-	if r.Channel.Description != nil {
-		d = *r.Channel.Description
-	}
-	return strings.TrimSpace(n), strings.TrimSpace(d)
+	return r.CatalogContent()
 }
 func validateCatalogRequest(ch string, r ce.Request, allowLocal bool) error {
 	if r.Channel.Mode == "link" {

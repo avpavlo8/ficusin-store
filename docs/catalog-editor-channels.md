@@ -33,7 +33,7 @@ The site and Saby controls apply to a new site product. Managers choose marketpl
 
 Publication leases, attempts and progress are persisted. The latest edit is queued in a separate pending snapshot while an earlier operation is in flight, and promoted once the receipt is resolved. Lost create responses and expired create leases are reconciled by exact article plus barcode, never blindly resent. An unresolved creation becomes `needs_attention`. Confirmed validation failures can be corrected and saved; `POST /admin/products/{id}/editor-publications/{channel}/retry` resumes failed work without losing receipts. External links are unique per marketplace and mode. Publication success means a card exists; it does not assert moderation approval, required documents, sale eligibility or stock availability.
 
-The product tab groups the gallery, Saby and prices for the selected size. Marketplace configuration has three separate panels in Ozon, Wildberries and Flowwow order. The first Flowwow publication for a potted plant in shop 255831 (subcategory 14) freezes the same locally calculated tariff quote shown in the editor and used for subsequent price confirmations. Opening the form or changing its input does not contact the seller or create a price confirmation. An unknown subcategory or missing tariff leaves the quote empty.
+The product tab groups the gallery, Saby and prices for the selected size. Marketplace configuration has three separate panels in Ozon, Wildberries and Flowwow order. The first Flowwow publication for a potted plant in shop 255831 (including subcategory 431, Ficus) freezes the same locally calculated tariff quote shown in the editor and used for subsequent price confirmations. Opening the form or changing its input does not contact the seller or create a price confirmation. An unknown subcategory or missing tariff leaves the quote empty.
 
 ## Existing-card prices
 
@@ -128,7 +128,7 @@ remaining order/reservation scope.
 
 Квитанция расчёта действует 30 минут для данного пользователя, карточки и её ревизии. Одно сохранение записывает розничную цену и подтверждённые задания. При повторном сохранении после отказа возобновляется последнее задание этого канала. Если площадка могла принять команду, сначала проверяется её результат. Выбранные цены для Flowwow обрабатываются отдельно от обмена остатками.
 
-Для магазина «Фикусин», Рязань (Flowwow shop 255831), в подкатегории 14 «Цветы в горшках» цена равна розничной цене сайта с наценкой 20% и округлением вверх до целого рубля. Например, 1 000,01 ₽ дают 1 201 ₽. Та же формула используется перед отправкой подтверждённой цены.
+Для магазина «Фикусин», Рязань (Flowwow shop 255831), в подкатегории 14 «Цветы в горшках» и привязанных видовых подкатегориях, включая 431 «Фикус», цена равна розничной цене сайта с наценкой 20% и округлением вверх до целого рубля. Например, 1 000,01 ₽ дают 1 201 ₽. Та же формула используется перед отправкой подтверждённой цены.
 
 ### Смена сезона упаковки
 
@@ -149,6 +149,14 @@ remaining order/reservation scope.
 До выбора можно сохранять карточку и розничную цену сайта. Для неоднозначного канала новые обновления контента и цены не ставятся в очередь. Перед записью по ранее поставленному заданию проверяется актуальность связи. Подтверждённая привязка текущего режима имеет приоритет над прежними вариантами артикула.
 
 Если введён новый артикул и площадка подтвердила его отсутствие, менеджер может нажать «Создать по этому артикулу» и заполнить обычные поля создания. Для такой карточки выделяется отдельный штрихкод. Перед отправкой обработчик ещё раз проверяет артикул. Если он занят, создание останавливается.
+
+Перед сохранением редактор проверяет обязательные характеристики выбранных площадок для каждого активного размера. В сообщении указываются площадка, вариант и недостающие поля.
+
+Если прежний номер WB устарел, ручной поиск по сохранённому артикулу повторяет проверку привязки. При подтверждённом отсутствии карточка помечается «Новая», при найденной замене показывается карточка с актуальным номером WB.
+
+В поле «Название модели» редактор предлагает названия из карточек продавца на Ozon. Можно выбрать существующую модель или ввести новую.
+
+Когда редактор загружает галерею Wildberries, он сохраняет каждое фото в хранилище «Фикусина». В общем списке можно выбрать эту копию, перетащить её и использовать для других площадок. Если загрузить кадр не удалось, редактор покажет причину. Повторите загрузку галереи.
 
 Если для сверки старой отправки Wildberries отсутствует исходник, обмен сразу завершает ожидание и указывает номер фотографии для ручной проверки.
 

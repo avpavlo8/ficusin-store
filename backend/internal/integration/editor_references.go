@@ -35,6 +35,12 @@ func (e *MarketplaceExecutor) ReadEditorReference(ctx context.Context, ch, kind 
 		}
 		headers = map[string]string{"Client-Id": e.ozonClientID, "Api-Key": e.ozonAPIKey}
 		switch kind {
+		case "models":
+			cursor := ""
+			if len(cursors) > 0 {
+				cursor = cursors[0]
+			}
+			return e.ozonModelPage(ctx, headers, cursor)
 		case "categories":
 			path = "/v1/description-category/tree"
 		case "attributes":
