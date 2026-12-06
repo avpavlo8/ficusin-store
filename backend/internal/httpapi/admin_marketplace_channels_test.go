@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 
@@ -114,6 +115,36 @@ func TestMarketplaceCardsSeparatesStaleWBLinkFromReadErrors(t *testing.T) {
 			card, found := data.Cards["wb"]
 			if response.Code != 200 || stale.Status != status || stale.PreviousID != "123" || stale.Article != "самшит" || len(data.Errors) != 0 || found != (status == "replaced") || found && card.ExternalIDs.ProductID != "9700" {
 				t.Fatalf("body %s", response.Body.String())
+			}
+		})
+	}
+}
+
+func (s staleMarketplaceReader) ReadEditorCardByArticle(context.Context, string, string) (*ce.RemoteCard, error) {
+	return nil, errors.New("pinned WB search must verify the saved identifier")
+}
+
+func TestExactMarketplaceSearchReportsVerifiedStaleWBLink(t *testing.T) {
+	for _, status := range []string{"missing", "replaced", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			deps := adminDependencies(&marketplaceChannelsRepository{}, admin.RoleOwner, "owner@example.invalid")
+			deps.EditorReferences = staleMarketplaceReader{&marketplaceChannelsReader{calls: map[string]string{}}, status}
+			w := httptest.NewRecorder()
+			NewRouter(discardLogger(), deps).ServeHTTP(w, adminRequest(http.MethodGet, "/api/v1/admin/products/1/marketplace-cards?variantId=10&channel=wb&article="+url.QueryEscape("самшит"), ""))
+			if status == "unknown" {
+				if w.Code != http.StatusBadGateway {
+					t.Fatalf("unverified response: %s", w.Body.String())
+				}
+				return
+			}
+			var got struct {
+				Found      bool
+				Card       *ce.RemoteCard
+				StaleLinks map[string]ce.StaleLink
+			}
+			err := json.Unmarshal(w.Body.Bytes(), &got)
+			if err != nil || w.Code != 200 || got.Found != (status == "replaced") || (got.Card != nil) != got.Found || got.StaleLinks["wb"] != (ce.StaleLink{PreviousID: "123", Article: "самшит", Status: status}) {
+				t.Fatalf("response: %s", w.Body.String())
 			}
 		})
 	}

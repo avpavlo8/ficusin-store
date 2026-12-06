@@ -645,23 +645,7 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		}
 	}
 	if !r.PackagingOnly && !r.ProcurementMeasurements {
-		for _, f := range fields {
-			if flowwowPresent(r.Channel.Attributes[f.Field]) {
-				continue
-			}
-			alternative := false
-			for _, dep := range f.DependsOn {
-				if flowwowPresent(item[dep]) {
-					alternative = true
-					break
-				}
-			}
-			if !alternative {
-				if _, value := flowwowEditorDimension(f, r.SiteAttributes); value != nil {
-					item[f.Field] = value
-				}
-			}
-		}
+		applyFlowwowEditorDimensions(fields, r, item)
 	}
 	if remote != nil && remote.Stock > 0 && item["stock"] == nil {
 		item["stock"] = remote.Stock
@@ -680,11 +664,9 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		}
 	}
 	if r.PackagingOnly || (!r.ProcurementMeasurements && item["isPostDelivery"] == true) {
-		packagingFields := flowwowPostalMeasurements(fields, r.Packaging)
+		packagingFields := applyFlowwowPostalMeasurements(fields, r.Packaging, item)
 		if len(packagingFields) != 0 {
-			delete(item, "approximateWeight")
-			for field, value := range packagingFields {
-				item[field] = value
+			for field := range packagingFields {
 				if measurements != nil {
 					measurements[field] = "packaging"
 				}
@@ -720,7 +702,7 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	case len([]rune(r.Description)) > 5000:
 		return nil, errors.New("Flowwow: сократите описание до 5000 символов")
 	case remote == nil && r.PriceMinor <= 0:
-		return nil, errors.New("Flowwow: для создания нужна положительная цена")
+		return nil, errors.New("Flowwow: проверьте цену сайта и тариф для выбранной подкатегории")
 	case len(r.Images) == 0:
 		return nil, errors.New("Flowwow: добавьте фотографию")
 	}
@@ -740,6 +722,129 @@ func (c *FlowwowClient) readFlowwowFields(ctx context.Context, category string) 
 	if err != nil {
 		return nil, err
 	}
+	return ParseFlowwowFields(raw)
+}
+
+func applyFlowwowEditorDimensions(fields []FlowwowField, r ce.Request, item map[string]any) {
+	for _, f := range fields {
+		if flowwowPresent(r.Channel.Attributes[f.Field]) {
+			continue
+		}
+		alternative := false
+		for _, dep := range f.DependsOn {
+			if flowwowPresent(item[dep]) {
+				alternative = true
+				break
+			}
+		}
+		if !alternative {
+			if _, value := flowwowEditorDimension(f, r.SiteAttributes); value != nil {
+				item[f.Field] = value
+			}
+		}
+	}
+}
+
+// Validate the inputs a manager supplies. Stock is filled at dispatch, even if
+// a card currently waits for a warehouse receipt.
+func ValidateFlowwowEditorCreation(fields []FlowwowField, r ce.Request) error {
+	name, description := r.Name, r.Description
+	if r.Channel.Name != nil {
+		name = *r.Channel.Name
+	}
+	if r.Channel.Description != nil {
+		description = *r.Channel.Description
+	}
+	if strings.TrimSpace(name) == "" {
+		return errors.New("Flowwow: заполните название товара")
+	}
+	if len(r.Images) == 0 {
+		return errors.New("Flowwow: добавьте фотографию")
+	}
+	item := make(map[string]any, len(fields))
+	userFields := make([]FlowwowField, 0, len(fields))
+	for _, f := range fields {
+		switch f.Field {
+		case "offerId", "subCategoryId", "productType", "stock", "price", "discount":
+			// Managed fields are available as alternatives for required fields.
+			item[f.Field] = true
+		case "productionTime": // Removed by the warehouse stock workflow.
+		case "name":
+			item[f.Field] = name
+			userFields = append(userFields, f)
+		case "description":
+			item[f.Field] = description
+			userFields = append(userFields, f)
+		case "images":
+			item[f.Field] = flowwowImages(r.Images)
+			userFields = append(userFields, f)
+		default:
+			v := r.Channel.Attributes[f.Field]
+			if n, ok := v.(float64); f.Type == "bool" && ok && (n == 0 || n == 1) {
+				v = n == 1
+			}
+			item[f.Field] = v
+			userFields = append(userFields, f)
+		}
+	}
+	applyFlowwowEditorDimensions(fields, r, item)
+	if item["isPostDelivery"] == true {
+		applyFlowwowPostalMeasurements(fields, r.Packaging, item)
+	}
+	return ValidateFlowwowFields(userFields, item)
+}
+
+func FlowwowEditorValuePresent(v any) bool {
+	switch value := v.(type) {
+	case []string:
+		return len(value) > 0
+	case map[string]any:
+		if len(value) == 0 {
+			return false
+		}
+		if val, ok := value["val"]; ok {
+			return flowwowPresent(val) && flowwowPresent(value["measure"])
+		}
+	}
+	return flowwowPresent(v)
+}
+
+// Only explicit edits may clear remote values; omitted properties are merged
+// from the live card by the publisher.
+func ValidateFlowwowRequiredEdits(fields []FlowwowField, ch ce.Channel, site map[string]any) error {
+	item := make(map[string]any, len(ch.Attributes))
+	for k, v := range ch.Attributes {
+		item[k] = v
+	}
+	delete(item, "productionTime")
+	item["stock"] = true
+	if ch.Description != nil {
+		item["description"] = *ch.Description
+	}
+	applyFlowwowEditorDimensions(fields, ce.Request{Channel: ch, SiteAttributes: site}, item)
+	for _, f := range fields {
+		if !f.Required || f.Field == "productionTime" {
+			continue
+		}
+		v, edited := item[f.Field]
+		if !edited || FlowwowEditorValuePresent(v) {
+			continue
+		}
+		alternative := false
+		for _, dep := range f.DependsOn {
+			if FlowwowEditorValuePresent(item[dep]) {
+				alternative = true
+				break
+			}
+		}
+		if !alternative {
+			return fmt.Errorf("Flowwow: заполните «%s»", f.Name)
+		}
+	}
+	return nil
+}
+
+func ParseFlowwowFields(raw json.RawMessage) ([]FlowwowField, error) {
 	var schema struct {
 		Data []FlowwowField `json:"data"`
 	}

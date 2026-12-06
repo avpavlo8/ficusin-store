@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -86,10 +88,17 @@ func TestMarketplaceGalleryReadsExactVariantAndCompleteSources(t *testing.T) {
 
 }
 
-type savedMarketplaceGalleryRepo struct{ editorGalleryRepo }
+type savedMarketplaceGalleryRepo struct {
+	editorGalleryRepo
+	orderURL string
+}
 
-func (*savedMarketplaceGalleryRepo) ReadEditorPlan(context.Context, int64) (admin.EditorPlanView, error) {
-	order := []admin.EditorOrderedPhoto{{URL: "https://shop.example/market-only.jpg", MarketplaceOnly: true}}
+func (r *savedMarketplaceGalleryRepo) ReadEditorPlan(context.Context, int64) (admin.EditorPlanView, error) {
+	url := r.orderURL
+	if url == "" {
+		url = "https://shop.example/market-only.jpg"
+	}
+	order := []admin.EditorOrderedPhoto{{URL: url, MarketplaceOnly: true}}
 	return admin.EditorPlanView{PublicationMode: "live", Config: admin.EditorPlan{Variants: []admin.EditorVariantPlan{{VariantID: 10, PhotoOrder: &order}}}, Links: map[int64]map[string]string{10: {"wb": "123"}}, Articles: map[int64]map[string]string{10: {"wb": "d9"}}}, nil
 }
 func (*savedMarketplaceGalleryRepo) ListProductMedia(context.Context, int64) ([]admin.ProductMedia, error) {
@@ -110,7 +119,7 @@ func TestMarketplaceGalleryReopenMatchesMarketplaceOnlyUploadOutsideSiteMedia(t 
 		}
 		return [][]string{{origin, rehost}}, true
 	}
-	handler := editorMarketplaceGalleryHandler(newAdminHandlers(discardLogger(), deps.Auth, repo, nil), reader, nil, "", compare)
+	handler := editorMarketplaceGalleryHandler(newAdminHandlers(discardLogger(), deps.Auth, repo, nil), reader, nil, "", compare, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-gallery", handler)
 	response := httptest.NewRecorder()
@@ -126,4 +135,55 @@ func TestMarketplaceGalleryReopenMatchesMarketplaceOnlyUploadOutsideSiteMedia(t 
 		t.Fatalf("expected fresh card with no second comparison: %s", response.Body.String())
 	}
 
+}
+
+func TestEditorWBImportKeepsSlotsInBaselineAndUsesCopiesForComparison(t *testing.T) {
+	const slot = "https://cdn.example/wb-cover.jpg"
+	repo := &savedMarketplaceGalleryRepo{orderURL: slot}
+	deps := adminDependencies(repo, admin.RoleManager, "")
+	const frozen = "https://shop.example/products/wb/photos/abc.webp"
+	importCount, matchCount := 0, 0
+	fail := false
+	importPhotos := func(ctx context.Context, sources []string) ([]string, error) {
+		importCount++
+		if !slices.Equal(sources, []string{slot}) {
+			return nil, fmt.Errorf("unexpected sources %v", sources)
+		}
+		if fail {
+			return nil, errors.New("Не удалось импортировать фото Wildberries №1")
+		}
+		return []string{frozen}, nil
+	}
+	match := func(ctx context.Context, sources map[string][]string) ([][]string, bool) {
+		matchCount++
+		if (sources["wb"] != nil && !slices.Equal(sources["wb"], []string{frozen})) || slices.Contains(sources["site"], slot) {
+			t.Fatalf("mutable slot participates in matching: %v", sources)
+		}
+		return nil, true
+	}
+	h := editorMarketplaceGalleryHandler(newAdminHandlers(discardLogger(), deps.Auth, repo, nil), editorGalleryReader{&marketplaceChannelsReader{}}, nil, "", match, importPhotos)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/admin/products/{id}/marketplace-gallery", h)
+	read := func(q string) editorGalleryView {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, adminRequest(http.MethodGet, "/api/v1/admin/products/1/marketplace-gallery?variantId=10&importWBPhotos=1"+q, ""))
+		var view editorGalleryView
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || w.Code != 200 {
+			t.Fatalf("read: %d %v %s", w.Code, err, w.Body.String())
+		}
+		return view
+	}
+	for i, q := range []string{"", "&galleryMatch=skip"} {
+		view := read(q)
+		wb := view.Cards["wb"]
+		if importCount != i+1 || matchCount != 1 || !slices.Equal(wb.Photos, []string{slot}) || !slices.Equal(wb.PhotoSources, []string{frozen}) {
+			t.Fatalf("missing raw/frozen pair %+v", view)
+		}
+	}
+	fail = true
+	view := read("&ozonArticle=new")
+	if _, ok := view.Cards["wb"]; ok || view.Errors["wb"] == "" || view.Cards["ozon"].OfferID != "new" {
+		t.Fatalf("incomplete or unrelated gallery was affected: %+v", view)
+	}
 }

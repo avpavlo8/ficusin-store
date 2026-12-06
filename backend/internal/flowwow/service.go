@@ -87,15 +87,20 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 }
 
 // RetailQuote reads the same shop tariff as the seller-price confirmation.
-func (s *Service) RetailQuote(ctx context.Context, category, retail int64, create bool) (int64, error) {
-	if create {
-		return ce.FlowwowFirstPrice(ctx, s.Pool, s.Client.ShopID(), category, retail)
-	}
+func (s *Service) RetailQuote(ctx context.Context, category, retail int64, _ bool) (int64, error) {
 	return ce.FlowwowRetailPrice(ctx, s.Pool, s.Client.ShopID(), category, retail)
 }
 
 func (s *Service) Reference(ctx context.Context, kind, category string) (json.RawMessage, error) {
-	return s.Client.Reference(ctx, kind, category)
+	raw, err := s.Client.Reference(ctx, kind, category)
+	if err != nil || kind != "attributes" || s.Pool == nil {
+		return raw, err
+	}
+	if _, err := integration.ParseFlowwowFields(raw); err != nil {
+		return nil, err
+	}
+	_, err = s.Pool.Exec(ctx, `INSERT INTO catalog_editor_references(channel,kind,scope,payload) VALUES('flowwow','attributes',$1,$2) ON CONFLICT(channel,kind,scope) DO UPDATE SET payload=EXCLUDED.payload,fetched_at=NOW()`, ce.FlowwowReferenceScope(s.Mode, s.Client.ShopID(), category), raw)
+	return raw, err
 }
 func (s *Service) Remote(ctx context.Context, page int) (any, error) {
 	if page < 0 {

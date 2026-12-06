@@ -11,7 +11,7 @@ func (a Channel) SameGallery(b Channel) bool {
 	if x == nil || y == nil {
 		return x == y
 	}
-	return x.ProductID == y.ProductID && x.OfferID == y.OfferID && slices.Equal(x.Photos, y.Photos)
+	return x.ProductID == y.ProductID && x.OfferID == y.OfferID && slices.Equal(x.Photos, y.Photos) && slices.Equal(x.PhotoSources, y.PhotoSources)
 }
 
 // PendingPublicationProgress promotes a saved revision only after the old

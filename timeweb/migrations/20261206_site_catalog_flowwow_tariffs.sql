@@ -1,15 +1,5 @@
--- Flowwow parent 3 «Комнатные растения»: public schedule effective 2026-10-30,
--- https://flowwow.com/s/tarif/. Both verified subcategories have the same
--- seller tariff and catalog markup as the shop's existing potted plants.
-INSERT INTO flowwow_item_tariffs
-    (shop_id,category_id,wowpass,fixed_bps,variable_bps,vat_bps,evidence,confirmed_at,retail_markup_percent)
-SELECT shop_id, subcategory, wowpass, 1100, 250, 2200,
-    'Flowwow, тарифная сетка от 30.10.2026, без WowPass, категория «Комнатные растения». https://flowwow.com/s/tarif/',
-    now(), retail_markup_percent
-FROM flowwow_item_tariffs CROSS JOIN unnest(ARRAY[18,431]) subcategory
-WHERE shop_id='255831' AND category_id=14 AND NOT wowpass
-ON CONFLICT(shop_id,category_id) DO NOTHING;
-
+-- Verified against the October 30 Flowwow schedule, parent 3, subcategories 18 and 431.
+-- Both use the potted plant markup configured in flowwow_retail_markup_categories.
 UPDATE marketplace_price_checks c
 SET due_at='-infinity'
 FROM catalog_editor_remote_links l

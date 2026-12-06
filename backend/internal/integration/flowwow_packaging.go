@@ -47,6 +47,17 @@ func flowwowPostalMeasurements(schema []FlowwowField, pack ce.Packaging) map[str
 	return fields
 }
 
+func applyFlowwowPostalMeasurements(schema []FlowwowField, pack ce.Packaging, item map[string]any) map[string]any {
+	fields := flowwowPostalMeasurements(schema, pack)
+	if len(fields) > 0 {
+		delete(item, "approximateWeight")
+		for field, value := range fields {
+			item[field] = value
+		}
+	}
+	return fields
+}
+
 func (c *FlowwowClient) flowwowPackagingReadback(ctx context.Context, request ce.Request, progress ce.Progress, card *FlowwowProduct) (bool, error) {
 	if card == nil || card.IsArchived || strconv.FormatInt(card.ProductID, 10) != progress.IDs.ProductID || !card.IsPostDelivery {
 		return false, nil

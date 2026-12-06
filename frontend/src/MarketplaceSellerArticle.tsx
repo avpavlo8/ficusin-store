@@ -28,7 +28,7 @@ export function MarketplaceSellerArticle({
   existingOnly?: boolean;
   readOnly?: boolean;
   onInput: (article: string) => void;
-  onResult: (card: RemoteMarketplaceCard | null) => void;
+  onResult: (card: RemoteMarketplaceCard | null, previousId?: string) => void;
   onFailure: () => void;
   onLinkedRead?: (card: RemoteMarketplaceCard | null) => void;
 }) {
@@ -50,7 +50,7 @@ export function MarketplaceSellerArticle({
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const card = await lookupMarketplaceArticle(
+        const { card, staleLinks } = await lookupMarketplaceArticle(
           channel,
           article.trim(),
           productId,
@@ -60,7 +60,15 @@ export function MarketplaceSellerArticle({
         if (!active) return;
         if (manual) {
           setManualReceipt(card ? identity : "");
-          reportResult(card);
+          const stale = staleLinks?.wb;
+          reportResult(
+            card,
+            channel === "wb" &&
+              stale?.article === article.trim() &&
+              stale.status === (card ? "replaced" : "missing")
+              ? stale.previousId
+              : undefined,
+          );
         } else {
           reportLinked(card);
           setLinkedReceipt({

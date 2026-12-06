@@ -12,10 +12,11 @@ export async function lookupMarketplaceArticle(
     productId && variantId && variantId > 0
       ? `/api/v1/admin/products/${productId}/marketplace-cards?variantId=${variantId}&`
       : "/api/v1/admin/catalog-editor/article?";
-  const result = await api<{ found: boolean; card: RemoteMarketplaceCard | null }>(
-    path + new URLSearchParams({ channel, article }),
-    { signal },
-  );
+  const result = await api<{
+    found: boolean;
+    card: RemoteMarketplaceCard | null;
+    staleLinks?: { wb?: { status: "missing" | "replaced"; previousId: string; article: string } };
+  }>(path + new URLSearchParams({ channel, article }), { signal });
   if (
     !(result.found === false && result.card === null) &&
     !(
@@ -28,5 +29,5 @@ export async function lookupMarketplaceArticle(
   ) {
     throw new Error("Площадка вернула неполную карточку. Повторите поиск.");
   }
-  return result.card;
+  return result;
 }

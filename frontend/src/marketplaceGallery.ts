@@ -1,6 +1,11 @@
 import type { DraftMedia } from "./productCreationDraft";
 
-export type GalleryBase = { productId: string; offerId: string; photos: string[] };
+export type GalleryBase = {
+  productId: string;
+  offerId: string;
+  photos: string[];
+  photoSources?: string[];
+};
 export type ChannelGallery = {
   gallery?: string[];
   galleryBase?: GalleryBase;

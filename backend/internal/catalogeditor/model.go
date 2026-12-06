@@ -17,9 +17,10 @@ type Category struct {
 	TypeID int64  `json:"typeId,omitempty"`
 }
 type GalleryBaseline struct {
-	ProductID string   `json:"productId"`
-	OfferID   string   `json:"offerId"`
-	Photos    []string `json:"photos"`
+	ProductID    string   `json:"productId"`
+	OfferID      string   `json:"offerId"`
+	Photos       []string `json:"photos"`
+	PhotoSources []string `json:"photoSources,omitempty"`
 }
 
 type Channel struct {
@@ -67,6 +68,23 @@ func (m Marketplace) SellerArticle(channel string) string {
 	}
 	return strings.TrimSpace(m.Article)
 }
+func (r Request) CatalogContent() (string, string) {
+	n, d := r.Marketplace.Name, r.Marketplace.Description
+	if strings.TrimSpace(n) == "" && !r.Marketplace.ContentFromMarketplace {
+		n = r.Name
+	}
+	if strings.TrimSpace(d) == "" && !r.Marketplace.ContentFromMarketplace {
+		d = r.Description
+	}
+	if r.Channel.Name != nil {
+		n = *r.Channel.Name
+	}
+	if r.Channel.Description != nil {
+		d = *r.Channel.Description
+	}
+	return strings.TrimSpace(n), strings.TrimSpace(d)
+}
+
 func (r Request) SellerArticle(channel string) string {
 	if r.Channel.Article != nil {
 		return strings.TrimSpace(*r.Channel.Article)
@@ -444,4 +462,8 @@ type RemoteCard struct {
 	StaleLink   *StaleLink `json:"-"`
 	Card        Request    `json:"card"`
 	ExternalIDs RemoteIDs  `json:"externalIds"`
+}
+
+func FlowwowReferenceScope(mode, shop, category string) string {
+	return fmt.Sprintf("%s:%s:%s", mode, shop, category)
 }

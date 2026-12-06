@@ -106,3 +106,27 @@ func TestEditorUnifiedGalleryLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestEditorWBGalleryBaselineCopies(t *testing.T) {
+	photos := []string{"https://shop.example/good.webp"}
+	base := ce.GalleryBaseline{ProductID: "73", OfferID: "sku", Photos: photos, PhotoSources: slices.Clone(photos)}
+	ch := EditorChannel{Gallery: &photos, GalleryBase: &base}
+	if err := validateEditorChannelGallery("wb", ch); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEditorChannelGallery("ozon", ch); err == nil {
+		t.Fatal("WB photo snapshots leaked to Ozon")
+	}
+	for _, sources := range [][]string{{}, {"https://localhost/a.webp"}, {"https://127.0.0.1/a.webp"}, {"http://shop.example/a.png"}} {
+		invalid := base
+		invalid.PhotoSources = sources
+		mutated := ch
+		mutated.GalleryBase = &invalid
+		if err := validateEditorChannelGallery("wb", mutated); err == nil {
+			t.Fatalf("invalid photo baseline accepted %v", sources)
+		}
+		if mutated.SameGallery(ch) {
+			t.Fatal("changed snapshot confused with previous choice")
+		}
+	}
+}
