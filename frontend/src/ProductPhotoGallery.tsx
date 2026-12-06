@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
+import { CatalogChannel } from "./CatalogChannel";
 import type { DraftMedia } from "./productCreationDraft";
 import { readDraftMedia } from "./productCreationDraft";
 import { galleryPhotoRef } from "./marketplaceGallery";
@@ -291,7 +292,8 @@ export function ProductPhotoGallery({
         </p>
       )}
       {onChannelCover && photos.some((item) => item.type.startsWith("image/")) && (
-        <div className="editor-channel-covers">
+        <div className="editor-channel-covers" role="group" aria-labelledby="gallery-cover-label">
+          <span id="gallery-cover-label">Обложки площадок</span>
           {(["ozon", "wb"] as const).map((channel) => {
             const index = photos.findIndex((photo) => galleryPhotoRef(photo) === covers?.[channel]);
             const label = "Обложка " + photoChannelNames[channel];
@@ -299,14 +301,18 @@ export function ProductPhotoGallery({
               <button
                 key={channel}
                 type="button"
-                className="admin-action"
+                className="editor-cover-control"
+                title={label}
                 aria-label={label}
+                aria-describedby={"cover-status-" + channel}
                 aria-pressed={choosing === channel}
                 disabled={locked}
                 onClick={() => choose(choosing === channel ? null : channel)}
               >
-                {label}
-                <span>{index < 0 ? "Общая" : "Фото " + (index + 1)}</span>
+                <CatalogChannel channel={channel} />
+                <span id={"cover-status-" + channel}>
+                  {index < 0 ? "Общая" : "Фото " + (index + 1)}
+                </span>
               </button>
             );
           })}

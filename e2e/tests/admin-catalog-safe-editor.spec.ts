@@ -957,7 +957,9 @@ test('@desktop @phone после обрыва до записи сохранен
  });
  await open(page);const e=await edit(page);await e.getByRole('textbox',{name:'О растении',exact:true}).fill('Первая попытка не дошла');
  await e.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(e.getByRole('alert')).toContainText('Сервер не подтвердил');
+ await expect(e.getByRole('button',{name:'Отменить изменения',exact:true})).toHaveCount(0);
  await page.reload();await expect(e.getByRole('alert')).toContainText('подтверждения');
+ await expect(e.getByRole('button',{name:'Отменить изменения',exact:true})).toHaveCount(0);
  await e.getByRole('button',{name:'Сохранить',exact:true}).click();
  await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');
  expect(commands).toHaveLength(2);expect(commands[0]).toBe(commands[1]);expect(f.updates).toHaveLength(1);
@@ -2115,7 +2117,7 @@ for (const scenario of [
   });
 }
 
-test('@desktop Ozon предлагает модели из каталога продавца и принимает новое название', async ({page}) => {
+test('@desktop @phone Ozon предлагает модели из каталога продавца и принимает новое название', async ({page}) => {
   await fixture(page);
   await page.route('**/api/v1/admin/products/1/marketplace-cards?*', route => {
     const article = new URL(route.request().url()).searchParams.get('article');
@@ -2135,10 +2137,19 @@ test('@desktop Ozon предлагает модели из каталога пр
   await ozon.getByLabel('Артикул Ozon',{exact:true}).fill('new-ozon-model');
   const input = ozon.getByLabel('Название модели *',{exact:true});
   await input.focus();
-  await expect(ozon.locator('datalist option[value="Модель Б"]')).toHaveCount(1);
-  await expect(ozon.locator('datalist option[value="Модель А"]')).toHaveCount(1);
+  await expect(ozon.getByRole('option',{name:'Модель А'})).toHaveCount(1);
+  await expect(ozon.getByRole('option',{name:'Модель Б'})).toBeVisible();
+  await input.fill('б');
+  await expect(ozon.getByRole('option')).toHaveCount(1);
+  await input.press('ArrowDown'); await input.press('Enter');
+  await expect(input).toHaveValue('Модель Б');
+  await input.click();
+  await ozon.getByRole('option',{name:'Модель А'}).click();
+  await expect(input).toHaveValue('Модель А');
   await input.fill('Новое название модели');
+  await input.press('Escape');
   await expect(input).toHaveValue('Новое название модели');
+  await expect(ozon.getByRole('listbox')).toHaveCount(0);
 });
 
 for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Ozon сохраняются ${reorder?'при перестановке общей галереи':'без изменения общей галереи'}`,async({page})=>{
@@ -2202,4 +2213,47 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     expect(reset.marketplace.wb.gallery).toEqual([photos[0],photos[1]]);
     expect(reset.photoOrder).toBeUndefined();
   }
+});
+
+
+for (const existing of [true, false]) test(`@desktop @phone отмена изменений восстанавливает ${existing ? 'актуальную карточку' : 'пустую форму создания'}`,async({page})=>{
+  const f=await fixture(page,{variantGalleryPhoto:existing});
+  const basePhoto=f.media.find(row=>row.variantId===10);
+  const removedURL=basePhoto?.url+'&discard=second';
+  if(basePhoto) f.media.push({...basePhoto,id:102003,url:removedURL,primary:false,sortOrder:1});
+  await open(page);
+  if(existing) await edit(page);
+  else await page.getByRole('button',{name:'Добавить товар',exact:true}).click();
+  const editor=page.locator('.editor-page'),name=editor.getByLabel('Название товара *',{exact:true}),discard=editor.getByRole('button',{name:'Отменить изменения',exact:true});
+  const photos=editor.locator('.editor-photo-item .editor-photo-thumb img');
+  if(existing) {
+    await expect(photos).toHaveCount(2);
+    await expect(photos.nth(1)).toHaveAttribute('src',removedURL);
+    await editor.getByRole('button',{name:/^Удалить фото 2:/}).click();
+    await expect(photos).toHaveCount(1);
+    await editor.getByRole('button',{name:'Закрыть редактор',exact:true}).click();
+    await edit(page);
+    await expect(photos).toHaveCount(1);
+    await expect(photos.first()).toHaveAttribute('src',basePhoto!.url);
+  }
+  await name.fill('Несохранённое название');
+  await editor.getByRole('button',{name:'+ Добавить вариант',exact:true}).click();
+  page.once('dialog',dialog=>dialog.dismiss());
+  await discard.click();
+  await expect(editor.locator('.editor-variant-card')).toHaveCount(existing?3:2);
+  if(existing) Object.assign(f.products[0],{name:'Изменено на сервере',editorRevision:7});
+  page.once('dialog',dialog=>dialog.accept());
+  await discard.click();
+  await expect(name).toHaveValue(existing?'Изменено на сервере':'');
+  await expect(editor.locator('.editor-variant-card')).toHaveCount(existing?2:1);
+  if(existing) {
+    await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
+    await expect(photos).toHaveCount(2);
+    await expect(photos.nth(0)).toHaveAttribute('src',basePhoto!.url);
+    await expect(photos.nth(1)).toHaveAttribute('src',removedURL);
+  }
+  await page.reload();
+  await expect(name).toHaveValue(existing?'Изменено на сервере':'');
+  if(existing) await expect(photos.nth(1)).toHaveAttribute('src',removedURL);
+  expect(f.mutations).toEqual([]);
 });
