@@ -29,7 +29,12 @@ function variant() {
     flowwow: { ...ch, attributes: { paid: false, alternative: "Сорт" } },
   };
 }
-const draft = (...variants) => ({ name: "Фикус", description: "Из сайта", variants });
+const draft = (...variants) => ({
+  name: "Фикус",
+  description: "Из сайта",
+  media: [{ type: "image/jpeg" }],
+  variants,
+});
 const read = async (path) => {
   if (path.includes("flowwow"))
     return {
@@ -143,4 +148,71 @@ test("an edit while the schema loads is checked before the first product create"
   gate.resolve();
   await assert.rejects(pending, /Название/);
   assert.equal(count, 1);
+});
+
+test("Flowwow creation checks photos and uses the selected season's postal dimensions", async () => {
+  const row = variant();
+  row.marketplace.ozon.enabled = false;
+  row.marketplace.wb.enabled = false;
+  row.flowwow.attributes = { isPostDelivery: true };
+  Object.assign(row.attributes, {
+    package_winter_length_cm: 40,
+    package_winter_width_cm: 25,
+    package_winter_height_cm: 60,
+    package_weight_grams: 700,
+  });
+  const read = async (path) =>
+    path.endsWith("settings")
+      ? { values: { "cdek.packaging_season": "winter" } }
+      : {
+          data: ["postWidth", "postHeight", "postLength", "postWeight"].map((field) => ({
+            field,
+            name: field,
+            type: "measure",
+            required: true,
+            measure: [{ id: field === "postWeight" ? 2 : 3 }],
+          })),
+        };
+  assert.deepEqual(await requiredEditorAttributes({ ...draft(row), media: [] }, {}, read), [
+    "Flowwow · D9 — Фотография",
+  ]);
+  assert.deepEqual(await requiredEditorAttributes(draft(row), {}, read), []);
+  delete row.attributes.package_winter_length_cm;
+  assert.deepEqual(await requiredEditorAttributes(draft(row), {}, read), [
+    "Flowwow · D9 — postWidth, postHeight, postLength, postWeight",
+  ]);
+});
+
+test("ficus category requires the order minimum, watering frequency and description while stock comes from Saby", async () => {
+  const row = variant();
+  row.marketplace.ozon.enabled = false;
+  row.marketplace.wb.enabled = false;
+  row.flowwow.category = { id: "431", name: "Фикус" };
+  row.flowwow.description = " ";
+  const fields = [
+    { field: "minOrderCount", name: "Минимальный заказ", type: "decimal", required: true },
+    { field: "wateringFrequency", name: "Частота полива", type: "select", required: true },
+    { field: "description", name: "Описание", type: "text", required: true },
+    {
+      field: "stock",
+      name: "Остаток",
+      type: "decimal",
+      required: true,
+      dependsOn: ["productionTime"],
+    },
+    {
+      field: "productionTime",
+      name: "Время изготовления",
+      type: "measure",
+      required: true,
+      dependsOn: ["stock"],
+    },
+  ];
+  const read = async () => ({ data: fields });
+  assert.deepEqual(await requiredEditorAttributes(draft(row), {}, read), [
+    "Flowwow · D9 — Минимальный заказ, Частота полива, Описание",
+  ]);
+  row.flowwow.attributes = { minOrderCount: 1, wateringFrequency: 2 };
+  delete row.flowwow.description;
+  assert.deepEqual(await requiredEditorAttributes(draft(row), {}, read), []);
 });

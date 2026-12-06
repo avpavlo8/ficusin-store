@@ -35,3 +35,29 @@ func TestFlowwowEditorRequiredValues(t *testing.T) {
 		t.Fatalf("explicit blank: %v", err)
 	}
 }
+
+func TestFlowwowCreationChecksSeasonalPostalPackaging(t *testing.T) {
+	fields, err := ParseFlowwowFields([]byte(`{"data":[
+		{"name":"Почтовая доставка","field":"isPostDelivery","type":"bool"},
+		{"name":"Длина","field":"postLength","type":"measure","required":true,"measure":[{"id":3}]},
+		{"name":"Высота","field":"postHeight","type":"measure","required":true,"measure":[{"id":3}]},
+		{"name":"Ширина","field":"postWidth","type":"measure","required":true,"measure":[{"id":3}]},
+		{"name":"Вес","field":"postWeight","type":"measure","required":true,"measure":[{"id":2}]},
+		{"name":"Примерный вес","field":"approximateWeight","type":"select","dependsOn":["postWeight"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ce.Request{Name: "Фикус", Images: []string{"https://example.com/image.jpg"}, Packaging: ce.Packaging{Length: 40, Width: 15, Height: 25, Weight: 300}, Channel: ce.Channel{Attributes: map[string]any{"isPostDelivery": true, "approximateWeight": 2}}}
+	if err := ValidateFlowwowEditorCreation(fields, r); err != nil {
+		t.Fatalf("complete seasonal packaging: %v", err)
+	}
+	r.Channel.Attributes["isPostDelivery"] = false
+	if err := ValidateFlowwowEditorCreation(fields, r); err == nil || !strings.Contains(err.Error(), "Длина") {
+		t.Fatalf("postal disabled: %v", err)
+	}
+	r.Channel.Attributes["isPostDelivery"] = true
+	r.Packaging.Weight = 0
+	if err := ValidateFlowwowEditorCreation(fields, r); err == nil || !strings.Contains(err.Error(), "Длина") {
+		t.Fatalf("incomplete seasonal packaging: %v", err)
+	}
+}

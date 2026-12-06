@@ -664,11 +664,9 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 		}
 	}
 	if r.PackagingOnly || (!r.ProcurementMeasurements && item["isPostDelivery"] == true) {
-		packagingFields := flowwowPostalMeasurements(fields, r.Packaging)
+		packagingFields := applyFlowwowPostalMeasurements(fields, r.Packaging, item)
 		if len(packagingFields) != 0 {
-			delete(item, "approximateWeight")
-			for field, value := range packagingFields {
-				item[field] = value
+			for field := range packagingFields {
 				if measurements != nil {
 					measurements[field] = "packaging"
 				}
@@ -790,6 +788,9 @@ func ValidateFlowwowEditorCreation(fields []FlowwowField, r ce.Request) error {
 		}
 	}
 	applyFlowwowEditorDimensions(fields, r, item)
+	if item["isPostDelivery"] == true {
+		applyFlowwowPostalMeasurements(fields, r.Packaging, item)
+	}
 	return ValidateFlowwowFields(userFields, item)
 }
 

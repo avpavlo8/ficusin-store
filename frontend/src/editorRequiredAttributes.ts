@@ -37,7 +37,10 @@ function missingMarketplace(
 ) {
   const market = row.marketplace,
     ch = market[channel];
-  const missing: string[] = [];
+  const title =
+    ch.name ?? (market.contentFromMarketplace || market.name?.trim() ? market.name : name);
+  const missing: string[] =
+    (creating || ch.name !== undefined) && !filled(title) ? ["Название товара"] : [];
   for (const field of fields) {
     if (!field.required && !field.is_required) continue;
     const role = attributeRole(field, channel);
@@ -48,13 +51,9 @@ function missingMarketplace(
       if (!creating && ch.description === undefined) continue;
       value =
         ch.description ??
-        (market.contentFromMarketplace ? market.description : market.description || description);
-    } else if (
-      role === "common" &&
-      /^(название|наименование)( товара)?$/i.test(field.name.trim())
-    ) {
-      if (!creating && ch.name === undefined) continue;
-      value = ch.name ?? (market.contentFromMarketplace ? market.name : market.name || name);
+        (market.contentFromMarketplace || market.description?.trim()
+          ? market.description
+          : description);
     } else if (role === "type") {
       value = ch.category.typeId || undefined;
     } else if (role) {
@@ -72,6 +71,51 @@ function missingMarketplace(
   return missing;
 }
 
+const postalFields = {
+  postLength: "length",
+  postHeight: "height",
+  postWidth: "width",
+  postWeight: "weight",
+} as const;
+async function automaticPostalFields(
+  row: DraftVariant,
+  fields: FlowwowField[],
+  read: (path: string) => Promise<unknown>,
+) {
+  if (
+    row.flowwow?.attributes?.isPostDelivery !== true ||
+    !fields.some((f) => f.required && Object.hasOwn(postalFields, f.field))
+  )
+    return {};
+  const dimensions = Object.entries(postalFields);
+  if (
+    !dimensions.every(([key]) =>
+      fields.some(
+        (f) =>
+          f.field === key &&
+          f.type === "measure" &&
+          f.measure?.some((u) => u.id === (key === "postWeight" ? 2 : 3)),
+      ),
+    )
+  )
+    return {};
+  const settings = (await read("/api/v1/admin/catalog-editor/settings")) as {
+    values: Record<string, string>;
+  };
+  const prefix =
+    settings.values["cdek.packaging_season"] === "winter" ? "package_winter_" : "package_";
+  const values = dimensions.map(([key, dimension]) => {
+    const weight = key === "postWeight";
+    const val = Number(
+      row.attributes[weight ? "package_weight_grams" : prefix + dimension + "_cm"],
+    );
+    return [key, { val, measure: weight ? 2 : 3 }] as const;
+  });
+  return values.every(([, v]) => Number.isFinite(v.val) && v.val > 0)
+    ? Object.fromEntries(values)
+    : {};
+}
+
 function missingFlowwow(
   row: DraftVariant,
   name: string,
@@ -79,11 +123,12 @@ function missingFlowwow(
   fields: FlowwowField[],
   creating: boolean,
   hasPhotos: boolean,
+  postal: Record<string, unknown>,
 ) {
   const ch = row.flowwow!;
   const attributes: Record<string, unknown> = { ...ch.remoteDimensions, ...ch.attributes };
   for (const field of fields) attributes[field.field] ??= flowwowDimension(field, row.attributes);
-  Object.assign(attributes, {
+  Object.assign(attributes, postal, {
     name: ch.name ?? name,
     description: ch.description ?? description,
     offerId: ch.article ?? row.sku,
@@ -94,10 +139,11 @@ function missingFlowwow(
     discount: "0",
     price: row.price,
   });
-  return fields
+  const missing = fields
     .filter((field) => {
       if (
         !field.required ||
+        field.field === "productionTime" ||
         filled(attributes[field.field]) ||
         field.dependsOn?.some((key) => filled(attributes[key]))
       )
@@ -111,6 +157,15 @@ function missingFlowwow(
       );
     })
     .map((field) => field.name);
+  if (
+    (creating || ch.name !== undefined) &&
+    !filled(attributes.name) &&
+    !fields.some((f) => f.field === "name" && f.required)
+  )
+    missing.push("Название товара");
+  if (creating && !hasPhotos && !fields.some((f) => f.field === "images" && f.required))
+    missing.push("Фотография");
+  return missing;
 }
 
 export async function requiredEditorAttributes(
@@ -154,6 +209,8 @@ export async function requiredEditorAttributes(
       const label = photoChannelNames[channel] + " · " + (row.label || row.sku || "вариант");
       if (!ch.category.id) {
         if (creating) missing.push(label + " — категория");
+        else if (ch.name !== undefined && !filled(ch.name))
+          missing.push(label + " — Название товара");
         continue;
       }
       let names: string[];
@@ -177,6 +234,7 @@ export async function requiredEditorAttributes(
           data.data,
           creating,
           hasPhotos,
+          await automaticPostalFields(row, data.data, read),
         );
       } else {
         const typeId = market[channel].category.typeId || 0;

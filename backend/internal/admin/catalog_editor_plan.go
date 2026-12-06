@@ -513,7 +513,13 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if err = ValidateEditorPlan(EditorPlan{Variants: []EditorVariantPlan{validation}}, true); err != nil {
 			return fmt.Errorf("размер %s: %w", sizeLabel, err)
 		}
-		content := catalogeditor.Request{Name: productName, Description: description, Marketplace: v.Marketplace, SiteAttributes: attrs}
+		var packaging catalogeditor.Packaging
+		if submit || validation.Flowwow.Enabled && validation.Flowwow.Mode != "link" {
+			if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer'),COALESCE(shipping_package_dimension($1,'package_length_cm'),0),COALESCE(shipping_package_dimension($1,'package_width_cm'),0),COALESCE(shipping_package_dimension($1,'package_height_cm'),0),COALESCE(variant_numeric_attribute($1,'package_weight_grams'),0)`, v.VariantID).Scan(&packaging.Season, &packaging.Length, &packaging.Width, &packaging.Height, &packaging.Weight); err != nil {
+				return err
+			}
+		}
+		content := catalogeditor.Request{Packaging: packaging, Name: productName, Description: description, Marketplace: v.Marketplace, SiteAttributes: attrs}
 		if err = validateEditorDictionaries(ctx, tx, validation, r.editorPublicationMode, content, submit); err != nil {
 			return fmt.Errorf("размер %s: %w", sizeLabel, err)
 		}
@@ -644,10 +650,6 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		rows.Close()
 		if e != nil {
 			return e
-		}
-		var packaging catalogeditor.Packaging
-		if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE key='cdek.packaging_season'),'summer'),COALESCE(shipping_package_dimension($1,'package_length_cm'),0),COALESCE(shipping_package_dimension($1,'package_width_cm'),0),COALESCE(shipping_package_dimension($1,'package_height_cm'),0),COALESCE(variant_numeric_attribute($1,'package_weight_grams'),0)`, v.VariantID).Scan(&packaging.Season, &packaging.Length, &packaging.Width, &packaging.Height, &packaging.Weight); err != nil {
-			return err
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {

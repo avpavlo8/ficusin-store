@@ -1583,7 +1583,14 @@ for (const fresh of [false,true]) test(`@desktop обязательные пол
   expect(f.mutations.filter(m=>m.path.endsWith('/editor-commit')||m.path==='/api/v1/admin/products')).toHaveLength(0);
   await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
   await fw.getByLabel('Происхождение *',{exact:true}).fill('Россия');
-  if(fresh){await save.click();await expectCreated(page,1001);}else await saveEditor(editor);
+  if(fresh){
+    await save.click();
+    await expect(editor.getByRole('alert').filter({hasText:'Фотография'})).toBeVisible();
+    expect(f.creations.size).toBe(0);
+    await editor.getByRole('tab',{name:'Товар',exact:true}).click();
+    await editor.locator('input[type=file]').setInputFiles({name:'plant.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')});
+    await save.click();await expectCreated(page,1001);
+  } else await saveEditor(editor);
   expect(f.mutations.find(m=>m.path.endsWith('/editor-commit'))?.body.config.variants[0].flowwow.attributes.origin).toBe('Россия');
 });
 
