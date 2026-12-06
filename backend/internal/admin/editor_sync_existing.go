@@ -78,6 +78,9 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 		plans[v.VariantID] = v
 	}
 	for _, variant := range variants {
+		if err := excludeEditorMarketplaceCovers(ctx, tx, productID, plans[variant], r.editorSiteURL); err != nil {
+			return out, err
+		}
 		var sabyID string
 		var attrs map[string]any
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(saby_id,''),COALESCE((SELECT jsonb_object_agg(d.code,a.value) FROM variant_attribute_values a JOIN attribute_definitions d ON d.id=a.attribute_id WHERE a.variant_id=v.id),'{}'::jsonb) FROM product_variants v WHERE id=$1`, variant).Scan(&sabyID, &attrs); err != nil {

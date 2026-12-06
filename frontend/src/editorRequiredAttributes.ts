@@ -224,7 +224,10 @@ export async function requiredEditorAttributes(
         )) as { data: FlowwowField[] };
         if (!Array.isArray(data.data))
           throw new Error("Не удалось прочитать характеристики " + label + ".");
-        const media = row.media?.length || row.mediaCustomized ? row.media : draft.media;
+        const media =
+          row.media?.length || row.mediaCustomized || row.siteGalleryExplicit
+            ? row.media
+            : draft.media;
         const hasPhotos =
           (row.photoOrder?.length ??
             row.flowwow?.gallery?.length ??

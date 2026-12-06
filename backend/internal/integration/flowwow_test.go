@@ -546,8 +546,9 @@ func TestFoundFlowwowArticleKeepsItsOwnTextsAndUnknownProperties(t *testing.T) {
 }
 
 func TestFlowwowProductsLockKeepsReadStageAndBoundsAttempts(t *testing.T) {
-	for _, stage := range []string{"", "update", "verify"} {
-		t.Run("stage-"+stage, func(t *testing.T) {
+	for _, tc := range []struct{ stage, action string }{{"", "create"}, {"", "link"}, {"", "resolve"}, {"", "update"}, {"update", "update"}, {"verify", "update"}, {"reconcile", "create"}} {
+		stage := tc.stage
+		t.Run(tc.action+"-stage-"+stage, func(t *testing.T) {
 			c := NewFlowwowClient("private-token", "1")
 			reads := 0
 			c.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -560,7 +561,7 @@ func TestFlowwowProductsLockKeepsReadStageAndBoundsAttempts(t *testing.T) {
 				return &http.Response{StatusCode: 423, Body: io.NopCloser(strings.NewReader("{}")), Header: hdr}, nil
 			})
 			r := flowwowFixtureRequest()
-			r.Action = "update"
+			r.Action = tc.action
 			r.ExistingID = r.SKU
 			p := ce.Progress{Stage: stage, IDs: ce.RemoteIDs{ProductID: "413", OfferID: r.SKU}, Ambiguous: stage == "verify"}
 			for n := 1; n <= 3; n++ {
@@ -595,5 +596,58 @@ func TestFlowwowUpdateSwitchesRequiredAlternativeAndPreservesHiddenProperties(t 
 	}
 	if _, sent := payload["variety"]; sent || payload["otherName"] != "Новый сорт" || payload["manufacturer"] != "Свежий изготовитель" {
 		t.Fatalf("invalid update: %v", payload)
+	}
+}
+
+func TestFlowwowLockedCreateOnlyReadsOriginalOffer(t *testing.T) {
+	for _, created := range []bool{false, true} {
+		t.Run(fmt.Sprintf("created-%t", created), func(t *testing.T) {
+			c := NewMockFlowwowClient()
+			req := flowwowFixtureRequest()
+			prepared, err := c.Advance(t.Context(), "flowwow", req, ce.Progress{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := c.client.Transport
+			creates, reads := 0, 0
+			c.client.Transport = flowwowRoundTrip(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/apiseller/products/create":
+					creates++
+					if created {
+						resp, err := transport.RoundTrip(r)
+						if err != nil {
+							return nil, err
+						}
+						resp.Body.Close()
+					}
+					return &http.Response{StatusCode: http.StatusLocked, Header: http.Header{"Retry-After": []string{"180"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				case "/apiseller/products":
+					reads++
+				default:
+					t.Fatalf("unexpected operation %s", r.URL.Path)
+				}
+				return transport.RoundTrip(r)
+			})
+			progress := prepared.Progress
+			progress.CreateAttempted = true
+			pending, err := c.Advance(t.Context(), "flowwow", req, progress)
+			if err != nil || pending.Status != "queued" || pending.Progress.Stage != "reconcile" || !pending.Progress.CreateAttempted || !pending.Progress.Ambiguous || pending.Progress.IDs.OfferID != req.SKU || pending.RetryAfter != 180*time.Second || !strings.Contains(pending.Message, req.SKU) {
+				t.Fatalf("locked create: %+v err=%v", pending, err)
+			}
+			original := req.SKU
+			req.SKU = "DIFFERENT"
+			check, err := c.Advance(t.Context(), "flowwow", req, pending.Progress)
+			if err != nil || creates != 1 || reads != 1 {
+				t.Fatalf("create=%d reads=%d err=%v", creates, reads, err)
+			}
+			if created {
+				if check.Status != "queued" || check.Progress.Stage != "verify" || check.Progress.IDs.OfferID != original || check.Progress.IDs.ProductID == "" {
+					t.Fatal(check)
+				}
+			} else if check.Status != "needs_attention" || check.Progress.Stage != "reconcile" || !strings.Contains(check.Message, original) {
+				t.Fatal(check)
+			}
+		})
 	}
 }

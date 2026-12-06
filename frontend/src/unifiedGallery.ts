@@ -140,12 +140,47 @@ export function needsWBImport(row: DraftVariant, sources: GallerySources) {
   return row.photoOrder?.some(({ url }) => copies.has(url) && copies.get(url) !== url);
 }
 
+// A cover selected for a marketplace is excluded from the site and Saby.
+// Include known aliases so a cached WB copy cannot expose the same site photo.
+export function coverPhotoRefs(
+  covers?: PhotoCovers,
+  sources?: GallerySources,
+  hidden: string[] = [],
+) {
+  const refs = new Set([...Object.values(covers || {}), ...hidden]);
+  for (const group of sources?.groups || []) {
+    if (group.some((url) => refs.has(url))) group.forEach((url) => refs.add(url));
+  }
+  return refs;
+}
+export function displayedPhotoCovers(
+  covers: PhotoCovers | undefined,
+  order: PhotoOrder,
+  sources: GallerySources,
+) {
+  if (!covers) return undefined;
+  const displayed: PhotoCovers = {};
+  for (const channel of ["ozon", "wb"] as const) {
+    const url = covers[channel];
+    if (!url) continue;
+    const refs = coverPhotoRefs({ [channel]: url }, sources);
+    displayed[channel] = order.find((p) => refs.has(p.url))?.url || url;
+  }
+  return displayed;
+}
+export function coverScopedOrder(order: PhotoOrder, refs: Set<string>) {
+  return order.map((photo) =>
+    refs.has(photo.url) && !photo.marketplaceOnly ? { ...photo, marketplaceOnly: true } : photo,
+  );
+}
+
 export function unifiedPhotoOrder(
   site: DraftMedia[],
   row: DraftVariant,
   sources: GallerySources,
 ): PhotoOrder {
-  if (row.photoOrderEdited) return row.photoOrder || [];
+  const coverRefs = coverPhotoRefs(row.photoCovers, sources, row.hiddenCoverPhotos);
+  if (row.photoOrderEdited) return coverScopedOrder(row.photoOrder || [], coverRefs);
   const order: PhotoOrder = [];
   const groups = sources.groups || [];
   const key = (url: string) => groups.find((group) => group.includes(url))?.[0] || url;
@@ -180,7 +215,10 @@ export function unifiedPhotoOrder(
       [])
       if (!previouslyKnown.has(key(url))) add(storedByGroup.get(key(url)) || url, true);
   }
-  return order;
+  // Legacy cover-only plans can have neither a common photo order nor a live
+  // gallery (for example before entering the article of a new card).
+  for (const url of Object.values(row.photoCovers || {})) add(url, true);
+  return coverScopedOrder(order, coverRefs);
 }
 
 export function orderMedia(order: PhotoOrder, site: DraftMedia[]) {

@@ -23,6 +23,7 @@ export type DraftVariant = {
   marketplaceTextEdits?: import("./marketplaceTexts").MarketplaceTextEdits;
   photoOrder?: PhotoOrder;
   photoCovers?: PhotoCovers;
+  hiddenCoverPhotos?: string[];
   photoCoverEdits?: Partial<
     Record<CoverChannel, { gallery: string[]; base?: import("./marketplaceGallery").GalleryBase }>
   >;
@@ -54,6 +55,7 @@ export type DraftVariant = {
   media?: DraftMedia[];
   mediaInitialized?: boolean;
   mediaCustomized?: boolean;
+  siteGalleryExplicit?: boolean;
   sabyId?: string;
   ozon: ChannelDraft;
   wb: ChannelDraft;
@@ -130,6 +132,8 @@ export function loadProductDraft(
     const raw = localStorage.getItem(key);
     if (!raw) return { draft: normalizeProductDraft(fallback, emptyProductDraft()), error: "" };
     const data = JSON.parse(raw);
+    if ((data.draftGeneration ?? null) !== draftGeneration(key))
+      return { draft: normalizeProductDraft(fallback, emptyProductDraft()), error: "" };
     const draft = normalizeProductDraft(data, emptyProductDraft());
     if (data.version === 1) {
       preserveDraftBackup(key, raw);
@@ -184,6 +188,8 @@ export function loadEditorDraft(
     const raw = localStorage.getItem(key);
     if (raw) {
       const stored = JSON.parse(raw);
+      if ((stored.draftGeneration ?? null) !== draftGeneration(key))
+        return { draft: clean, error: "" };
       const pending = stored.pendingSave;
       const ownReceipt =
         pending && pending.productId === productId && String(pending.accountId) === account;
@@ -215,8 +221,99 @@ function preserveDraftBackup(key: string, raw: string) {
   }
   throw new Error("Draft backup limit reached");
 }
-export function saveProductDraft(draft: ProductCreationDraft, key = draftStorageKey) {
-  localStorage.setItem(key, JSON.stringify(draft));
+// Keep a reset marker outside the text journal. An editor opened before a reset
+// must reject late autosaves even after the journal is empty or rehydrated.
+export const draftResetKey = (key: string) => key + ":discard";
+export function draftGeneration(key: string) {
+  return localStorage.getItem(draftResetKey(key));
+}
+
+function referencedDraftFiles(raw: string, ids: Set<string>) {
+  JSON.parse(raw, (key, value) => {
+    if (typeof value === "string" && value.startsWith("draft-photo:")) {
+      ids.add(value.slice("draft-photo:".length).split("/")[0]);
+    }
+    if (value && typeof value === "object") {
+      if (
+        typeof value.id === "string" &&
+        typeof value.type === "string" &&
+        !value.source &&
+        !value.serverId
+      )
+        ids.add(value.id);
+      if (key === "preparedPhotos") Object.keys(value).forEach((id) => ids.add(id));
+    }
+    return value;
+  });
+}
+export async function discardProductDraft(key: string, expectedGeneration: string | null) {
+  if (draftGeneration(key) !== expectedGeneration) return;
+  const keys = Array.from(
+    { length: localStorage.length },
+    (_, index) => localStorage.key(index)!,
+  ).filter(Boolean);
+  const own = [
+    key,
+    ...keys.filter(
+      (name) =>
+        name === key + ":migration-backup:v1" || name.startsWith(key + ":migration-backup:v1:"),
+    ),
+  ];
+  const raw = localStorage.getItem(key);
+  let stored: ProductCreationDraft | undefined;
+  try {
+    if (raw) stored = JSON.parse(raw);
+  } catch {
+    /* An unreadable draft can still be discarded. */
+  }
+  if (stored?.pendingSave) throw new Error("Сначала дождитесь подтверждения сохранения карточки.");
+  const files = new Set<string>();
+  for (const name of own) {
+    const data = localStorage.getItem(name);
+    if (data)
+      try {
+        referencedDraftFiles(data, files);
+      } catch {
+        /* Damaged journal. */
+      }
+  }
+  localStorage.setItem(draftResetKey(key), crypto.randomUUID());
+  own.forEach((name) => localStorage.removeItem(name));
+  if (files.size) {
+    const retained = new Set<string>();
+    for (const name of keys) {
+      if (
+        own.includes(name) ||
+        name.endsWith(":discard") ||
+        !/^ficusin:product-(edit|creation)-draft:/.test(name)
+      )
+        continue;
+      const data = localStorage.getItem(name);
+      if (data)
+        try {
+          referencedDraftFiles(data, retained);
+        } catch {
+          return;
+        }
+    }
+    await Promise.allSettled(
+      [...files]
+        .filter((id) => !retained.has(id))
+        .map(async (id) => {
+          await deleteDraftMedia(id);
+          await deleteDraftMedia("migration-backup:v1:" + id);
+        }),
+    );
+  }
+}
+export function saveProductDraft(
+  draft: ProductCreationDraft,
+  key = draftStorageKey,
+  generation = draftGeneration(key),
+) {
+  if (draftGeneration(key) !== generation) return false;
+  localStorage.setItem(key, JSON.stringify({ ...draft, draftGeneration: generation ?? undefined }));
+  return true;
 }
 // Files are stored separately from the synchronous text journal so large media
 // cannot exhaust localStorage or delay a keystroke's save.

@@ -137,10 +137,11 @@ func (p *CatalogPublisher) ImportWBPhotos(ctx context.Context, sources []string)
 
 // Compare exact source bytes while the card still points to the same numbered
 // slots. A visually similar replacement can contain different product text.
-func (m *catalogPhotoMatcher) matchesWBPhotoSnapshot(ctx context.Context, sources, slots []string) bool {
+func (m *catalogPhotoMatcher) changedWBPhoto(ctx context.Context, sources, slots []string) (int, error) {
 	if m.wbStorage == nil || !m.wbStorage.Configured() || len(sources) != len(slots) {
-		return false
+		return 0, errors.New("не удалось проверить сохранённые исходники Wildberries")
 	}
+	changed := make([]bool, len(slots))
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(3)
 	for i, slot := range slots {
@@ -151,13 +152,14 @@ func (m *catalogPhotoMatcher) matchesWBPhotoSnapshot(ctx context.Context, source
 			defer gallerySampleSlots.Release(1)
 			raw, ext, err := downloadSabyEditorImage(ctx, m.client, slot)
 			if err != nil {
-				return err
+				return fmt.Errorf("не удалось прочитать фото Wildberries №%d: %w", i+1, err)
 			}
-			if m.wbStorage.PublicURL(wbSnapshotKey(raw, ext)) != sources[i] {
-				return errors.New("Фото Wildberries изменилось")
-			}
+			changed[i] = m.wbStorage.PublicURL(wbSnapshotKey(raw, ext)) != sources[i]
 			return nil
 		})
 	}
-	return group.Wait() == nil
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	return slices.Index(changed, true) + 1, nil
 }

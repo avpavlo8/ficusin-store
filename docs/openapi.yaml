@@ -4851,7 +4851,7 @@ paths:
       operationId: get_admin_products_id_variants
       responses:
         2XX:
-          description: Successful response. Payload and business rules are implemented by the source handler.
+          description: Each variant may include siteGalleryExplicit. When true, an empty size gallery stays empty on the storefront instead of inheriting product photos.
         default:
           $ref: "#/components/responses/ValidationError"
       x-source: backend/internal/httpapi/admin_pim.go#productVariantsHandler
@@ -8697,7 +8697,7 @@ components:
     admin.EditorVariantPlan:
       properties:
         photoCovers:
-          description: Обложки Ozon и Wildberries для этого размера. Значение выбирается из текущего списка фото. Пустой объект возвращает обе площадки к общему порядку. При отсутствии свойства сохраняется прежняя настройка.
+          description: Обложки Ozon и Wildberries для этого размера. Значение выбирается из текущего списка фото. Выбранные обложки исключаются из галерей сайта и СБИС. Пустой объект возвращает обе площадки к общему порядку. При отсутствии свойства сохраняется прежняя настройка.
           type: object
           additionalProperties: false
           properties:

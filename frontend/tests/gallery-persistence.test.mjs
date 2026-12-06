@@ -47,3 +47,20 @@ test("shared cover is inherited; existing variant entries keep their identity an
     [],
   );
 });
+
+test("an explicitly empty size never displays an inherited site cover", () => {
+  const cover = { id: "common", name: "Common", type: "image/jpeg" };
+  const own = { id: "own", name: "Size photo", type: "image/jpeg" };
+  const draft = {
+    cover,
+    media: [cover],
+    variants: [
+      { id: "hidden", siteGalleryExplicit: true, media: [] },
+      { id: "visible", siteGalleryExplicit: true, media: [own] },
+      { id: "inheriting", media: [] },
+    ],
+  };
+  assert.deepEqual(variantGallery(draft, "hidden"), []);
+  assert.deepEqual(variantGallery(draft, "visible"), [own]);
+  assert.deepEqual(variantGallery(draft, "inheriting"), [cover]);
+});

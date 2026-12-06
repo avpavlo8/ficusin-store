@@ -54,7 +54,7 @@ test('@desktop @phone uploaded WebP previews survive draft reload and cover chan
   await expect(cover).toHaveAttribute('alt', '4 (1).webp');
   await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   await upload.setInputFiles({ name: 'Ещё одно.webp', mimeType: 'image/webp', buffer: webp });
-  const images = gallery.locator('img');
+  const images = gallery.locator('.editor-gallery-cover img, .editor-photo-thumb img');
   await expect(images).toHaveCount(3);
   const assertDecoded = async () => {
     await expect.poll(() => images.evaluateAll(nodes => nodes.every(node => (node as HTMLImageElement).complete && (node as HTMLImageElement).naturalWidth > 0))).toBe(true);

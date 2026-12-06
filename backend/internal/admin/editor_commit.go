@@ -163,10 +163,11 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		}
 		seen[variant] = true
 		var variantOrder *[]EditorOrderedPhoto
+		var selectedCovers map[string]string
 		if in.Config != nil {
 			for _, row := range in.Config.Variants {
 				if resolve(row.VariantID) == variant {
-					variantOrder = row.PhotoOrder
+					variantOrder, selectedCovers = row.PhotoOrder, row.PhotoCovers
 					break
 				}
 			}
@@ -185,6 +186,14 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 			return result, err
 		}
 		deletes = append(deletes, remove...)
+		// An explicitly emptied size must not pick up its common gallery again
+		// while excluding the selected marketplace covers later in this commit.
+		if variant != 0 && len(g.Photos) == 0 && selectedCovers != nil {
+			_, err := tx.Exec(ctx, `UPDATE product_variants SET site_gallery_explicit=true WHERE id=$2 AND product_id=$1 AND NOT site_gallery_explicit`, id, variant)
+			if err != nil {
+				return result, err
+			}
+		}
 	}
 	if len(deletes) > 0 {
 		if !Can(actor.Role, PermissionProductsManage) {
