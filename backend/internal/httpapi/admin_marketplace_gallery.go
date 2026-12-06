@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,9 +22,14 @@ type editorGalleryView struct {
 	Warnings []string                      `json:"warnings"`
 }
 
-func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSource, flowwow flowwowService, siteURL string, match func(context.Context, map[string][]string) ([][]string, bool)) http.HandlerFunc {
+func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSource, flowwow flowwowService, siteURL string, match func(context.Context, map[string][]string) ([][]string, bool), importWB func(context.Context, []string) ([]string, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, _, ok := h.authorize(w, r, admin.PermissionProductsRead); !ok {
+		importPhotos := r.URL.Query().Get("importWBPhotos") == "1"
+		permission := admin.PermissionProductsRead
+		if importPhotos {
+			permission = admin.PermissionProductsEdit
+		}
+		if _, _, ok := h.authorize(w, r, permission); !ok {
 			return
 		}
 		query := r.URL.Query()
@@ -65,7 +71,12 @@ func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSour
 				break
 			}
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
+		timeout := 24 * time.Second
+		if importPhotos {
+			timeout = 90 * time.Second
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		type read struct {
 			channel string
@@ -92,18 +103,28 @@ func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSour
 			count++
 			go func() {
 				gallery, err := readEditorGallery(ctx, source, flowwow, ch, link, plan.Articles[variant][ch], article)
+				if err == nil && ch == "wb" && importPhotos {
+					gallery.PhotoSources, err = importWB(ctx, gallery.Photos)
+				}
 				responses <- read{ch, gallery, err}
 			}()
 		}
 		sources := map[string][]string{}
+		var wbSlots []string
 		for range count {
 			v := <-responses
+			if v.channel == "wb" {
+				wbSlots = v.gallery.Photos
+			}
 			if v.err != nil {
 				out.Errors[v.channel] = v.err.Error()
 				continue
 			}
 			out.Cards[v.channel] = v.gallery
 			sources[v.channel] = v.gallery.Photos
+			if v.gallery.PhotoSources != nil {
+				sources[v.channel] = v.gallery.PhotoSources
+			}
 		}
 		if len(sources) > 0 && query.Get("galleryMatch") != "skip" {
 			aliases := map[string][]string{}
@@ -114,6 +135,13 @@ func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSour
 				for _, photo := range *saved.PhotoOrder {
 					sources["site"] = append(sources["site"], photo.URL)
 				}
+			}
+			if importPhotos {
+				// Raw WB slots in an older saved plan may now represent other
+				// photos. Only their immutable copies participate in matching.
+				sources["site"] = slices.DeleteFunc(sources["site"], func(source string) bool {
+					return integration.IsWBPhotoSlotURL(source) || slices.Contains(wbSlots, source)
+				})
 			}
 			if plan.PublicationMode != "mock" {
 				var complete bool

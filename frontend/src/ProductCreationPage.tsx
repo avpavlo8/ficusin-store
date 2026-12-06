@@ -4,6 +4,7 @@ import {
   photoChannelNames,
   noGallerySources,
   needsCommonPhotoOrder,
+  needsWBImport,
   galleryQuery,
   unifiedPhotoOrder,
   orderMedia,
@@ -1741,6 +1742,14 @@ export function ProductCreationPage({
             .filter(Boolean)
             .join(" ");
           if (failure) throw new Error(failure);
+          if (needsWBImport(row, live))
+            throw new Error(
+              row.photoOrderEdited
+                ? "В списке осталось прежнее фото Wildberries без сохранённой копии. Удалите его или замените файлом."
+                : "Для размера " +
+                  row.label +
+                  " проверьте актуальные фото Wildberries и примените общий список.",
+            );
           if (row.photoOrderEdited && !sameGalleryBases(row.photoBases || {}, live.cards)) {
             refreshGallery((n) => n + 1);
             throw new Error(

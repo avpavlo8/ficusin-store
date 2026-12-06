@@ -20,7 +20,7 @@ func completeEditorGallery(g *ce.RemoteGallery) *[]string {
 // can prove what the seller selected for that position.
 func missingWBOriginal(wanted []string, baseline *ce.GalleryBaseline) string {
 	for i, source := range wanted {
-		if wbPhotoSlotURL(source) || baseline != nil && slices.Contains(baseline.Photos, source) {
+		if IsWBPhotoSlotURL(source) || baseline != nil && slices.Contains(baseline.Photos, source) {
 			return fmt.Sprintf("Нет сохранённого исходника фото №%d. Проверьте этот кадр в кабинете Wildberries.", i+1)
 		}
 	}
@@ -116,7 +116,13 @@ func galleryReplacementConflict(ctx context.Context, matcher *catalogPhotoMatche
 		before = &base.Photos
 	}
 	if before != nil && slices.Equal(*before, ids.Gallery.Photos) {
-		return ""
+		base := r.Channel.GalleryBase
+		if base == nil || base.PhotoSources == nil || len(*before) == 0 {
+			return ""
+		}
+		if matcher.matchesWBPhotoSnapshot(ctx, base.PhotoSources, ids.Gallery.Photos) {
+			return ""
+		}
 	}
 
 	issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, s)

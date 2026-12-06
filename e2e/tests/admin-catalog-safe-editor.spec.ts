@@ -1804,14 +1804,20 @@ test('@desktop @phone единая галерея размера собирае�
   state.media.find(row=>!row.variantId && row.productId===1)!.url=photos[0];
   const cards = {
     ozon:{productId:'715',offerId:'891-D11',photos:[coverCopy,photos[1],photos[2]]},
-    wb:{productId:'716',offerId:'891-D11',photos:[photos[3],photos[4]]},
+    wb:{productId:'716',offerId:'891-D11',photos:['https://wb.example/slot1','https://wb.example/slot2','https://wb.example/slot3'],photoSources:[photos[3],photos[4],photos[0]]},
     flowwow:{productId:'717',offerId:'891011111111',photos:[photos[5],photos[6],photos[7]]},
   };
   await page.route('https://gallery.example.test/**',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'}));
   const links={10:{ozon:cards.ozon.offerId,wb:cards.wb.productId,flowwow:cards.flowwow.offerId}};
   const articles={10:{ozon:cards.ozon.offerId,wb:cards.wb.offerId,flowwow:cards.flowwow.offerId}};
   await page.route('**/api/v1/admin/products/1/editor-plan',r=>r.fulfill({json:{config:state.plans.get(1)||{variants:[]},links,articles,barcodes:{},publications:[],publicationMode:'mock'}}));
-  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',r=>r.fulfill({json:new URL(r.request().url()).searchParams.get('variantId')==='10'?{cards,groups:[[photos[0],coverCopy]],errors:{},warnings:[]}:{cards:{},groups:[],errors:{},warnings:[]}}));
+  let importError=desktop;
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',r=>{
+    const params=new URL(r.request().url()).searchParams;
+    if(params.get('variantId')!=='10')return r.fulfill({json:{cards:{}}});
+    expect(params.get('importWBPhotos')).toBe('1');
+    return r.fulfill({json:importError?{cards:{ozon:cards.ozon},errors:{wb:'Не удалось сохранить копию фотографии'}}:{cards,groups:[[photos[0],coverCopy]],errors:{},warnings:[]}});
+  });
   await page.route('**/api/v1/admin/products/1/marketplace-cards?*',r=>{
     const params=new URL(r.request().url()).searchParams;
     const remote=Object.fromEntries(channels.map(ch=>[ch,{externalIds:{offerId:cards[ch].offerId,productId:cards[ch].productId},gallery:cards[ch].photos,card:{name:'Растение',description:'',marketplace:{},channel:{category:{id:'14',name:'Растения'},attributes:{}}}}]));
@@ -1821,10 +1827,18 @@ test('@desktop @phone единая галерея размера собирае�
   await open(page);
   const editor=await edit(page), gallery=editor.locator('#product-media');
   const rows=gallery.locator('.editor-photo-item');
+  if(desktop){
+    await expect(gallery.getByRole('status').filter({hasText:'Не удалось сохранить копию фотографии'})).toBeVisible();
+    await expect(gallery.getByRole('button',{name:'Применить общий список'})).toHaveCount(0);
+    importError=false;
+    await gallery.getByRole('button',{name:'Перечитать фото площадок'}).click();
+  }
   await expect(rows).toHaveCount(8);
   const imgUrls=()=>rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')!));
   const order=await imgUrls();
   expect(order).toContain(photos[0]);
+  expect(order).toContain(photos[3]);
+  expect(order).not.toContain(cards.wb.photos[0]);
   expect(order).not.toContain(coverCopy);
   const thumbnails=rows.locator('.editor-photo-thumb');
   const flags=gallery.getByRole('button',{name:/^Только для МП: фото /});

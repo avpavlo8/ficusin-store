@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { galleryQuery, unifiedPhotoOrder, sameGalleryBases } from "../src/unifiedGallery.ts";
+import {
+  galleryQuery,
+  unifiedPhotoOrder,
+  sameGalleryBases,
+  needsCommonPhotoOrder,
+  needsWBImport,
+} from "../src/unifiedGallery.ts";
 
 const photo = (source) => ({ source, id: source, type: "image/jpeg" });
 const visible = (url) => ({ url, marketplaceOnly: false });
@@ -61,4 +67,57 @@ test("gallery lookup excludes disconnected targets and resolves newly selected a
   );
   assert.equal(galleryQuery(row, {}), null);
   assert.equal(sameGalleryBases({ ozon: card(["a", "b"]) }, { ozon: card(["b", "a"]) }), false);
+});
+
+test("WB slots use immutable previews and submitted URLs, including a legacy selection awaiting approval", () => {
+  const sources = {
+    groups: [["site", "own-A"]],
+    cards: { wb: { ...card(["slot-1", "slot-2"]), photoSources: ["own-B", "own-A"] } },
+  };
+  const draft = { ...row, photoOrder: [visible("site"), exclusive("slot-1")] };
+  const order = unifiedPhotoOrder([], draft, sources);
+  assert.deepEqual(order, [visible("site"), exclusive("own-B")]);
+  assert.ok(needsWBImport(draft, sources));
+  assert.ok(needsCommonPhotoOrder(draft, order, sources));
+  assert.deepEqual(sources.cards.wb.photos, ["slot-1", "slot-2"]);
+});
+
+test("reused WB slots cannot hide new photos or replace previously approved copies", () => {
+  const baseline = { ...card(["slot-1", "slot-2"]), photoSources: ["own-A", "removed"] };
+  const live = { ...baseline, photoSources: ["own-C", "removed"] };
+  const draft = { ...row, photoOrder: [exclusive("own-A")], photoBases: { wb: baseline } };
+  assert.deepEqual(unifiedPhotoOrder([], draft, { cards: { wb: live } }), [
+    exclusive("own-A"),
+    exclusive("own-C"),
+  ]);
+  assert.equal(sameGalleryBases({ wb: baseline }, { wb: live }), false);
+  assert.equal(
+    sameGalleryBases({ wb: live }, { wb: { ...live, photoSources: [...live.photoSources] } }),
+    true,
+  );
+  assert.deepEqual(
+    unifiedPhotoOrder([], { ...draft, photoOrderEdited: true }, { cards: { wb: live } }),
+    draft.photoOrder,
+  );
+});
+
+test("removed legacy WB slots need explicit replacement and a saved copy survives slot deletion", () => {
+  const base = { ...card(["retired", "known"]), photoSources: [undefined, "own-A"] };
+  const draft = {
+    ...row,
+    photoOrder: [exclusive("retired"), visible("known")],
+    photoBases: { wb: base },
+  };
+  const live = { cards: { wb: card([]) } };
+  const order = unifiedPhotoOrder([], draft, live);
+  assert.deepEqual(order, [exclusive("retired"), visible("own-A")]);
+  assert.ok(needsWBImport({ ...draft, photoOrder: order }, live));
+  assert.equal(needsWBImport({ ...draft, photoOrder: order.slice(1) }, live), false);
+});
+test("prefer the owned WB copy when another marketplace has the same picture", () => {
+  const sources = {
+    groups: [["remote-ozon", "own-A"]],
+    cards: { ozon: card(["remote-ozon"]), wb: { ...card(["slot"]), photoSources: ["own-A"] } },
+  };
+  assert.deepEqual(unifiedPhotoOrder([], row, sources), [exclusive("own-A")]);
 });

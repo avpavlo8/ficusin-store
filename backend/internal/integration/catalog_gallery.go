@@ -93,6 +93,7 @@ type catalogPhotoSample struct {
 	pixels        *image.RGBA
 }
 type catalogPhotoMatcher struct {
+	wbStorage   wbPhotoStorage
 	exactURLs   bool
 	flowwow     bool
 	client      *http.Client
@@ -111,6 +112,7 @@ func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
 func (p *CatalogPublisher) galleryMatcher(channel string) *catalogPhotoMatcher {
 	m := newCatalogPhotoMatcher(p.photoClient)
 	m.wildberries = channel == "wb"
+	m.wbStorage = p.WBPhotoStorage
 	m.exactURLs = p.Mock
 	return m
 }

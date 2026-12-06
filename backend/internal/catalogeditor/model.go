@@ -17,9 +17,10 @@ type Category struct {
 	TypeID int64  `json:"typeId,omitempty"`
 }
 type GalleryBaseline struct {
-	ProductID string   `json:"productId"`
-	OfferID   string   `json:"offerId"`
-	Photos    []string `json:"photos"`
+	ProductID    string   `json:"productId"`
+	OfferID      string   `json:"offerId"`
+	Photos       []string `json:"photos"`
+	PhotoSources []string `json:"photoSources,omitempty"`
 }
 
 type Channel struct {
