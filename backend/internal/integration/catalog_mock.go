@@ -131,6 +131,13 @@ func (m *catalogMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 		}
 		json.Unmarshal(raw, &body)
 		items := []any{}
+		if body.Filter.Offers == nil {
+			for key, card := range m.cards {
+				if strings.HasPrefix(key, "ozon:") {
+					body.Filter.Offers = append(body.Filter.Offers, card.Offer)
+				}
+			}
+		}
 		for _, offer := range body.Filter.Offers {
 			if c, ok := m.cards["ozon:"+offer]; ok {
 				doc := map[string]any{}

@@ -93,6 +93,25 @@ func editorReferencesHandler(h adminHandlers, source editorReferenceSource) http
 			writeJSON(w, 200, v)
 			return
 		}
+		if kind == "models" {
+			if ch != "ozon" || len(q.Get("cursor")) > 4096 {
+				writeJSON(w, 400, errorResponse{Error: "Некорректный запрос моделей Ozon"})
+				return
+			}
+			if source == nil {
+				writeJSON(w, 503, errorResponse{Error: "Подключение Ozon недоступно"})
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+			defer cancel()
+			raw, err := source.ReadEditorReference(ctx, ch, kind, 0, 0, 0, "", q.Get("cursor"))
+			if err != nil {
+				writeJSON(w, 503, errorResponse{Error: err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"data": raw})
+			return
+		}
 		if kind == "existing" {
 			if source == nil {
 				writeJSON(w, 503, errorResponse{Error: "Проверка площадки не подключена"})

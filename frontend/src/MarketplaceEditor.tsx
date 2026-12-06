@@ -1,3 +1,4 @@
+import { OzonModelField } from "./OzonModelField";
 import type { RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { attributeRole } from "./marketplaceAttributes";
@@ -364,13 +365,10 @@ export function MarketplaceEditor({
 
                   {channel === "ozon" && (
                     <>
-                      <label>
-                        Название модели *
-                        <input
-                          value={value.model}
-                          onChange={(e) => editContent({ model: e.target.value })}
-                        />
-                      </label>
+                      <OzonModelField
+                        value={value.model}
+                        onChange={(model) => editContent({ model })}
+                      />
                       <label>
                         Единиц в одном товаре *
                         <NumericInput
