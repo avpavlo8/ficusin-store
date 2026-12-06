@@ -66,7 +66,6 @@ import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
   marketplaceOf,
   sabyOf,
-  marketplaceMissing,
   blankCategory,
   type MarketplaceCommon,
   type SabyEditorConfig,
@@ -1976,39 +1975,18 @@ export function ProductCreationPage({
       setSaving(false);
     }
   };
-  function submitEditor() {
-    const missing = canManage
-      ? variants
-          .filter((row) => !row.removePending && !row.archived)
-          .flatMap((row) => {
-            if (row.flowwow?.articleGeneration)
-              return [`проверка нового артикула Flowwow для ${row.label}`];
-            const pending = [row.marketplace.wb, row.marketplace.ozon, row.flowwow].find(
-              (c) => c?.articleCheck === "pending" || c?.articleCheck === "failed",
-            );
-            if (pending) return [`проверка артикула «${pending.article}»`];
-            const m = marketplaceOf(row),
-              links = channelLinks[String(row.serverId)] || {};
-            return marketplaceMissing(m, links);
-          })
-      : [];
-    if (missing.length) {
-      setRemoteError(`Заполните: ${[...new Set(missing)].join(", ")}.`);
+  async function submitEditor(approvedPrices?: EditorPricePreview) {
+    setSaving(true);
+    try {
+      const { validateEditorSubmission } = await import("./editorRequiredAttributes");
+      await validateEditorSubmission(() => latest.current, channelLinks, canManage, api);
+    } catch (error) {
+      setRemoteError((error as Error).message);
       return;
+    } finally {
+      setSaving(false);
     }
-    const invalidPrice = variants.find(
-      (item) =>
-        !item.archived &&
-        !item.removePending &&
-        (!item.price.trim() || !Number.isFinite(Number(item.price)) || Number(item.price) < 0),
-    );
-    if (invalidPrice) {
-      setRemoteError(
-        `Укажите цену на сайте для варианта «${invalidPrice.label || "Диаметр не указан"}».`,
-      );
-      return;
-    }
-    if (product) void apply();
+    if (product) void apply(undefined, approvedPrices);
     else void createProduct();
   }
   const saveDisabled =
@@ -2205,7 +2183,7 @@ export function ProductCreationPage({
               onCancel={() => setPricePreview(undefined)}
               onConfirm={() => {
                 setPricePreview(undefined);
-                void apply(undefined, pricePreview);
+                void submitEditor(pricePreview);
               }}
             />
           )}

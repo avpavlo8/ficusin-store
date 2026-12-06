@@ -219,13 +219,22 @@ func readExactArticle(w http.ResponseWriter, r *http.Request, source editorRefer
 	defer cancel()
 	var card *ce.RemoteCard
 	var err error
+	var stale *ce.StaleLink
 	if linked, ok := source.(editorCardSource); ok && linkedWBID != "" {
 		var verified ce.RemoteCard
 		verified, err = linked.ReadLinkedEditorCard(ctx, channel, linkedWBID, article)
 		if err == nil {
-			if verified.ExternalIDs.ProductID == linkedWBID && verified.ExternalIDs.OfferID == article {
+			ids := verified.ExternalIDs
+			hint := verified.StaleLink
+			proven := hint != nil && hint.Article == article && hint.PreviousID == linkedWBID
+			switch {
+			case proven && hint.Status == "missing" && ids.ProductID == "" && ids.OfferID == "":
+				stale = hint
+			case proven && hint.Status == "replaced" && ids.ProductID != "" && ids.ProductID != linkedWBID && ids.OfferID == article:
+				stale, card = hint, &verified
+			case hint == nil && ids.ProductID == linkedWBID && ids.OfferID == article:
 				card = &verified
-			} else {
+			default:
 				err = errors.New("Wildberries не подтвердил сохранённую связь. Повторите загрузку данных площадки.")
 			}
 		}
@@ -240,5 +249,9 @@ func readExactArticle(w http.ResponseWriter, r *http.Request, source editorRefer
 		raw, _ := source.ReadEditorReference(ctx, channel, "categories", 0, 0, 0, "")
 		card.Card.Channel.Category.Name = editorCategoryName(raw, channel, card.Card.Channel.Category)
 	}
-	writeJSON(w, 200, map[string]any{"card": card, "found": card != nil, "publicationMode": mode})
+	result := map[string]any{"card": card, "found": card != nil, "publicationMode": mode}
+	if stale != nil {
+		result["staleLinks"] = map[string]*ce.StaleLink{"wb": stale}
+	}
+	writeJSON(w, 200, result)
 }

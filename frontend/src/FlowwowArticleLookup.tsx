@@ -16,7 +16,7 @@ export function FlowwowArticleLookup({
   useEffect(() => {
     const controller = new AbortController();
     void lookupMarketplaceArticle("flowwow", candidate, productId, variantId, controller.signal)
-      .then((card) => {
+      .then(({ card }) => {
         if (!controller.signal.aborted)
           finish(card ? "Этот артикул занят. Сгенерируйте другой." : undefined);
       })
