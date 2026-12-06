@@ -19,8 +19,10 @@ import (
 // CatalogPublisher owns card creation only. The normal pricing executor never
 // acquires this capability. Constructed disabled by default in cmd/api.
 type CatalogPublisher struct {
-	Executor *MarketplaceExecutor
-	Mock     bool
+	WBPhotoStorage wbPhotoStorage
+	photoClient    *http.Client
+	Executor       *MarketplaceExecutor
+	Mock           bool
 }
 
 func catalogPrice(raw string) (float64, error) {
@@ -563,6 +565,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		check := s
 		count := len(r.Images)
 		check.PhotoWrite, check.PhotoCount = r.Images, &count
+		if len(check.WBSubmittedPhotos) == 0 {
+			check.WBSubmittedPhotos = r.Images
+		}
 		matcher := p.galleryMatcher(ch)
 		issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, check)
 		if err != nil {
@@ -751,7 +756,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			check.PhotoCount = &count
 		}
 		var issue string
-		if ids.Gallery.Incomplete && s.PhotoCount != nil {
+		if ids.Gallery == nil || ids.Gallery.Incomplete && s.PhotoCount != nil {
 			issue = "Wildberries пока возвращает неполную галерею"
 		} else {
 			issue, _ = publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, check)
@@ -1197,18 +1202,21 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		id, _ := strconv.ParseInt(s.IDs.ProductID, 10, 64)
 		media := r.Images
+		var remotePhotos []string
+		var videoURL string
 		if r.Action == "updating" || r.Channel.Gallery != nil {
 			live, err := p.lookupCatalogTarget(ctx, ch, s.IDs)
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
-			if live.ProductID != s.IDs.ProductID || live.Gallery.Incomplete {
+			if live.ProductID != s.IDs.ProductID || live.OfferID != s.IDs.OfferID || live.Gallery == nil || live.Gallery.Incomplete {
 				return result("needs_attention", "Wildberries не подтвердил связь или полный список фотографий")
 			}
 			if conflict := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, live); conflict != "" {
 				s.Stage = ce.GalleryConflictStage
 				return result("needs_attention", conflict)
 			}
+			remotePhotos = live.Gallery.Photos
 			if r.Channel.Gallery != nil {
 				s.PhotoWrite = r.Images
 			} else {
@@ -1221,7 +1229,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					return result("synced", "Контент Wildberries обновлён. Состав фотографий на площадке сохранён")
 				}
 				media = changes.apply(live.Gallery.Photos)
-				s.PhotoWrite = append(s.PhotoWrite, changes.Added...)
+				s.PhotoWrite = slices.Clone(changes.Added)
 			}
 			if err := validateCatalogPhotos(ch, media, p.Mock); err != nil {
 				return ce.Result{Progress: s}, err
@@ -1234,9 +1242,21 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if err != nil || video.Scheme != "https" || !(strings.HasSuffix(strings.ToLower(video.Path), ".mp4") || strings.HasSuffix(strings.ToLower(video.Path), ".mov")) {
 					return result("needs_attention", "Wildberries вернул только ссылку на проигрыватель видео. Измените фотографии в кабинете, чтобы сохранить видео")
 				}
-				media = append(media, live.Gallery.Video)
+				videoURL = live.Gallery.Video
 			}
 		}
+		prepared, err := p.prepareWBSubmittedPhotos(ctx, media, remotePhotos, &s)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if prepared {
+			return ready("Исходные фотографии для Wildberries сохранены. Отправляем галерею.")
+		}
+		media = slices.Clone(s.WBSubmittedPhotos)
+		if videoURL != "" {
+			media = append(media, videoURL)
+		}
+
 		var out struct {
 			Error     bool   `json:"error"`
 			ErrorText string `json:"errorText"`
@@ -1313,12 +1333,12 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if ids.ProductID != s.IDs.ProductID {
 				return result("needs_attention", "Артикул на Wildberries указывает на другую карточку после проверки цены.")
 			}
-			if r.Channel.Gallery != nil {
+			if r.Channel.Gallery != nil || len(s.WBSubmittedPhotos) > 0 {
 				matcher := p.galleryMatcher(ch)
 				if ids.Gallery == nil || ids.Gallery.Incomplete {
 					return result("needs_attention", "Wildberries не вернул полную галерею.")
 				}
-				issue, err := orderedPhotoIssue(ctx, matcher, r.Images, ids.Gallery.Photos)
+				issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, s)
 				if err != nil {
 					return ce.Result{Progress: s}, err
 				}

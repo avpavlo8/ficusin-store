@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -81,6 +82,51 @@ func TestSabyEditorPublicationLocalDatabase(t *testing.T) {
 		exec(`UPDATE catalog_editor_publications SET next_attempt_at=NOW() WHERE variant_id=ANY($1::bigint[])`, variants)
 		must(ce.PublicationStep(ctx, pool, publisher, "live"))
 	}
+	t.Run("site gallery order and empty selection replace a legacy receipt", func(t *testing.T) {
+		repo, product, plan := newCard("mock")
+		variant := plan.Variants[0].VariantID
+		const base = "https://images.example.test/"
+		photo := func(scope any, file string, order int) {
+			exec("INSERT INTO product_media(product_id,variant_id,object_key,sort_order) VALUES($1,$2,$3,$4)", product.ID, scope, base+file, order)
+		}
+		photo(nil, "common.jpg", 0)
+		photo(variant, "a.jpg", 0)
+		photo(variant, "b.jpg", 1)
+		photo(variant, "v.mp4", 2)
+		save := func() {
+			t.Helper()
+			_, err := repo.SaveEditorPlan(ctx, actor, product.ID, plan, true)
+			must(err)
+		}
+		check := func(want ...string) {
+			t.Helper()
+			var req ce.Request
+			must(pool.QueryRow(ctx, "SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'", variant).Scan(&req))
+			if req.Channel.Gallery == nil || !slices.Equal(*req.Channel.Gallery, want) || !slices.Equal(req.Images, want) {
+				t.Fatalf("Saby request images=%v gallery=%v, want %v", req.Images, req.Channel.Gallery, want)
+			}
+		}
+		save()
+		check(base+"a.jpg", base+"b.jpg")
+		// Previously a successful publication with the same URLs might have
+		// appended duplicates. Its first new save must still queue replacement.
+		var old []byte
+		must(pool.QueryRow(ctx, "SELECT payload #- '{channel,gallery}' FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'", variant).Scan(&old))
+		exec("UPDATE catalog_editor_publications SET status='simulated',payload=$2,fingerprint=$3 WHERE variant_id=$1 AND channel='saby'", variant, old, editorPublicationFingerprint("saby", old))
+		save()
+		check(base+"a.jpg", base+"b.jpg")
+		exec("UPDATE product_media SET sort_order=-1 WHERE variant_id=$1 AND object_key=$2", variant, base+"b.jpg")
+		save()
+		check(base+"b.jpg", base+"a.jpg")
+		exec("DELETE FROM product_media WHERE variant_id=$1 AND object_key=$2", variant, base+"a.jpg")
+		plan.Variants[0].PhotoOrder = &[]EditorOrderedPhoto{{URL: base + "b.jpg"}, {URL: base + "mp.jpg", MarketplaceOnly: true}}
+		save()
+		check(base + "b.jpg")
+		exec("DELETE FROM product_media WHERE variant_id=$1", variant)
+		plan.Variants[0].PhotoOrder = &[]EditorOrderedPhoto{{URL: base + "mp.jpg", MarketplaceOnly: true}}
+		save()
+		check()
+	})
 	t.Run("disabled snapshots never run until their own explicit live save", func(t *testing.T) {
 		repo, product, plan := newCard("disabled")
 		otherRepo, other, otherPlan := newCard("disabled")

@@ -282,6 +282,16 @@ func main() {
 	avitoService := avito.New(pool, cfg.Marketplaces.AvitoClientID, cfg.Marketplaces.AvitoClientSecret, cfg.SiteURL, cfg.Marketplaces.AvitoAddress, cfg.Marketplaces.AvitoManagerName, cfg.Marketplaces.AvitoContactPhone, cfg.Marketplaces.AvitoCategory, cfg.Marketplaces.AvitoGoodsType)
 	flowwowService := &flowwow.Service{Pool: pool, Client: flowwowClient, Mode: cfg.CatalogPublicationMode}
 
+	photoStorage := photos.NewStorage(cfg.Photos.Endpoint, cfg.Photos.Region, cfg.Photos.Bucket, cfg.Photos.AccessKey, cfg.Photos.SecretKey)
+	var productPhotoStorage interface {
+		Delete(context.Context, string) error
+		Configured() bool
+		Put(context.Context, string, []byte, string) error
+		PublicURL(string) string
+	} = photoStorage
+	if stagingPublicFiles != nil {
+		productPhotoStorage = stagingPublicFiles
+	}
 	var editorPublisher catalogeditor.Publisher
 	if cfg.CatalogPublicationMode == "mock" {
 		mockPublisher, err := integration.NewPersistentMockCatalog(ctx, pool)
@@ -294,7 +304,7 @@ func main() {
 		editorReferences = mockPublisher.Executor
 	}
 	if cfg.CatalogPublicationMode == "live" {
-		marketplacePublisher := &integration.CatalogPublisher{Executor: editorReferences}
+		marketplacePublisher := &integration.CatalogPublisher{Executor: editorReferences, WBPhotoStorage: productPhotoStorage}
 		editorPublisher = catalogeditor.ChannelPublishers{
 			"wb": marketplacePublisher, "ozon": marketplacePublisher, "flowwow": flowwowService,
 			"saby": &integration.SabyEditorPublisher{Client: sabyProcurementClient},
@@ -317,16 +327,6 @@ func main() {
 		WithSabyCatalogSync(sabyService)
 	salesExecutor := integration.NewSalesExecutor(marketplaceExecutor, sabyProcurementClient)
 	procurementService := procurement.NewServiceWithExecutor(procurementStore, procurementExecutor)
-	photoStorage := photos.NewStorage(cfg.Photos.Endpoint, cfg.Photos.Region, cfg.Photos.Bucket, cfg.Photos.AccessKey, cfg.Photos.SecretKey)
-	var productPhotoStorage interface {
-		Delete(context.Context, string) error
-		Configured() bool
-		Put(context.Context, string, []byte, string) error
-		PublicURL(string) string
-	} = photoStorage
-	if stagingPublicFiles != nil {
-		productPhotoStorage = stagingPublicFiles
-	}
 	if productPhotoStorage.Configured() {
 		go adminRepository.CleanEditorUploads(ctx, logger, productPhotoStorage)
 	}

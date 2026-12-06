@@ -11,12 +11,14 @@ import (
 )
 
 type sabyEditorGalleryDelta struct {
-	Added      []string `json:"added,omitempty"`
-	RemovedIDs []string `json:"removedIds,omitempty"`
+	Order      *[]string `json:"order,omitempty"` // Existing image IDs, or empty slots filled by Added uploads.
+	BaseHash   string    `json:"baseHash,omitempty"`
+	Added      []string  `json:"added,omitempty"`
+	RemovedIDs []string  `json:"removedIds,omitempty"`
 }
 
 func (d sabyEditorGalleryDelta) changed() bool {
-	return len(d.RemovedIDs)+len(d.Added) > 0
+	return d.Order != nil || len(d.RemovedIDs)+len(d.Added) > 0
 }
 
 func (p *SabyEditorPublisher) sabyEditorGalleryChanges(ctx context.Context, raw json.RawMessage, baseline *ce.SitePhotoBaseline, after []string) (sabyEditorGalleryDelta, error) {
