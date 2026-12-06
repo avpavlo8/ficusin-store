@@ -584,6 +584,26 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		return ce.Result{Progress: s, Status: "synced", Message: "Упаковка изменилась после постановки в очередь"}, nil
 	}
 	if s.Stage == ce.GalleryConflictStage {
+		if ch == "wb" {
+			if s.UpdateRequest != nil {
+				r = *s.UpdateRequest
+			}
+			message := wbGalleryRecovery
+			if !p.Mock && s.PhotoCount == nil && r.Channel.GalleryBase != nil && s.IDs.ProductID != "" && s.IDs.OfferID != "" {
+				live, err := p.lookupCatalogTarget(ctx, ch, s.IDs)
+				if err == nil {
+					var conflict string
+					conflict, err = galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, live)
+					if conflict != "" {
+						message = conflict
+					}
+				}
+				if err != nil {
+					message = "Не удалось перечитать галерею Wildberries. Повторите проверку. " + wbGalleryRecovery
+				}
+			}
+			return ce.Result{Progress: s, Status: "needs_attention", Message: message}, nil
+		}
 		return ce.Result{Progress: s, Status: "needs_attention", Message: "Откройте актуальную галерею площадки и сохраните новый выбор."}, nil
 	}
 	if s.Stage == "gallery-update-unknown" {
@@ -913,7 +933,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if conflict := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, ids); conflict != "" {
+			conflict, checkErr := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, ids)
+			if checkErr != nil {
+				return ce.Result{Progress: s}, checkErr
+			}
+			if conflict != "" {
 				s.Stage = ce.GalleryConflictStage
 				return result("needs_attention", conflict)
 			}
@@ -1210,7 +1234,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if live.ProductID != s.IDs.ProductID || live.OfferID != s.IDs.OfferID || live.Gallery == nil || live.Gallery.Incomplete {
 				return result("needs_attention", "Wildberries не подтвердил связь или полный список фотографий")
 			}
-			if conflict := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, live); conflict != "" {
+			conflict, checkErr := galleryReplacementConflict(ctx, p.galleryMatcher(ch), r, s, live)
+			if checkErr != nil {
+				return ce.Result{Progress: s}, checkErr
+			}
+			if conflict != "" {
 				s.Stage = ce.GalleryConflictStage
 				return result("needs_attention", conflict)
 			}

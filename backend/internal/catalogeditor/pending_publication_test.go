@@ -52,6 +52,13 @@ func TestPendingWBGalleryRevisionRequiresNewSelectionOnSameCard(t *testing.T) {
 		ok     bool
 	}{
 		{"fresh selection", nil, true},
+		{"same choice after rereading changed WB slot", func(r *Request, p *Progress) {
+			r.Channel.Gallery = &oldPhotos
+			r.Images = oldPhotos
+			base := *r.Channel.GalleryBase
+			base.PhotoSources = []string{"refreshed-immutable-copy"}
+			r.Channel.GalleryBase = &base
+		}, true},
 		{"same selection", func(r *Request, p *Progress) { r.Channel.Gallery = &oldPhotos; r.Images = oldPhotos }, false},
 		{"unrelated identity", func(r *Request, p *Progress) { r.ExistingID = "322" }, false},
 		{"uncertain receipt", func(r *Request, p *Progress) { p.Ambiguous = true }, false},

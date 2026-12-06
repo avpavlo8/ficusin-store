@@ -75,7 +75,7 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 		return errFlowwowResponseRead
 	}
 	retryDelay := time.Duration(0)
-	if resp.StatusCode == 429 || (resp.StatusCode == 423 && path == "products") {
+	if resp.StatusCode == 429 || (resp.StatusCode == http.StatusLocked && (path == "products" || path == "products/create")) {
 		delay := time.Minute
 		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds <= math.MaxInt64/int64(time.Second) {
 			delay = time.Duration(seconds) * time.Second
@@ -277,8 +277,8 @@ func (c *FlowwowClient) Advance(ctx context.Context, channel string, r ce.Reques
 
 // ResolveOrWaitForStock looks up a replacement article once. Existing cards
 // proceed to update at zero stock; only a new card waits for the warehouse.
-func (c *FlowwowClient) ResolveOrWaitForStock(ctx context.Context, r ce.Request, wait ce.Result) (ce.Result, error) {
-	return c.advance(ctx, "flowwow", r, ce.Progress{}, &wait)
+func (c *FlowwowClient) ResolveOrWaitForStock(ctx context.Context, r ce.Request, p ce.Progress, wait ce.Result) (ce.Result, error) {
+	return c.advance(ctx, "flowwow", r, p, &wait)
 }
 
 func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Request, p ce.Progress, wait *ce.Result) (ce.Result, error) {
@@ -340,11 +340,9 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		}
 		remote, e := c.find(ctx, offer, productID)
 		if e != nil {
-			if r.Action == "update" {
-				return flowwowProductsReadFailure(p, e)
-			}
-			return ce.Result{}, e
+			return flowwowProductsReadFailure(p, e)
 		}
+		p.LockedReads = 0
 		if remote != nil {
 			if remote.IsArchived {
 				return result("", "failed", "Карточка Flowwow в архиве. Создание дубликата остановлено."), nil
@@ -400,10 +398,11 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 	case "reconcile":
 		remote, e := c.find(ctx, offer, "")
 		if e != nil {
-			return ce.Result{}, e
+			return flowwowProductsReadFailure(p, e)
 		}
+		p.LockedReads = 0
 		if remote == nil {
-			return result("reconcile", "needs_attention", "Ответ на создание не получен, карточка пока не найдена. Повторное создание остановлено; проверьте кабинет Flowwow"), nil
+			return result("reconcile", "needs_attention", fmt.Sprintf("Flowwow пока не подтвердил создание. Проверьте в кабинете карточку с артикулом %s. Повторная отправка остановлена.", offer)), nil
 		}
 		p.IDs = ce.RemoteIDs{ProductID: fmt.Sprint(remote.ProductID), OfferID: remote.OfferID}
 		return result("verify", "queued", "Созданная карточка найдена. Проверяем её поля и фотографии"), nil
@@ -479,7 +478,11 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 					if gallery != nil {
 						ids.Gallery = &ce.RemoteGallery{Photos: *gallery}
 					}
-					if conflict := galleryReplacementConflict(ctx, matcher, r, p, ids); conflict != "" {
+					conflict, err := galleryReplacementConflict(ctx, matcher, r, p, ids)
+					if err != nil {
+						return ce.Result{Progress: p}, err
+					}
+					if conflict != "" {
 						return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
 					}
 				}
@@ -498,6 +501,13 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		if e != nil {
 			var rejected *FlowwowValidationError
 			var httpErr *FlowwowError
+			if p.Stage == "create" && errors.As(e, &httpErr) && httpErr.Status == http.StatusLocked {
+				p.CreateAttempted, p.Ambiguous = true, true
+				p.IDs.OfferID = offer
+				pending := result("reconcile", "queued", fmt.Sprintf("Flowwow вернул 423 при создании. Проверим, появилась ли карточка с артикулом %s.", offer))
+				pending.RetryAfter = httpErr.retryDelay
+				return pending, nil
+			}
 			if p.Stage == "create" && errors.As(e, &httpErr) && httpErr.Status == 429 {
 				p.CreateAttempted = false
 				return result("create", "failed", e.Error()), nil

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -49,16 +51,37 @@ func TestWBImportRetainsOriginalsAndValidatesUnchangedSlots(t *testing.T) {
 	desired := []string{frozen[0]}
 	request := ce.Request{Action: "updating", Images: desired, Channel: ce.Channel{Gallery: &desired, GalleryBase: base}}
 	ids := ce.RemoteIDs{ProductID: "42", OfferID: "sku", Gallery: &ce.RemoteGallery{Photos: slots}}
-	conflict := func() string {
+	conflict := func() (string, error) {
 		return galleryReplacementConflict(ctx, pub.galleryMatcher("wb"), request, ce.Progress{}, ids)
 	}
-	if msg := conflict(); msg != "" {
-		t.Fatal(msg)
+	if msg, err := conflict(); msg != "" || err != nil {
+		t.Fatal(msg, err)
 	}
 	files[first] = secondImage
-	if msg := conflict(); msg == "" {
-		t.Fatal("same URLs incorrectly confirmed previous contents")
+	if msg, err := conflict(); !strings.Contains(msg, "№1") || err != nil {
+		t.Fatalf("changed slot: %q, %v", msg, err)
 	}
+	publisher := NewMockCatalog()
+	publisher.Mock = false
+	publisher.WBPhotoStorage, publisher.photoClient = store, files.client()
+	reads := 0
+	publisher.Executor.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/content/v2/get/cards/list" {
+			t.Fatalf("unexpected call from stopped WB receipt: %s", r.URL.Path)
+		}
+		reads++
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"cards":[{"nmID":42,"vendorCode":"sku","photos":[{"big":"` + first + `"},{"big":"` + second + `"}]}]}`))}, nil
+	})
+	stopped := ce.Progress{Stage: ce.GalleryConflictStage, IDs: ids, UpdateRequest: &request}
+	got, err := publisher.Advance(ctx, "wb", ce.Request{}, stopped)
+	if err != nil || reads != 1 || got.Status != "needs_attention" || got.Progress.Stage != ce.GalleryConflictStage || !strings.Contains(got.Message, "№1") {
+		t.Fatalf("WB read-only recheck: %+v, reads %d, err %v", got, reads, err)
+	}
+	delete(files, second)
+	if msg, err := conflict(); msg != "" || err == nil {
+		t.Fatalf("unavailable slot: %q, %v", msg, err)
+	}
+	files[second] = secondImage
 	updated, err := pub.ImportWBPhotos(ctx, slots)
 	if err != nil || updated[0] != frozen[1] {
 		t.Fatalf("wrong replacement: %v %v", updated, err)

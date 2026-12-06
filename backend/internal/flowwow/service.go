@@ -77,7 +77,7 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 			wait := ce.Result{AwaitingStock: true, Status: "prepared", Message: message, RetryAfter: time.Minute}
 			if p.Stage == "" && r.Action == "resolve" {
 				r.Channel.Attributes = attrs
-				return s.Client.ResolveOrWaitForStock(ctx, r, wait)
+				return s.Client.ResolveOrWaitForStock(ctx, r, p, wait)
 			}
 			return wait, nil
 		}
