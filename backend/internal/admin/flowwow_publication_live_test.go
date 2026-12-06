@@ -67,6 +67,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		want                         int64
 	}{
 		{"new plant", client.ShopID(), "14", "create", 148100},
+		{"new palm", client.ShopID(), "18", "create", 148100},
+		{"new ficus", client.ShopID(), "431", "create", 148100},
 		{"new replacement", client.ShopID(), "14", "resolve", 148100},
 		{"existing card", client.ShopID(), "14", "update", 123400},
 		{"other category", client.ShopID(), "101", "create", 123400},

@@ -198,9 +198,9 @@ func PriceFormula(ctx context.Context, q PriceQuery, variant int64, channel stri
 var ErrFlowwowFirstPriceUnavailable = errors.New("не задан тариф первой цены Flowwow для комнатных растений")
 
 // FlowwowFirstPrice freezes the first seller price in a new publication. The
-// markup is currently authorized only for this shop's potted-plant category.
+// confirmed plant categories use the same price as the editor and hourly worker.
 func FlowwowFirstPrice(ctx context.Context, q PriceQuery, shop string, category, retail int64) (int64, error) {
-	if shop != "255831" || category != 14 {
+	if shop != "255831" || (category != 14 && category != 18 && category != 431) {
 		return retail, nil
 	}
 	amount, err := FlowwowRetailPrice(ctx, q, shop, category, retail)
