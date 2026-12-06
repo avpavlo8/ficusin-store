@@ -101,8 +101,7 @@ func TestUnifiedPreviewAndCalculationUseSameWeightedCostWithoutPublishing(t *tes
 		raw, _ := json.Marshal(boxes)
 		t.Fatalf("ignored PIM: %s", raw)
 	}
-	// The hourly worker must preserve the procurement target while the applied
-	// retail and parcel match, even if reversing retail would add a ruble.
+	// An approved purchase must never override a quote derived from current retail.
 	_, err = tx.Exec(ctx, "SAVEPOINT approved_prices")
 	must(err)
 	var batch int64
@@ -122,13 +121,10 @@ func TestUnifiedPreviewAndCalculationUseSameWeightedCostWithoutPublishing(t *tes
 	for _, channel := range []string{"wb", "ozon"} {
 		price, compare, ok, err := EditorRetailMarketplacePrice(ctx, tx, variant, channel, retail*100)
 		must(err)
-		if !ok || price != *quotes[channel].PriceRUB*100 || compare != 0 {
-			t.Fatalf("approved %s quote lost: %d / %d", channel, price, compare)
-		}
-		price, _, ok, err = EditorRetailMarketplacePrice(ctx, tx, variant, channel, (retail+100)*100)
+		want, err := previewUnitPrice(live, UnitPriceInput{Mode: "retail", RetailRUB: float64(retail), Package: boxes[variant]})
 		must(err)
-		if !ok || price == *quotes[channel].PriceRUB*100 {
-			t.Fatal("stale procurement quote used for changed retail")
+		if !ok || price != *want.Quotes[channel].PriceRUB*100 || (channel == "wb" && compare != 0) {
+			t.Fatalf("unexpected site-based %s price: %d / %d", channel, price, compare)
 		}
 	}
 	_, err = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT approved_prices")

@@ -443,15 +443,12 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 		for _, code := range []string{"package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm"} {
 			exec(`INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,'20'::jsonb FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value`, v, code)
 		}
-		var strike float64
-		must(pool.QueryRow(ctx, `SELECT marketplace_strike_markup::float8 FROM procurement_pricing_settings WHERE id=1`).Scan(&strike))
 		preview, e := procurement.NewPostgresStore(pool).PreviewUnitPrice(ctx, procurement.UnitPriceInput{Mode: "retail", RetailRUB: 100, Package: &procurement.PricingPackage{LengthCM: 20, WidthCM: 20, HeightCM: 20}})
 		must(e)
 		if preview.Quotes["wb"].PriceRUB == nil {
 			t.Fatal("fixture requires a valid retail preview")
 		}
 		price := *preview.Quotes["wb"].PriceRUB
-		compare := procurement.CompareAtPrice(price, strike)
 		for _, ch := range []string{"wb", "ozon"} {
 			if preview.Quotes[ch].PriceRUB == nil {
 				t.Fatal("missing retail quote", ch)
@@ -463,7 +460,7 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 				t.Fatalf("%s editor save disagrees with retail preview: %d", ch, actual)
 			}
 		}
-		compareMinor := compare * 100
+		var compareMinor int64
 		draft = stage(p, v, target, price*100, &compareMinor, "formula")
 		if !draft.CanApprove {
 			t.Fatalf("current formula rejected: %+v", draft)
@@ -471,14 +468,14 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 		tx, e := pool.Begin(ctx)
 		must(e)
 		defer tx.Rollback(ctx)
-		_, e = tx.Exec(ctx, `UPDATE procurement_pricing_settings SET marketplace_strike_markup=CASE WHEN marketplace_strike_markup<0.5 THEN 0.75 ELSE 0.25 END WHERE id=1`)
+		_, e = tx.Exec(ctx, `UPDATE variant_attribute_values SET value='40'::jsonb WHERE variant_id=$1 AND attribute_id IN (SELECT id FROM attribute_definitions WHERE code IN ('package_length_cm','package_winter_length_cm'))`, v)
 		must(e)
 		var req ce.Request
 		must(tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_price_publications WHERE id=$1`, draft.ID).Scan(&req))
 		reason, e := ce.PriceSnapshotCurrent(ctx, tx, req, "wb", "mock", "formula")
 		must(e)
 		if reason == "" {
-			t.Fatal("changed strike formula accepted")
+			t.Fatal("changed parcel formula accepted")
 		}
 	})
 	t.Run("automatic full save retains formula guard while manual save freezes explicit value", func(t *testing.T) {
@@ -489,10 +486,7 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 		for _, code := range []string{"package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm"} {
 			exec(`INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,'20'::jsonb FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value`, v, code)
 		}
-		var strike float64
-		must(pool.QueryRow(ctx, `SELECT marketplace_strike_markup::float8 FROM procurement_pricing_settings WHERE id=1`).Scan(&strike))
 		t.Cleanup(func() {
-			pool.Exec(ctx, `UPDATE procurement_pricing_settings SET marketplace_strike_markup=$1 WHERE id=1`, strike)
 			pool.Exec(ctx, `DELETE FROM saby_nomenclature WHERE saby_id=$1`, sabyID)
 		})
 		price, _, valid, e := ce.PriceFormula(ctx, pool, v, "wb", 10000)
@@ -510,11 +504,7 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 		if origin != "formula" {
 			t.Fatal("automatic save lost formula origin")
 		}
-		changed := 0.25
-		if strike < 0.5 {
-			changed = 0.75
-		}
-		exec(`UPDATE procurement_pricing_settings SET marketplace_strike_markup=$1 WHERE id=1`, changed)
+		exec(`UPDATE variant_attribute_values SET value='40'::jsonb WHERE variant_id=$1 AND attribute_id IN (SELECT id FROM attribute_definitions WHERE code IN ('package_length_cm','package_winter_length_cm'))`, v)
 		_, e = repo.ApproveEditorPrice(ctx, actor, p, id, fingerprint)
 		if !errors.Is(e, pgx.ErrNoRows) {
 			t.Fatalf("changed automatic formula approved: %v", e)
@@ -536,7 +526,7 @@ func TestEditorPricesLocalDatabase(t *testing.T) {
 		if origin != "explicit" {
 			t.Fatal("manual save lost explicit origin")
 		}
-		exec(`UPDATE procurement_pricing_settings SET marketplace_strike_markup=$1 WHERE id=1`, strike)
+		exec(`UPDATE variant_attribute_values SET value='20'::jsonb WHERE variant_id=$1 AND attribute_id IN (SELECT id FROM attribute_definitions WHERE code IN ('package_length_cm','package_winter_length_cm'))`, v)
 		_, e = repo.ApproveEditorPrice(ctx, actor, p, id, fingerprint)
 		must(e)
 		exec(`UPDATE catalog_editor_price_publications SET status='synced' WHERE id=$1`, id)
