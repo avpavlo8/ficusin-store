@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   galleryQuery,
+  coverFirst,
+  coverEditsAfterArticleChange,
+  coverEditGallery,
+  remainingPhotoCovers,
+  resolvePhotoCovers,
   unifiedPhotoOrder,
   sameGalleryBases,
   needsCommonPhotoOrder,
@@ -120,4 +125,78 @@ test("prefer the owned WB copy when another marketplace has the same picture", (
     cards: { ozon: card(["remote-ozon"]), wb: { ...card(["slot"]), photoSources: ["own-A"] } },
   };
   assert.deepEqual(unifiedPhotoOrder([], row, sources), [exclusive("own-A")]);
+});
+
+test("independent covers promote exactly one photo and follow the common order after removal", () => {
+  const urls = ["site", "second", "exclusive"];
+  const order = [visible("site"), visible("second"), exclusive("exclusive")];
+  const covers = { wb: "exclusive", ozon: "second" };
+  assert.deepEqual(coverFirst(urls, covers.wb), ["exclusive", "site", "second"]);
+  assert.deepEqual(coverFirst(urls, covers.ozon), ["second", "site", "exclusive"]);
+  assert.deepEqual(urls, ["site", "second", "exclusive"]);
+  assert.deepEqual(remainingPhotoCovers(covers, order.slice(0, 2)), { ozon: "second" });
+  assert.equal(remainingPhotoCovers(undefined, order), undefined);
+  const draft = { ...row, photoOrder: order, photoCovers: covers };
+  const cards = {
+    wb: { ...card(["slot1", "slot2", "slot3"]), photoSources: ["exclusive", "site", "second"] },
+    ozon: card(["second", "site", "exclusive"]),
+    flowwow: card(urls),
+  };
+  assert.equal(needsCommonPhotoOrder(draft, order, { cards }), false);
+});
+
+test("choosing a legacy card cover keeps its other photos and de-duplicates equivalent sources", () => {
+  const source = {
+    groups: [["shared", "cdn"]],
+    cards: { wb: { ...card(["slot1", "slot2"]), photoSources: ["immutable", "cdn"] } },
+  };
+  const order = [
+    visible("site"),
+    visible("shared"),
+    exclusive("immutable"),
+    exclusive("other-channel"),
+  ];
+  assert.deepEqual(coverEditGallery(row, "wb", order, source, "shared"), ["shared", "immutable"]);
+  assert.deepEqual(coverEditGallery(row, "wb", order, source), ["site", "immutable", "shared"]);
+  assert.deepEqual(coverEditGallery(row, "ozon", order, { cards: {} }, "immutable"), [
+    "immutable",
+    "site",
+    "shared",
+    "other-channel",
+  ]);
+});
+
+test("an uploaded cover resolves through the same file ID before connecting a marketplace", async () => {
+  const ref = "draft-photo:local-19/" + encodeURIComponent("Новый лист.jpg");
+  const order = [visible("site"), exclusive(ref)];
+  const covers = remainingPhotoCovers({ wb: ref }, order);
+  const projected = await resolvePhotoCovers(covers, async (item) => {
+    assert.equal(item.id, "local-19");
+    assert.equal(item.name, "Новый лист.jpg");
+    return "https://shop.test/large/19.jpg";
+  });
+  assert.deepEqual(projected, { wb: "https://shop.test/large/19.jpg" });
+  assert.deepEqual(covers, { wb: ref });
+});
+
+test("replacing an article discards only its old target's cover edit", () => {
+  const draft = {
+    ...row,
+    marketplace: { wb: { article: "old" }, ozon: {} },
+    photoCovers: { wb: "wb", ozon: "ozon" },
+    photoCoverEdits: { wb: { gallery: ["wb"], base: card(["wb"]) } },
+  };
+  const changed = { wb: { article: "new" }, ozon: {} };
+  assert.deepEqual(coverEditsAfterArticleChange(draft, changed), {
+    photoCovers: { ozon: "ozon" },
+    photoCoverEdits: {},
+  });
+  assert.deepEqual(
+    coverEditsAfterArticleChange({ ...draft, photoOrder: [visible("wb")] }, changed),
+    { photoCovers: draft.photoCovers, photoCoverEdits: {} },
+  );
+  assert.deepEqual(
+    coverEditsAfterArticleChange({ ...draft, marketplace: row.marketplace }, changed),
+    {},
+  );
 });

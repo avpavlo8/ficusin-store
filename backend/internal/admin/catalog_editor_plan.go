@@ -57,6 +57,7 @@ func (photo *EditorOrderedPhoto) UnmarshalJSON(data []byte) error {
 }
 
 type EditorVariantPlan struct {
+	PhotoCovers        map[string]string             `json:"photoCovers,omitempty"`
 	PhotoOrder         *[]EditorOrderedPhoto         `json:"photoOrder,omitempty"`
 	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
 	wbInitialPrice     *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
@@ -300,19 +301,20 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				return ErrInvalidInput
 			}
 		}
-		for channel, ch := range map[string]EditorChannel{"ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
-			if v.PhotoOrder != nil {
-				// Inactive channels may be enabled later, when the full order will
-				// be checked against their current limit and target.
-				if !ch.Enabled {
-					continue
-				}
-				urls := editorOrderedURLs(v.PhotoOrder, false)
-				if channel == "flowwow" && len(urls) > catalogeditor.FlowwowGalleryLimit {
-					urls = urls[:catalogeditor.FlowwowGalleryLimit]
-				}
-				ch.Gallery = &urls
+		for channel, cover := range v.PhotoCovers {
+			if channel != "ozon" && channel != "wb" {
+				return fmt.Errorf("%w: выбор обложки недоступен для %s", ErrInvalidInput, channel)
 			}
+			gallery := v.publicationGallery(channel, *v.galleryChannel(channel))
+			if cover == "" || gallery == nil || !slices.Contains(*gallery, cover) {
+				return fmt.Errorf("%w: выберите обложку %s из текущей галереи размера", ErrInvalidInput, channel)
+			}
+		}
+		for channel, ch := range map[string]EditorChannel{"ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if v.PhotoOrder != nil && !ch.Enabled {
+				continue
+			}
+			ch.Gallery = v.publicationGallery(channel, ch)
 			if err := validateEditorChannelGallery(channel, ch); err != nil {
 				return err
 			}
@@ -383,9 +385,6 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 
 func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, actor Actor, productID int64, plan EditorPlan, submit, resumeFailed bool) error {
 	plan = canonicalEditableEditorPlan(plan)
-	if err := ValidateEditorPlan(plan, false); err != nil {
-		return err
-	}
 	mode := r.editorPublicationMode
 	if mode != "live" && mode != "mock" {
 		mode = "disabled"
@@ -400,6 +399,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		return err
 	}
 	inheritEditorChannelGalleries(&plan, stored)
+	if err := ValidateEditorPlan(plan, false); err != nil {
+		return err
+	}
 	for _, v := range plan.Variants {
 		var productName, description string
 		if err = tx.QueryRow(ctx, `SELECT COALESCE(content_overrides->>'name',$2),COALESCE(content_overrides->>'description',$3) FROM product_variants WHERE id=$1 AND product_id=$4`, v.VariantID, sharedName, sharedDescription, productID).Scan(&productName, &description); err != nil {
@@ -717,16 +719,15 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				continue
 			}
 			channelImages := images
-			if v.PhotoOrder != nil {
-				channelImages = editorOrderedURLs(v.PhotoOrder, channel == "saby")
-				if channel != "saby" {
-					if channel == "flowwow" && len(channelImages) > catalogeditor.FlowwowGalleryLimit {
-						channelImages = channelImages[:catalogeditor.FlowwowGalleryLimit]
-					}
-					ch.Gallery = &channelImages
-					if err := validateEditorChannelGallery(channel, ch); err != nil {
-						return err
-					}
+			gallery := v.publicationGallery(channel, ch)
+			if channel == "saby" {
+				if gallery != nil {
+					channelImages = *gallery
+				}
+			} else {
+				ch.Gallery = gallery
+				if err := validateEditorChannelGallery(channel, ch); err != nil {
+					return err
 				}
 			}
 			if channel == "saby" && action != "link" {

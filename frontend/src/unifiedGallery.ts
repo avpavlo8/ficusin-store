@@ -4,6 +4,89 @@ import type { DraftMedia, DraftVariant } from "./productCreationDraft";
 export const photoChannels = ["ozon", "wb", "flowwow"] as const;
 export type PhotoChannel = (typeof photoChannels)[number];
 export type PhotoOrder = { url: string; marketplaceOnly: boolean }[];
+export type CoverChannel = "ozon" | "wb";
+export type PhotoCovers = Partial<Record<CoverChannel, string>>;
+export function coverFirst(urls: string[], cover?: string) {
+  return cover ? [cover, ...urls.filter((url) => url !== cover)] : urls;
+}
+
+export function remainingPhotoCovers(covers: PhotoCovers | undefined, order: PhotoOrder) {
+  return (
+    covers &&
+    Object.fromEntries(
+      Object.entries(covers).filter(([, ref]) => order.some((photo) => photo.url === ref)),
+    )
+  );
+}
+export async function resolvePhotoCovers(
+  covers: PhotoCovers,
+  resolve: (item: DraftMedia) => Promise<string>,
+): Promise<PhotoCovers> {
+  const resolved: PhotoCovers = {};
+  for (const channel of ["ozon", "wb"] as const) {
+    const ref = covers[channel];
+    if (ref) resolved[channel] = await resolve(galleryPhoto(ref, 0));
+  }
+  return resolved;
+}
+
+export function coverEditsAfterArticleChange(row: DraftVariant, next: DraftVariant["marketplace"]) {
+  const covers = { ...row.photoCovers };
+  const edits = { ...row.photoCoverEdits };
+  let changed = false;
+  for (const channel of ["ozon", "wb"] as const) {
+    const before = row.marketplace[channel];
+    const oldArticle = before.article?.trim() || before.linkedArticle;
+    if (
+      !oldArticle ||
+      before.article === next[channel].article ||
+      oldArticle === next[channel].article?.trim()
+    )
+      continue;
+    // A provisional cover for a new card survives typing its first article.
+    if (
+      !before.gallery &&
+      !before.galleryBase &&
+      !before.linkedArticle &&
+      !before.existingId &&
+      !edits[channel]?.base
+    )
+      continue;
+    if (edits[channel] || (!row.photoOrder && covers[channel])) {
+      delete edits[channel];
+      if (!row.photoOrder) delete covers[channel];
+      changed = true;
+    }
+  }
+  return changed ? { photoCovers: covers, photoCoverEdits: edits } : {};
+}
+
+// Before a shared order exists, retain the other photos of this particular card.
+export function coverEditGallery(
+  row: DraftVariant,
+  channel: CoverChannel,
+  order: PhotoOrder,
+  sources: GallerySources,
+  cover?: string,
+) {
+  const base = sources.cards[channel];
+  const common = order.map((photo) => photo.url);
+  const channelPhotos = base?.photoSources ?? base?.photos ?? row.marketplace[channel]?.gallery;
+  const group = (url: string) => sources.groups?.find((urls) => urls.includes(url));
+  const wbCopies = channel === "wb" ? wbCopyMap(row, sources) : undefined;
+  const canonical = (url: string) => {
+    const source = wbCopies?.get(url) || url;
+    return common.find((ref) => ref === source || group(source)?.includes(ref)) || source;
+  };
+  return coverFirst(
+    row.photoOrder
+      ? row.photoOrder.map((p) => p.url)
+      : !channelPhotos
+        ? common
+        : [...new Set(channelPhotos.map(canonical))],
+    cover || common[0],
+  );
+}
 export type GalleryLinks = Partial<Record<PhotoChannel, string>>;
 export type GallerySources = {
   cards: Partial<Record<PhotoChannel, GalleryBase>>;
@@ -132,7 +215,8 @@ export function needsCommonPhotoOrder(
     if (!base) return false;
     if (!row.photoOrder) return order.length > 0;
     const wanted = order.map((p) => p.url);
-    const target = channel === "flowwow" ? wanted.slice(0, 6) : wanted;
+    const target =
+      channel === "flowwow" ? wanted.slice(0, 6) : coverFirst(wanted, row.photoCovers?.[channel]);
     return JSON.stringify(keys(base.photoSources || base.photos)) !== JSON.stringify(keys(target));
   });
 }

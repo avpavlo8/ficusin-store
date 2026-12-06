@@ -2140,3 +2140,66 @@ test('@desktop Ozon предлагает модели из каталога пр
   await input.fill('Новое название модели');
   await expect(input).toHaveValue('Новое название модели');
 });
+
+for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Ozon сохраняются ${reorder?'при перестановке общей галереи':'без изменения общей галереи'}`,async({page})=>{
+  const state=await fixture(page,{variantGalleryPhoto:true});
+  const first=state.media.find(photo=>photo.variantId===10)!;
+  const photos=[first.url,...['second','third','fourth'].map(name=>first.url+'&frame='+name)];
+  photos.slice(1).forEach((url,i)=>state.media.push({...first,id:101000+i,url,primary:false,sortOrder:i+1}));
+  const cards={
+    wb:{productId:'9001',offerId:'WB-D11',photos:[photos[0],photos[1]],photoSources:[photos[0],photos[1]]},
+    ozon:{productId:'9002',offerId:'OZ-D11',photos:[photos[0],photos[2]]},
+  };
+  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+    config:state.plans.get(1)||{variants:[]},links:{10:{wb:cards.wb.productId,ozon:cards.ozon.offerId}},
+    articles:{10:{wb:cards.wb.offerId,ozon:cards.ozon.offerId}},barcodes:{},publications:[],publicationMode:'mock',
+  }}));
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',route=>route.fulfill({json:{
+    cards:new URL(route.request().url()).searchParams.get('variantId')==='10'?cards:{},groups:[],errors:{},
+  }}));
+  await open(page);
+  const editor=await edit(page),gallery=editor.locator('#product-media');
+  const cover=(name:string)=>gallery.getByRole('button',{name:'Обложка '+name,exact:true});
+  const chooseCover=async(name:string,index:number)=>{await cover(name).click();await gallery.getByRole('button',{name:'Обложка '+name+': фото '+index,exact:true}).click();};
+  const rows=gallery.locator('.editor-photo-item');
+  await expect(rows).toHaveCount(4);
+  const uploadURL='https://gallery.example.test/upload.png';
+  if(reorder){
+    await gallery.locator('input[type=file]').setInputFiles({name:'Инфографика WB.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')});
+    await expect(rows).toHaveCount(5);
+    await gallery.getByRole('button',{name:'Только для МП: фото 5',exact:true}).click();
+    await chooseCover('Wildberries',5);
+    await chooseCover('Ozon',3);
+    await rows.nth(3).locator('.editor-photo-thumb').press('Enter');
+    await expect(rows.first().locator('img')).toHaveAttribute('src',photos[3]);
+  } else await chooseCover('Wildberries',2);
+  await saveEditor(editor);
+  const commit=state.mutations.find(row=>row.path.endsWith('/editor-commit'))!.body;
+  const variant=commit.config.variants.find((row:{variantId:number})=>row.variantId===10);
+  expect(variant.photoCovers).toEqual(reorder?{wb:uploadURL,ozon:photos[2]}:{wb:photos[1]});
+  expect(variant.marketplace.wb.galleryBase).toEqual(cards.wb);
+  if(reorder){
+    const common=[photos[3],photos[0],photos[1],photos[2],uploadURL];
+    expect(variant.photoOrder.at(-1)).toEqual({url:uploadURL,marketplaceOnly:true});
+    expect(variant.photoOrder.map((p:{url:string})=>p.url)).toEqual(common);
+    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[3],photos[0],photos[1],photos[2]]);
+    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[3],photos[0],photos[1],uploadURL]);
+    expect(variant.marketplace.ozon.galleryBase).toEqual(cards.ozon);
+    await expect(cover('Ozon')).toContainText('Фото 4');
+    await expect(cover('Wildberries')).toContainText('Фото 5');
+  } else {
+    expect(variant.photoOrder).toBeUndefined();
+    expect(variant.marketplace.wb.gallery).toEqual([photos[1],photos[0]]);
+    expect(variant.marketplace.ozon.gallery).toBeUndefined();
+    expect(variant.flowwow.gallery).toBeUndefined();
+    expect(commit.galleries).toEqual([]);
+    await expect(cover('Wildberries')).toContainText('Фото 2');
+    await cover('Wildberries').click();
+    await gallery.getByRole('button',{name:'Как в общей галерее',exact:true}).click();
+    await saveEditor(editor);
+    const reset=state.mutations.filter(row=>row.path.endsWith('/editor-commit')).at(-1)!.body.config.variants.find((row:{variantId:number})=>row.variantId===10);
+    expect(reset.photoCovers).toEqual({});
+    expect(reset.marketplace.wb.gallery).toEqual([photos[0],photos[1]]);
+    expect(reset.photoOrder).toBeUndefined();
+  }
+});

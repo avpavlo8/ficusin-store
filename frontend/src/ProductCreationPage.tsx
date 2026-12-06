@@ -2,6 +2,13 @@ import { projectMarketplaceTexts } from "./marketplaceTexts";
 import { readGallerySources } from "./readGallerySources";
 import {
   photoChannels,
+  coverFirst,
+  coverEditsAfterArticleChange,
+  resolvePhotoCovers,
+  remainingPhotoCovers,
+  coverEditGallery,
+  type PhotoCovers,
+  type CoverChannel,
   photoChannelNames,
   noGallerySources,
   needsCommonPhotoOrder,
@@ -534,6 +541,7 @@ export function ProductCreationPage({
             priceMode?: "auto" | "manual";
             priceSyncExcluded?: string[];
             photoOrder?: PhotoOrder;
+            photoCovers?: PhotoCovers;
             ozonPrice: string;
             wbPrice: string;
             saby: SabyEditorConfig;
@@ -649,6 +657,8 @@ export function ProductCreationPage({
               ...(restoreManualPrices && typeof saved?.wbPrice === "string"
                 ? { wb: { ...row.wb, price: saved.wbPrice } }
                 : {}),
+              photoCovers:
+                row.photoCoverEdits || row.photoOrderEdited ? row.photoCovers : saved?.photoCovers,
               photoOrder: row.photoOrderEdited ? row.photoOrder : saved?.photoOrder,
               marketplacePriceMode: row.marketplacePriceMode ?? savedPriceMode,
               priceSyncExcluded: row.priceSyncExcluded ?? saved?.priceSyncExcluded,
@@ -1111,7 +1121,9 @@ export function ProductCreationPage({
           ? {
               ...row,
               photoOrder: nextOrder,
+              photoCovers: remainingPhotoCovers(row.photoCovers, nextOrder),
               photoOrderEdited: true,
+              photoCoverEdits: undefined,
               photoBases: sources.cards,
               media: [
                 ...(row.media || []).filter((p) => !p.type.startsWith("video/")),
@@ -1250,6 +1262,8 @@ export function ProductCreationPage({
                 }),
                 id: `variant-${selectedId}`,
                 photoOrderEdited: undefined,
+                photoCoverEdits: undefined,
+                photoCovers: undefined,
                 photoBases: undefined,
                 photoOrder: undefined,
                 serverId: selectedId,
@@ -1781,6 +1795,7 @@ export function ProductCreationPage({
         .map((row) => ({
           variantId: variantIds.get(row.id)!,
           photoOrder: projection.get(row.id)?.order ?? row.photoOrder,
+          photoCovers: row.photoCovers && { ...row.photoCovers },
           priceMode: row.marketplacePriceMode || "auto",
           priceSyncExcluded: row.priceSyncExcluded,
           saby: sabyOf(row),
@@ -1812,6 +1827,38 @@ export function ProductCreationPage({
           const draftRow = variants.find((item) => variantIds.get(item.id) === row.variantId)!;
           const changed = projection.get(draftRow.id);
           const links = channelLinks[String(draftRow.serverId)] || {};
+          if (draftRow.photoCoverEdits && Object.keys(draftRow.photoCoverEdits).length) {
+            const live =
+              changed ||
+              (await readGallerySources(
+                targetProduct.id,
+                draftRow.serverId,
+                galleryQuery(draftRow, links),
+                AbortSignal.timeout(60000),
+                true,
+              ));
+            for (const channel of ["ozon", "wb"] as const) {
+              const edit = draftRow.photoCoverEdits[channel];
+              if (!edit) continue;
+              if (
+                ("errors" in live && live.errors?.[channel]) ||
+                !sameGalleryBases({ [channel]: edit.base }, { [channel]: live.cards[channel] })
+              ) {
+                refreshGallery((n) => n + 1);
+                throw new Error(
+                  "Фото " +
+                    photoChannelNames[channel] +
+                    " изменились или недоступны. Проверьте и выберите обложку заново.",
+                );
+              }
+              const ch = row.marketplace[channel];
+              ch.gallery = [...edit.gallery];
+              ch.galleryBase = edit.base;
+              if (edit.base) ch.updateLinkedContent = true;
+            }
+          }
+          if (row.photoCovers)
+            row.photoCovers = await resolvePhotoCovers(row.photoCovers, absolutePhotoURL);
           for (const channel of photoChannels) {
             const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
             if (
@@ -1823,7 +1870,10 @@ export function ProductCreationPage({
               (changed || !ch.gallery)
             ) {
               const urls = row.photoOrder.map((p) => p.url);
-              ch.gallery = channel === "flowwow" ? urls.slice(0, galleryLimits.flowwow) : urls;
+              ch.gallery =
+                channel === "flowwow"
+                  ? urls.slice(0, galleryLimits.flowwow)
+                  : coverFirst(urls, row.photoCovers?.[channel]);
               if (changed) ch.galleryBase = changed.cards[channel];
               if (changed && channel !== "flowwow" && ch.galleryBase)
                 row.marketplace[channel].updateLinkedContent = true;
@@ -2012,7 +2062,11 @@ export function ProductCreationPage({
   const linkedMarketplaces = channelLinks[String(variant.serverId)] || {};
   const sabyEditor = sabyOf(variant);
   const changeMarketplace = (value: MarketplaceCommon) => {
-    changeVariant({ marketplace: value, marketplaceInitialized: true });
+    changeVariant({
+      marketplace: value,
+      marketplaceInitialized: true,
+      ...coverEditsAfterArticleChange(variant, value),
+    });
     setRemoteError((message) => (message.startsWith("Заполните:") ? "" : message));
   };
   const changeSaby = (value: SabyEditorConfig, field: SabyEditorField) => {
@@ -2455,6 +2509,7 @@ export function ProductCreationPage({
       <div className="editor-layout" data-tab={tab}>
         {tab === "product" && (
           <ProductPhotoGallery
+            key={variant.id}
             items={gallery}
             cover={
               canManage ? gallery.find((p) => p.type.startsWith("image/")) : commonCover(draft)
@@ -2462,6 +2517,37 @@ export function ProductCreationPage({
             marketplaceOnly={
               canManage
                 ? new Set(gallery.filter((p) => scope.has(galleryPhotoRef(p))).map((p) => p.id))
+                : undefined
+            }
+            covers={variant.photoCovers}
+            onChannelCover={
+              canManage
+                ? (channel: CoverChannel, ref: string) => {
+                    if (
+                      ref &&
+                      variant.photoOrder &&
+                      !variant.photoOrder.some((p) => p.url === ref)
+                    ) {
+                      setMediaError(
+                        "Сначала примените общий список, чтобы добавить это фото к сохранённым фотографиям размера.",
+                      );
+                      return false;
+                    }
+                    setMediaError("");
+                    const covers = { ...variant.photoCovers };
+                    if (ref) covers[channel] = ref;
+                    else delete covers[channel];
+                    changeVariant({
+                      photoCovers: covers,
+                      photoCoverEdits: {
+                        ...variant.photoCoverEdits,
+                        [channel]: {
+                          gallery: coverEditGallery(variant, channel, order, sources, ref),
+                          base: sources.cards[channel],
+                        },
+                      },
+                    });
+                  }
                 : undefined
             }
             onScope={(item, flag) => {

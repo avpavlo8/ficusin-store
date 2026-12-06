@@ -1566,3 +1566,48 @@
     inset: -6px;
   }
 }
+
+.editor-channel-covers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+  gap: 0.6rem;
+}
+.editor-channel-covers > button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  text-align: left;
+}
+.editor-channel-covers > button span {
+  font-size: 0.82em;
+}
+.editor-channel-covers > button[aria-pressed="true"],
+.editor-photo-thumb[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.editor-cover-choice {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.editor-cover-badge {
+  position: absolute;
+  top: 0.2rem;
+  left: 0.2rem;
+  padding: 0.12rem 0.28rem;
+  border-radius: 0.2rem;
+  background: #203d2d;
+  color: white;
+  font-size: 0.7rem;
+}
+.editor-photo-thumb[aria-pressed] {
+  cursor: pointer;
+  touch-action: manipulation;
+}
