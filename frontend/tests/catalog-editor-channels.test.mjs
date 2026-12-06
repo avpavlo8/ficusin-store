@@ -164,27 +164,22 @@ test("linked card autofill imports metadata and preserves local edits", async ()
       externalIds: { productId: "100", offerId: "remote-offer" },
     },
   };
-  const site = {
-    name: "Название сайта",
-    description: "Описание сайта",
-    originalName: "Название сайта",
-    originalDescription: "Описание сайта",
-    sku: "81",
-  };
-  const loaded = mergeMarketplaceCards(initial, remote, site);
+  const loaded = mergeMarketplaceCards(initial, remote);
   assert.equal(loaded.ozon.category.id, "10");
   assert.equal(loaded.article, "81");
   assert.equal(loaded.ozon.article, "remote-offer");
   assert.equal(loaded.brandId, 99);
   assert.equal(loaded.model, "Нолина");
   assert.equal(loaded.units, 2);
-  assert.equal(loaded.ozon.name, "Название Ozon");
+  assert.equal(loaded.ozon.remoteText.name, "Название Ozon");
+  assert.equal(marketplaceOf({ marketplace: loaded }).ozon.remoteText, undefined);
+  assert.equal(marketplaceOf({ marketplace: loaded }).ozon.name, undefined);
   initial.brand = "Мой бренд";
   initial.model = "Моя модель";
   initial.article = "Мой артикул";
   initial.ozon.category = { id: "55", name: "Мой выбор" };
   initial.ozon.attributes = { country: "Мой выбор" };
-  const kept = mergeMarketplaceCards(initial, remote, { ...site, name: "Моя правка названия" });
+  const kept = mergeMarketplaceCards(initial, remote);
   assert.equal(kept.brand, "Мой бренд");
   assert.equal(kept.article, "Мой артикул");
   assert.equal(kept.model, "Моя модель");
@@ -216,22 +211,19 @@ test("remote identity migrates legacy drafts without making their shared article
     card: { name: "", description: "", marketplace: common(), channel: m.wb },
     externalIds: { productId: "77", offerId: "actual-wb" },
   };
-  const site = { name: "", description: "", sku: "81" };
-  const loaded = mergeMarketplaceCards(m, { wb: card }, site);
+  const loaded = mergeMarketplaceCards(m, { wb: card });
   assert.equal(loaded.wb.article, "actual-wb");
   assert.equal(loaded.wb.linkedArticle, "actual-wb");
   assert.equal(loaded.wb.replaceLink, false);
   assert.equal(loaded.article, "old-user-shared-value");
   loaded.wb.article = "new-intent";
   loaded.wb.replaceLink = true;
-  const pending = mergeMarketplaceCards(loaded, { wb: card }, site);
+  const pending = mergeMarketplaceCards(loaded, { wb: card });
   assert.equal(pending.wb.article, "new-intent");
   assert.equal(pending.wb.replaceLink, true);
-  const done = mergeMarketplaceCards(
-    pending,
-    { wb: { ...card, externalIds: { productId: "88", offerId: "new-intent" } } },
-    site,
-  );
+  const done = mergeMarketplaceCards(pending, {
+    wb: { ...card, externalIds: { productId: "88", offerId: "new-intent" } },
+  });
   assert.equal(done.wb.linkedArticle, "new-intent");
   assert.equal(done.wb.replaceLink, false);
 });

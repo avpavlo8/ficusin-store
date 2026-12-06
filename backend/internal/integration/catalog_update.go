@@ -76,14 +76,14 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 		r.Channel, r.Marketplace = ce.Channel{}, ce.Marketplace{}
 		r.SiteAttributes = nil
 	}
-	if r.Name == "" {
+	if r.Channel.Name == nil {
 		key := "name"
 		if ch == "wb" {
 			key = "title"
 		}
 		r.Name, _ = card[key].(string)
 	}
-	if r.Description == "" {
+	if r.Channel.Description == nil {
 		r.Description, _ = card["description"].(string)
 	}
 	configuredCategory := r.Channel.Category.ID != ""

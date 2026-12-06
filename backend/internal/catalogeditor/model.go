@@ -389,7 +389,14 @@ const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
 const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
 const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
+type FlowwowSubmittedText struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
 type Progress struct {
+	FlowwowSubmittedText *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
+
 	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
 	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`
 	WBSubmittedDocumentFlag *bool              `json:"wbSubmittedDocumentFlag,omitempty"`

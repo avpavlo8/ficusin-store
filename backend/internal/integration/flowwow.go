@@ -298,6 +298,10 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			r.Description = *r.Channel.Description
 		}
 	}
+	// Verify the actual text submitted with an update, including empty descriptions.
+	if p.FlowwowSubmittedText != nil {
+		r.Name, r.Description = p.FlowwowSubmittedText.Name, p.FlowwowSubmittedText.Description
+	}
 	offer := strings.TrimSpace(r.SKU)
 	if r.PackagingOnly {
 		offer = r.ExistingID
@@ -450,6 +454,13 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			}
 		} else {
 			if remote != nil {
+				if r.Channel.Name == nil {
+					r.Name = remote.Name
+				}
+				if r.Channel.Description == nil {
+					r.Description = remote.Description
+				}
+				p.FlowwowSubmittedText = &ce.FlowwowSubmittedText{Name: r.Name, Description: r.Description}
 				gallery, coverKnown := c.editorGallery(ctx, remote)
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
 					if !coverKnown && gallery != nil {

@@ -130,6 +130,7 @@ func TestFlowwowOrdinaryContentSaveRetainsSellerPhotos(t *testing.T) {
 				progress = got.Progress
 			}
 			r.Action, r.Name, r.Images = "update", "Новое название", tc.site
+			r.Channel.Name = &r.Name
 			progress = ce.Progress{SitePhotos: tc.before}
 			for range 3 {
 				got, err := c.Advance(ctx, "flowwow", r, progress)

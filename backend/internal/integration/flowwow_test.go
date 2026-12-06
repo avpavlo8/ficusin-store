@@ -56,6 +56,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	card.Discount = "12"
 	mock.cards["SITE-1"] = card
 	r.Name = "Новое название"
+	r.Channel.Name = &r.Name
 	r.Description = "Новое описание"
 	// Values in a previously hydrated editor plan can lag behind seller edits.
 	r.Channel.Attributes["isFlowering"] = true
@@ -71,7 +72,7 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 		p = out.Progress
 	}
 	remote, _ = c.find(ctx, "SITE-1", "")
-	if remote.ProductID != id || remote.Name != r.Name || remote.Price != "1234.56" || remote.Discount != "12" || remote.Stock != 5 {
+	if remote.ProductID != id || remote.Name != r.Name || remote.Description != "Описание сайта" || p.Stage != "done" || remote.Price != "1234.56" || remote.Discount != "12" || remote.Stock != 5 {
 		t.Fatalf("update %+v", remote)
 	}
 	documents, _ := json.Marshal(remote.Properties["complianceDocuments"])

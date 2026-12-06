@@ -1,3 +1,4 @@
+import { projectMarketplaceTexts } from "./marketplaceTexts";
 import { readGallerySources } from "./readGallerySources";
 import {
   photoChannels,
@@ -16,7 +17,6 @@ import { galleryPhoto, galleryPhotoRef, galleryLimits } from "./marketplaceGalle
 import { editContent, editorContent } from "./variantContent";
 import { stageEditorPhoto } from "./editorPhotoUpload";
 import { FlowwowArticleLookup } from "./FlowwowArticleLookup";
-import { ProductFlowwow } from "./ProductFlowwow";
 import { flowwowPlan, blankFlowwow, type FlowwowChannel } from "./flowwowTypes";
 import {
   mergeMarketplaceCards,
@@ -880,17 +880,7 @@ export function ProductCreationPage({
             }
             verified[channel] = card.externalIds.offerId;
           }
-          const selectedContent = editorContent(current, row);
-          const initialContent = serverVariants.current.find(
-            (item) => item.id === variantId,
-          )?.contentOverrides;
-          const merged = mergeMarketplaceCards(value, cards, {
-            name: selectedContent.name,
-            description: selectedContent.description,
-            originalName: initialContent?.name ?? original.current?.name,
-            originalDescription: initialContent?.description ?? original.current?.description,
-            sku: row.sku,
-          });
+          const merged = mergeMarketplaceCards(value, cards);
           const recoveredWB =
             recovering && (stale.status === "missing" || verified.wb === stale.article);
           if (recoveredWB) {
@@ -1252,6 +1242,12 @@ export function ProductCreationPage({
             clean.variants = [
               {
                 ...selectedDraft,
+                // The committed plan now owns the resolved per-channel texts.
+                ...(selectedDraft.marketplaceTextEdits && {
+                  marketplaceTextEdits: undefined,
+                  marketplaceInitialized: false,
+                  flowwow: undefined,
+                }),
                 id: `variant-${selectedId}`,
                 photoOrderEdited: undefined,
                 photoBases: undefined,
@@ -1355,6 +1351,7 @@ export function ProductCreationPage({
       serverVariants.current.filter((row) => row.archived).map((row) => row.id),
     );
     const variants = (latest.current.variants || [])
+      .map((row) => projectMarketplaceTexts(row, channelLinks[String(row.serverId)] || {}))
       .filter((row) => !row.archived && !archivedIds.has(row.serverId ?? 0))
       .map((row) => ({ ...row, label: categoryVariantName(row, section) }));
     const variant =
@@ -3039,6 +3036,7 @@ export function ProductCreationPage({
               >
                 <Suspense fallback={<p role="status">Загружаем настройки площадок…</p>}>
                   <MarketplaceEditor
+                    key={variant.id}
                     verifiedArticles={
                       verifiedCards?.key === cardReadKey ? verifiedCards.articles : {}
                     }
@@ -3047,6 +3045,12 @@ export function ProductCreationPage({
                     linked={linkedMarketplaces}
                     candidates={articleCandidates[String(variant.serverId)]}
                     value={marketplace}
+                    edits={variant.marketplaceTextEdits}
+                    onTextEdit={(field, text) =>
+                      changeVariant({
+                        marketplaceTextEdits: { ...variant.marketplaceTextEdits, [field]: text },
+                      })
+                    }
                     onArticleInput={(channel, article) => {
                       if (linkedMarketplaces[channel] === "!ambiguous")
                         editedConflictArticles.current.set(
@@ -3073,23 +3077,18 @@ export function ProductCreationPage({
                     }}
                     name={content.name}
                     description={content.description}
-                    flowwow={
-                      <ProductFlowwow
-                        key={variant.id}
-                        productId={productId || undefined}
-                        variantId={variant.serverId}
-                        siteAttributes={{ ...content.attributes, ...variant.attributes }}
-                        siteName={content.name}
-                        siteDescription={content.description}
-                        value={variant.flowwow || blankFlowwow()}
-                        linked={linkedMarketplaces.flowwow}
-                        stock={
-                          serverVariants.current.find((row) => row.id === variant.serverId)
-                            ?.stock ?? 0
-                        }
-                        onChange={(flowwow) => changeVariant({ flowwow })}
-                      />
-                    }
+                    flowwow={{
+                      productId: productId || undefined,
+                      variantId: variant.serverId,
+                      siteAttributes: { ...content.attributes, ...variant.attributes },
+                      siteName: content.name,
+                      value: variant.flowwow || blankFlowwow(),
+                      linked: linkedMarketplaces.flowwow,
+                      stock:
+                        serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
+                        0,
+                      onChange: (flowwow) => changeVariant({ flowwow }),
+                    }}
                   />
                 </Suspense>
               </fieldset>
