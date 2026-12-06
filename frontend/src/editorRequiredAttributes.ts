@@ -1,3 +1,4 @@
+import { projectMarketplaceTexts } from "./marketplaceTexts.ts";
 import { marketplaceMissing, marketplaceOf, type OzonAttribute } from "./catalogEditorChannels.ts";
 import { attributeRole, marketplaceSiteAttribute } from "./marketplaceAttributes.ts";
 import { flowwowDimension } from "./flowwowDimensions.ts";
@@ -173,7 +174,9 @@ export async function requiredEditorAttributes(
   links: Record<string, GalleryLinks>,
   read: (path: string) => Promise<unknown>,
 ) {
-  const rows = (draft.variants || []).filter((row) => !row.archived && !row.removePending);
+  const rows = (draft.variants || [])
+    .filter((row) => !row.archived && !row.removePending)
+    .map((row) => projectMarketplaceTexts(row, links[String(row.serverId)] || {}));
   const basics = rows.flatMap((row) => {
     if (row.flowwow?.articleGeneration)
       return ["проверка нового артикула Flowwow для " + row.label];

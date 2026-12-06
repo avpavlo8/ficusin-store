@@ -8,6 +8,7 @@ export type MarketplaceAttributeValue =
 export type MarketplaceChannel = ChannelGallery & {
   excludeDocuments?: boolean;
   remoteExcludeDocuments?: boolean;
+  remoteText?: { name?: string; description?: string };
   staleLinkId?: string;
   confirmedNewArticle?: string;
   name?: string;
@@ -90,6 +91,7 @@ export function marketplaceOf(v: DraftVariant): MarketplaceCommon {
       if (!payload.publicationPaused && payload.linkedArticle)
         payload.article = payload.linkedArticle;
     }
+    delete payload.remoteText;
     delete payload.remoteExcludeDocuments;
     delete payload.linkedArticle;
     delete payload.articleCheck;

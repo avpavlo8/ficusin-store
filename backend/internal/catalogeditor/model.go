@@ -327,6 +327,8 @@ type WBInitialPrice struct {
 func (price WBInitialPrice) SellerMinor() int64 { return price.BaseRubles * (100 - price.Discount) }
 
 type Request struct {
+	ApplySiteName           bool                 `json:"applySiteName,omitempty"`
+	ApplySiteDescription    bool                 `json:"applySiteDescription,omitempty"`
 	PreserveChannelGallery  bool                 `json:"preserveChannelGallery,omitempty"`
 	WBInitialPrice          *WBInitialPrice      `json:"wbInitialPrice,omitempty"`
 	OzonUnlistedAttributes  []map[string]any     `json:"ozonUnlistedAttributes,omitempty"`
@@ -389,7 +391,14 @@ const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
 const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
 const FlowwowSendPhotoOrder = "flowwow-send-photo-order"
 
+type FlowwowSubmittedText struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
 type Progress struct {
+	FlowwowSubmittedText *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
+
 	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
 	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`
 	WBSubmittedDocumentFlag *bool              `json:"wbSubmittedDocumentFlag,omitempty"`

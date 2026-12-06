@@ -98,6 +98,15 @@ func TestFieldsEditedAfterSelectingExistingArticleUseAnUpdate(t *testing.T) {
 				r.Channel.ExistingID = "id:701"
 			}
 			r.Channel.Article = &offer
+			// A legacy plan with no text overrides must retain the other remote
+			// field when only the channel title is edited.
+			r.Marketplace.Name, r.Marketplace.Description = "", ""
+			const remoteDescription = "Текст на площадке"
+			if ch == "wb" {
+				doc["description"] = remoteDescription
+			} else {
+				doc["attributes"] = append(doc["attributes"].([]any), map[string]any{"id": 4191, "values": []any{map[string]any{"value": remoteDescription}}})
+			}
 			r.Channel.UpdateLinkedContent = true
 			name := "Изменённое название"
 			r.Channel.Name = &name
@@ -111,7 +120,7 @@ func TestFieldsEditedAfterSelectingExistingArticleUseAnUpdate(t *testing.T) {
 			}
 			stored := m.cards[ch+":"+offer]
 			raw, _ := json.Marshal(stored.Document)
-			if !strings.Contains(string(raw), name) || !strings.Contains(string(raw), "999666") || stored.Price != 775 {
+			if !strings.Contains(string(raw), name) || !strings.Contains(string(raw), remoteDescription) || !strings.Contains(string(raw), "999666") || stored.Price != 775 {
 				t.Fatalf("specific edit lost data: %s, price %v, progress %+v", raw, stored.Price, res)
 			}
 			if ch == "ozon" && !strings.Contains(string(raw), "complex_attributes") {

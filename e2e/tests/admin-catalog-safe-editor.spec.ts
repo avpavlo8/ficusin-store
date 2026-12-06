@@ -540,12 +540,20 @@ for(const categoryId of ['14','431']) test(`@desktop @phone Flowwow channel save
    if(query.get('channel')==='flowwow' && (query.get('article')==='FW-SITE-10' || /^\d{12}$/.test(query.get('article')||'')))return route.fulfill({json:{found:false,card:null}});
    return route.fallback();
  });
- await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Растения'}]}]}:{data:[{field:'subCategoryId',name:'ID подкатегории',type:'decimal',required:true},{field:'manufacturer',name:'Изготовитель',type:'text',required:false},{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:6},{id:3}]},{field:'width',name:'Ширина Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
+ await page.route('**/api/v1/admin/flowwow/references?*',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({json:q.get('kind')==='categories'?{data:[{name:'Растения',subCategories:[{subCategoryId:Number(categoryId),name:'Фикус'},{subCategoryId:999,name:'Орхидея'}]}]}:{data:[{field:'subCategoryId',name:'ID подкатегории',type:'decimal',required:true},{field:'manufacturer',name:'Изготовитель',type:'text',required:false},{field:'height',name:'Высота Flowwow',type:'measure',required:true,measure:[{id:6},{id:3}]},{field:'width',name:'Ширина Flowwow',type:'measure',required:true,measure:[{id:3}]}]}})});
  await open(page);const editor=await edit(page);await editor.getByRole('tab',{name:'Маркетплейсы',exact:true}).click();
  const channel=editor.getByRole('region',{name:'Flowwow',exact:true});
  await channel.getByLabel('Артикул Flowwow',{exact:true}).fill('FW-SITE-10');
  await expect(channel.getByText('Новая',{exact:true})).toBeVisible();
- await channel.getByLabel('Подкатегория Flowwow').selectOption(categoryId);
+ const picker=channel.getByRole('combobox',{name:'Подкатегория Flowwow',exact:true});
+ await picker.click();
+ await expect(channel.getByRole('option',{name:'Растения / Орхидея',exact:true})).toBeVisible();
+ await picker.fill('фИк');
+ await expect(channel.getByRole('option',{name:'Растения / Орхидея',exact:true})).toHaveCount(0);
+ await expect(channel.getByRole('option',{name:'Растения / Фикус',exact:true})).toBeVisible();
+ if(categoryId==='431') await picker.press('Enter');
+ else await channel.getByRole('option',{name:'Растения / Фикус',exact:true}).click();
+ await expect(picker).toHaveValue('Растения / Фикус');
  await expect(channel.getByLabel('Высота Flowwow: значение',{exact:true})).toHaveValue('40');
  await expect(channel.getByLabel('Высота Flowwow: единица измерения',{exact:true})).toHaveValue('3');
  await expect(channel.getByLabel('Ширина Flowwow: значение',{exact:true})).toHaveValue('11');
@@ -653,7 +661,9 @@ for (const role of ['administrator', 'manager'] as const) {
     for (const [channel, article] of [['Ozon', 'ozon-card'], ['Wildberries', 'wb-card']]) {
       await editor.getByLabel(`Артикул ${channel}`, {exact: true}).fill(article);
       await expect(editor.getByRole('status',{name:`Карточка ${channel} найдена`})).toBeVisible();
-      await expect(editor.getByLabel(`Название ${channel}`,{exact:true})).toHaveValue('Найден '+article);
+      const title=editor.getByLabel('Название Ozon и Wildberries',{exact:true});
+      if(channel==='Ozon') await expect(title).toHaveValue('Найден '+article);
+      else await expect(title).toHaveAttribute('placeholder','На площадках разные названия');
       const required=editor.getByLabel('Комментарий '+(channel==='Ozon'?'Ozon':'WB')+' *',{exact:true});
       await expect(required).toBeEmpty();await required.fill('Дополнено');
     }
@@ -1080,13 +1090,16 @@ test('@desktop @phone D13 и D17 сохраняют собственные пр�
  const f=await fixture(page);const sizes=f.variants.get(1)!;
  sizes[0].label='D13';sizes[0].attributes.pot_diameter_cm=13;
  sizes.push({...size(12,1,'D21'),externalIds:[],sabyId:''});
+ const legacy=(name:string)=>({name:name+' D17',description:'Описание '+name+' D17'});
+ const channel=(article:string, name:string)=>({enabled:true,mode:'link',article,existingId:article,category:{id:'101',name:'Растения'},...legacy(name)});
+ f.plans.set(1,{variants:[{variantId:11,marketplace:{ozon:channel('oz-D17','Ozon'),wb:channel('wb-D17','WB')},flowwow:channel('flow-D17','Flowwow')}]});
  const links=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{ozon:'oz-'+row.label,wb:'nm-'+row.id,flowwow:'flow-'+row.label}]));
  const articles=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{ozon:'oz-'+row.label,wb:'wb-'+row.label}]));
  const sabyLinks=Object.fromEntries(sizes.slice(0,2).map(row=>[row.id,{id:row.sabyId,code:'X-'+row.label,name:'Самшит '+row.label,category:{id:'plants',name:'Растения'},folder:{id:row.label,name:'Горшки '+row.label}}]));
  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:f.plans.get(1)||{variants:[]},links,articles,sabyLinks,publicationMode:'mock',publications:[],barcodes:{}}}));
  await page.route('**/api/v1/admin/products/1/marketplace-cards?*',route=>{
    const q=new URL(route.request().url()).searchParams;
-   if(q.get('channel')==='flowwow') return route.fulfill({json:{found:true,card:{externalIds:{offerId:q.get('article'),productId:'418'},card:{channel:{category:{id:'101'}}}}}});
+   if(q.get('channel')==='flowwow') return route.fulfill({json:{found:true,card:{externalIds:{offerId:q.get('article'),productId:'418'},card:{...(q.get('article')==='flow-D17'?legacy('Flowwow'):{}),channel:{category:{id:'101'}}}}}});
    return route.fulfill({json:{cards:{},errors:{}}});
  });
  await open(page);const e=await edit(page);const tab=(name:string)=>e.getByRole('tab',{name,exact:true}).click();
@@ -1097,22 +1110,35 @@ test('@desktop @phone D13 и D17 сохраняют собственные пр�
    await expect(e.getByLabel('Артикул Ozon',{exact:true})).toHaveValue('oz-'+label);
    await expect(e.getByLabel('Артикул Flowwow',{exact:true})).toHaveValue('flow-'+label);
    await expect(e.getByRole('status',{name:'Карточка Flowwow найдена'})).toBeVisible();
-   for(const channel of ['Ozon','Wildberries']){
-     await e.getByLabel('Название '+channel,{exact:true}).fill(channel+' название '+label);
-     await e.getByLabel('Описание '+channel,{exact:true}).fill(channel+' описание '+label);
+   const title=e.getByLabel('Название Ozon и Wildberries',{exact:true}),description=e.getByLabel('Описание для маркетплейсов',{exact:true});
+   if(label==='D13') {
+     await title.fill('Общее название D13');
+     await description.fill('Общее описание D13');
+     await e.getByLabel('Название Flowwow',{exact:true}).fill('Фикус в подарок D13');
+   } else {
+     await expect(title).toHaveAttribute('placeholder','На площадках разные названия');
+     await expect(description).toHaveAttribute('placeholder','На площадках разные описания');
    }
  }
  await tab('Товар');await expect(e.getByLabel('Код товара в СБИС',{exact:true})).toHaveValue('X-D17');
  await e.getByRole('button',{name:/^D21/}).click();await expect(e.getByText('Связь СБИС:',{exact:false})).toHaveCount(0);await tab('Маркетплейсы');
  for(const channel of ['Ozon','Wildberries','Flowwow'])await expect(e.getByLabel('Артикул '+channel,{exact:true})).toHaveValue('');
- await saveEditor(e);const saved=f.plans.get(1).variants;
+ await saveEditor(e);
+ const commits=f.mutations.filter(row=>row.method==='POST' && row.path.endsWith('/editor-commit'));
+ expect(commits).toHaveLength(1);
+ const saved=commits[0].body.config.variants;
  for(const [id,label] of [[10,'D13'],[11,'D17']] as const){
    const variant=saved.find((row:any)=>row.variantId===id);
    expect(variant.saby.existingCode).toBe('X-'+label);
-   expect(variant.marketplace.ozon).toMatchObject({article:'oz-'+label,name:'Ozon название '+label,description:'Ozon описание '+label});
-   expect(variant.marketplace.wb).toMatchObject({article:'wb-'+label,name:'Wildberries название '+label,description:'Wildberries описание '+label});
-   await e.getByRole('button',{name:new RegExp('^'+label)}).click();await expect(e.getByLabel('Название Ozon',{exact:true})).toHaveValue('Ozon название '+label);
+   for(const [key,name] of [['ozon','Ozon'],['wb','WB'],['flowwow','Flowwow']] as const){
+     const ch=key==='flowwow'?variant.flowwow:variant.marketplace[key];
+     const article=(key==='flowwow'?'flow':key==='ozon'?'oz':'wb')+'-'+label;
+     const texts=label==='D17'?legacy(name):{name:key==='flowwow'?'Фикус в подарок D13':'Общее название D13',description:'Общее описание D13'};
+     expect(ch).toMatchObject({article,...texts});
+   }
  }
+ await e.getByRole('button',{name:/^D13/}).click();
+ await expect(e.getByLabel('Название Ozon и Wildberries',{exact:true})).toHaveValue('Общее название D13');
  expect(saved.find((row:any)=>row.variantId===12).marketplace.wb.enabled).toBe(false);expect(saved.find((row:any)=>row.variantId===12).saby.existingCode).toBe('');
 });
 
@@ -1575,7 +1601,8 @@ for (const fresh of [false,true]) test(`@desktop обязательные пол
   await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
   const fw=editor.getByRole('region',{name:'Flowwow',exact:true});
   await fw.getByLabel('Артикул Flowwow',{exact:true}).fill('881100002222');
-  await fw.getByLabel('Подкатегория Flowwow').selectOption('14');
+  await fw.getByRole('combobox',{name:'Подкатегория Flowwow',exact:true}).fill('Фикус');
+  await fw.getByRole('option',{name:'Растения / Фикус',exact:true}).click();
   await editor.getByRole('tab',{name:'Товар',exact:true}).click();
   const save=editor.getByRole('button',{name:fresh?'Создать товар':'Сохранить',exact:true});
   await save.click();
@@ -1605,7 +1632,7 @@ test('@desktop found Flowwow article restores its texts and category fields',asy
  await open(page);const e=await edit(page);await e.getByRole('tab',{name:'Маркетплейсы'}).click();
  const fw=e.getByRole('region',{name:'Flowwow',exact:true});await fw.getByLabel('Артикул Flowwow',{exact:true}).fill('fw-linked');
  await expect(fw.getByLabel('Название Flowwow',{exact:true})).toHaveValue('Самшит для Flowwow');
- await expect(fw.getByLabel('Описание Flowwow',{exact:true})).toHaveValue('Собственное описание');
+ await expect(e.getByLabel('Описание для маркетплейсов',{exact:true})).toHaveValue('Собственное описание');
  const height=fw.getByLabel('Высота: значение',{exact:true}), width=fw.getByLabel('Ширина: значение',{exact:true});
  await expect(height).toHaveValue('40');
  await expect(width).toHaveValue('11');
@@ -1975,7 +2002,7 @@ test('@desktop Flowwow linked editor follows required fields, alternatives and d
  const extraPhotos=fw.getByRole('textbox',{name:/Дополнительные фотографии/});
  await expect(extraPhotos).toHaveAttribute('aria-required','true');
  await expect(fw.getByText('Изготовитель',{exact:true})).toHaveCount(0);
- await expect(fw.getByLabel('Описание Flowwow',{exact:true})).not.toHaveAttribute('aria-required','true');
+ await expect(e.getByLabel('Описание для маркетплейсов',{exact:true})).not.toHaveAttribute('aria-required','true');
  await expect(fw.getByLabel('Название Flowwow',{exact:true})).toHaveAttribute('aria-required','true');
  await fw.getByLabel('Альтернативное название сорта',{exact:true}).fill('Ficus pumila');
  await expect(fw.getByRole('textbox',{name:/^Сорт/})).toHaveValue('');
@@ -2049,7 +2076,7 @@ for (const scenario of [
     await editor.getByRole('tab', {name: 'Маркетплейсы'}).click();
     const ozon = editor.getByRole('region', {name: 'Ozon', exact: true});
     await ozon.getByLabel('Артикул Ozon', {exact: true}).fill('OZ-D9');
-    await expect(ozon.getByLabel('Название Ozon', {exact: true})).toHaveValue('Фикус Пумила');
+    await expect(editor.getByLabel('Название Ozon и Wildberries', {exact: true})).toHaveValue('Фикус Пумила');
     await expect(ozon.getByRole('checkbox', {name: label})).toHaveCount(0);
 
     const wb = editor.getByRole('region', {name: 'Wildberries', exact: true});
@@ -2063,7 +2090,7 @@ for (const scenario of [
       await wb.getByRole('button', {name: 'Комнатные растения'}).click();
     }
     if (change) await exemption.setChecked(!initial);
-    else await wb.getByLabel('Название Wildberries', {exact: true}).fill('Фикус Пумила D9');
+    else await editor.getByLabel('Название Ozon и Wildberries', {exact: true}).fill('Фикус Пумила D9');
     await saveEditor(editor);
 
     const {marketplace} = state.plans.get(1).variants.find((v: {variantId: number}) => v.variantId === 10);

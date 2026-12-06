@@ -1,9 +1,11 @@
+import { ProductFlowwow } from "./ProductFlowwow";
+import { sharedTextInput, textTarget, type MarketplaceTextEdits } from "./marketplaceTexts";
 import { OzonModelField } from "./OzonModelField";
 import { replaceMarketplaceCard, type RemoteMarketplaceCard } from "./marketplaceAutofill";
 import { MarketplaceSellerArticle } from "./MarketplaceSellerArticle";
 import { attributeRole, marketplaceSiteAttribute } from "./marketplaceAttributes";
 import { CatalogChannel } from "./CatalogChannel";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { NumericInput } from "./NumericInput";
 import { ChannelReferencePicker } from "./ChannelReferencePicker";
@@ -17,12 +19,12 @@ import {
 } from "./catalogEditorChannels";
 
 function ChannelAttributes({
-  description,
+  onRequired,
   channel,
   value,
   onChange,
 }: {
-  description: string;
+  onRequired: (required: boolean) => void;
   channel: "ozon" | "wb";
   value: MarketplaceChannel;
   onChange: (v: MarketplaceChannel) => void;
@@ -56,23 +58,17 @@ function ChannelAttributes({
       !attributeRole(a, channel) &&
       !marketplaceSiteAttribute(a.name),
   );
-  const descriptionRequired =
-    value.mode === "create" &&
-    attributes.some(
-      (a) => (a.is_required || a.required) && attributeRole(a, channel) === "description",
+  const reportRequired = useEffectEvent(onRequired);
+  useEffect(() => {
+    reportRequired(
+      attributes.some(
+        (a) => (a.is_required || a.required) && attributeRole(a, channel) === "description",
+      ),
     );
+    return () => reportRequired(false);
+  }, [attributes, channel]);
   return (
     <>
-      <label className="wide">
-        Описание / аннотация{descriptionRequired && " *"}
-        <AutoTextarea
-          aria-label={`Описание ${channel === "wb" ? "Wildberries" : "Ozon"}`}
-          aria-required={descriptionRequired}
-          rows={3}
-          value={value.description ?? description}
-          onChange={(event) => onChange({ ...value, description: event.target.value })}
-        />
-      </label>
       {error && <p className="editor-secondary">{error}</p>}
       {extra.map((a) => (
         <MarketplaceAttributeField
@@ -169,6 +165,8 @@ function DictionaryField({
 }
 export function MarketplaceEditor({
   flowwow,
+  edits,
+  onTextEdit,
   verifiedArticles = {},
   linked = {},
   candidates = {},
@@ -181,7 +179,12 @@ export function MarketplaceEditor({
   name,
   description,
 }: {
-  flowwow: ReactNode;
+  flowwow: Omit<
+    ComponentProps<typeof ProductFlowwow>,
+    "onDescriptionRequired" | "onRemoteDescription"
+  >;
+  edits?: MarketplaceTextEdits;
+  onTextEdit: (field: keyof MarketplaceTextEdits, text: string) => void;
   linked?: Partial<Record<"wb" | "ozon", string>>;
   verifiedArticles?: Partial<Record<"wb" | "ozon", string>>;
   candidates?: Partial<Record<"wb" | "ozon", string[]>>;
@@ -209,21 +212,68 @@ export function MarketplaceEditor({
     }
     onChange(next);
   };
-  const showFields = (channel: "wb" | "ozon") =>
-    !value[channel].publicationPaused &&
-    value[channel].articleCheck !== "pending" &&
-    value[channel].articleCheck !== "failed" &&
-    (linked[channel] !== "!ambiguous" ||
-      value[channel].articleCheck === "found" ||
-      Boolean(value[channel].confirmedNewArticle)) &&
-    Boolean(
-      linked[channel] ||
-        value[channel].article?.trim() ||
-        (value[channel].mode === "link" && value[channel].existingId),
-    );
+  const row = { marketplace: value, flowwow: flowwow.value };
+  const targets = { ...linked, flowwow: flowwow.linked };
+  const showFields = (channel: "wb" | "ozon" | "flowwow") => textTarget(row, channel, targets);
+  const channels = (["ozon", "wb", "flowwow"] as const).filter(showFields);
+  const titles = channels.filter((channel) => channel !== "flowwow");
+  const [required, setRequired] = useState<Partial<Record<(typeof channels)[number], boolean>>>({});
+  const [remoteDescription, setRemoteDescription] = useState<string>();
+  const legacyText = (field: keyof MarketplaceTextEdits) =>
+    value.contentFromMarketplace || value[field]?.trim() ? value[field] : undefined;
+  const titleField = sharedTextInput(
+    titles.map(
+      (channel) => value[channel].name ?? legacyText("name") ?? value[channel].remoteText?.name,
+    ),
+    name,
+    "На площадках разные названия",
+    edits?.name,
+  );
+  const descField = sharedTextInput(
+    channels.map((channel) =>
+      channel === "flowwow"
+        ? (flowwow.value.description ?? remoteDescription)
+        : (value[channel].description ??
+          legacyText("description") ??
+          value[channel].remoteText?.description),
+    ),
+    description,
+    "На площадках разные описания",
+    edits?.description,
+  );
+  const descriptionRequired = channels.some((channel) => required[channel]);
+  const reportRequired = (channel: (typeof channels)[number], flag: boolean) =>
+    setRequired((prev) => (!!prev[channel] === flag ? prev : { ...prev, [channel]: flag }));
 
   return (
     <>
+      {channels.length > 0 && (
+        <div className="editor-fields">
+          {titles.length > 0 && (
+            <label className="wide">
+              Название Ozon и Wildberries *
+              <AutoTextarea
+                aria-label="Название Ozon и Wildberries"
+                aria-required="true"
+                rows={1}
+                {...titleField}
+                onChange={(event) => onTextEdit("name", event.target.value)}
+              />
+            </label>
+          )}
+          <label className="wide">
+            Описание для маркетплейсов{descriptionRequired && " *"}
+            <AutoTextarea
+              aria-label="Описание для маркетплейсов"
+              maxLength={channels.includes("flowwow") ? 5000 : undefined}
+              aria-required={descriptionRequired}
+              rows={3}
+              {...descField}
+              onChange={(event) => onTextEdit("description", event.target.value)}
+            />
+          </label>
+        </div>
+      )}
       <div className="editor-marketplace-grid" aria-label="Настройки площадок">
         {(["ozon", "wb"] as const).map((channel) => {
           const ch = value[channel],
@@ -238,6 +288,7 @@ export function MarketplaceEditor({
               gallery: undefined,
               galleryBase: undefined,
               galleryEdited: undefined,
+              remoteText: undefined,
               excludeDocuments: undefined,
               remoteExcludeDocuments: undefined,
               confirmedNewArticle: undefined,
@@ -368,23 +419,6 @@ export function MarketplaceEditor({
                       })
                     }
                   />
-                  <label className="wide">
-                    Название
-                    <AutoTextarea
-                      aria-label={`Название ${channel === "wb" ? "Wildberries" : "Ozon"}`}
-                      rows={1}
-                      value={
-                        value[channel].name ??
-                        (value.contentFromMarketplace ? value.name : value.name || name)
-                      }
-                      onChange={(event) =>
-                        editContent({
-                          [channel]: { ...value[channel], name: event.target.value },
-                        })
-                      }
-                    />
-                  </label>
-
                   {channel === "ozon" && (
                     <>
                       <OzonModelField
@@ -416,11 +450,7 @@ export function MarketplaceEditor({
                     </label>
                   )}
                   <ChannelAttributes
-                    description={
-                      value.contentFromMarketplace
-                        ? value.description
-                        : value.description || description
-                    }
+                    onRequired={(flag) => reportRequired(channel, flag)}
                     key={`${channel}:${ch.category.id}:${ch.category.typeId}`}
                     channel={channel}
                     value={ch}
@@ -431,7 +461,12 @@ export function MarketplaceEditor({
             </section>
           );
         })}
-        {flowwow}
+        <ProductFlowwow
+          key={variantId}
+          {...flowwow}
+          onRemoteDescription={setRemoteDescription}
+          onDescriptionRequired={(flag) => reportRequired("flowwow", flag)}
+        />
       </div>
       {(showFields("ozon") || showFields("wb")) && (
         <fieldset className="editor-marketplace-common">
