@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
 import type { DraftMedia } from "./productCreationDraft";
 import { readDraftMedia } from "./productCreationDraft";
+import { galleryPhotoRef } from "./marketplaceGallery";
+import { type CoverChannel, type PhotoCovers, photoChannelNames } from "./unifiedGallery";
 import { moveGalleryPhoto } from "./galleryOrder";
 
 export function PhotoPreview({ item }: { item: DraftMedia }) {
@@ -74,6 +76,8 @@ export function ProductPhotoGallery({
   inherited,
   marketplaceOnly,
   onScope,
+  covers,
+  onChannelCover,
   status,
   onRefresh,
   onReset,
@@ -93,6 +97,8 @@ export function ProductPhotoGallery({
   variantLabel: string;
   inherited: boolean;
   marketplaceOnly?: Set<string>;
+  covers?: PhotoCovers;
+  onChannelCover?: (channel: CoverChannel, ref: string) => boolean | void;
   onScope?: (item: DraftMedia, flag: boolean) => void;
   status?: string;
   onRefresh?: () => void;
@@ -113,7 +119,14 @@ export function ProductPhotoGallery({
   const [over, setOver] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const touch = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
+  const [choosing, choose] = useState<CoverChannel | null>(null);
   const photos = items;
+  const chooseCover = (ref: string) => {
+    if (!choosing || locked) return;
+    if (onChannelCover?.(choosing, ref) === false) return;
+    setNotice("Обложка " + photoChannelNames[choosing] + " обновлена");
+    choose(null);
+  };
   const finish = (id: string, target: string | null) => {
     if (locked) return;
     if (target === null) {
@@ -277,6 +290,41 @@ export function ProductPhotoGallery({
           перечёркнутый — только на МП. Flowwow получит первые 6 фото.
         </p>
       )}
+      {onChannelCover && photos.some((item) => item.type.startsWith("image/")) && (
+        <div className="editor-channel-covers">
+          {(["ozon", "wb"] as const).map((channel) => {
+            const index = photos.findIndex((photo) => galleryPhotoRef(photo) === covers?.[channel]);
+            const label = "Обложка " + photoChannelNames[channel];
+            return (
+              <button
+                key={channel}
+                type="button"
+                className="admin-action"
+                aria-label={label}
+                aria-pressed={choosing === channel}
+                disabled={locked}
+                onClick={() => choose(choosing === channel ? null : channel)}
+              >
+                {label}
+                <span>{index < 0 ? "Общая" : "Фото " + (index + 1)}</span>
+              </button>
+            );
+          })}
+          {choosing && (
+            <div className="editor-cover-choice">
+              <span>Выберите фото для {photoChannelNames[choosing]}</span>
+              <button
+                type="button"
+                className="admin-action"
+                disabled={locked}
+                onClick={() => chooseCover("")}
+              >
+                Как в общей галерее
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {status && (
         <p role="status" className="editor-secondary">
           {status}{" "}
@@ -314,17 +362,28 @@ export function ProductPhotoGallery({
             <button
               type="button"
               className="editor-photo-thumb"
-              draggable={!locked}
-              aria-label={`Фото ${i + 1}: ${item.name}. Перетащите для изменения порядка или нажмите Enter для выбора обложки`}
-              disabled={locked}
+              draggable={!locked && !choosing}
+              aria-label={
+                choosing
+                  ? `Обложка ${photoChannelNames[choosing]}: фото ${i + 1}`
+                  : `Фото ${i + 1}: ${item.name}. Перетащите для изменения порядка или нажмите Enter для выбора обложки`
+              }
+              aria-pressed={
+                choosing
+                  ? (covers?.[choosing] || (cover && galleryPhotoRef(cover))) ===
+                    galleryPhotoRef(item)
+                  : undefined
+              }
+              onClick={() => choosing && chooseCover(galleryPhotoRef(item))}
+              disabled={locked || (!!choosing && !item.type.startsWith("image/"))}
               onDragStart={(event) => start(event, item.id)}
               onDragEnd={cleanup}
-              onPointerDown={(event) => pointerDown(event, item.id)}
+              onPointerDown={(event) => !choosing && pointerDown(event, item.id)}
               onPointerMove={pointerMove}
               onPointerUp={pointerUp}
               onPointerCancel={cleanup}
               onKeyDown={(event) => {
-                if (locked) return;
+                if (locked || choosing) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   finish(item.id, null);
@@ -339,6 +398,17 @@ export function ProductPhotoGallery({
               }}
             >
               <PhotoPreview item={item} />
+              {covers &&
+                (covers.wb === galleryPhotoRef(item) || covers.ozon === galleryPhotoRef(item)) && (
+                  <span className="editor-cover-badge">
+                    {[
+                      covers.ozon === galleryPhotoRef(item) && "Ozon",
+                      covers.wb === galleryPhotoRef(item) && "WB",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )}
               {item.type.startsWith("video/") && <span className="editor-video-badge">Видео</span>}
             </button>
             <button

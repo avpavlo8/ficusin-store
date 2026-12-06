@@ -4619,7 +4619,7 @@ paths:
       security:
         - Session: []
       x-permissions: [products.read]
-      description: Shared catalog channel content and channel-specific categories, links and test-publication status. Dictionary requests use read-only vendor APIs and a 24-hour cache. For Ozon, kind=models returns the current seller catalog model names for one page as data.models and the next data.cursor. Model pages are read live.
+      description: Shared catalog channel content and channel-specific categories, links and test-publication status. Dictionary requests use read-only vendor APIs and a 24-hour cache. For Ozon, kind=models returns distinct model names from the seller’s non-archived, non-discounted offers on the requested page as data.models and the next data.cursor. Technical model identifiers are omitted. Model pages are read live.
       parameters:
         - {
             in: query,
@@ -8696,6 +8696,13 @@ components:
       $ref: "#/components/schemas/catalogeditor.Saby"
     admin.EditorVariantPlan:
       properties:
+        photoCovers:
+          description: Обложки Ozon и Wildberries для этого размера. Значение выбирается из текущего списка фото. Пустой объект возвращает обе площадки к общему порядку. При отсутствии свойства сохраняется прежняя настройка.
+          type: object
+          additionalProperties: false
+          properties:
+            ozon: { type: string, format: uri }
+            wb: { type: string, format: uri }
         photoOrder:
           description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. The first six are available to Flowwow.
           type: array

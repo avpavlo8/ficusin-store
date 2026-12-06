@@ -1,4 +1,4 @@
-import type { PhotoOrder, GallerySources } from "./unifiedGallery";
+import type { PhotoOrder, GallerySources, PhotoCovers, CoverChannel } from "./unifiedGallery";
 import type { VariantContent } from "./variantContent";
 import type { FlowwowChannel } from "./flowwowTypes";
 import type {
@@ -22,6 +22,10 @@ export type DraftMedia = {
 export type DraftVariant = {
   marketplaceTextEdits?: import("./marketplaceTexts").MarketplaceTextEdits;
   photoOrder?: PhotoOrder;
+  photoCovers?: PhotoCovers;
+  photoCoverEdits?: Partial<
+    Record<CoverChannel, { gallery: string[]; base?: import("./marketplaceGallery").GalleryBase }>
+  >;
   photoOrderEdited?: boolean;
   photoBases?: GallerySources["cards"];
   contentOverrides?: VariantContent;

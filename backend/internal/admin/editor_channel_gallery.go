@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,30 @@ func (v *EditorVariantPlan) galleryChannel(channel string) *EditorChannel {
 	default:
 		return &v.Flowwow
 	}
+}
+
+// Keep the relative order of every non-cover photo, including marketplace-only
+// images. The editor's common order and other channels remain independent.
+func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) *[]string {
+	gallery := ch.Gallery
+	if v.PhotoOrder != nil {
+		urls := editorOrderedURLs(v.PhotoOrder, channel == "saby")
+		if channel == "flowwow" && len(urls) > ce.FlowwowGalleryLimit {
+			urls = urls[:ce.FlowwowGalleryLimit]
+		}
+		gallery = &urls
+	}
+	if gallery == nil || v.PhotoCovers[channel] == "" {
+		return gallery
+	}
+	index := slices.Index(*gallery, v.PhotoCovers[channel])
+	if index <= 0 {
+		return gallery
+	}
+	urls := slices.Clone(*gallery)
+	copy(urls[1:index+1], urls[:index])
+	urls[0] = v.PhotoCovers[channel]
+	return &urls
 }
 
 // An omitted gallery from an older client cannot clear a saved channel override.
@@ -52,6 +77,22 @@ func inheritEditorChannelGalleries(next *EditorPlan, saved EditorPlan) {
 			}
 			if article(to) == article(from) && (to.ExistingID == "" || from.ExistingID == "" || to.ExistingID == from.ExistingID) {
 				to.Gallery, to.GalleryBase = from.Gallery, from.GalleryBase
+			}
+		}
+		if v.PhotoCovers == nil && len(old.PhotoCovers) > 0 {
+			for channel, cover := range old.PhotoCovers {
+				if channel != "ozon" && channel != "wb" {
+					continue
+				}
+				ch := v.galleryChannel(channel)
+				gallery := v.publicationGallery(channel, *ch)
+				if gallery == nil || !slices.Contains(*gallery, cover) {
+					continue
+				}
+				if v.PhotoCovers == nil {
+					v.PhotoCovers = map[string]string{}
+				}
+				v.PhotoCovers[channel] = cover
 			}
 		}
 	}
