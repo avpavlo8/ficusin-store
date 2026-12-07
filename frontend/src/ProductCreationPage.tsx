@@ -2527,6 +2527,20 @@ export function ProductCreationPage({
           Вопросы и ответы
         </button>
       </div>
+      {tab === "channels" && canManage && wbConflict && (
+        <button
+          type="button"
+          className="admin-action editor-wb-gallery-review"
+          onClick={() => {
+            selectTab("product");
+            requestAnimationFrame(() =>
+              document.getElementById("product-media")?.scrollIntoView({ block: "start" }),
+            );
+          }}
+        >
+          Проверить фото Wildberries
+        </button>
+      )}
       <section className="editor-variants" aria-label="Варианты товара">
         <div>
           <h2>
@@ -3317,20 +3331,6 @@ export function ProductCreationPage({
                 <p className="editor-secondary" role="status">
                   Загружаем данные карточек площадок…
                 </p>
-              )}
-              {canManage && wbConflict && (
-                <button
-                  type="button"
-                  className="admin-action"
-                  onClick={() => {
-                    selectTab("product");
-                    requestAnimationFrame(() =>
-                      document.getElementById("product-media")?.scrollIntoView({ block: "start" }),
-                    );
-                  }}
-                >
-                  Проверить фото Wildberries
-                </button>
               )}
               {marketplaceCardError && (
                 <div className="editor-secondary" role="alert">

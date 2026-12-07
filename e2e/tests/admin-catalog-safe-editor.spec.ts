@@ -2361,8 +2361,9 @@ test('@desktop @phone восстановление галереи WB переч�
   const desired = state.media[0].url;
   const slot = 'https://basket-01.wbbasket.ru/big/1.webp';
   const base = {productId:'716',offerId:'891-D11',photos:[slot],photoSources:[desired+'?original']};
-  const wb = {article:base.offerId, existingId:base.productId, gallery:[desired],galleryBase:base, mode:'link'};
-  const plan = {variants:[{variantId:10,photoOrder:[{url:desired,marketplaceOnly:false}],marketplace:{wb}}]};
+  const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
+  const wb = {...blank,category:{id:'6627',name:'Комнатные растения'},article:base.offerId, existingId:base.productId, gallery:[desired],galleryBase:base, mode:'link'};
+  const plan = {variants:[{variantId:10,photoOrder:[{url:desired,marketplaceOnly:false}],marketplace:{article:"",name:"",description:"",brand:"",model:"",tnved:"",units:1,ozon:blank,wb}}]};
   let current = desired+'?refresh1';
   await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
     config:plan,links:{10:{wb:base.productId}},articles:{10:{wb:base.offerId}},barcodes:{},publicationMode:'live',
@@ -2380,7 +2381,9 @@ test('@desktop @phone восстановление галереи WB переч�
   expect(allCommits()[0].body.config.variants[0].marketplace.wb.galleryBase).toEqual(base);
   editor=await edit(page);
   await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
-  await editor.getByRole('button',{name:'Проверить фото Wildberries'}).click();
+  const inspect=editor.getByRole('button',{name:'Проверить фото Wildberries'});
+  await inspect.evaluate(button=>button.scrollIntoView({block:'center'}));
+  await inspect.click();
   const recovery=editor.getByRole('region',{name:'Восстановление галереи Wildberries'});
   await expect(recovery.getByRole('group',{name:'Сохранённые фото для отправки'}).getByRole('img')).toHaveAttribute('src',desired);
   await expect(recovery.getByRole('group',{name:'Сейчас на Wildberries'}).getByRole('img')).toHaveAttribute('src',current);
