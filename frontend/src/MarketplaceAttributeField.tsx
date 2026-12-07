@@ -45,6 +45,7 @@ export function MarketplaceDictionary({
   attribute,
   kind = "values",
   selected,
+  placeholder = "Выбрать из справочника",
   multiple = false,
   onChange,
 }: {
@@ -54,6 +55,7 @@ export function MarketplaceDictionary({
   attribute?: number;
   kind?: "values" | "brand" | "tnved";
   selected: Choice[];
+  placeholder?: string;
   multiple?: boolean;
   onChange: (values: Choice[]) => void;
 }) {
@@ -115,6 +117,12 @@ export function MarketplaceDictionary({
       document.removeEventListener("pointerdown", close);
     };
   }, []);
+  const visibleChoices =
+    channel === "wb"
+      ? choices.filter((choice) =>
+          choice.value.toLocaleLowerCase("ru").includes(query.toLocaleLowerCase("ru")),
+        )
+      : choices;
   return (
     <div className="editor-reference-label" ref={root}>
       <label>
@@ -124,7 +132,7 @@ export function MarketplaceDictionary({
           aria-expanded={open}
           autoComplete="off"
           value={open ? query : selected.map((v) => v.value).join(", ")}
-          placeholder="Выбрать из справочника"
+          placeholder={placeholder}
           onFocus={() => {
             setOpen(true);
             setQuery("");
@@ -132,7 +140,7 @@ export function MarketplaceDictionary({
           }}
           onChange={(e) => {
             setQuery(e.target.value);
-            void load(e.target.value);
+            if (channel !== "wb" || kind !== "brand") void load(e.target.value);
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") setOpen(false);
@@ -157,35 +165,33 @@ export function MarketplaceDictionary({
               </button>
             </>
           )}
-          {!busy && !error && choices.length === 0 && <p>Нет подходящих значений</p>}
-          {choices
-            .filter((v) => channel !== "wb" || v.value.toLowerCase().includes(query.toLowerCase()))
-            .map((v) => {
-              const checked = selected.some((s) => s.value === v.value && (!v.id || s.id === v.id));
-              return (
-                <button
-                  key={`${v.id || ""}:${v.value}`}
-                  role="option"
-                  aria-selected={checked}
-                  type="button"
-                  onClick={() => {
-                    onChange(
-                      multiple
-                        ? checked
-                          ? selected.filter((s) => s.value !== v.value)
-                          : [...selected, v]
-                        : [v],
-                    );
-                    if (!multiple) setOpen(false);
-                  }}
-                >
-                  <span className="editor-dictionary-check" aria-hidden="true">
-                    {checked ? "✓" : ""}
-                  </span>
-                  {v.value}
-                </button>
-              );
-            })}
+          {!busy && !error && visibleChoices.length === 0 && <p>Нет подходящих значений</p>}
+          {visibleChoices.map((v) => {
+            const checked = selected.some((s) => s.value === v.value && (!v.id || s.id === v.id));
+            return (
+              <button
+                key={`${v.id || ""}:${v.value}`}
+                role="option"
+                aria-selected={checked}
+                type="button"
+                onClick={() => {
+                  onChange(
+                    multiple
+                      ? checked
+                        ? selected.filter((s) => s.value !== v.value)
+                        : [...selected, v]
+                      : [v],
+                  );
+                  if (!multiple) setOpen(false);
+                }}
+              >
+                <span className="editor-dictionary-check" aria-hidden="true">
+                  {checked ? "✓" : ""}
+                </span>
+                {v.value}
+              </button>
+            );
+          })}
           {cursor && (
             <button type="button" disabled={busy} onClick={() => void load(query, cursor)}>
               Показать ещё

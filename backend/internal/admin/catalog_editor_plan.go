@@ -358,7 +358,13 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				return fmt.Errorf("%w: укажите название модели и количество единиц для Ozon", ErrInvalidInput)
 			}
 
-			if m.SellerArticle(map[string]string{"Ozon": "ozon", "Wildberries": "wb"}[name]) == "" || strings.TrimSpace(m.Brand) == "" || strings.TrimSpace(m.TNVED) == "" {
+			if name == "Wildberries" {
+				if m.SellerArticle("wb") == "" {
+					return fmt.Errorf("%w: заполните артикул Wildberries", ErrInvalidInput)
+				}
+				continue // WB brand is optional and its subject schema controls TN VED.
+			}
+			if m.SellerArticle("ozon") == "" || strings.TrimSpace(m.Brand) == "" || strings.TrimSpace(m.TNVED) == "" {
 				return fmt.Errorf("%w: заполните артикул, бренд и ТН ВЭД для %s", ErrInvalidInput, name)
 			}
 		}

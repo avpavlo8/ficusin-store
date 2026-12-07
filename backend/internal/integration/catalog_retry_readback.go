@@ -132,7 +132,7 @@ func (p *CatalogPublisher) verifyWBContent(ctx context.Context, s ce.Progress) (
 	if err != nil {
 		return ce.Result{Progress: s}, err
 	}
-	if !wbDocumentFlagMatches(want.Channel.ExcludeDocuments, ids.WBExcludeDocuments) || name != wantName || description != wantDescription || live.Marketplace.Brand != want.Marketplace.Brand ||
+	if !wbDocumentFlagMatches(want.Channel.ExcludeDocuments, ids.WBExcludeDocuments) || name != wantName || description != wantDescription || !wbBrandMatches(want.Channel.WBBrand(want.Marketplace), live.Channel.WBBrand(live.Marketplace)) ||
 		live.Channel.Category.ID != want.Channel.Category.ID || live.Packaging.Length != math.Ceil(want.Packaging.Length) || live.Packaging.Width != math.Ceil(want.Packaging.Width) ||
 		live.Packaging.Height != math.Ceil(want.Packaging.Height) || live.Packaging.Weight != want.Packaging.Weight || !reflect.DeepEqual(attrs, wantAttrs) {
 		if err := p.wbCardErrors(ctx, s.IDs.OfferID); err != nil {
@@ -180,4 +180,9 @@ func (p *CatalogPublisher) verifyLinkedWBGallery(ctx context.Context, s ce.Progr
 	s.Stage = "done"
 	s.Ambiguous = false
 	return ce.Result{Progress: s, Status: "synced", Message: "Wildberries подтвердил фотографии связанной карточки."}, nil
+}
+
+// WB may return the catalogue's display label for a listing sent without a brand.
+func wbBrandMatches(want, actual string) bool {
+	return want == actual || want == "" && actual == "Нет бренда" || actual == "" && want == "Нет бренда"
 }

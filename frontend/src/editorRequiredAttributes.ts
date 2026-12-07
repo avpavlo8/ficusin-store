@@ -55,6 +55,9 @@ function missingMarketplace(
         (market.contentFromMarketplace || market.description?.trim()
           ? market.description
           : description);
+    } else if (role === "tnved" && channel === "wb") {
+      if (!creating && ch.tnved === undefined) continue;
+      value = ch.tnved ?? market.tnved;
     } else if (role === "type") {
       value = ch.category.typeId || undefined;
     } else if (role) {

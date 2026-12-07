@@ -256,6 +256,7 @@ export function ProductCreationPage({
       channel: string;
       status: string;
       message: string;
+      stage?: string;
       canRetryRead?: boolean;
       canRestorePhotoOrder?: boolean;
       externalIds?: { productId: string; offerId?: string };
@@ -591,6 +592,7 @@ export function ProductCreationPage({
           channel: string;
           status: string;
           message: string;
+          stage?: string;
           canRetryRead?: boolean;
           canRestorePhotoOrder?: boolean;
           externalIds?: { productId: string; offerId?: string };
@@ -1127,6 +1129,37 @@ export function ProductCreationPage({
   const galleryLocked =
     canManage &&
     (!read?.data || !!readErrors || staleGallery || (!!product && planState !== "ready"));
+  const wbConflict = channelStatuses.find(
+    (status) =>
+      status.variantId === variant.serverId &&
+      status.channel === "wb" &&
+      status.status === "needs_attention" &&
+      status.stage === "gallery-conflict",
+  );
+  const liveWB = sources.cards.wb;
+  const savedWB = variant.marketplace.wb?.galleryBase;
+  const wbSelection = variant.photoOrder
+    ? coverFirst(
+        variant.photoOrder.map((photo) => photo.url),
+        variant.photoCovers?.wb,
+      )
+    : variant.marketplace.wb?.gallery;
+  const canConfirmWB =
+    canManage &&
+    !variant.photoOrderEdited &&
+    !variant.marketplace.wb?.publicationPaused &&
+    wbConflict?.externalIds?.productId === liveWB?.productId &&
+    liveWB &&
+    savedWB &&
+    liveWB.productId === savedWB.productId &&
+    liveWB.offerId === savedWB.offerId &&
+    wbConflict &&
+    wbSelection?.length &&
+    !wbSelection.some(
+      (url) =>
+        savedWB.photos.includes(url) && url !== savedWB.photoSources?.[savedWB.photos.indexOf(url)],
+    ) &&
+    !sameGalleryBases({ wb: savedWB }, { wb: liveWB });
   const order = unifiedPhotoOrder(
     siteGallery.filter((p) => p.type.startsWith("image/")),
     variant,
@@ -1961,7 +1994,7 @@ export function ProductCreationPage({
                 throw new Error(
                   "Фото " +
                     photoChannelNames[channel] +
-                    " изменились или недоступны. Проверьте и выберите обложку заново.",
+                    " изменились или недоступны. Проверьте фотографии и подтвердите выбор заново.",
                 );
               }
               const ch = row.marketplace[channel];
@@ -2627,6 +2660,48 @@ export function ProductCreationPage({
         {tab === "product" && (
           <ProductPhotoGallery
             key={variant.id}
+            recovery={
+              canConfirmWB ? (
+                <section aria-label="Восстановление галереи Wildberries">
+                  {[
+                    { label: "Сейчас на Wildberries", urls: liveWB.photoSources || liveWB.photos },
+                    { label: "Сохранённые фото для отправки", urls: wbSelection },
+                  ].map(({ label, urls }) => (
+                    <div key={label} role="group" aria-label={label}>
+                      <p>{label}</p>
+                      {urls.map((url, i) => (
+                        <img key={i} src={url} width={56} height={56} alt={`Фото №${i + 1}`} />
+                      ))}
+                    </div>
+                  ))}
+                  {sameGalleryBases({ wb: variant.photoCoverEdits?.wb?.base }, { wb: liveWB }) ? (
+                    <p role="status">Фото Wildberries выбраны. Сохраните товар для отправки.</p>
+                  ) : (
+                    <button
+                      type="button"
+                      className="admin-action"
+                      disabled={
+                        planState !== "ready" ||
+                        !remoteLoaded ||
+                        !!sources.errors?.wb ||
+                        saving ||
+                        mediaBusy
+                      }
+                      onClick={() =>
+                        changeVariant({
+                          photoCoverEdits: {
+                            ...variant.photoCoverEdits,
+                            wb: { gallery: [...wbSelection], base: liveWB },
+                          },
+                        })
+                      }
+                    >
+                      Заменить фото Wildberries сохранённым списком
+                    </button>
+                  )}
+                </section>
+              ) : undefined
+            }
             items={gallery}
             cover={
               canManage
@@ -3242,6 +3317,20 @@ export function ProductCreationPage({
                 <p className="editor-secondary" role="status">
                   Загружаем данные карточек площадок…
                 </p>
+              )}
+              {canManage && wbConflict && (
+                <button
+                  type="button"
+                  className="admin-action"
+                  onClick={() => {
+                    selectTab("product");
+                    requestAnimationFrame(() =>
+                      document.getElementById("product-media")?.scrollIntoView({ block: "start" }),
+                    );
+                  }}
+                >
+                  Проверить фото Wildberries
+                </button>
               )}
               {marketplaceCardError && (
                 <div className="editor-secondary" role="alert">

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type DragEvent,
+  type PointerEvent,
+} from "react";
 import { CatalogChannel } from "./CatalogChannel";
 import type { DraftMedia } from "./productCreationDraft";
 import { readDraftMedia } from "./productCreationDraft";
@@ -80,6 +87,7 @@ export function ProductPhotoGallery({
   covers,
   onChannelCover,
   status,
+  recovery,
   onRefresh,
   onReset,
   onApply,
@@ -102,6 +110,7 @@ export function ProductPhotoGallery({
   onChannelCover?: (channel: CoverChannel, ref: string) => boolean | void;
   onScope?: (item: DraftMedia, flag: boolean) => void;
   status?: string;
+  recovery?: ReactNode;
   onRefresh?: () => void;
   onReset?: () => void;
   onApply?: () => void;
@@ -341,6 +350,7 @@ export function ProductPhotoGallery({
           )}
         </div>
       )}
+      {recovery}
       {status && (
         <p role="status" className="editor-secondary">
           {status}{" "}

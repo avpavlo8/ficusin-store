@@ -6,6 +6,8 @@ export type MarketplaceAttributeValue =
   | string
   | Array<{ value: string; dictionaryValueId?: number }>;
 export type MarketplaceChannel = ChannelGallery & {
+  brand?: string;
+  tnved?: string;
   excludeDocuments?: boolean;
   remoteExcludeDocuments?: boolean;
   remoteText?: { name?: string; description?: string };
@@ -124,13 +126,10 @@ export function marketplaceMissing(
       continue;
     }
     if (!ch.category.id) missing.push(`Категория ${label}`);
-    for (const [value, title] of [
-      [ch.article ?? "", `Артикул продавца ${label}`],
-      [m.brand, "Бренд"],
-      [m.tnved, "ТН ВЭД"],
-    ] as const)
-      if (!value.trim()) missing.push(title);
+    if (!ch.article?.trim()) missing.push(`Артикул продавца ${label}`);
     if (label === "Ozon") {
+      if (!m.brand.trim()) missing.push("Бренд Ozon");
+      if (!m.tnved.trim()) missing.push("ТН ВЭД Ozon");
       if (!m.model.trim()) missing.push("Название модели");
       if (m.units < 1) missing.push("Единиц в одном товаре");
     }

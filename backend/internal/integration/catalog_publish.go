@@ -123,9 +123,9 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 			}
 		}
 		if role != "" {
-			raw = ce.CommonValue(a, r.Marketplace, ch, name, description)
+			raw = ce.CommonValue(a, r.Marketplace, r.Channel, ch, name, description)
 		}
-		if r.Action == "updating" {
+		if r.Action == "updating" && !(ch == "wb" && role == "tnved" && r.Channel.TNVED != nil) {
 			a.Required = false
 			a.IsRequired = false
 		}
@@ -284,7 +284,10 @@ func buildWBCard(r ce.Request, allowLocal, creating bool) ([]map[string]any, err
 		return nil, errors.New("некорректная категория Wildberries")
 	}
 	name, description := catalogContent(r)
-	variant := map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "brand": r.Marketplace.Brand, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}
+	variant := map[string]any{"vendorCode": r.SellerArticle("wb"), "title": name, "dimensions": map[string]any{"length": int64(math.Ceil(r.Packaging.Length)), "width": int64(math.Ceil(r.Packaging.Width)), "height": int64(math.Ceil(r.Packaging.Height)), "weightBrutto": r.Packaging.Weight / 1000}, "characteristics": attrs, "sizes": []any{size}}
+	if brand := r.Channel.WBBrand(r.Marketplace); brand != "" || !creating {
+		variant["brand"] = brand
+	}
 	hasPermit := wbHasPermitCharacteristics(attrs)
 	if flag := r.Channel.ExcludeDocuments; flag != nil {
 		if *flag && hasPermit {
@@ -1062,7 +1065,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			endpoint := "/content/v2/cards/upload"
 			var requestBody any = body
 			if updating {
-				updated, err := buildWBUpdate(wbSnapshot.raw, body, r.PackagingOnly)
+				updated, err := buildWBUpdate(wbSnapshot.raw, body, r.PackagingOnly, wbClearedTNVED(r)...)
 				if err != nil {
 					return ce.Result{}, err
 				}
@@ -1477,7 +1480,20 @@ func catalogPackagingMatches(actual, desired ce.Packaging, channel string) bool 
 	return math.Abs(actual.Weight-weight) <= .001
 }
 
-func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packagingOnly bool) ([]map[string]any, error) {
+func wbClearedTNVED(r ce.Request) []int64 {
+	if r.Channel.TNVED == nil || strings.TrimSpace(*r.Channel.TNVED) != "" {
+		return nil
+	}
+	var ids []int64
+	for _, a := range r.Schema {
+		if a.Role("wb") == "tnved" && !a.Mandatory() {
+			ids = append(ids, a.Key())
+		}
+	}
+	return ids
+}
+
+func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packagingOnly bool, cleared ...int64) ([]map[string]any, error) {
 	var card map[string]any
 	if err := json.Unmarshal(snapshot, &card); err != nil {
 		return nil, err
@@ -1531,6 +1547,9 @@ func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packaging
 	}
 	for _, attr := range desired["characteristics"].([]map[string]any) {
 		attrs[attr["id"].(int64)] = attr
+	}
+	for _, id := range cleared {
+		delete(attrs, id)
 	}
 	merged := []map[string]any{}
 	for _, attr := range attrs {

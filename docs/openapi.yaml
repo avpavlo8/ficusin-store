@@ -8899,6 +8899,12 @@ components:
             - type: "null"
         publicationPaused:
           type: boolean
+        brand:
+          type: string
+          description: Wildberries brand for this variant. An empty string selects an unbranded item. Older plans without this field use the shared brand.
+        tnved:
+          type: string
+          description: Wildberries HS code as a ten-digit string, including leading zeroes. An empty string clears an optional characteristic. Older plans use the shared TN VED value.
         excludeDocuments:
           type: boolean
           description: For Wildberries only. Explicit seller choice for documents.excludeDocuments on this variant. When omitted, a new WB card without documents defaults to true. An existing card keeps its current setting.
