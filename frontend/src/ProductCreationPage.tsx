@@ -1856,13 +1856,16 @@ export function ProductCreationPage({
         const sourceMedia = variantGallery(latest.current, row.id);
         const excluded = excludedCoverRefs(row);
         if (canManage && (row.photoOrderEdited || newPhotoTarget)) {
+          const compared = row.photoOrderEdited && row.id === variant.id ? read?.data : undefined;
           const live = await readGallerySources(
             targetProduct.id,
             row.serverId,
             galleryQuery(row, links),
             AbortSignal.timeout(60000),
-            row.photoOrderEdited === true,
+            !!compared,
           );
+          if (compared && sameGalleryBases(compared.cards, live.cards))
+            live.groups = compared.groups;
           live.productCover = sources.productCover;
           const failure = Object.values(live.errors || {})
             .filter(Boolean)
@@ -2018,7 +2021,11 @@ export function ProductCreationPage({
             }
           }
           if (row.photoCovers)
-            row.photoCovers = await resolvePhotoCovers(row.photoCovers, absolutePhotoURL);
+            row.photoCovers = await resolvePhotoCovers(
+              (changed && displayedPhotoCovers(row.photoCovers, changed.order, changed)) ||
+                row.photoCovers,
+              absolutePhotoURL,
+            );
           for (const channel of photoChannels) {
             const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
             if (

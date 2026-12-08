@@ -90,7 +90,8 @@ func TestMarketplaceGalleryReadsExactVariantAndCompleteSources(t *testing.T) {
 
 type savedMarketplaceGalleryRepo struct {
 	editorGalleryRepo
-	orderURL string
+	orderURL  string
+	coverOnly bool
 }
 
 func (r *savedMarketplaceGalleryRepo) ReadEditorPlan(context.Context, int64) (admin.EditorPlanView, error) {
@@ -99,7 +100,12 @@ func (r *savedMarketplaceGalleryRepo) ReadEditorPlan(context.Context, int64) (ad
 		url = "https://shop.example/market-only.jpg"
 	}
 	order := []admin.EditorOrderedPhoto{{URL: url, MarketplaceOnly: true}}
-	return admin.EditorPlanView{PublicationMode: "live", Config: admin.EditorPlan{Variants: []admin.EditorVariantPlan{{VariantID: 10, PhotoOrder: &order}}}, Links: map[int64]map[string]string{10: {"wb": "123"}}, Articles: map[int64]map[string]string{10: {"wb": "d9"}}}, nil
+	variant := admin.EditorVariantPlan{VariantID: 10, PhotoOrder: &order}
+	if r.coverOnly {
+		variant.PhotoOrder = nil
+		variant.PhotoCovers = map[string]string{"wb": url, "ozon": url}
+	}
+	return admin.EditorPlanView{PublicationMode: "live", Config: admin.EditorPlan{Variants: []admin.EditorVariantPlan{variant}}, Links: map[int64]map[string]string{10: {"wb": "123"}}, Articles: map[int64]map[string]string{10: {"wb": "d9"}}}, nil
 }
 func (*savedMarketplaceGalleryRepo) ListProductMedia(context.Context, int64) ([]admin.ProductMedia, error) {
 	return []admin.ProductMedia{}, nil
@@ -133,6 +139,13 @@ func TestMarketplaceGalleryReopenMatchesMarketplaceOnlyUploadOutsideSiteMedia(t 
 	var snapshot editorGalleryView
 	if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil || len(snapshot.Groups) != 0 || snapshot.Cards["wb"].ProductID != "123" || calls != 1 {
 		t.Fatalf("expected fresh card with no second comparison: %s", response.Body.String())
+	}
+
+	repo.coverOnly = true
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, adminRequest(http.MethodGet, "/api/v1/admin/products/1/marketplace-gallery?variantId=10", ""))
+	if response.Code != 200 || calls != 2 {
+		t.Fatalf("cover-only plan: %s", response.Body.String())
 	}
 
 }

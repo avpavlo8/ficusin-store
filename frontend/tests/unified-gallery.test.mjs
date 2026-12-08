@@ -230,3 +230,24 @@ test("an explicit cover remains editable after removing the last site photo with
   const draft = { ...row, photoCovers: { wb: "local-copy" } };
   assert.deepEqual(unifiedPhotoOrder([], draft, { cards: {} }), [exclusive("local-copy")]);
 });
+
+test("reopening an edited draft keeps one tile with both marketplace covers", () => {
+  const sources = { groups: [["original", "wb-copy", "ozon-copy"]], cards: {} };
+  const draft = {
+    ...row,
+    photoOrderEdited: true,
+    photoOrder: [
+      visible("other"),
+      exclusive("original"),
+      exclusive("wb-copy"),
+      exclusive("ozon-copy"),
+    ],
+    photoCovers: { wb: "wb-copy", ozon: "ozon-copy" },
+  };
+  const order = unifiedPhotoOrder([], draft, sources);
+  assert.deepEqual(order, [visible("other"), exclusive("original")]);
+  assert.deepEqual(displayedPhotoCovers(draft.photoCovers, order, sources), {
+    wb: "original",
+    ozon: "original",
+  });
+});

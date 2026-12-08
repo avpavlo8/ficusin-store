@@ -219,11 +219,6 @@ export function unifiedPhotoOrder(
 ): PhotoOrder {
   const coverRefs = coverPhotoRefs(row.photoCovers, sources, row.hiddenCoverPhotos);
   const shared = siteCoverRefs([], sources);
-  if (row.photoOrderEdited)
-    return coverScopedOrder(
-      (row.photoOrder || []).filter((p) => !shared.has(p.url)),
-      coverRefs,
-    );
   const order: PhotoOrder = [];
   const groups = sources.groups || [];
   const key = (url: string) => groups.find((group) => group.includes(url))?.[0] || url;
@@ -237,6 +232,10 @@ export function unifiedPhotoOrder(
     seen.add(id);
     order.push({ url, marketplaceOnly });
   };
+  if (row.photoOrderEdited) {
+    for (const photo of row.photoOrder || []) add(photo.url, photo.marketplaceOnly);
+    return coverScopedOrder(order, coverRefs);
+  }
   if (row.photoOrder) for (const photo of row.photoOrder) add(photo.url, photo.marketplaceOnly);
   else for (const photo of site) add(galleryPhotoRef(photo), false);
   for (const channel of photoChannels) {
