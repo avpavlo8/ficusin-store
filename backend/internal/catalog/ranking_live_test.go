@@ -118,7 +118,7 @@ func TestCatalogRankingOnLiveDatabase(t *testing.T) {
 			t.Fatalf("similarity order=%+v", items)
 		}
 	})
-	t.Run("an explicitly empty gallery hides inherited photos for this size", func(t *testing.T) {
+	t.Run("all sizes share the product cover including an explicitly empty gallery", func(t *testing.T) {
 		const placeholder = "/assets/product-photo-pending-graphite-v1.svg"
 		exec(t, "INSERT INTO product_media(product_id,object_key,is_primary) VALUES(11,'shared.jpg',1)")
 		exec(t, "UPDATE product_variants SET site_gallery_explicit=true WHERE id=11")
@@ -129,7 +129,7 @@ func TestCatalogRankingOnLiveDatabase(t *testing.T) {
 			t.Fatalf("cart: %+v, %v", cart, err)
 		}
 		for _, row := range cart {
-			if row.SKU == "11" && row.Image != placeholder || row.SKU == "111" && row.Image != "shared.jpg" {
+			if row.Image != "shared.jpg" {
 				t.Fatalf("unexpected cover for %s: %s", row.SKU, row.Image)
 			}
 		}
@@ -142,7 +142,7 @@ func TestCatalogRankingOnLiveDatabase(t *testing.T) {
 				t.Fatalf("explicit empty gallery: %v", v.Images)
 			}
 		}
-		if len(detail.Images) != 1 || detail.Images[0] != "shared.jpg" {
+		if detail.Cover != "shared.jpg" || len(detail.Images) != 1 || detail.Images[0] != "shared.jpg" {
 			t.Fatalf("other size still inherits: %v", detail.Images)
 		}
 		offers, err := repository.ListFeedOffers(ctx)
@@ -150,7 +150,7 @@ func TestCatalogRankingOnLiveDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, offer := range offers {
-			if offer.SKU == "11" && offer.Image != "" || offer.SKU == "111" && offer.Image != "shared.jpg" {
+			if (offer.SKU == "11" || offer.SKU == "111") && offer.Image != "shared.jpg" {
 				t.Fatalf("wrong feed image: %+v", offer)
 			}
 		}

@@ -532,8 +532,8 @@ func listEditorProductsFrom(ctx context.Context, db interface {
 			COALESCE(p.placement, ''), COALESCE(p.pet_safety, ''),
 			COALESCE(p.growth_habit, ''),
 			COALESCE((SELECT COALESCE(mm.card_url, pm.object_key) FROM product_media pm
-				LEFT JOIN media_mirror mm ON mm.source_url=pm.object_key WHERE pm.product_id = p.id AND (NOT COALESCE(pv.site_gallery_explicit,false) OR pm.variant_id=pv.id)
-				ORDER BY pm.is_primary DESC, pm.sort_order, pm.id LIMIT 1), ''),
+				LEFT JOIN media_mirror mm ON mm.source_url=pm.object_key WHERE pm.product_id = p.id AND ((pm.variant_id IS NULL AND pm.is_primary<>0) OR NOT COALESCE(pv.site_gallery_explicit,false) OR pm.variant_id=pv.id)
+				ORDER BY (pm.variant_id IS NULL AND pm.is_primary<>0) DESC, pm.is_primary DESC, pm.sort_order, pm.id LIMIT 1), ''),
 			COALESCE(pv.base_price_minor, 0)::DOUBLE PRECISION / 100,
 			COALESCE((SELECT SUM(GREATEST(available_qty - reserved_qty, 0))
 				FROM order_sale_inventory WHERE variant_id = pv.id), 0)::INTEGER,

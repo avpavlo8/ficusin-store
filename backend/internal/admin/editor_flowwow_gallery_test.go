@@ -78,12 +78,12 @@ func TestEditorFlowwowGalleryLocalDatabase(t *testing.T) {
 			t.Fatalf("gallery %d=%v want %v err %v", id, got, expected, err)
 		}
 	}
-	check(own, want[:6])
+	check(own, append([]string{base + "shared.jpg"}, want[:5]...))
 	check(other, []string{base + "shared.jpg"})
 	exec("UPDATE product_media SET sort_order=100 WHERE product_id=$1 AND object_key=$2", product, want[6])
-	check(own, want[:6])
+	check(own, append([]string{base + "shared.jpg"}, want[:5]...))
 	exec("DELETE FROM product_media WHERE product_id=$1 AND object_key=$2", product, want[0])
-	check(own, append(slices.Clone(want[1:6]), want[7]))
+	check(own, append([]string{base + "shared.jpg"}, want[1:6]...))
 	exec("UPDATE product_variants SET archived_at=now() WHERE id=$1", other)
 	check(other, nil)
 }

@@ -1073,11 +1073,8 @@ export function ProductCreationPage({
   const ownGallery = Boolean(
     variant.siteGalleryExplicit || variant.mediaCustomized || variant.media?.length,
   );
-  const siteGallery = canManage
-    ? ownGallery
-      ? variant.media || []
-      : draft.media
-    : variantGallery(draft, variant.id);
+  const productCover = commonCover(draft);
+  const siteGallery = variantGallery(draft, variant.id);
   const links = channelLinks[String(variant.serverId)] || {};
   const query = canManage && planState === "ready" ? galleryQuery(variant, links) : null;
   const [galleryRevision, refreshGallery] = useState(0);
@@ -1111,7 +1108,10 @@ export function ProductCreationPage({
       : sourceRead?.key === sourceKey
         ? sourceRead
         : undefined;
-  const sources = read?.data || noGallerySources;
+  const sources = {
+    ...(read?.data || noGallerySources),
+    productCover: productCover ? galleryPhotoRef(productCover) : null,
+  };
   const readErrors = Object.entries(sources.errors || {})
     .map(([ch, msg]) => photoChannelNames[ch as keyof typeof photoChannelNames] + ": " + msg)
     .join(" ");
@@ -1804,7 +1804,7 @@ export function ProductCreationPage({
           if (item.source) {
             const source = all.find((row) => row.url === item.source);
             const mediaId = source?.id || item.serverId;
-            if (!mediaId && explicit && item.source.startsWith("https://")) {
+            if (!mediaId && (explicit || variantId === 0) && item.source.startsWith("https://")) {
               photos.push({ externalUrl: item.source, ...(isCover(item) && { primary: true }) });
               continue;
             }
@@ -1853,10 +1853,7 @@ export function ProductCreationPage({
                 (links[channel] && links[channel] !== "!ambiguous"))
             );
           });
-        const sourceMedia =
-          row.media?.length || row.mediaCustomized || row.siteGalleryExplicit
-            ? row.media || []
-            : latest.current.media;
+        const sourceMedia = variantGallery(latest.current, row.id);
         const excluded = excludedCoverRefs(row);
         if (canManage && (row.photoOrderEdited || newPhotoTarget)) {
           const live = await readGallerySources(
@@ -1866,6 +1863,7 @@ export function ProductCreationPage({
             AbortSignal.timeout(60000),
             row.photoOrderEdited === true,
           );
+          live.productCover = sources.productCover;
           const failure = Object.values(live.errors || {})
             .filter(Boolean)
             .join(" ");
@@ -1898,7 +1896,11 @@ export function ProductCreationPage({
               url: await absolutePhotoURL(item),
               marketplaceOnly: selected[i].marketplaceOnly,
             });
-          projection.set(row.id, { ...live, order: urls });
+          projection.set(row.id, {
+            ...live,
+            productCover: productCover ? await absolutePhotoURL(productCover) : null,
+            order: urls,
+          });
           const visible = items.filter((_, i) => !selected[i].marketplaceOnly);
           const videos = sourceMedia.filter((item) => item.type.startsWith("video/"));
           await prepareGallery(
@@ -1919,7 +1921,10 @@ export function ProductCreationPage({
           ) {
             const saved =
               row.photoOrder &&
-              coverScopedOrder(row.photoOrder, excluded).filter((p) => !p.marketplaceOnly);
+              coverScopedOrder(
+                row.photoOrder.filter((p) => !siteCover.has(p.url)),
+                excluded,
+              ).filter((p) => !p.marketplaceOnly);
             const items = saved
               ? [
                   ...orderMedia(saved, sourceMedia),
@@ -1938,10 +1943,19 @@ export function ProductCreationPage({
         .filter((row) => !row.archived && !row.removePending)
         .map((row) => ({
           variantId: variantIds.get(row.id)!,
+          variantPhotosOnly: true,
           photoOrder:
             projection.get(row.id)?.order ??
-            (row.photoOrder && coverScopedOrder(row.photoOrder, excludedCoverRefs(row))),
-          photoCovers: row.photoCovers && { ...row.photoCovers },
+            (row.photoOrder &&
+              coverScopedOrder(
+                row.photoOrder.filter((p) => !siteCover.has(p.url)),
+                excludedCoverRefs(row),
+              )),
+          photoCovers:
+            row.photoCovers &&
+            Object.fromEntries(
+              Object.entries(row.photoCovers).filter(([, ref]) => !siteCover.has(ref)),
+            ),
           priceMode: row.marketplacePriceMode || "auto",
           priceSyncExcluded: row.priceSyncExcluded,
           saby: sabyOf(row),
@@ -2019,7 +2033,10 @@ export function ProductCreationPage({
                 row.photoOrder,
                 channel,
                 channel === "flowwow" ? undefined : row.photoCovers?.[channel],
-                changed,
+                changed || {
+                  cards: {},
+                  productCover: productCover ? await absolutePhotoURL(productCover) : null,
+                },
               );
               if (channel !== "flowwow" && gallery.length === 0) {
                 if (changed || (!links[channel] && ch.mode !== "link"))
@@ -2726,13 +2743,14 @@ export function ProductCreationPage({
               ) : undefined
             }
             items={gallery}
-            cover={
-              canManage
-                ? gallery.find((p) => p.type.startsWith("image/") && !scope.has(galleryPhotoRef(p)))
-                : variant.siteGalleryExplicit
-                  ? gallery.find((p) => p.type.startsWith("image/"))
-                  : commonCover(draft)
-            }
+            cover={productCover}
+            onRemoveCover={() => {
+              if (!productCover) return;
+              const media = latest.current.media.filter(
+                (p) => galleryPhotoRef(p) !== galleryPhotoRef(productCover),
+              );
+              editDraft({ media, cover: media.find((p) => p.type.startsWith("image/")) || null });
+            }}
             marketplaceOnly={
               canManage
                 ? new Set(gallery.filter((p) => scope.has(galleryPhotoRef(p))).map((p) => p.id))
@@ -2831,11 +2849,7 @@ export function ProductCreationPage({
             canRemove={(item) => canManage || !item.serverId}
             error={mediaError}
             onChange={changeGallery}
-            onCover={(item) =>
-              canManage
-                ? changeUnified([item, ...gallery.filter((p) => p.id !== item.id)])
-                : editDraft(selectGalleryCover(latest.current, item))
-            }
+            onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
             onRemove={removeMedia}
             onUpload={(files) => void upload(files)}
           />

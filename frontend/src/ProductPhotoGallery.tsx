@@ -98,6 +98,7 @@ export function ProductPhotoGallery({
   error,
   onChange,
   onCover,
+  onRemoveCover,
   onRemove,
   onUpload,
 }: {
@@ -120,6 +121,7 @@ export function ProductPhotoGallery({
   canRemove?: (item: DraftMedia) => boolean;
   error: string;
   onChange: (items: DraftMedia[]) => void;
+  onRemoveCover: () => void;
   onCover: (item: DraftMedia) => void;
   onRemove: (id: string) => void;
   onUpload: (files: FileList | null) => void;
@@ -131,9 +133,7 @@ export function ProductPhotoGallery({
   const touch = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
   const [choosing, choose] = useState<CoverChannel | null>(null);
   const photos = items;
-  const firstMarketplacePhoto = photos.find(
-    (photo) => photo.id !== cover?.id && photo.type.startsWith("image/"),
-  );
+  const firstMarketplacePhoto = photos.find((photo) => photo.type.startsWith("image/"));
   const fixedCovers = new Set(Object.values(covers || {}));
   const chooseCover = (ref: string) => {
     if (!choosing || locked) return;
@@ -147,11 +147,7 @@ export function ProductPhotoGallery({
       const photo = items.find((row) => row.id === id);
       if (photo?.type.startsWith("image/")) {
         onCover(photo);
-        setNotice(
-          marketplaceOnly?.has(photo.id)
-            ? "Обновлён порядок фото маркетплейсов"
-            : "Обложка обновлена",
-        );
+        setNotice("Обложка карточки обновлена");
       }
       setDragged(null);
       setOver(null);
@@ -243,8 +239,7 @@ export function ProductPhotoGallery({
       <div
         className={`editor-gallery-cover${over === "cover" ? " is-drag-over" : ""}`}
         data-photo-drop="cover"
-        draggable={Boolean(cover) && !locked}
-        onDragStart={(event) => cover && start(event, cover.id)}
+        draggable={false}
         onDragOver={(event) => dragOver(event, "cover")}
         onDragLeave={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null);
@@ -255,11 +250,6 @@ export function ProductPhotoGallery({
         {cover ? (
           <>
             <PhotoPreview key={cover.id} item={cover} />
-            <span className="editor-cover-info" tabIndex={0} aria-label="Главное фото">
-              <span aria-hidden="true">🔥</span>
-              <span>Главная</span>
-              <span role="tooltip">Главное фото</span>
-            </span>
             <button
               type="button"
               className="editor-photo-delete"
@@ -270,7 +260,7 @@ export function ProductPhotoGallery({
                 event.preventDefault();
                 event.stopPropagation();
               }}
-              onClick={() => onRemove(cover.id)}
+              onClick={onRemoveCover}
             >
               <RemovePhotoIcon />
             </button>
@@ -306,12 +296,6 @@ export function ProductPhotoGallery({
           {inherited ? " · общие фото" : ""}
         </span>
       </div>
-      {marketplaceOnly && (
-        <p className="editor-secondary">
-          Перетащите фото, чтобы изменить порядок. Перечёркнутый логотип «Фикусина» оставляет фото
-          только на маркетплейсах. Обложка сайта используется на сайте, в СБИС и Flowwow.
-        </p>
-      )}
       {onChannelCover && photos.some((item) => item.type.startsWith("image/")) && (
         <div className="editor-channel-covers" role="group" aria-labelledby="gallery-cover-label">
           <span id="gallery-cover-label">Обложки площадок</span>
@@ -404,14 +388,7 @@ export function ProductPhotoGallery({
                   : undefined
               }
               onClick={() => choosing && chooseCover(galleryPhotoRef(item))}
-              title={
-                choosing && item.id === cover?.id
-                  ? "Обложка сайта доступна на сайте, в СБИС и Flowwow"
-                  : undefined
-              }
-              disabled={
-                locked || (!!choosing && (item.id === cover?.id || !item.type.startsWith("image/")))
-              }
+              disabled={locked || (!!choosing && !item.type.startsWith("image/"))}
               onDragStart={(event) => start(event, item.id)}
               onDragEnd={cleanup}
               onPointerDown={(event) => !choosing && pointerDown(event, item.id)}

@@ -93,6 +93,7 @@ export type ProductReview = {
   media?: Array<{ url: string; contentType: string }> | null;
 };
 export type ProductDetail = {
+  cover?: string;
   categoryId?: number;
   id: string;
   name: string;

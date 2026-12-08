@@ -61,6 +61,9 @@ func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) 
 			urls = slices.DeleteFunc(urls, v.isMarketplaceCover)
 		}
 		for _, photo := range *v.PhotoOrder {
+			if v.VariantPhotosOnly {
+				break
+			}
 			if photo.MarketplaceOnly || v.isMarketplaceCover(photo.URL) {
 				continue
 			}
@@ -105,6 +108,7 @@ func inheritEditorChannelGalleries(next *EditorPlan, saved EditorPlan) {
 		}
 		if v.PhotoOrder == nil && old.PhotoOrder != nil {
 			v.PhotoOrder = old.PhotoOrder
+			v.VariantPhotosOnly = old.VariantPhotosOnly
 		}
 		for _, channel := range []string{"wb", "ozon", "flowwow"} {
 			to, from := v.galleryChannel(channel), old.galleryChannel(channel)
@@ -309,7 +313,7 @@ func excludeEditorMarketplaceCovers(ctx context.Context, tx pgx.Tx, productID in
 	}
 	rows, err := tx.Query(ctx, `SELECT p.id,p.variant_id IS NOT NULL,v.site_gallery_explicit,
         p.object_key,COALESCE(m.large_url,''),COALESCE(m.card_url,'')
-        FROM product_variants v JOIN product_media p ON p.product_id=v.product_id AND (p.variant_id IS NULL OR p.variant_id=v.id)
+        FROM product_variants v JOIN product_media p ON p.product_id=v.product_id AND ((p.variant_id IS NULL AND p.is_primary=0) OR p.variant_id=v.id)
         LEFT JOIN media_mirror m ON m.source_url=p.object_key
         WHERE v.product_id=$1 AND v.id=$2
         AND NOT EXISTS (SELECT 1 FROM catalog_supplementary_media s WHERE s.product_id=p.product_id AND s.object_key=p.object_key)

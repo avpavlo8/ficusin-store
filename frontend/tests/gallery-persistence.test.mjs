@@ -35,10 +35,10 @@ test("shared cover is inherited; existing variant entries keep their identity an
       },
     ],
   };
-  assert.deepEqual(variantGallery(draft, "first"), [cover, first]);
-  assert.deepEqual(variantGallery(draft, "second"), draft.variants[1].media);
+  assert.deepEqual(variantGallery(draft, "first"), [first]);
+  assert.deepEqual(variantGallery(draft, "second"), [second]);
   assert.deepEqual(variantMediaToPersist(draft, "first"), [first]);
-  assert.deepEqual(variantMediaToPersist(draft, "second"), draft.variants[1].media);
+  assert.deepEqual(variantMediaToPersist(draft, "second"), [second]);
   assert.deepEqual(
     variantMediaToPersist(
       { ...draft, variants: [{ id: "first", media: [], mediaCustomized: true }] },
@@ -62,5 +62,5 @@ test("an explicitly empty size never displays an inherited site cover", () => {
   };
   assert.deepEqual(variantGallery(draft, "hidden"), []);
   assert.deepEqual(variantGallery(draft, "visible"), [own]);
-  assert.deepEqual(variantGallery(draft, "inheriting"), [cover]);
+  assert.deepEqual(variantGallery(draft, "inheriting"), []);
 });

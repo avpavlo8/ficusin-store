@@ -7860,6 +7860,9 @@ components:
           type: string
         name:
           type: string
+        cover:
+          type: string
+          description: Shared site cover for every variant.
         images:
           type: array
           items:
@@ -8703,8 +8706,11 @@ components:
           properties:
             ozon: { type: string, format: uri }
             wb: { type: string, format: uri }
+        variantPhotosOnly:
+          type: boolean
+          description: The photo order contains only variant photos. The site cover belongs to the product.
         photoOrder:
-          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. Ozon and Wildberries exclude the first storefront-visible photo. Flowwow receives up to six photos including the first storefront-visible photo.
+          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. Legacy orders include the site cover as their first storefront-visible photo. Flowwow receives up to six photos including the product cover when present.
           type: array
           maxItems: 500
           items:
