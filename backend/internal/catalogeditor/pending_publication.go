@@ -33,21 +33,26 @@ func PendingPublicationProgress(channel, status string, previous, next Request, 
 		}
 		return SabyPublicationRevision(status, previous, next, receipt)
 	}
-	if status == "needs_attention" && channel == "wb" && receipt.Stage == GalleryConflictStage {
+	if status == "needs_attention" && (channel == "wb" && receipt.Stage == GalleryConflictStage ||
+		channel == "ozon" && receipt.Stage == OzonImportSkipped) {
 		oldGallery := previous.Channel
 		if receipt.UpdateRequest != nil {
 			oldGallery = receipt.UpdateRequest.Channel
 		}
 		base := next.Channel.GalleryBase
 		ids := receipt.IDs
+		target := ids.ProductID
+		if channel == "ozon" {
+			target = ids.OfferID
+		}
 		// A replacement saved during the old read must go through a fresh
 		// update against the same card and its manager-approved baseline.
 		if receipt.Ambiguous || receipt.ReapplyPayload || next.Action != "update" ||
 			next.PackagingOnly || next.ProcurementMeasurements || next.Price != nil || next.WBInitialPrice != nil ||
 			next.PreserveChannelGallery || next.Channel.SameGallery(oldGallery) || next.Channel.Gallery == nil || len(*next.Channel.Gallery) == 0 ||
 			base == nil || base.Photos == nil || ids.ProductID == "" || ids.OfferID == "" ||
-			next.ExistingID != ids.ProductID || base.ProductID != ids.ProductID ||
-			next.SellerArticle("wb") != ids.OfferID || base.OfferID != ids.OfferID ||
+			next.ExistingID != target || base.ProductID != ids.ProductID ||
+			next.SellerArticle(channel) != ids.OfferID || base.OfferID != ids.OfferID ||
 			!slices.Equal(next.Images, *next.Channel.Gallery) {
 			return Progress{}, false
 		}

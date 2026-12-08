@@ -329,7 +329,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// Requalify the handoff on every read. Any failed receipt, identity or
 		// content check must restore exclusive ownership of the content lane.
 		s.Stage = "verify"
-		if problem := sabyEditorReceiptProblem(native, r, s.IDs.ProductID, p.Client.priceListID, true); problem != "" {
+		problem := sabyEditorReceiptProblem(native, r, s.IDs.ProductID, p.Client.priceListID, true)
+		legacyText := (problem == sabyEditorRequestMismatch || problem == sabyEditorGalleryMismatch) && sabyLegacyTextReceipt(native, r, s)
+		if problem != "" && !legacyText {
 			return result("needs_attention", problem+" Повторный запрос в СБИС не отправлен.")
 		}
 		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
@@ -338,6 +340,13 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		}
 		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
+		}
+		if legacyText {
+			if err := verifyLegacySabyText(native.PreparedData, card); err != nil {
+				return result("needs_attention", err.Error())
+			}
+			s.Stage, s.Ambiguous = ce.SabyVerifiedText, false
+			return result("synced", "СБИС подтвердил название, категорию и описание ранее отправленной карточки.")
 		}
 		if r.ProcurementMeasurements {
 			for _, field := range []string{"Name", "NameBase"} {
@@ -484,6 +493,8 @@ func sabyEditorSaveReview(native sabyEditorPublishState, r ce.Request, s ce.Prog
 	return problem, problem == sabyEditorGalleryMismatch && sabyEditorLegacyEmptyGallery(native, r, s)
 }
 
+const sabyEditorRequestMismatch = "Задание сайта изменилось после подготовки обновления СБИС."
+
 const sabyEditorGalleryMismatch = "Состав фотографий в подготовленном обновлении отличается от сохранённого задания."
 
 func sabyEditorPreparedProblem(native sabyEditorPublishState, r ce.Request, id string, priceListID int64) string {
@@ -501,8 +512,9 @@ func sabyEditorReceiptProblem(native sabyEditorPublishState, r ce.Request, id st
 	}
 	requestData, _ := json.Marshal(r)
 	if sabyEditorPayloadHash(requestData) != native.PreparedRequestHash && !(readback && sabyCompatibleReadback(native, r)) {
-		return "Задание сайта изменилось после подготовки обновления СБИС."
+		return sabyEditorRequestMismatch
 	}
+
 	if !native.BasePriceIncluded && sabyEditorPreparedContainsBasePrice(native.PreparedData) {
 		return "В обновление попала основная цена СБИС без подтверждения её отправки."
 	}

@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -406,15 +407,22 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		}
 		p.IDs = ce.RemoteIDs{ProductID: fmt.Sprint(remote.ProductID), OfferID: remote.OfferID}
 		return result("verify", "queued", "Созданная карточка найдена. Проверяем её поля и фотографии"), nil
-	case "create", "update":
+	case "create", "update", ce.FlowwowRetrySavedGallery:
+		retryGallery := p.Stage == ce.FlowwowRetrySavedGallery
+		savedOrderConfirmed := false
+		if retryGallery {
+			if !ce.FrozenFlowwowGallery(r, p.IDs) || p.Ambiguous || r.ProcurementMeasurements || r.PackagingOnly || r.Price != nil {
+				return result(ce.GalleryConflictStage, "needs_attention", "Изменилась сохранённая галерея Flowwow. Перечитайте карточку и проверьте выбор фотографий."), nil
+			}
+		}
 		var remote *FlowwowProduct
-		if p.Stage == "update" {
+		if p.Stage == "update" || retryGallery {
 			var e error
 			remote, e = c.find(ctx, offer, "")
 			if e != nil {
 				return flowwowProductsReadFailure(p, e)
 			}
-			if remote == nil || remote.IsArchived || fmt.Sprint(remote.ProductID) != p.IDs.ProductID {
+			if remote == nil || remote.IsArchived || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.OfferID != offer {
 				return result("update", "needs_attention", "Связь карточки Flowwow изменилась; проверьте её перед обновлением"), nil
 			}
 		}
@@ -464,13 +472,30 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 				p.FlowwowSubmittedText = &ce.FlowwowSubmittedText{Name: r.Name, Description: r.Description}
 				gallery, coverKnown := c.editorGallery(ctx, remote)
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
-					if !coverKnown && gallery != nil {
-						return result(ce.GalleryConflictStage, "needs_attention", "Не удалось подтвердить текущую обложку Flowwow. Проверьте галерею и выберите обложку в редакторе."), nil
+					if (retryGallery || !coverKnown) && gallery != nil {
+						ordered := c.savedFlowwowPhotoOrder(ctx, r, remote)
+						if ordered == nil && retryGallery && slices.Equal(*gallery, r.Channel.GalleryBase.Photos) {
+							// The explicitly requested retry can apply the saved selection
+							// when the marketplace still matches the editor's exact baseline.
+							ordered = *r.Channel.Gallery
+						}
+						if ordered == nil {
+							if retryGallery {
+								return result(ce.GalleryConflictStage, "needs_attention", "Изменилась галерея Flowwow. Перечитайте карточку и проверьте выбор фотографий."), nil
+							}
+							return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil
+						}
+						savedOrderConfirmed = coverKnown && slices.Equal(*gallery, ordered)
+						gallery = &ordered
 					}
 					if gallery == nil || len(*gallery) == 0 || len(*gallery) > ce.FlowwowGalleryLimit {
 						return result(ce.GalleryConflictStage, "needs_attention", "Не получилось сохранить полный список фотографий Flowwow. Проверьте карточку."), nil
 					}
-					r.Images = c.defaultUpdateGallery(ctx, r, p.SitePhotos, *gallery)
+					if retryGallery {
+						r.Images = *gallery
+					} else {
+						r.Images = c.defaultUpdateGallery(ctx, r, p.SitePhotos, *gallery)
+					}
 				} else {
 					matcher := newCatalogPhotoMatcher(c.imageClient)
 					matcher.flowwow = true
@@ -488,13 +513,19 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 				}
 			}
 			r.Images = flowwowImages(r.Images)
-			count := len(r.Images)
-			p.PhotoCount = &count
-			p.PhotoWrite = r.Images
 			item, e = c.productPayload(ctx, r, offer, remote)
 			if e != nil {
 				return ce.Result{}, e
 			}
+			if retryGallery && savedOrderConfirmed && flowwowFieldsAlreadyMatch(item, r, remote) {
+				return result("done", "synced", "Сохранённые данные, фотографии и обложка уже совпадают с карточкой Flowwow."), nil
+			}
+			count := len(r.Images)
+			p.PhotoCount = &count
+			p.PhotoWrite = r.Images
+		}
+		if retryGallery {
+			p.Stage = "update"
 		}
 		path := "products/" + p.Stage
 		b, e := c.batch(ctx, "POST", path, "products", item)

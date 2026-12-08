@@ -1,6 +1,10 @@
 package integration
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"slices"
@@ -149,5 +153,93 @@ func TestFlowwowUnconfirmedCoverRequiresExplicitGallery(t *testing.T) {
 	out, err := client.Advance(t.Context(), "flowwow", r, before.Progress)
 	if err != nil || out.Progress.Stage != "verify" || !slices.Equal(mock.cards[r.SKU].Images, desired) {
 		t.Fatalf("explicit cover not applied: %+v %v", out, err)
+	}
+}
+
+func TestFlowwowUpdateRetainsSavedOrderWithUnconfirmedPublicCover(t *testing.T) {
+	const remoteCover = "https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg"
+	const remoteDetail = "https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg"
+	want := []string{"https://site.test/cover.png", "https://site.test/detail.png"}
+	photo := func(value color.Gray) []byte {
+		frame := image.NewGray(image.Rect(0, 0, 8, 8))
+		for i := range frame.Pix {
+			frame.Pix[i] = value.Y
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, frame); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	first, second := photo(color.Gray{Y: 41}), photo(color.Gray{Y: 172})
+	for _, scenario := range []string{"saved order", "manual update", "already matches", "changed frame", "replacement", "stale baseline", "different mapping", "edited selection"} {
+		t.Run(scenario, func(t *testing.T) {
+			client := NewMockFlowwowClient()
+			mock := client.client.Transport.(*flowwowMockTransport)
+			r := flowwowFixtureRequest()
+			r.Action, r.PreserveChannelGallery, r.Images, r.Channel.Gallery = "update", true, slices.Clone(want), &want
+			r.ExistingID = r.SKU
+			live := []string{remoteDetail, remoteCover}
+			mock.cards[r.SKU] = FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: slices.Clone(live), Name: "Прежнее название", Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5}
+			r.Channel.GalleryBase = &ce.GalleryBaseline{ProductID: "123", OfferID: r.SKU, Photos: slices.Clone(live)}
+			files := wbPhotoFiles{want[0]: first, want[1]: second, remoteCover: first, remoteDetail: second}
+			switch scenario {
+			case "changed frame", "replacement", "stale baseline":
+				files[remoteDetail] = first
+				if scenario == "stale baseline" {
+					r.Channel.GalleryBase.Photos[0] = "https://site.test/stale.png"
+				}
+			case "different mapping":
+				r.Channel.GalleryBase.ProductID = "124"
+			case "edited selection":
+				r.Images[0] = r.Images[1]
+			}
+			client.imageClient = files.client()
+			progress := ce.Progress{Stage: "update", IDs: ce.RemoteIDs{ProductID: "123", OfferID: r.SKU}}
+			if scenario == "manual update" || scenario == "already matches" || scenario == "replacement" || scenario == "stale baseline" {
+				progress.Stage = ce.FlowwowRetrySavedGallery
+			}
+			if scenario == "already matches" {
+				card := mock.cards[r.SKU]
+				card.Properties = map[string]any{"height": r.Channel.Attributes["height"]}
+				card.URL = "https://flowwow.com/plants-flowers/test-slug/"
+				mock.cards[r.SKU] = card
+				client.storefrontClient = &http.Client{Transport: flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+					body := `<html><head><link rel="canonical" href="` + card.URL + `"><meta property="og:title" content="` + card.Name + `"><meta property="og:image" content="` + remoteCover + `"></head></html>`
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}
+			}
+			out, err := client.Advance(t.Context(), "flowwow", r, progress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "already matches" {
+				if out.Status != "synced" || !slices.Equal(mock.cards[r.SKU].Images, live) {
+					t.Fatalf("unnecessary update: %+v", out)
+				}
+				return
+			}
+			if scenario == "replacement" {
+				if out.Progress.Stage != "verify" || !slices.Equal(mock.cards[r.SKU].Images, want) {
+					t.Fatalf("confirmed replacement was not applied: %+v", out)
+				}
+				return
+			}
+			if scenario != "saved order" && scenario != "manual update" {
+				if out.Progress.Stage != ce.GalleryConflictStage || !slices.Equal(mock.cards[r.SKU].Images, live) {
+					t.Fatalf("unverified gallery modified: %+v", out)
+				}
+				return
+			}
+			if out.Progress.Stage != "verify" || !slices.Equal(mock.cards[r.SKU].Images, []string{remoteCover, remoteDetail}) {
+				t.Fatalf("saved cover lost: %+v", out)
+			}
+			if scenario == "manual update" {
+				verified, err := client.Advance(t.Context(), "flowwow", r, out.Progress)
+				if err != nil || verified.Status != "synced" || verified.Message != flowwowFramesConfirmed {
+					t.Fatalf("unavailable storefront readback: %+v, %v", verified, err)
+				}
+			}
+		})
 	}
 }

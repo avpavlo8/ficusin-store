@@ -208,6 +208,43 @@ func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
 			}
 		}
 
+		if channel == "flowwow" {
+			gallery := request.Images
+			request.Channel.Gallery = &gallery
+			request.Channel.GalleryBase = &ce.GalleryBaseline{ProductID: remote, OfferID: offer, Photos: gallery}
+			request.PreserveChannelGallery = true
+			payload, err := json.Marshal(request)
+			must(err)
+			progress = ce.Progress{Stage: ce.GalleryConflictStage, IDs: ids}
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message=$3,payload=$4,pending_payload=null,pending_fingerprint=null WHERE variant_id=$1 AND channel='flowwow'`, variantID, progress, ce.FlowwowUnknownCover, payload)
+			must(err)
+			if err = repo.RetryEditorPublication(ctx, actor, productID, variantID, channel); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("missing current selection: %v", err)
+			}
+			_, err = pool.Exec(ctx, `INSERT INTO catalog_editor_plans(product_id,config) VALUES ($1,jsonb_build_object('variants',jsonb_build_array(jsonb_build_object('variantId',$2::bigint,'flowwow',$3::jsonb)))) ON CONFLICT (product_id) DO UPDATE SET config=EXCLUDED.config`, productID, variantID, request.Channel)
+			must(err)
+			plan, err := repo.ReadEditorPlan(ctx, productID)
+			must(err)
+			for _, entry := range plan.Publications {
+				if entry.Channel == channel && !entry.CanRetryRead {
+					t.Fatal("missing Flowwow saved gallery retry")
+				}
+			}
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=payload,pending_fingerprint=fingerprint WHERE variant_id=$1 AND channel='flowwow'`, variantID)
+			must(err)
+			if err = repo.RetryEditorPublication(ctx, actor, productID, variantID, channel); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("replayed with pending changes: %v", err)
+			}
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=null,pending_fingerprint=null WHERE variant_id=$1 AND channel='flowwow'`, variantID)
+			must(err)
+			must(repo.RetryEditorPublication(ctx, actor, productID, variantID, channel))
+			var stage string
+			must(pool.QueryRow(ctx, `SELECT progress->>'stage' FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, variantID).Scan(&stage))
+			if stage != ce.FlowwowRetrySavedGallery {
+				t.Fatal(stage)
+			}
+		}
+
 		if channel == "wb" {
 			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,message='Проверьте цену в кабинете Wildberries' WHERE variant_id=$1 AND channel='wb'`, variantID, progress)
 			must(err)

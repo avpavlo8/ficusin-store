@@ -138,7 +138,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
 	}
-	if channel == "flowwow" && (progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder) && status != "processing" {
+	if channel == "flowwow" && (progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery) && status != "processing" {
 		var current bool
 		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
    WHERE pub.variant_id=$1 AND pub.channel='flowwow' AND pub.execution_mode=$2 AND pub.pending_payload IS NULL AND l.remote_id=$3 AND l.offer_id=$4)`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID).Scan(&current); e != nil {
@@ -255,7 +255,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		switch progress.Stage {
 		case "mapping":
 			progress.Stage = "mapping-verify"
-		case "update", FlowwowSendPhotoOrder:
+		case "update", FlowwowSendPhotoOrder, FlowwowRetrySavedGallery:
 			progress.Stage = "verify"
 		}
 	}
@@ -481,7 +481,8 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
 	}
-	galleryConflict := channel == "wb" && result.Status == "needs_attention" && result.Progress.Stage == GalleryConflictStage
+	galleryConflict := result.Status == "needs_attention" && (channel == "wb" && result.Progress.Stage == GalleryConflictStage ||
+		channel == "ozon" && result.Progress.Stage == OzonImportSkipped)
 	if galleryConflict || result.Status == "created" || result.Status == "synced" || result.Status == "linked" || result.Status == "failed" {
 		var pendingRaw []byte
 		err := tx.QueryRow(ctx, `SELECT pending_payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND pending_fingerprint IS NOT NULL`, variant, channel).Scan(&pendingRaw)
@@ -645,7 +646,7 @@ func publicationDelay(mode, previousStage string, result Result) time.Duration {
 
 func publicationPollStage(stage string) bool {
 	switch stage {
-	case "reconcile", "ozon-poll", "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
+	case "reconcile", "ozon-poll", OzonImportSkipped, "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
 		WBLinkedGalleryReadback, "measurements-readback", "wb-content-readback", "wb-media-readback", "price-readback", "verify", "mapping-verify", "move-verify":
 		return true
 	}

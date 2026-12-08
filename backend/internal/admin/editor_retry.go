@@ -51,7 +51,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	if !restoreOrder && status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
 	}
-	if restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress)) || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
+	if restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress) || progress.Stage == ce.GalleryConflictStage) || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
 		if mode != r.editorPublicationMode || mode == "disabled" {
 			return ErrInvalidInput
 		}
@@ -94,6 +94,19 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			}
 		} else {
 			progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)
+			if safe && progress.Stage == ce.FlowwowRetrySavedGallery {
+				var current bool
+				err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_plans p
+					CROSS JOIN LATERAL jsonb_array_elements(p.config->'variants') v
+					WHERE p.product_id=$1 AND (v->>'variantId')::bigint=$2
+					AND v->'flowwow'->'gallery'=$3::jsonb->'images'
+					AND v->'flowwow'->'galleryBase'->>'productId'=$4
+					AND v->'flowwow'->'galleryBase'->>'offerId'=$5)`, productID, variantID, payload, remote, offer).Scan(&current)
+				if err != nil {
+					return err
+				}
+				safe = current && !pending
+			}
 		}
 		if !safe {
 			return fmt.Errorf("%w: проверьте связь с карточкой и этап обмена перед повторной проверкой", ErrInvalidInput)

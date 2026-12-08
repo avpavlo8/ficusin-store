@@ -1,7 +1,9 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path"
@@ -31,6 +33,51 @@ func (c *FlowwowClient) verifyFlowwowGallery(ctx context.Context, expected []str
 		return flowwowGalleryVerification{issue: err.Error()}
 	}
 	return c.checkFlowwowStorefront(ctx, matcher, ordered, card)
+}
+
+// A content-only update still needs an ordered gallery for products/update.
+// When the public cover is unavailable, the manager's saved order can identify
+// every live frame without dropping seller photos or trusting the API order.
+func (c *FlowwowClient) savedFlowwowPhotoOrder(ctx context.Context, r ce.Request, card *FlowwowProduct) []string {
+	base := r.Channel.GalleryBase
+	selected := r.Channel.Gallery
+	if !r.PreserveChannelGallery || selected == nil || base == nil || base.ProductID != fmt.Sprint(card.ProductID) ||
+		base.OfferID != card.OfferID || len(*selected) == 0 || !slices.Equal(*selected, r.Images) {
+		return nil
+	}
+	matcher := newCatalogPhotoMatcher(c.imageClient)
+	matcher.flowwow = true
+	ordered, err := matcher.flowwowPhotoPermutation(ctx, *selected, card.Images)
+	if err != nil {
+		return nil
+	}
+	return ordered
+}
+
+// Compare all outgoing fields, including explicitly cleared category properties.
+func flowwowFieldsAlreadyMatch(item map[string]any, r ce.Request, card *FlowwowProduct) bool {
+	actual := map[string]any{"offerId": card.OfferID, "productType": card.Type, "subCategoryId": card.SubCategoryID, "price": card.Price,
+		"discount": card.Discount, "stock": card.Stock, "minOrderCount": card.MinOrder, "vat": card.VAT, "name": card.Name, "description": card.Description, "isPostDelivery": card.IsPostDelivery}
+	for key, value := range item {
+		if key == "images" {
+			continue
+		}
+		live, found := actual[key]
+		if !found {
+			live = card.Properties[key]
+		}
+		want, err := json.Marshal(value)
+		got, liveErr := json.Marshal(live)
+		if err != nil || liveErr != nil || !bytes.Equal(want, got) {
+			return false
+		}
+	}
+	for key, value := range r.Channel.Attributes {
+		if value == nil && item[key] == nil && card.Properties[key] != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // Preserve seller frames while propagating changes to identifiable site photos.

@@ -5,6 +5,18 @@ import (
 	"slices"
 )
 
+const FlowwowRetrySavedGallery = "flowwow-retry-saved-gallery"
+const FlowwowUnknownCover = "Не удалось подтвердить текущую обложку Flowwow. Проверьте галерею и выберите обложку в редакторе."
+
+func FrozenFlowwowGallery(r Request, ids RemoteIDs) bool {
+	b := r.Channel.GalleryBase
+	g := r.Channel.Gallery
+	return r.Action == "update" && r.ExistingID != "" && r.ExistingID == ids.OfferID &&
+		r.PreserveChannelGallery && g != nil && b != nil && b.ProductID == ids.ProductID &&
+		b.OfferID == ids.OfferID && len(*g) > 0 && len(*g) <= FlowwowGalleryLimit &&
+		len(b.Photos) == len(*g) && slices.Equal(*g, r.Images)
+}
+
 // Only a stored outgoing gallery can authorize reordering the current remote images.
 func FlowwowSubmittedGallery(r Request, p Progress) []string {
 	expected := r.Images[:min(len(r.Images), FlowwowGalleryLimit)]

@@ -2,6 +2,8 @@ package catalogeditor
 
 import "slices"
 
+const SabyVerifiedText = "saby-verified-text"
+
 const FlowwowGalleryLimit = 6
 
 // SitePhotoBaseline belongs to an individual publication, not the editor draft.
@@ -25,6 +27,9 @@ func CarrySitePhotos(channel, status string, previous, next Request, receipt Pro
 	}
 	if target == "" || target != next.ExistingID {
 		return nil
+	}
+	if channel == "saby" && receipt.Stage == SabyVerifiedText {
+		return receipt.SitePhotos // The verified native Update did not include ImageData.
 	}
 	switch status {
 	case "linked":

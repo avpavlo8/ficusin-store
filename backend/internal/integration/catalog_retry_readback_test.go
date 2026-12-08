@@ -107,7 +107,19 @@ func TestOzonPollingTimeoutChecksLinkedCardWithoutResending(t *testing.T) {
 	if err != nil || result.Status != "needs_attention" {
 		t.Fatalf("pending task marked synced: %+v %v", result, err)
 	}
-	pollBody = `{"result":{"items":[]}}`
+	skippedBody := `{"result":{"items":[{"offer_id":"` + ids.OfferID + `","status":"skipped","product_id":`
+	pollBody = skippedBody + ids.ProductID + `}]}}`
+	receipt.Checks = 0
+	result, err = p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "synced" || result.Progress.TaskID != receipt.TaskID {
+		t.Fatalf("skipped update not confirmed from live card: %+v %v", result, err)
+	}
+	pollBody = skippedBody + `1}]}}`
+	result, err = p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "needs_attention" {
+		t.Fatalf("skipped task for another product was accepted: %+v %v", result, err)
+	}
+	pollBody = skippedBody + ids.ProductID + `}]}}`
 	snapshot.Description = "Не подтверждённое новое описание"
 	result, err = p.Advance(t.Context(), "ozon", r, receipt)
 	if err != nil || result.Status != "needs_attention" {
