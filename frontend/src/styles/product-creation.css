@@ -706,23 +706,6 @@
   scroll-margin-bottom: 80px;
 }
 
-.editor-cover-info {
-  position: absolute;
-  bottom: 12px;
-  left: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: rgba(55, 49, 35, 0.5);
-  backdrop-filter: blur(8px);
-  color: #fff;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.2;
-  cursor: help;
-}
 .editor-gallery-cover > .editor-photo-delete {
   min-width: 44px;
   min-height: 44px;
@@ -731,23 +714,6 @@
   width: 28px;
   height: 28px;
 }
-.editor-cover-info [role="tooltip"] {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 0;
-  padding: 7px 10px;
-  border-radius: 6px;
-  background: #263b2b;
-  color: #fff;
-  font-size: 12px;
-  white-space: nowrap;
-  visibility: hidden;
-  pointer-events: none;
-}
-.editor-cover-info:is(:hover, :focus-visible) [role="tooltip"] {
-  visibility: visible;
-}
-
 .editor-save-actions {
   position: sticky;
   bottom: 0;

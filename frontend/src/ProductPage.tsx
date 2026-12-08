@@ -370,7 +370,15 @@ export default function ProductPage({ slug }: { slug: string }) {
       (product.catalogSection === "plants" || !plantOnlyAttributeCodes.has(item.code)),
   );
   const category = categories.find((item) => item.id === product.categoryId);
-  const gallery = variant?.images?.length ? variant.images : product.images;
+  const images = variant?.images?.length ? variant.images : product.images;
+  const gallery = product.cover
+    ? [
+        product.cover,
+        ...images.filter(
+          (url) => url !== product.cover && url !== "/assets/product-photo-pending-graphite-v1.svg",
+        ),
+      ]
+    : images;
   const isPlant = product.catalogSection === "plants";
   const hasPlantFAQ =
     product.passport.faq?.some((item) => item.question.trim() && item.answer.trim()) ?? false;

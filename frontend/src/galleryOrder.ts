@@ -26,17 +26,16 @@ export function variantGallery(draft: ProductCreationDraft, variantId: string): 
       ? variant.media || []
       : draft.media;
   const cover = commonCover(draft);
-  if (variant?.siteGalleryExplicit || !cover || photos.some((item) => samePhoto(item, cover)))
-    return photos;
-  // A variant with its own photos also displays the shared product cover.
-  return [cover, ...photos];
+  return cover ? photos.filter((item) => !samePhoto(item, cover)) : photos;
 }
 
 export function variantMediaToPersist(
   draft: ProductCreationDraft,
   variantId: string,
 ): DraftMedia[] {
-  return draft.variants?.find((row) => row.id === variantId)?.media || [];
+  const owned = draft.variants?.find((row) => row.id === variantId)?.media || [];
+  const cover = commonCover(draft);
+  return cover ? owned.filter((item) => !samePhoto(item, cover)) : owned;
 }
 
 export function selectGalleryCover(
@@ -47,10 +46,6 @@ export function selectGalleryCover(
   return {
     cover: existing || photo,
     media: existing ? draft.media : [...draft.media, photo],
-    variants: draft.variants?.map((row) => {
-      if (!row.media?.length || !row.media.some((item) => samePhoto(item, photo))) return row;
-      return { ...row, media: variantGallery(draft, row.id) };
-    }),
   };
 }
 
@@ -59,31 +54,9 @@ export function replaceVariantGallery(
   variantId: string,
   media: DraftMedia[],
 ): Partial<ProductCreationDraft> {
-  const previous = commonCover(draft);
-  const cover =
-    (previous && media.find((item) => samePhoto(item, previous))) ||
-    media.find((item) => item.type.startsWith("image/")) ||
-    null;
-  let shared = draft.media;
-  if (previous && (!cover || !samePhoto(previous, cover)))
-    shared = shared.filter((item) => !samePhoto(item, previous));
-  if (cover && !shared.some((item) => samePhoto(item, cover))) shared = [...shared, cover];
-  const variant = draft.variants?.find((row) => row.id === variantId);
-  const owned = variant?.media || [];
-  // An inherited cover at the front can continue to come from the product.
-  // An explicitly moved cover, or one already belonging to this variant,
-  // needs a gallery entry so its position survives saving and reopening.
-  const scoped = media.filter(
-    (item, i) =>
-      !cover || i !== 0 || !samePhoto(item, cover) || owned.some((x) => samePhoto(x, item)),
-  );
   return {
-    cover,
-    media: shared,
     variants: draft.variants?.map((row) =>
-      row.id === variantId
-        ? { ...row, media: scoped, mediaInitialized: true, mediaCustomized: true }
-        : row,
+      row.id === variantId ? { ...row, media, mediaInitialized: true, mediaCustomized: true } : row,
     ),
   };
 }

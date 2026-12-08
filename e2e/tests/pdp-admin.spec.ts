@@ -136,16 +136,14 @@ for(const role of ['owner','manager','administrator'] as const)test(`@desktop @p
   await expect(gallery).toBeFocused({timeout:15000});await expect(page.getByRole('dialog')).toHaveCount(0);
   await gallery.locator('input[type="file"]').setInputFiles({name:'plant.png',mimeType:'image/png',buffer:png});
   const uploaded=gallery.getByRole('button',{name:/^Фото \d+: plant.png\./});await expect(uploaded).toBeVisible();expect(f.uploadCount).toBe(0);
-  // The same accessible ordering gesture as the catalogue moves the new image
-  // in front of this size's photo and makes it the size's cover.
-  await uploaded.press('Alt+ArrowLeft');await uploaded.press('Enter');
+  await uploaded.press('Enter');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('alt','plant.png');
   await editor.getByRole('tab',{name:'Вопросы и ответы',exact:true}).click();
   await page.goto('/product/1');await page.getByRole('button',{name:'Фотографии',exact:true}).click();
   await expect(editor.getByRole('tab',{name:'Товар',exact:true})).toHaveAttribute('aria-selected','true');
   await expect(gallery).toBeFocused();await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('alt','plant.png');expect(f.uploadCount).toBe(0);
   await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect(page.locator('.catalog-action-notice')).toContainText('Сохранено на сайте');await page.goto('/admin?section=products&product=1&editor=media');await expect(editor.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
-  expect(f.uploadCount).toBe(1);expect(f.media.find(photo=>photo.id===7)?.url).toBe(adminProduct.image);const cover=f.media.find(photo=>photo.variantId===10&&photo.primary)!;expect(cover.url).toContain('uploaded=');
+  expect(f.uploadCount).toBe(1);expect(f.media.find(photo=>photo.id===7)?.url).toBe(adminProduct.image);const cover=f.media.find(photo=>!photo.variantId&&photo.primary)!;expect(cover.url).toContain('uploaded=');expect(f.media.some(photo=>photo.variantId===10&&photo.url===cover.url)).toBe(false);
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',cover.url);
   await gallery.locator('.editor-photo-item').filter({has:page.locator('img[src*="variant=10"]')}).getByRole('button',{name:/^Удалить фото /}).click();
   await editor.getByRole('button',{name:'Сохранить',exact:true}).click();await expect(editor).toHaveCount(0);await expect.poll(()=>f.mutations.filter(req=>req.path.endsWith('editor-commit')).length).toBe(2);await page.goto('/admin?section=products&product=1&editor=media');

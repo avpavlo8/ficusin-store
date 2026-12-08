@@ -29,8 +29,8 @@ func (repository *PostgresRepository) CartProducts(ctx context.Context, skus []s
 				SELECT COALESCE(mirror.card_url, mirror.large_url, media.object_key)
 				FROM product_media media
 				LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
-				WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=variant.id OR (media.variant_id IS NULL AND NOT variant.site_gallery_explicit))
-				ORDER BY (media.variant_id=variant.id) DESC NULLS LAST, media.is_primary DESC, media.sort_order, media.id
+				WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=variant.id OR (media.variant_id IS NULL AND (media.is_primary<>0 OR NOT variant.site_gallery_explicit)))
+				ORDER BY (media.variant_id IS NULL AND media.is_primary<>0) DESC, (media.variant_id=variant.id) DESC NULLS LAST, media.is_primary DESC, media.sort_order, media.id
 				LIMIT 1
 			), '/assets/product-photo-pending-graphite-v1.svg'),
 			COALESCE((
@@ -107,14 +107,14 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 	}
 
 	mediaRows, err := repository.pool.Query(ctx, `
-		SELECT COALESCE(mirror.large_url, media.object_key)
+		SELECT COALESCE(mirror.large_url, media.object_key), media.is_primary<>0
 		FROM product_media media
 		LEFT JOIN media_mirror mirror ON mirror.source_url = media.object_key
 		WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id = $1 AND media.variant_id IS NULL
-      AND (NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=$1 AND v.site_gallery_explicit)
+      AND (media.is_primary<>0 OR NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=$1 AND v.site_gallery_explicit)
            OR EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=$1 AND NOT v.site_gallery_explicit AND v.is_active=1 AND v.archived_at IS NULL
                       AND NOT EXISTS (SELECT 1 FROM launch_hidden_extra_plant_variants h WHERE h.variant_id=v.id)))
-		ORDER BY media.sort_order, media.id
+		ORDER BY media.is_primary DESC, media.sort_order, media.id
 	`, productID)
 	if err != nil {
 		return ProductDetail{}, fmt.Errorf("query product media: %w", err)
@@ -122,9 +122,13 @@ func (repository *PostgresRepository) DetailBySlug(ctx context.Context, code str
 	detail.Images = []string{}
 	for mediaRows.Next() {
 		var image string
-		if err := mediaRows.Scan(&image); err != nil {
+		var primary bool
+		if err := mediaRows.Scan(&image, &primary); err != nil {
 			mediaRows.Close()
 			return ProductDetail{}, err
+		}
+		if primary && detail.Cover == "" {
+			detail.Cover = image
 		}
 		detail.Images = append(detail.Images, image)
 	}
@@ -388,8 +392,8 @@ const recommendationsQuery = `
 		COALESCE((
 			SELECT COALESCE(mirror.card_url,media.object_key)
 			FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
-			WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=chosen.id OR (media.variant_id IS NULL AND NOT chosen.site_gallery_explicit))
-			ORDER BY (media.variant_id=chosen.id) DESC NULLS LAST,media.is_primary DESC,media.sort_order,media.id LIMIT 1
+			WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=chosen.id OR (media.variant_id IS NULL AND (media.is_primary<>0 OR NOT chosen.site_gallery_explicit)))
+			ORDER BY (media.variant_id IS NULL AND media.is_primary<>0) DESC, (media.variant_id=chosen.id) DESC NULLS LAST,media.is_primary DESC,media.sort_order,media.id LIMIT 1
 		),'/assets/product-photo-pending-graphite-v1.svg'),
 		chosen.label, chosen.stock, product.catalog_section,
 		COALESCE(product.plant_kind,''),COALESCE(product.light_level,''),COALESCE(product.watering,''),
@@ -546,8 +550,8 @@ const catalogListQuery = `
 		COALESCE((
 			SELECT COALESCE(mirror.card_url,media.object_key)
 			FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
-			WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=default_variant.id OR (media.variant_id IS NULL AND NOT default_variant.site_gallery_explicit))
-			ORDER BY (media.variant_id=default_variant.id) DESC NULLS LAST,media.is_primary DESC,media.sort_order,media.id LIMIT 1
+			WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=default_variant.id OR (media.variant_id IS NULL AND (media.is_primary<>0 OR NOT default_variant.site_gallery_explicit)))
+			ORDER BY (media.variant_id IS NULL AND media.is_primary<>0) DESC, (media.variant_id=default_variant.id) DESC NULLS LAST,media.is_primary DESC,media.sort_order,media.id LIMIT 1
 		),'/assets/product-photo-pending-graphite-v1.svg'),
 		default_variant.label, default_variant.stock,
 		(default_variant.stock=0 AND default_variant.has_incoming_stock),
@@ -701,8 +705,8 @@ func (repository *PostgresRepository) ListFeedOffers(ctx context.Context) ([]Fee
 			COALESCE((
 				SELECT COALESCE(mirror.large_url,mirror.card_url,media.object_key)
 				FROM product_media media LEFT JOIN media_mirror mirror ON mirror.source_url=media.object_key
-				WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=variant.id OR (media.variant_id IS NULL AND NOT variant.site_gallery_explicit))
-				ORDER BY (media.variant_id=variant.id) DESC NULLS LAST,media.is_primary DESC,media.sort_order,media.id LIMIT 1
+				WHERE NOT EXISTS (SELECT 1 FROM catalog_supplementary_media supplementary WHERE supplementary.product_id=media.product_id AND supplementary.object_key=media.object_key) AND media.product_id=product.id AND (media.variant_id=variant.id OR (media.variant_id IS NULL AND (media.is_primary<>0 OR NOT variant.site_gallery_explicit)))
+				ORDER BY (media.variant_id IS NULL AND media.is_primary<>0) DESC, (media.variant_id=variant.id) DESC NULLS LAST,media.is_primary DESC,media.sort_order,media.id LIMIT 1
 			),''),
 			COALESCE(product.category_id,0),COALESCE(category.path,'Каталог'),
 			COUNT(*) OVER (PARTITION BY product.id)::INTEGER

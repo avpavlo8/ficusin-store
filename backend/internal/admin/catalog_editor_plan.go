@@ -57,6 +57,7 @@ func (photo *EditorOrderedPhoto) UnmarshalJSON(data []byte) error {
 }
 
 type EditorVariantPlan struct {
+	VariantPhotosOnly  bool                          `json:"variantPhotosOnly,omitempty"`
 	PhotoCovers        map[string]string             `json:"photoCovers,omitempty"`
 	PhotoOrder         *[]EditorOrderedPhoto         `json:"photoOrder,omitempty"`
 	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
@@ -318,6 +319,10 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				continue
 			}
 			ch.Gallery = v.publicationGallery(channel, ch)
+			if channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder != nil && ch.Gallery != nil && len(*ch.Gallery) == 0 {
+				// The shared product cover is resolved inside the save transaction.
+				continue
+			}
 			if excludesSiteCover(channel) && v.PhotoOrder != nil && len(*v.PhotoOrder) > 0 && ch.Gallery != nil && len(*ch.Gallery) == 0 {
 				// The save transaction distinguishes a new card from an existing link.
 				continue
@@ -752,6 +757,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			} else {
 				ch.Gallery = v.publicationGallery(channel, ch)
+				if channel == "flowwow" && v.VariantPhotosOnly && ch.Gallery != nil && len(siteCover) > 0 {
+					urls := append([]string{siteCover[0]}, withoutSiteCover(*ch.Gallery, siteCover)...)
+					urls = urls[:min(len(urls), catalogeditor.FlowwowGalleryLimit)]
+					ch.Gallery = &urls
+				}
 				if excludesSiteCover(channel) {
 					channelImages = withoutSiteCover(channelImages, siteCover)
 					if ch.Gallery != nil {

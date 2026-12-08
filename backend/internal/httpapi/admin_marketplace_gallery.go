@@ -132,6 +132,12 @@ func editorMarketplaceGalleryHandler(h adminHandlers, source editorReferenceSour
 			if id > 0 {
 				addGallerySiteSources(ctx, h.repository, id, variant, siteURL, sources, aliases, &out)
 			}
+			// Cover-only plans can refer to an upload absent from both site media and PhotoOrder.
+			for _, channel := range []string{"ozon", "wb"} {
+				if cover := saved.PhotoCovers[channel]; cover != "" && !slices.Contains(sources["site"], cover) {
+					sources["site"] = append(sources["site"], cover)
+				}
+			}
 			if saved.PhotoOrder != nil {
 				for _, photo := range *saved.PhotoOrder {
 					sources["site"] = append(sources["site"], photo.URL)

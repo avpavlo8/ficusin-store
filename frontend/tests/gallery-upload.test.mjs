@@ -30,9 +30,9 @@ test("upload keeps inherited photos but only changes the selected variant", () =
   const last = { ...next, ...appendGalleryMedia(next, "one", photo("another")) };
   assert.deepEqual(
     variantGallery(last, "one").map((item) => item.id),
-    ["cover", "second", "upload", "another"],
+    ["second", "upload", "another"],
   );
-  assert.deepEqual(variantGallery(last, "two"), shared);
+  assert.deepEqual(variantGallery(last, "two"), shared.slice(1));
   assert.deepEqual(last.media, shared);
   assert.deepEqual(draft.variants[0].media, []);
 });
@@ -44,11 +44,11 @@ test("cover changes are shared while variant photos stay separate after reload",
   assert.equal(commonCover(changed).id, "upload");
   assert.deepEqual(
     variantGallery(changed, "one").map((p) => p.id),
-    ["cover", "second", "upload"],
+    ["second"],
   );
   assert.deepEqual(
     variantGallery(changed, "two").map((p) => p.id),
-    ["cover", "second", "upload"],
+    ["cover", "second"],
   );
   const restored = JSON.parse(JSON.stringify(changed));
   assert.equal(commonCover(restored).id, "upload");
@@ -59,8 +59,8 @@ test("deleting a variant photo leaves the common cover and other variants intact
   const draft = initial();
   const uploaded = { ...draft, ...appendGalleryMedia(draft, "one", added) };
   const removed = { ...uploaded, ...replaceVariantGallery(uploaded, "one", [shared[0]]) };
-  assert.deepEqual(variantGallery(removed, "one"), [shared[0]]);
-  assert.deepEqual(variantGallery(removed, "two"), shared);
+  assert.deepEqual(variantGallery(removed, "one"), []);
+  assert.deepEqual(variantGallery(removed, "two"), shared.slice(1));
 });
 
 test("an existing private gallery keeps its files and uploads separate", () => {
@@ -73,6 +73,6 @@ test("an existing private gallery keeps its files and uploads separate", () => {
     ],
   };
   const next = { ...draft, ...appendGalleryMedia(draft, "one", added) };
-  assert.deepEqual(variantGallery(next, "one"), [shared[0], own, added]);
-  assert.deepEqual(variantGallery(next, "two"), shared);
+  assert.deepEqual(variantGallery(next, "one"), [own, added]);
+  assert.deepEqual(variantGallery(next, "two"), shared.slice(1));
 });

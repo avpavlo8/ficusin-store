@@ -92,6 +92,7 @@ type FeedOffer struct {
 }
 
 type ProductDetail struct {
+	Cover             string        `json:"cover,omitempty"`
 	ID                string        `json:"id"`
 	Name              string        `json:"name"`
 	Latin             string        `json:"latin"`

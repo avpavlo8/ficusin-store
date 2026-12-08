@@ -180,7 +180,7 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 		t.Fatal(after, err)
 	}
 	detail, err := catalog.NewPostgresRepository(pool).DetailBySlug(ctx, product.ProductCode)
-	if err != nil || len(detail.Images) != 3 || detail.Images[0] != "first" || detail.Images[2] != after[2].URL {
+	if err != nil || len(detail.Images) != 3 || detail.Images[0] != after[2].URL || detail.Images[1] != "first" || detail.Images[2] != "second" {
 		t.Fatal(detail.Images, err)
 	}
 	var revision int64

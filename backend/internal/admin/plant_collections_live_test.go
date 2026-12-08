@@ -86,7 +86,10 @@ func TestCanonicalPlantCollectionsOnLiveDatabase(t *testing.T) {
 	_, err = repo.UpdateProduct(ctx, actor, productID, ProductUpdate{CategoryID: &plantsID})
 	must(err)
 	match("bonsai", false)
-	save(map[string]any{"wintering_type": "warm"})
+	_, err = repo.UpdateProduct(ctx, actor, productID, ProductUpdate{Attributes: map[string]any{"wintering_type": "warm"}})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("wintering outside bonsai: got %v", err)
+	}
 	match("indoor-bonsai", false)
 	for _, slug := range []string{"bathroom", "office", "bedroom"} {
 		var id int64

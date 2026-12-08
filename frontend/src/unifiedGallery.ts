@@ -16,7 +16,10 @@ export function coverFirst(urls: string[], cover?: string) {
 }
 
 export function siteCoverRefs(order: PhotoOrder, sources?: GallerySources) {
-  const cover = order.find((photo) => !photo.marketplaceOnly)?.url;
+  const cover =
+    sources?.productCover !== undefined
+      ? sources.productCover
+      : order.find((photo) => !photo.marketplaceOnly)?.url;
   return coverPhotoRefs(undefined, sources, cover ? [cover] : []);
 }
 
@@ -26,6 +29,12 @@ export function channelPhotoOrder(
   cover?: string,
   sources?: GallerySources,
 ) {
+  if (channel === "flowwow" && sources?.productCover !== undefined) {
+    return coverFirst(
+      order.map((photo) => photo.url),
+      sources.productCover || undefined,
+    ).slice(0, galleryLimits.flowwow);
+  }
   if (channel === "flowwow") {
     const limit = galleryLimits.flowwow;
     const siteCover = order.findIndex((photo) => !photo.marketplaceOnly);
@@ -117,6 +126,7 @@ export function coverEditGallery(
 }
 export type GalleryLinks = Partial<Record<PhotoChannel, string>>;
 export type GallerySources = {
+  productCover?: string | null;
   cards: Partial<Record<PhotoChannel, GalleryBase>>;
   groups?: string[][];
   errors?: GalleryLinks;
@@ -208,7 +218,7 @@ export function unifiedPhotoOrder(
   sources: GallerySources,
 ): PhotoOrder {
   const coverRefs = coverPhotoRefs(row.photoCovers, sources, row.hiddenCoverPhotos);
-  if (row.photoOrderEdited) return coverScopedOrder(row.photoOrder || [], coverRefs);
+  const shared = siteCoverRefs([], sources);
   const order: PhotoOrder = [];
   const groups = sources.groups || [];
   const key = (url: string) => groups.find((group) => group.includes(url))?.[0] || url;
@@ -218,10 +228,14 @@ export function unifiedPhotoOrder(
   const add = (url: string, marketplaceOnly: boolean) => {
     url = wbCopies.get(url) || url;
     const id = key(url);
-    if (seen.has(id)) return;
+    if (seen.has(id) || shared.has(url)) return;
     seen.add(id);
     order.push({ url, marketplaceOnly });
   };
+  if (row.photoOrderEdited) {
+    for (const photo of row.photoOrder || []) add(photo.url, photo.marketplaceOnly);
+    return coverScopedOrder(order, coverRefs);
+  }
   if (row.photoOrder) for (const photo of row.photoOrder) add(photo.url, photo.marketplaceOnly);
   else for (const photo of site) add(galleryPhotoRef(photo), false);
   for (const channel of photoChannels) {

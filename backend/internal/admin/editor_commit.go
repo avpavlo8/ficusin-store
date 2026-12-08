@@ -176,8 +176,9 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 			if photo.ExternalURL == "" {
 				continue
 			}
-			if photo.MediaID != 0 || photo.Upload != "" || photo.Source != "" || variant == 0 || variantOrder == nil ||
-				!slices.Contains(*variantOrder, EditorOrderedPhoto{URL: photo.ExternalURL}) {
+			sharedCover := variant == 0 && photo.Primary && Can(actor.Role, PermissionProductsManage)
+			variantPhoto := variant != 0 && variantOrder != nil && slices.Contains(*variantOrder, EditorOrderedPhoto{URL: photo.ExternalURL})
+			if photo.MediaID != 0 || photo.Upload != "" || photo.Source != "" || (!sharedCover && !variantPhoto) {
 				return result, fmt.Errorf("%w: подтвердите импорт фотографии на сайт для выбранного размера", ErrInvalidInput)
 			}
 		}
@@ -188,7 +189,7 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		deletes = append(deletes, remove...)
 		// An explicitly emptied size must not pick up its common gallery again
 		// while excluding the selected marketplace covers later in this commit.
-		if variant != 0 && len(g.Photos) == 0 && selectedCovers != nil {
+		if variant != 0 && len(g.Photos) == 0 && (selectedCovers != nil || len(g.Before) > 0) {
 			_, err := tx.Exec(ctx, `UPDATE product_variants SET site_gallery_explicit=true WHERE id=$2 AND product_id=$1 AND NOT site_gallery_explicit`, id, variant)
 			if err != nil {
 				return result, err
@@ -366,9 +367,9 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 				return nil, err
 			}
 			err = tx.QueryRow(ctx, `SELECT pm.id FROM product_media pm LEFT JOIN media_mirror m ON m.source_url=pm.object_key
-				WHERE pm.product_id=$1 AND pm.variant_id=$2 AND $3 IN (pm.object_key,m.large_url) ORDER BY pm.id LIMIT 1`, product, variant, photo.ExternalURL).Scan(&n)
+				WHERE pm.product_id=$1 AND pm.variant_id IS NOT DISTINCT FROM NULLIF($2::bigint,0) AND $3 IN (pm.object_key,m.large_url) ORDER BY pm.id LIMIT 1`, product, variant, photo.ExternalURL).Scan(&n)
 			if errors.Is(err, pgx.ErrNoRows) {
-				err = tx.QueryRow(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,alt_text) SELECT id,$2,$3,name FROM products WHERE id=$1 RETURNING id`, product, variant, photo.ExternalURL).Scan(&n)
+				err = tx.QueryRow(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,alt_text) SELECT id,NULLIF($2::bigint,0),$3,name FROM products WHERE id=$1 RETURNING id`, product, variant, photo.ExternalURL).Scan(&n)
 			}
 		case photo.Upload != "":
 			var card, large string

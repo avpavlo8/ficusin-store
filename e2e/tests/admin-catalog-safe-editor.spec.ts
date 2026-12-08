@@ -388,9 +388,9 @@ test('@desktop @phone поиск товара в подборку по разм�
 
 test('@desktop @phone unchanged inherited galleries stay shared across saves',async({page})=>{
  const f=await fixture(page,{sharedGalleryPhoto:true});await open(page);const e=await edit(page);
- await expect(e.locator('.editor-photo-item')).toHaveCount(2);await e.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1600');await saveEditor(e);
+ await expect(e.locator('.editor-photo-item')).toHaveCount(1);await e.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1600');await saveEditor(e);
  expect(f.media.filter(row=>row.productId===1)).toHaveLength(2);expect(f.mutations.find(row=>row.path.endsWith('/editor-commit'))?.body.galleries).toEqual([]);
- await e.locator('.editor-variant-card').getByRole('button',{name:/^D17/}).click();await expect(e.locator('.editor-photo-item')).toHaveCount(2);
+ await e.locator('.editor-variant-card').getByRole('button',{name:/^D17/}).click();await expect(e.locator('.editor-photo-item')).toHaveCount(1);
 });
 
 test('@desktop @phone seasonal packaging stays separate and survives reload',async({page})=>{
@@ -952,14 +952,18 @@ for (const reopen of [true,false]) test(`@desktop @phone потеря ответ
  expect(f.updates).toHaveLength(1);expect(new Set(f.mutations.filter(x=>x.path.endsWith('/editor-commit')).map(x=>x.body.saveId)).size).toBe(1);
 });
 
-test('@desktop @phone выбор третьей обложки сохраняет порядок галереи',async({page})=>{
- const f=await fixture(page,{sharedGalleryPhoto:true});f.media.push({id:100002,productId:1,url:'https://gallery.example.test/assets/hero-monstera.webp?third',primary:false,sortOrder:2});
+test('@desktop @phone общая обложка сохраняется отдельно для всех размеров',async({page})=>{
+ const f=await fixture(page,{sharedGalleryPhoto:true,variantGalleryPhoto:true});
  await open(page);const e=await edit(page);const thumbs=e.locator('.editor-photo-thumb');
- await expect(thumbs).toHaveCount(3);const urls=await thumbs.locator('img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')));
- await thumbs.nth(2).press('Enter');await saveEditor(e);await expect(thumbs).toHaveCount(3);
- expect(await thumbs.locator('img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).toEqual([urls[2],urls[0],urls[1]]);
- await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',urls[2]!);
- await e.getByRole('button',{name:'Закрыть редактор',exact:true}).click();await expect(page.locator('tr').filter({has:page.getByRole('link',{name:'Аглаонема Мария',exact:true})}).locator('.catalog-photo-cell img')).toHaveAttribute('src',urls[2]!);
+ const url=f.media.find(row=>row.variantId===10)!.url;
+ await expect(thumbs).toHaveCount(1);await thumbs.first().press('Enter');
+ await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',url);
+ await expect(thumbs).toHaveCount(0);
+ await e.locator('.editor-variant-card').getByRole('button',{name:/^D17/}).click();
+ await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',url);
+ await saveEditor(e);await page.reload();
+ await expect(e.locator('.editor-gallery-cover img')).toHaveAttribute('src',url);
+ expect(f.media.filter(row=>row.productId===1 && row.url===url).map(row=>row.variantId)).toEqual([undefined]);
 });
 
 test('@desktop @phone повтор сохранения после обрыва загружает только неподготовленные фото',async({page})=>{
@@ -979,7 +983,7 @@ test('@desktop @phone повтор сохранения после обрыва 
  await expect(e.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
  expect(f.updates).toHaveLength(0);expect(f.mutations.filter(x=>x.path.endsWith('/editor-commit'))).toHaveLength(0);
  await page.reload();await saveEditor(e);expect(uploads).toEqual(['first.png','second.png','second.png']);
- expect(f.updates[0].body.description).toBe('Текст и обе фотографии');expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['https://gallery.example.test/assets/hero-monstera.webp','first.png','second.png']);
+ expect(f.updates[0].body.description).toBe('Текст и обе фотографии');expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['first.png','second.png']);
 });
 
 test('@desktop @phone после обрыва до записи сохранение повторяет тот же запрос из черновика',async({page})=>{
@@ -1950,16 +1954,16 @@ test('@desktop @phone единая галерея размера собирае�
     importError=false;
     await gallery.getByRole('button',{name:'Перечитать фото площадок'}).click();
   }
-  await expect(rows).toHaveCount(8);
+  await expect(rows).toHaveCount(7);
   const imgUrls=()=>rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')!));
   const order=await imgUrls();
-  expect(order).toContain(photos[0]);
+  expect(order).not.toContain(photos[0]);
   expect(order).toContain(photos[3]);
   expect(order).not.toContain(cards.wb.photos[0]);
   expect(order).not.toContain(coverCopy);
   const thumbnails=rows.locator('.editor-photo-thumb');
   const flags=gallery.getByRole('button',{name:/^Только для МП: фото /});
-  await expect(flags).toHaveCount(8);
+  await expect(flags).toHaveCount(7);
   await expect(gallery.getByRole('button',{name:/^Только для МП: фото /,pressed:true})).toHaveCount(7);
   await expect(gallery.getByRole('checkbox')).toHaveCount(0);
   await expect(gallery.getByRole('button',{name:/^(Сделать фото \d+ обложкой|Переместить фото \d+ (раньше|позже))$/})).toHaveCount(0);
@@ -1977,7 +1981,7 @@ test('@desktop @phone единая галерея размера собирае�
     await expect.poll(imgUrls).toEqual([order[1],order[0],...order.slice(2)]);
     await thumbnails.nth(1).press('Alt+ArrowLeft');
     await expect.poll(imgUrls).toEqual(order);
-    await thumbnails.last().press('Enter');
+    for(let i=order.length-1;i>0;i--) await thumbnails.nth(i).press('Alt+ArrowLeft');
   }
   await expect.poll(imgUrls).toEqual([newCover,...order.slice(0,-1)]);
   const removed=order[2];
@@ -1991,17 +1995,16 @@ test('@desktop @phone единая галерея размера собирае�
   const variant=body.config.variants.find((x:any)=>x.variantId===10);
   expect(variant.photoOrder).toEqual(final.map(url=>({url,marketplaceOnly:url!==photos[0]&&url!==imported})));
   const visible=body.galleries.find((g:any)=>g.variantId===10);
-  expect(visible.photos).toHaveLength(2);
+  expect(visible.photos).toHaveLength(1);
   expect(visible.photos.some((p:any)=>p.externalUrl===imported)).toBe(true);
-  const siteCover=final.find(url=>url===photos[0]||url===imported)!;
-  const flowwowGallery=final.slice(0,6);
-  if(!flowwowGallery.includes(siteCover)) flowwowGallery[5]=siteCover;
+  const siteCover=photos[0];
+  const flowwowGallery=[siteCover,...final].slice(0,6);
   for(const ch of channels){
     const channel=ch==='flowwow'?variant.flowwow:variant.marketplace[ch];
     expect(channel.gallery).toEqual(ch==='flowwow'?flowwowGallery:final.filter(url=>url!==siteCover));
     expect(channel.galleryBase).toEqual(cards[ch]);
   }
-  await expect(rows).toHaveCount(7);
+  await expect(rows).toHaveCount(6);
   expect(await imgUrls()).toEqual(final);
   await expect(flags.nth(final.indexOf(imported))).toHaveAttribute('aria-pressed','false');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',siteCover);
@@ -2016,13 +2019,13 @@ test('@desktop общий список из 18 фото даёт сократи�
   await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',r=>r.fulfill({json:{cards:{ozon:base},errors:{},warnings:[],groups:[]}}));
   await open(page);
   const editor=await edit(page), gallery=editor.locator('#product-media'), rows=gallery.locator('.editor-photo-item');
-  await expect(rows).toHaveCount(18);
+  await expect(rows).toHaveCount(17);
   await gallery.getByRole('button',{name:'Применить общий список',exact:true}).click();
   const save=editor.getByRole('button',{name:'Сохранить',exact:true});
   await save.click();
   await expect(editor.getByRole('alert')).toContainText('15');
   expect(state.mutations.filter(m=>m.path.endsWith('/editor-commit'))).toHaveLength(0);
-  for(let i=18;i>15;i--)await gallery.getByRole('button',{name:new RegExp('^Удалить фото '+i+':')}).click();
+  for(let i=17;i>15;i--)await gallery.getByRole('button',{name:new RegExp('^Удалить фото '+i+':')}).click();
   base.photos=[...photos.slice(0,17),photos[17]+'&updated=1'];
   await save.click();
   await expect(editor.getByRole('alert').first()).toContainText(/изменил|изменен|перечит/i);
@@ -2217,7 +2220,7 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     await expect(rows).toHaveCount(5);
     await chooseCover('Wildberries',5);
     await chooseCover('Ozon',3);
-    await rows.nth(3).locator('.editor-photo-thumb').press('Enter');
+    for(let i=3;i>0;i--) await rows.nth(i).locator('.editor-photo-thumb').press('Alt+ArrowLeft');
     await expect(rows.first().locator('img')).toHaveAttribute('src',photos[3]);
   } else await chooseCover('Wildberries',2);
   const scopeFlag=(n:number)=>gallery.getByRole('button',{name:'Только для МП: фото '+n,exact:true});
@@ -2236,14 +2239,14 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     const common=[photos[3],photos[0],photos[1],photos[2],uploadURL];
     expect(variant.photoOrder.filter((p:{marketplaceOnly:boolean})=>p.marketplaceOnly).map((p:{url:string})=>p.url)).toEqual([photos[2],uploadURL]);
     expect(variant.photoOrder.map((p:{url:string})=>p.url)).toEqual(common);
-    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[0],photos[1],photos[2]]);
-    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[0],photos[1],uploadURL]);
+    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[3],photos[0],photos[1],photos[2]]);
+    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[3],photos[0],photos[1],uploadURL]);
     expect(variant.marketplace.ozon.galleryBase).toEqual(cards.ozon);
     await expect(cover('Ozon')).toContainText('Фото 4');
     await expect(cover('Wildberries')).toContainText('Фото 5');
   } else {
     expect(variant.photoOrder).toBeUndefined();
-    expect(variant.marketplace.wb.gallery).toEqual([photos[1]]);
+    expect(variant.marketplace.wb.gallery).toEqual([photos[1],photos[0]]);
     expect(variant.marketplace.ozon.gallery).toBeUndefined();
     expect(variant.flowwow.gallery).toBeUndefined();
     const wbIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
@@ -2256,7 +2259,7 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     await saveEditor(editor);
     const reset=state.mutations.filter(row=>row.path.endsWith('/editor-commit')).at(-1)!.body.config.variants.find((row:{variantId:number})=>row.variantId===10);
     expect(reset.photoCovers).toEqual({});
-    expect(reset.marketplace.wb.gallery).toEqual([photos[2],photos[1]]);
+    expect(reset.marketplace.wb.gallery).toEqual([photos[0],photos[1]]);
     expect(reset.photoOrder).toBeUndefined();
     const restoredIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
     await expect(scopeFlag(restoredIndex)).toBeEnabled();
@@ -2275,7 +2278,7 @@ test('@desktop ранее сохранённая обложка WB скрыва�
   await open(page);
   const editor=await edit(page),gallery=editor.locator('#product-media');
   await expect(gallery.getByRole('button',{name:'Только для МП: фото 1',exact:true})).toHaveAttribute('aria-pressed','true');
-  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',site.url);
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',state.media.find(item=>item.productId===1&&!item.variantId)!.url);
   await editor.getByLabel('Название товара *',{exact:true}).fill('Аглаонема Мария D11');
   await saveEditor(editor);
   const command=state.mutations.find(row=>row.path.endsWith('/editor-commit'))!.body;
@@ -2286,7 +2289,7 @@ test('@desktop ранее сохранённая обложка WB скрыва�
   await expect(gallery.getByRole('button',{name:'Обложка Wildberries',exact:true})).toContainText('Фото 1');
 });
 
-test('@desktop @phone единственная унаследованная обложка МП скрыта на сайте и остаётся доступной в редакторе',async({page})=>{
+test('@desktop @phone общая обложка сайта исключена из выбора обложек МП',async({page})=>{
   const state=await fixture(page);
   const photo=state.media.find(item=>item.productId===1)!.url;
   const cards={ozon:{productId:'9002',offerId:'OZ-D11',photos:[photo]}};
@@ -2298,25 +2301,12 @@ test('@desktop @phone единственная унаследованная об
   }}));
   await open(page);
   const editor=await edit(page),gallery=editor.locator('#product-media');
-  await gallery.getByRole('button',{name:'Обложка Ozon',exact:true}).click();
-  const option=gallery.getByRole('button',{name:'Обложка Ozon: фото 1',exact:true});
-  await expect(option).toBeDisabled();
-  const flag=gallery.getByRole('button',{name:'Только для МП: фото 1',exact:true});
-  await flag.click();
-  await option.click();
-  await expect(flag).toHaveAttribute('aria-pressed','true');
-  await expect(gallery.locator('.editor-gallery-cover img')).toHaveCount(0);
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',photo);
+  await expect(gallery.locator('.editor-photo-thumb')).toHaveCount(0);
+  await expect(gallery.getByRole('button',{name:'Обложка Ozon',exact:true})).toHaveCount(0);
   await saveEditor(editor);
   const command=state.mutations.find(row=>row.path.endsWith('/editor-commit'))!.body;
-  expect(command.galleries.some((g:any)=>g.variantId===10&&g.photos.length===0)).toBe(true);
-  expect(command.galleries.some((g:any)=>g.variantId===11)).toBe(false);
-  const variant=command.config.variants.find((v:any)=>v.variantId===10);
-  expect(variant.photoCovers).toEqual({ozon:photo});
-  expect(variant.marketplace.ozon.gallery).toEqual([photo]);
-  await expect(flag).toBeDisabled();
-  await expect(flag).toHaveAttribute('aria-pressed','true');
-  await expect(gallery.locator('.editor-gallery-cover img')).toHaveCount(0);
-  await expect(gallery.locator('.editor-photo-thumb img')).toHaveAttribute('src',photo);
+  expect(command.galleries).toEqual([]);
 });
 
 
@@ -2364,7 +2354,7 @@ for (const existing of [true, false]) test(`@desktop @phone отмена изм�
 
 test('@desktop @phone восстановление галереи WB перечитывает слоты перед подтверждением сохранённых фото', async ({page}) => {
   const state = await fixture(page);
-  const desired = state.media[0].url;
+  const desired = state.media[0].url+"?wb-copy=1";
   const slot = 'https://basket-01.wbbasket.ru/big/1.webp';
   const base = {productId:'716',offerId:'891-D11',photos:[slot],photoSources:[desired+'?original']};
   const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
