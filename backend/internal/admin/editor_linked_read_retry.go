@@ -31,6 +31,18 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 		p.Stage = ce.WBLinkedGalleryReadback
 		return p, true
 	}
+	if channel == "flowwow" && (p.Stage == ce.GalleryConflictStage || p.Stage == ce.FlowwowRetrySavedGallery) {
+		stopped := p.Stage == ce.GalleryConflictStage && status == "needs_attention" && message == ce.FlowwowUnknownCover
+		locked := p.Stage == ce.FlowwowRetrySavedGallery && status == "failed" && strings.HasPrefix(message, flowwowLockedProducts)
+		if (!stopped && !locked) || p.Ambiguous || p.CreateAttempted ||
+			p.ReapplyPayload || p.PhotoCount != nil || len(p.PhotoWrite) != 0 || p.PhotoOrderRepairUsed ||
+			r.PackagingOnly || r.ProcurementMeasurements || r.Price != nil || p.IDs.ProductID != remote ||
+			p.IDs.OfferID != offer || !ce.FrozenFlowwowGallery(r, p.IDs) {
+			return p, false
+		}
+		p.Stage = ce.FlowwowRetrySavedGallery
+		return p, true
+	}
 	locked := status == "failed" && (message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — "))
 	stoppedGallery := stoppedFlowwowGalleryRead(status, message, p)
 	if channel != "flowwow" || (!locked && !stoppedGallery) || stoppedGallery && len(ce.FlowwowSubmittedGallery(r, p)) == 0 {

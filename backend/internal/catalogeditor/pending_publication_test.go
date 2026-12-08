@@ -82,3 +82,25 @@ func TestPendingWBGalleryRevisionRequiresNewSelectionOnSameCard(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingOzonGalleryCanFollowSkippedUpdateOnSameCard(t *testing.T) {
+	oldPhotos, newPhotos := []string{"old-photo"}, []string{"new-photo"}
+	old := Request{ProductID: 11, VariantID: 12, Action: "update", ExistingID: "seller", Barcode: "2000000000015", Marketplace: Marketplace{Article: "seller"}, Channel: Channel{Gallery: &oldPhotos}}
+	receipt := Progress{Stage: OzonImportSkipped, IDs: RemoteIDs{ProductID: "321", OfferID: "seller"}}
+	next := old
+	next.Images = newPhotos
+	next.Channel.Gallery = &newPhotos
+	next.Channel.GalleryBase = &GalleryBaseline{ProductID: "321", OfferID: "seller", Photos: oldPhotos}
+	if _, ok := PendingPublicationProgress("ozon", "needs_attention", old, next, receipt); !ok {
+		t.Fatal("terminal skipped update blocked an explicit newer gallery for the same card")
+	}
+	poll := receipt
+	poll.Stage = "ozon-poll"
+	if _, ok := PendingPublicationProgress("ozon", "needs_attention", old, next, poll); ok {
+		t.Fatal("unknown import result released the pending gallery")
+	}
+	next.Channel.GalleryBase.ProductID = "322"
+	if _, ok := PendingPublicationProgress("ozon", "needs_attention", old, next, receipt); ok {
+		t.Fatal("pending gallery targeted a different card")
+	}
+}

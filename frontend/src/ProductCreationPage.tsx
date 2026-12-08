@@ -3475,7 +3475,11 @@ export function ProductCreationPage({
                           >
                             {status.channel === "saby"
                               ? "Повторить обмен с СБИС"
-                              : "Повторить проверку"}
+                              : status.channel === "flowwow" &&
+                                  (status.stage === "gallery-conflict" ||
+                                    status.stage === "flowwow-retry-saved-gallery")
+                                ? "Повторить обновление Flowwow"
+                                : "Повторить проверку"}
                           </button>
                         </>
                       )}

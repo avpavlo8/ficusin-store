@@ -149,11 +149,11 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		CASE WHEN channel IN ('wb','flowwow') THEN progress->'photoWrite' END, pending_payload IS NOT NULL
 	FROM (
 		SELECT p.*, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
-			(p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND p.progress->>'stage'='verify') OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
+			(p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND (p.progress->>'stage'='verify' OR p.status='needs_attention' AND p.progress->>'stage'='gallery-conflict' AND p.pending_payload IS NULL AND p.message=$3)) OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
 		FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id
         LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
 		WHERE v.product_id=$1 AND v.archived_at IS NULL
-	) pub ORDER BY variant_id,channel`, productID, legacySabyMessage)
+	) pub ORDER BY variant_id,channel`, productID, legacySabyMessage, catalogeditor.FlowwowUnknownCover)
 	if err != nil {
 		return view, err
 	}

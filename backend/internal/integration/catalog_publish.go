@@ -1107,7 +1107,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 		}
 		return result("queued", "Данные отправлены. Площадка обрабатывает карточку.")
-	case "ozon-poll", "ozon-check-rejected":
+	case "ozon-poll", "ozon-check-rejected", ce.OzonImportSkipped:
 		var out struct {
 			Result struct {
 				Items []struct {
@@ -1126,6 +1126,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if e := p.read(ctx, ch, "/v1/product/import/info", map[string]any{"task_id": s.TaskID}, &out); e != nil {
 			return ce.Result{}, e
 		}
+		canVerifyLinkedUpdate := (s.Stage == "ozon-poll" || s.Stage == ce.OzonImportSkipped) && r.Action == "updating" && s.UpdateRequest != nil &&
+			(s.IDs.IsCreated == nil || *s.IDs.IsCreated) &&
+			!s.ReapplyPayload && !r.PackagingOnly && !r.ProcurementMeasurements && r.Price == nil
 		taskReported := false
 		for _, v := range out.Result.Items {
 			if v.Offer != r.SellerArticle(ch) {
@@ -1139,6 +1142,13 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 			if v.Status == "failed" {
 				return ozonImportRejected(r, s, errors.New("Ozon отклонил импорт"))
+			}
+			if v.Status == "skipped" {
+				if canVerifyLinkedUpdate && v.ProductID > 0 && strconv.FormatInt(v.ProductID, 10) == s.IDs.ProductID {
+					s.Stage = ce.OzonImportSkipped
+					return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+				}
+				return result("needs_attention", fmt.Sprintf("Ozon пропустил импорт №%d. Проверьте связь и данные карточки.", s.TaskID))
 			}
 			if v.Status == "imported" && v.ProductID > 0 {
 				s.IDs.ProductID = strconv.FormatInt(v.ProductID, 10)
@@ -1154,9 +1164,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		s.Checks++
 		if s.Checks > ce.OzonImportPollLimit {
-			if !taskReported && s.Stage == "ozon-poll" && r.Action == "updating" && s.UpdateRequest != nil &&
-				(s.IDs.IsCreated == nil || *s.IDs.IsCreated) &&
-				!s.ReapplyPayload && !r.PackagingOnly && !r.ProcurementMeasurements && r.Price == nil {
+			if !taskReported && canVerifyLinkedUpdate {
 				// For an existing card the live content can confirm the result
 				// even when Ozon no longer reports the import task.
 				return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
