@@ -1993,15 +1993,18 @@ test('@desktop @phone единая галерея размера собирае�
   const visible=body.galleries.find((g:any)=>g.variantId===10);
   expect(visible.photos).toHaveLength(2);
   expect(visible.photos.some((p:any)=>p.externalUrl===imported)).toBe(true);
+  const siteCover=final.find(url=>url===photos[0]||url===imported)!;
+  const flowwowGallery=final.slice(0,6);
+  if(!flowwowGallery.includes(siteCover)) flowwowGallery[5]=siteCover;
   for(const ch of channels){
     const channel=ch==='flowwow'?variant.flowwow:variant.marketplace[ch];
-    expect(channel.gallery).toEqual(ch==='flowwow'?final.slice(0,6):final);
+    expect(channel.gallery).toEqual(ch==='flowwow'?flowwowGallery:final.filter(url=>url!==siteCover));
     expect(channel.galleryBase).toEqual(cards[ch]);
   }
   await expect(rows).toHaveCount(7);
   expect(await imgUrls()).toEqual(final);
   await expect(flags.nth(final.indexOf(imported))).toHaveAttribute('aria-pressed','false');
-  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',final.find(url=>url===photos[0]||url===imported)!);
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',siteCover);
 });
 
 test('@desktop общий список из 18 фото даёт сократить выбор для Ozon и защищает внешние изменения', async({page})=>{
