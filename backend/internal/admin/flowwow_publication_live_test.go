@@ -320,7 +320,7 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'`, id).Scan(&sb); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(fw.Images, editorOrderedURLs(&photos, false)[:6]) || len(sb.Images) != 0 {
+		if !slices.Equal(fw.Images, editorOrderedURLs(&photos, false)[:6]) || !slices.Equal(sb.Images, []string{"https://images.example.test/flowwow.jpg"}) {
 			t.Fatalf("incorrect projection Flowwow=%v Saby=%v", fw.Images, sb.Images)
 		}
 		var explicit bool
