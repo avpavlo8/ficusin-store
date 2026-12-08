@@ -2233,14 +2233,14 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     const common=[photos[3],photos[0],photos[1],photos[2],uploadURL];
     expect(variant.photoOrder.filter((p:{marketplaceOnly:boolean})=>p.marketplaceOnly).map((p:{url:string})=>p.url)).toEqual([photos[2],uploadURL]);
     expect(variant.photoOrder.map((p:{url:string})=>p.url)).toEqual(common);
-    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[3],photos[0],photos[1],photos[2]]);
-    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[3],photos[0],photos[1],uploadURL]);
+    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[0],photos[1],photos[2]]);
+    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[0],photos[1],uploadURL]);
     expect(variant.marketplace.ozon.galleryBase).toEqual(cards.ozon);
     await expect(cover('Ozon')).toContainText('Фото 4');
     await expect(cover('Wildberries')).toContainText('Фото 5');
   } else {
     expect(variant.photoOrder).toBeUndefined();
-    expect(variant.marketplace.wb.gallery).toEqual([photos[1],photos[0]]);
+    expect(variant.marketplace.wb.gallery).toEqual([photos[1]]);
     expect(variant.marketplace.ozon.gallery).toBeUndefined();
     expect(variant.flowwow.gallery).toBeUndefined();
     const wbIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
@@ -2253,7 +2253,7 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     await saveEditor(editor);
     const reset=state.mutations.filter(row=>row.path.endsWith('/editor-commit')).at(-1)!.body.config.variants.find((row:{variantId:number})=>row.variantId===10);
     expect(reset.photoCovers).toEqual({});
-    expect(reset.marketplace.wb.gallery).toEqual([photos[0],photos[1]]);
+    expect(reset.marketplace.wb.gallery).toEqual([photos[2],photos[1]]);
     expect(reset.photoOrder).toBeUndefined();
     const restoredIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
     await expect(scopeFlag(restoredIndex)).toBeEnabled();
@@ -2296,8 +2296,11 @@ test('@desktop @phone единственная унаследованная об
   await open(page);
   const editor=await edit(page),gallery=editor.locator('#product-media');
   await gallery.getByRole('button',{name:'Обложка Ozon',exact:true}).click();
-  await gallery.getByRole('button',{name:'Обложка Ozon: фото 1',exact:true}).click();
+  const option=gallery.getByRole('button',{name:'Обложка Ozon: фото 1',exact:true});
+  await expect(option).toBeDisabled();
   const flag=gallery.getByRole('button',{name:'Только для МП: фото 1',exact:true});
+  await flag.click();
+  await option.click();
   await expect(flag).toHaveAttribute('aria-pressed','true');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveCount(0);
   await saveEditor(editor);
@@ -2363,7 +2366,7 @@ test('@desktop @phone восстановление галереи WB переч�
   const base = {productId:'716',offerId:'891-D11',photos:[slot],photoSources:[desired+'?original']};
   const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
   const wb = {...blank,category:{id:'6627',name:'Комнатные растения'},article:base.offerId, existingId:base.productId, gallery:[desired],galleryBase:base, mode:'link'};
-  const plan = {variants:[{variantId:10,photoOrder:[{url:desired,marketplaceOnly:false}],marketplace:{article:"",name:"",description:"",brand:"",model:"",tnved:"",units:1,ozon:blank,wb}}]};
+  const plan = {variants:[{variantId:10,photoOrder:[{url:desired,marketplaceOnly:true}],marketplace:{article:"",name:"",description:"",brand:"",model:"",tnved:"",units:1,ozon:blank,wb}}]};
   let current = desired+'?refresh1';
   await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
     config:plan,links:{10:{wb:base.productId}},articles:{10:{wb:base.offerId}},barcodes:{},publicationMode:'live',

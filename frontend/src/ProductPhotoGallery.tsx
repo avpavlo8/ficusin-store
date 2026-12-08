@@ -131,6 +131,9 @@ export function ProductPhotoGallery({
   const touch = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
   const [choosing, choose] = useState<CoverChannel | null>(null);
   const photos = items;
+  const firstMarketplacePhoto = photos.find(
+    (photo) => photo.id !== cover?.id && photo.type.startsWith("image/"),
+  );
   const fixedCovers = new Set(Object.values(covers || {}));
   const chooseCover = (ref: string) => {
     if (!choosing || locked) return;
@@ -305,9 +308,8 @@ export function ProductPhotoGallery({
       </div>
       {marketplaceOnly && (
         <p className="editor-secondary">
-          Перетащите фото, чтобы изменить порядок. Логотип «Фикусина» — фото видно на сайте и МП,
-          перечёркнутый — только на МП. Обложки, выбранные для Ozon и Wildberries, скрыты на сайте и
-          в СБИС. Flowwow получит первые 6 фото.
+          Перетащите фото, чтобы изменить порядок. Перечёркнутый логотип «Фикусина» оставляет фото
+          только на маркетплейсах. Обложка сайта используется на сайте, в СБИС и Flowwow.
         </p>
       )}
       {onChannelCover && photos.some((item) => item.type.startsWith("image/")) && (
@@ -396,12 +398,20 @@ export function ProductPhotoGallery({
               }
               aria-pressed={
                 choosing
-                  ? (covers?.[choosing] || (photos[0] && galleryPhotoRef(photos[0]))) ===
+                  ? (covers?.[choosing] ||
+                      (firstMarketplacePhoto && galleryPhotoRef(firstMarketplacePhoto))) ===
                     galleryPhotoRef(item)
                   : undefined
               }
               onClick={() => choosing && chooseCover(galleryPhotoRef(item))}
-              disabled={locked || (!!choosing && !item.type.startsWith("image/"))}
+              title={
+                choosing && item.id === cover?.id
+                  ? "Обложка сайта доступна на сайте, в СБИС и Flowwow"
+                  : undefined
+              }
+              disabled={
+                locked || (!!choosing && (item.id === cover?.id || !item.type.startsWith("image/")))
+              }
               onDragStart={(event) => start(event, item.id)}
               onDragEnd={cleanup}
               onPointerDown={(event) => !choosing && pointerDown(event, item.id)}

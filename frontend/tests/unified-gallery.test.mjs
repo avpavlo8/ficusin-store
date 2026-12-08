@@ -140,8 +140,8 @@ test("independent covers promote exactly one photo and follow the common order a
   assert.equal(remainingPhotoCovers(undefined, order), undefined);
   const draft = { ...row, photoOrder: order, photoCovers: covers };
   const cards = {
-    wb: { ...card(["slot1", "slot2", "slot3"]), photoSources: ["exclusive", "site", "second"] },
-    ozon: card(["second", "site", "exclusive"]),
+    wb: { ...card(["slot1", "slot2", "slot3"]), photoSources: ["exclusive", "second"] },
+    ozon: card(["second", "exclusive"]),
     flowwow: card(urls),
   };
   assert.equal(needsCommonPhotoOrder(draft, order, { cards }), false);
@@ -159,10 +159,9 @@ test("choosing a legacy card cover keeps its other photos and de-duplicates equi
     exclusive("other-channel"),
   ];
   assert.deepEqual(coverEditGallery(row, "wb", order, source, "shared"), ["shared", "immutable"]);
-  assert.deepEqual(coverEditGallery(row, "wb", order, source), ["site", "immutable", "shared"]);
+  assert.deepEqual(coverEditGallery(row, "wb", order, source), ["shared", "immutable"]);
   assert.deepEqual(coverEditGallery(row, "ozon", order, { cards: {} }, "immutable"), [
     "immutable",
-    "site",
     "shared",
     "other-channel",
   ]);

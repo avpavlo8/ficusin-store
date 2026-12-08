@@ -1,4 +1,9 @@
-import { galleryPhoto, galleryPhotoRef, type GalleryBase } from "./marketplaceGallery.ts";
+import {
+  galleryLimits,
+  galleryPhoto,
+  galleryPhotoRef,
+  type GalleryBase,
+} from "./marketplaceGallery.ts";
 import type { DraftMedia, DraftVariant } from "./productCreationDraft";
 
 export const photoChannels = ["ozon", "wb", "flowwow"] as const;
@@ -8,6 +13,31 @@ export type CoverChannel = "ozon" | "wb";
 export type PhotoCovers = Partial<Record<CoverChannel, string>>;
 export function coverFirst(urls: string[], cover?: string) {
   return cover ? [cover, ...urls.filter((url) => url !== cover)] : urls;
+}
+
+export function siteCoverRefs(order: PhotoOrder, sources?: GallerySources) {
+  const cover = order.find((photo) => !photo.marketplaceOnly)?.url;
+  return coverPhotoRefs(undefined, sources, cover ? [cover] : []);
+}
+
+export function channelPhotoOrder(
+  order: PhotoOrder,
+  channel: PhotoChannel,
+  cover?: string,
+  sources?: GallerySources,
+) {
+  if (channel === "flowwow") {
+    const limit = galleryLimits.flowwow;
+    const siteCover = order.findIndex((photo) => !photo.marketplaceOnly);
+    return (
+      siteCover >= limit ? [...order.slice(0, limit - 1), order[siteCover]] : order.slice(0, limit)
+    ).map((photo) => photo.url);
+  }
+  const excluded = siteCoverRefs(order, sources);
+  return coverFirst(
+    order.map((photo) => photo.url).filter((url) => !excluded.has(url)),
+    cover && !excluded.has(cover) ? cover : undefined,
+  );
 }
 
 export function remainingPhotoCovers(covers: PhotoCovers | undefined, order: PhotoOrder) {
@@ -78,14 +108,12 @@ export function coverEditGallery(
     const source = wbCopies?.get(url) || url;
     return common.find((ref) => ref === source || group(source)?.includes(ref)) || source;
   };
-  return coverFirst(
-    row.photoOrder
-      ? row.photoOrder.map((p) => p.url)
-      : !channelPhotos
-        ? common
-        : [...new Set(channelPhotos.map(canonical))],
-    cover || common[0],
-  );
+  const excluded = siteCoverRefs(order, sources);
+  const eligible = (
+    row.photoOrder || !channelPhotos ? common : [...new Set(channelPhotos.map(canonical))]
+  ).filter((url) => !excluded.has(url));
+  const wanted = cover || common.find((url) => !excluded.has(url));
+  return coverFirst(eligible, wanted && !excluded.has(wanted) ? wanted : undefined);
 }
 export type GalleryLinks = Partial<Record<PhotoChannel, string>>;
 export type GallerySources = {
@@ -252,9 +280,12 @@ export function needsCommonPhotoOrder(
     const base = sources.cards[channel];
     if (!base) return false;
     if (!row.photoOrder) return order.length > 0;
-    const wanted = order.map((p) => p.url);
-    const target =
-      channel === "flowwow" ? wanted.slice(0, 6) : coverFirst(wanted, row.photoCovers?.[channel]);
+    const target = channelPhotoOrder(
+      order,
+      channel,
+      channel === "flowwow" ? undefined : row.photoCovers?.[channel],
+      sources,
+    );
     return JSON.stringify(keys(base.photoSources || base.photos)) !== JSON.stringify(keys(target));
   });
 }

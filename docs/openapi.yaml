@@ -8704,7 +8704,7 @@ components:
             ozon: { type: string, format: uri }
             wb: { type: string, format: uri }
         photoOrder:
-          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. The first six are available to Flowwow.
+          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. Ozon and Wildberries exclude the first storefront-visible photo. Flowwow receives up to six photos including the first storefront-visible photo.
           type: array
           maxItems: 500
           items:

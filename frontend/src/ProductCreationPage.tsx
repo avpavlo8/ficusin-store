@@ -2,7 +2,8 @@ import { projectMarketplaceTexts } from "./marketplaceTexts";
 import { readGallerySources } from "./readGallerySources";
 import {
   photoChannels,
-  coverFirst,
+  channelPhotoOrder,
+  siteCoverRefs,
   coverPhotoRefs,
   displayedPhotoCovers,
   coverScopedOrder,
@@ -1138,12 +1139,16 @@ export function ProductCreationPage({
   );
   const liveWB = sources.cards.wb;
   const savedWB = variant.marketplace.wb?.galleryBase;
+  const order = unifiedPhotoOrder(
+    siteGallery.filter((p) => p.type.startsWith("image/")),
+    variant,
+    sources,
+  );
+  const siteCover = siteCoverRefs(order, sources);
+  const channelCount = order.filter((photo) => !siteCover.has(photo.url)).length;
   const wbSelection = variant.photoOrder
-    ? coverFirst(
-        variant.photoOrder.map((photo) => photo.url),
-        variant.photoCovers?.wb,
-      )
-    : variant.marketplace.wb?.gallery;
+    ? channelPhotoOrder(variant.photoOrder, "wb", variant.photoCovers?.wb, sources)
+    : variant.marketplace.wb?.gallery?.filter((url) => !siteCover.has(url));
   const canConfirmWB =
     canManage &&
     !variant.photoOrderEdited &&
@@ -1160,11 +1165,6 @@ export function ProductCreationPage({
         savedWB.photos.includes(url) && url !== savedWB.photoSources?.[savedWB.photos.indexOf(url)],
     ) &&
     !sameGalleryBases({ wb: savedWB }, { wb: liveWB });
-  const order = unifiedPhotoOrder(
-    siteGallery.filter((p) => p.type.startsWith("image/")),
-    variant,
-    sources,
-  );
   const siteVideos = siteGallery.filter((p) => p.type.startsWith("video/"));
   const gallery = canManage ? [...orderMedia(order, siteGallery), ...siteVideos] : siteGallery;
   const countWarning = (["ozon", "wb"] as const)
@@ -1173,12 +1173,12 @@ export function ProductCreationPage({
       return (
         !ch.publicationPaused &&
         (ch.enabled || ch.mode === "link" || (links[channel] && links[channel] !== "!ambiguous")) &&
-        order.length > galleryLimits[channel]
+        channelCount > galleryLimits[channel]
       );
     })
     .map(
       (channel) =>
-        `Для ${photoChannelNames[channel]} оставьте не более ${galleryLimits[channel]} фото. Сейчас в списке ${order.length}.`,
+        `Для ${photoChannelNames[channel]} оставьте не более ${galleryLimits[channel]} фото. Сейчас в списке ${channelCount}.`,
     )
     .join(" ");
   const displayedCovers = displayedPhotoCovers(variant.photoCovers, order, sources);
@@ -1834,7 +1834,7 @@ export function ProductCreationPage({
           row.id === latest.current.selectedVariantId ? read?.data : undefined,
           row.hiddenCoverPhotos,
         );
-      const projection = new Map<string, { order: PhotoOrder; cards: GallerySources["cards"] }>();
+      const projection = new Map<string, GallerySources & { order: PhotoOrder }>();
       await prepareGallery(0, latest.current.media, serverMedia.current);
       for (const row of variants) {
         if (row.archived || row.removePending) continue;
@@ -1898,7 +1898,7 @@ export function ProductCreationPage({
               url: await absolutePhotoURL(item),
               marketplaceOnly: selected[i].marketplaceOnly,
             });
-          projection.set(row.id, { order: urls, cards: live.cards });
+          projection.set(row.id, { ...live, order: urls });
           const visible = items.filter((_, i) => !selected[i].marketplaceOnly);
           const videos = sourceMedia.filter((item) => item.type.startsWith("video/"));
           await prepareGallery(
@@ -2015,11 +2015,20 @@ export function ProductCreationPage({
                 (links[channel] && links[channel] !== "!ambiguous")) &&
               (changed || !ch.gallery)
             ) {
-              const urls = row.photoOrder.map((p) => p.url);
-              ch.gallery =
-                channel === "flowwow"
-                  ? urls.slice(0, galleryLimits.flowwow)
-                  : coverFirst(urls, row.photoCovers?.[channel]);
+              const gallery = channelPhotoOrder(
+                row.photoOrder,
+                channel,
+                channel === "flowwow" ? undefined : row.photoCovers?.[channel],
+                changed,
+              );
+              if (channel !== "flowwow" && gallery.length === 0) {
+                if (changed || (!links[channel] && ch.mode !== "link"))
+                  throw new Error(
+                    `Добавьте фото для ${photoChannelNames[channel]} помимо обложки сайта.`,
+                  );
+                continue;
+              }
+              ch.gallery = gallery;
               if (changed) ch.galleryBase = changed.cards[channel];
               if (changed && channel !== "flowwow" && ch.galleryBase)
                 row.marketplace[channel].updateLinkedContent = true;
@@ -2733,6 +2742,7 @@ export function ProductCreationPage({
             onChannelCover={
               canManage
                 ? (channel: CoverChannel, ref: string) => {
+                    if (siteCover.has(ref)) return false;
                     if (
                       ref &&
                       variant.photoOrder &&

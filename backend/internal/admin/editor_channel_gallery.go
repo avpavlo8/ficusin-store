@@ -43,6 +43,14 @@ func (v *EditorVariantPlan) markMarketplaceCovers() {
 	v.PhotoOrder = &order
 }
 
+func excludesSiteCover(channel string) bool { return channel == "wb" || channel == "ozon" }
+
+func withoutSiteCover(photos, aliases []string) []string {
+	return slices.DeleteFunc(slices.Clone(photos), func(photo string) bool {
+		return slices.Contains(aliases, photo)
+	})
+}
+
 // Keep the relative order of every non-cover photo, including marketplace-only
 // images. The editor's common order and other channels remain independent.
 func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) *[]string {
@@ -51,6 +59,19 @@ func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) 
 		urls := editorOrderedURLs(v.PhotoOrder, channel == "saby")
 		if channel == "saby" {
 			urls = slices.DeleteFunc(urls, v.isMarketplaceCover)
+		}
+		for _, photo := range *v.PhotoOrder {
+			if photo.MarketplaceOnly || v.isMarketplaceCover(photo.URL) {
+				continue
+			}
+			if excludesSiteCover(channel) {
+				urls = withoutSiteCover(urls, []string{photo.URL})
+			}
+			if channel == "flowwow" && len(urls) > ce.FlowwowGalleryLimit &&
+				!slices.Contains(urls[:ce.FlowwowGalleryLimit], photo.URL) {
+				urls[ce.FlowwowGalleryLimit-1] = photo.URL
+			}
+			break
 		}
 		if channel == "flowwow" && len(urls) > ce.FlowwowGalleryLimit {
 			urls = urls[:ce.FlowwowGalleryLimit]
@@ -106,7 +127,11 @@ func inheritEditorChannelGalleries(next *EditorPlan, saved EditorPlan) {
 					continue
 				}
 				ch := v.galleryChannel(channel)
-				gallery := v.publicationGallery(channel, *ch)
+				gallery := ch.Gallery
+				if v.PhotoOrder != nil {
+					urls := editorOrderedURLs(v.PhotoOrder, false)
+					gallery = &urls
+				}
 				if gallery == nil || !slices.Contains(*gallery, cover) {
 					continue
 				}

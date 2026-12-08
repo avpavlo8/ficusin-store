@@ -16,8 +16,8 @@ func TestEditorMarketplacePhotoCovers(t *testing.T) {
 			t.Fatalf("%s expected %v, got %v", channel, want, got)
 		}
 	}
-	check("wb", b, a, c)
-	check("ozon", c, a, b)
+	check("wb", b, c)
+	check("ozon", c, b)
 	check("flowwow", a, b, c)
 	check("saby", a)
 	v.markMarketplaceCovers()
@@ -63,5 +63,32 @@ func TestEditorMarketplacePhotoCovers(t *testing.T) {
 	check("wb", b, c)
 	if v.publicationGallery("ozon", v.Marketplace.Ozon) != nil || !slices.Equal(own, []string{c, b}) {
 		t.Fatal("legacy gallery mutated")
+	}
+}
+
+func TestMarketplacesReserveSiteCover(t *testing.T) {
+	order := []EditorOrderedPhoto{
+		{URL: "one", MarketplaceOnly: true}, {URL: "two", MarketplaceOnly: true},
+		{URL: "three", MarketplaceOnly: true}, {URL: "four", MarketplaceOnly: true},
+		{URL: "five", MarketplaceOnly: true}, {URL: "six", MarketplaceOnly: true},
+		{URL: "site"}, {URL: "after"},
+	}
+	variant := EditorVariantPlan{PhotoOrder: &order}
+	for _, channel := range []string{"wb", "ozon", "flowwow", "saby"} {
+		got := *variant.publicationGallery(channel, EditorChannel{})
+		switch channel {
+		case "wb", "ozon":
+			if slices.Contains(got, "site") || !slices.Contains(got, "after") || len(got) != 7 {
+				t.Fatalf("%s gallery = %v", channel, got)
+			}
+		case "flowwow":
+			if !slices.Equal(got, []string{"one", "two", "three", "four", "five", "site"}) {
+				t.Fatalf("Flowwow gallery = %v", got)
+			}
+		case "saby":
+			if !slices.Equal(got, []string{"site", "after"}) {
+				t.Fatalf("Saby gallery = %v", got)
+			}
+		}
 	}
 }
