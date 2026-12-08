@@ -27,7 +27,8 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 	matcher := p.galleryMatcher(channel)
 	var changes catalogGalleryChanges
 	var added []string
-	if len(s.WBSubmittedPhotos) > 0 && channel == "wb" || r.Channel.Gallery != nil && !r.PreserveChannelGallery {
+	if len(s.WBSubmittedPhotos) > 0 && channel == "wb" || r.Channel.Gallery != nil && !r.PreserveChannelGallery ||
+		channel == "ozon" && s.PhotoCount != nil {
 		issue, err := publicationPhotoIssue(ctx, matcher, r, ids.Gallery.Photos, s)
 		if err != nil {
 			return ce.Result{Progress: s}, err
@@ -35,7 +36,8 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 		if issue != "" {
 			return result("needs_attention", issue+". Проверьте галерею перед новой отправкой.")
 		}
-	} else if !r.PreserveChannelGallery {
+	}
+	if !r.PreserveChannelGallery && r.Channel.Gallery == nil && (channel != "wb" || len(s.WBSubmittedPhotos) == 0) {
 		_, added = catalogSitePhotoDelta(s.SitePhotos, r.Images)
 		changes, err = matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images)
 		if err != nil {
@@ -55,9 +57,13 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 		if s.UpdateRequest == nil || len(changes.Added)+len(changes.Removed) > 0 {
 			return result("needs_attention", "Ozon пока не подтвердил результат предыдущего импорта.")
 		}
-		live, _, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: s.IDs.OfferID})
+		live, target, err := p.hydrateCatalogUpdate(ctx, channel, ce.Request{ExistingID: s.IDs.OfferID})
 		if err != nil {
 			return ce.Result{Progress: s}, err
+		}
+		if target.ProductID != s.IDs.ProductID || target.OfferID != s.IDs.OfferID ||
+			(s.IDs.Barcode != "" && target.Barcode != s.IDs.Barcode) {
+			return result("needs_attention", "Ozon пока не подтвердил прежнюю связь с карточкой.")
 		}
 		want := *s.UpdateRequest
 		name, description := catalogContent(want)

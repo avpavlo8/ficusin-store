@@ -1126,10 +1126,12 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if e := p.read(ctx, ch, "/v1/product/import/info", map[string]any{"task_id": s.TaskID}, &out); e != nil {
 			return ce.Result{}, e
 		}
+		taskReported := false
 		for _, v := range out.Result.Items {
 			if v.Offer != r.SellerArticle(ch) {
 				continue
 			}
+			taskReported = true
 			for _, e := range v.Errors {
 				if e.Level != "warning" {
 					return ozonImportRejected(r, s, fmt.Errorf("Ozon: %s: %s", e.Code, safeRemoteMessage(firstNonEmpty(e.Description, e.Message))))
@@ -1151,7 +1153,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			}
 		}
 		s.Checks++
-		if s.Checks > 90 {
+		if s.Checks > ce.OzonImportPollLimit {
+			if !taskReported && s.Stage == "ozon-poll" && r.Action == "updating" && s.UpdateRequest != nil &&
+				(s.IDs.IsCreated == nil || *s.IDs.IsCreated) &&
+				!s.ReapplyPayload && !r.PackagingOnly && !r.ProcurementMeasurements && r.Price == nil {
+				// For an existing card the live content can confirm the result
+				// even when Ozon no longer reports the import task.
+				return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+			}
 			return result("needs_attention", fmt.Sprintf("Ozon ещё не подтвердил задание №%d по артикулу %s после %d проверок.", s.TaskID, r.SellerArticle(ch), s.Checks))
 		}
 		return result("queued", "Ожидаем результат задания Ozon.")

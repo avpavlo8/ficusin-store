@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -59,6 +61,63 @@ func TestEditorSaveReadbackConfirmsMatchingWBAndOzonWithoutWritingAgain(t *testi
 				}
 			}
 		})
+	}
+}
+
+func TestOzonPollingTimeoutChecksLinkedCardWithoutResending(t *testing.T) {
+	p := NewMockCatalog()
+	r := cardFixture("ozon")
+	var progress ce.Progress
+	for range 20 {
+		result, err := p.Advance(t.Context(), "ozon", r, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress = result.Progress
+		if result.Status == "created" {
+			break
+		}
+	}
+	snapshot, ids, err := p.hydrateCatalogUpdate(t.Context(), "ozon", ce.Request{ExistingID: progress.IDs.OfferID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Action = "updating"
+	snapshot.ExistingID = ids.OfferID
+	snapshot.Images = ids.Gallery.Photos
+	r.Action, r.ExistingID = "update", ids.OfferID
+	pollBody := `{"result":{"items":[]}}`
+	transport := p.Executor.client.Transport
+	p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/product/import/info":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(pollBody))}, nil
+		case "/v3/product/import":
+			t.Fatal("polling timeout resent the import")
+		}
+		return transport.RoundTrip(req)
+	})
+	receipt := ce.Progress{Stage: "ozon-poll", TaskID: 6222460274, Checks: ce.OzonImportPollLimit, IDs: ids, UpdateRequest: &snapshot}
+	result, err := p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "synced" || result.Progress.TaskID != receipt.TaskID {
+		t.Fatalf("matching card not confirmed: %+v %v", result, err)
+	}
+	pollBody = `{"result":{"items":[{"offer_id":"` + ids.OfferID + `","status":"pending"}]}}`
+	result, err = p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "needs_attention" {
+		t.Fatalf("pending task marked synced: %+v %v", result, err)
+	}
+	pollBody = `{"result":{"items":[]}}`
+	snapshot.Description = "Не подтверждённое новое описание"
+	result, err = p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "needs_attention" {
+		t.Fatalf("different content marked synced: %+v %v", result, err)
+	}
+	r.Action, r.ExistingID = "create", ""
+	receipt.UpdateRequest = nil
+	result, err = p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "needs_attention" {
+		t.Fatalf("unknown creation marked synced: %+v %v", result, err)
 	}
 }
 
