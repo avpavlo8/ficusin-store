@@ -134,6 +134,8 @@ func TestManagerExistingEditorSyncOnLiveDatabase(t *testing.T) {
 	}
 	// Saby uses the canonical numeric identity, its UUID proof, and the pot
 	// suffix while retaining category/folder and price from the active plan.
+	// Leave only the variant video for the empty Saby gallery case below.
+	exec(`DELETE FROM product_media WHERE product_id=$1 AND object_key IN ('https://example.test/new.jpg','https://example.test/site-cover.jpg')`, product.ID)
 	sabyID := fmt.Sprint(3000000000000 + variant)
 	exec(`UPDATE product_variants SET saby_id=$2 WHERE id=$1`, variant, sabyID)
 	prior.Action, prior.ExistingID, prior.SabyID = "update", sabyID, sabyID
