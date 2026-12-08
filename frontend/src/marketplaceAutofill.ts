@@ -37,7 +37,11 @@ export function mergeMarketplaceCards(
         description:
           remote.card.channel.description ?? (source.description || remote.card.description),
       },
-      ...(channel === "wb" && { remoteExcludeDocuments: remote.card.channel.excludeDocuments }),
+      ...(channel === "wb" && {
+        remoteExcludeDocuments: remote.card.channel.excludeDocuments,
+        brand: local.brand ?? remote.card.channel.brand ?? (source.brand || undefined),
+        tnved: local.tnved ?? remote.card.channel.tnved ?? (source.tnved || undefined),
+      }),
       linkedArticle: remoteArticle,
       replaceLink: false,
       mode: "create",
@@ -49,11 +53,13 @@ export function mergeMarketplaceCards(
       category: local.category.id ? local.category : remote.card.channel.category,
       attributes: { ...remote.card.channel.attributes, ...local.attributes },
     };
-    for (const key of ["brand", "tnved", "model"] as const)
-      if (!merged[key] && source[key]) merged[key] = source[key];
-    if (!merged.brandId && merged.brand === source.brand) merged.brandId = source.brandId;
-    if (!merged.tnvedId && merged.tnved === source.tnved) merged.tnvedId = source.tnvedId;
-    if (channel === "ozon" && untouchedOzon && source.units > 0) merged.units = source.units;
+    if (channel === "ozon") {
+      for (const key of ["brand", "tnved", "model"] as const)
+        if (!merged[key] && source[key]) merged[key] = source[key];
+      if (!merged.brandId && merged.brand === source.brand) merged.brandId = source.brandId;
+      if (!merged.tnvedId && merged.tnved === source.tnved) merged.tnvedId = source.tnvedId;
+      if (untouchedOzon && source.units > 0) merged.units = source.units;
+    }
   }
   return merged;
 }
@@ -75,13 +81,20 @@ export function replaceMarketplaceCard(
   const source = remote.card.marketplace;
   return {
     ...current,
-    brand: source.brand || "",
-    brandId: source.brandId,
-    tnved: source.tnved || "",
-    tnvedId: source.tnvedId,
-    ...(channel === "ozon" ? { model: source.model || "", units: source.units || 0 } : {}),
+    ...(channel === "ozon" && {
+      brand: source.brand || "",
+      brandId: source.brandId,
+      tnved: source.tnved || "",
+      tnvedId: source.tnvedId,
+      model: source.model || "",
+      units: source.units || 0,
+    }),
     [channel]: {
       ...local,
+      ...(channel === "wb" && {
+        brand: remote.card.channel.brand ?? source.brand,
+        tnved: remote.card.channel.tnved ?? source.tnved,
+      }),
       excludeDocuments: undefined,
       remoteExcludeDocuments: channel === "wb" ? remote.card.channel.excludeDocuments : undefined,
       gallery: undefined,

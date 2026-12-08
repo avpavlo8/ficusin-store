@@ -797,6 +797,39 @@ test('@desktop @phone marketplace dictionary pagination retains canonical IDs in
  await page.reload();await expect(page.locator('.editor-page').getByRole('combobox',{name:'Бренд *',exact:true})).toHaveValue('Вторая марка');
 });
 
+test('@desktop справочники Wildberries сохраняют бренд и код отдельно от Ozon', async ({page}) => {
+  const f = await fixture(page);
+  const marketplace = {
+    name: 'Ветка нобилиса', article: '10', description: '', model: 'Нобилис', units: 1,
+    brand: 'Бренд Ozon', brandId: 99, tnved: '0602909900 - Описание Ozon', tnvedId: 100,
+    ozon: {enabled: false, mode: 'create', category: {id: '700', name: 'Саженцы', typeId: 701}},
+    wb: {enabled: true, mode: 'create', article: 'нобилис', category: {id: '7295', name: 'Ёлки живые'}},
+  };
+  f.plans.set(1, {variants: [{variantId: 10, marketplace}]});
+  await page.route('**/api/v1/admin/catalog-editor/references?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('channel') !== 'wb' || params.get('category') !== '7295') return route.fallback();
+    if (params.get('kind') === 'brand') return route.fulfill({json: {data: {brands: [{id: 34503, name: 'Нет бренда'}]}}});
+    if (params.get('kind') === 'tnved') return route.fulfill({json: {data: {data: [{tnved: '0604204000', description: 'Ветки хвойных деревьев свежие'}]}}});
+    if (params.get('kind') === 'attributes') return route.fulfill({json: {data: {data: []}}});
+    return route.fallback();
+  });
+  await open(page);
+  const editor = await edit(page);
+  await editor.getByRole('tab', {name: 'Маркетплейсы'}).click();
+  const wb = editor.getByRole('region', {name: 'Wildberries', exact: true});
+  await wb.getByRole('combobox', {name: 'Бренд Wildberries', exact: true}).click();
+  await wb.getByRole('option', {name: 'Нет бренда', exact: true}).click();
+  await wb.getByRole('combobox', {name: 'ТН ВЭД Wildberries', exact: true}).click();
+  await wb.getByRole('option', {name: '0604204000', exact: true}).click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('ficusin:product-edit-draft:v2:1:1') || '{}').variants?.find((row: {serverId:number}) => row.serverId === 10)?.marketplace)).toMatchObject({
+    brand: marketplace.brand, brandId: 99, tnved: marketplace.tnved, tnvedId: 100,
+    wb: {brand: 'Нет бренда', tnved: '0604204000'},
+  });
+  await page.reload();
+  await expect(wb.getByRole('combobox', {name: 'ТН ВЭД Wildberries', exact: true})).toHaveValue('0604204000');
+});
+
 test('@desktop owner integration permission keeps catalogue import available',async({page})=>{
  await fixture(page,{role:'owner'});await open(page);
  await expect(page.getByRole('button',{name:'Импорт из СБИС',exact:true})).toBeEnabled();
@@ -1960,15 +1993,18 @@ test('@desktop @phone единая галерея размера собирае�
   const visible=body.galleries.find((g:any)=>g.variantId===10);
   expect(visible.photos).toHaveLength(2);
   expect(visible.photos.some((p:any)=>p.externalUrl===imported)).toBe(true);
+  const siteCover=final.find(url=>url===photos[0]||url===imported)!;
+  const flowwowGallery=final.slice(0,6);
+  if(!flowwowGallery.includes(siteCover)) flowwowGallery[5]=siteCover;
   for(const ch of channels){
     const channel=ch==='flowwow'?variant.flowwow:variant.marketplace[ch];
-    expect(channel.gallery).toEqual(ch==='flowwow'?final.slice(0,6):final);
+    expect(channel.gallery).toEqual(ch==='flowwow'?flowwowGallery:final.filter(url=>url!==siteCover));
     expect(channel.galleryBase).toEqual(cards[ch]);
   }
   await expect(rows).toHaveCount(7);
   expect(await imgUrls()).toEqual(final);
   await expect(flags.nth(final.indexOf(imported))).toHaveAttribute('aria-pressed','false');
-  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',final.find(url=>url===photos[0]||url===imported)!);
+  await expect(gallery.locator('.editor-gallery-cover img')).toHaveAttribute('src',siteCover);
 });
 
 test('@desktop общий список из 18 фото даёт сократить выбор для Ozon и защищает внешние изменения', async({page})=>{
@@ -2200,14 +2236,14 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     const common=[photos[3],photos[0],photos[1],photos[2],uploadURL];
     expect(variant.photoOrder.filter((p:{marketplaceOnly:boolean})=>p.marketplaceOnly).map((p:{url:string})=>p.url)).toEqual([photos[2],uploadURL]);
     expect(variant.photoOrder.map((p:{url:string})=>p.url)).toEqual(common);
-    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[3],photos[0],photos[1],photos[2]]);
-    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[3],photos[0],photos[1],uploadURL]);
+    expect(variant.marketplace.wb.gallery).toEqual([uploadURL,photos[0],photos[1],photos[2]]);
+    expect(variant.marketplace.ozon.gallery).toEqual([photos[2],photos[0],photos[1],uploadURL]);
     expect(variant.marketplace.ozon.galleryBase).toEqual(cards.ozon);
     await expect(cover('Ozon')).toContainText('Фото 4');
     await expect(cover('Wildberries')).toContainText('Фото 5');
   } else {
     expect(variant.photoOrder).toBeUndefined();
-    expect(variant.marketplace.wb.gallery).toEqual([photos[1],photos[0]]);
+    expect(variant.marketplace.wb.gallery).toEqual([photos[1]]);
     expect(variant.marketplace.ozon.gallery).toBeUndefined();
     expect(variant.flowwow.gallery).toBeUndefined();
     const wbIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
@@ -2220,7 +2256,7 @@ for(const reorder of [true,false]) test(`@desktop @phone обложки WB и Oz
     await saveEditor(editor);
     const reset=state.mutations.filter(row=>row.path.endsWith('/editor-commit')).at(-1)!.body.config.variants.find((row:{variantId:number})=>row.variantId===10);
     expect(reset.photoCovers).toEqual({});
-    expect(reset.marketplace.wb.gallery).toEqual([photos[0],photos[1]]);
+    expect(reset.marketplace.wb.gallery).toEqual([photos[2],photos[1]]);
     expect(reset.photoOrder).toBeUndefined();
     const restoredIndex=(await rows.locator('.editor-photo-thumb img').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('src')))).indexOf(photos[1])+1;
     await expect(scopeFlag(restoredIndex)).toBeEnabled();
@@ -2263,8 +2299,11 @@ test('@desktop @phone единственная унаследованная об
   await open(page);
   const editor=await edit(page),gallery=editor.locator('#product-media');
   await gallery.getByRole('button',{name:'Обложка Ozon',exact:true}).click();
-  await gallery.getByRole('button',{name:'Обложка Ozon: фото 1',exact:true}).click();
+  const option=gallery.getByRole('button',{name:'Обложка Ozon: фото 1',exact:true});
+  await expect(option).toBeDisabled();
   const flag=gallery.getByRole('button',{name:'Только для МП: фото 1',exact:true});
+  await flag.click();
+  await option.click();
   await expect(flag).toHaveAttribute('aria-pressed','true');
   await expect(gallery.locator('.editor-gallery-cover img')).toHaveCount(0);
   await saveEditor(editor);
@@ -2321,4 +2360,54 @@ for (const existing of [true, false]) test(`@desktop @phone отмена изм�
   await expect(name).toHaveValue(existing?'Изменено на сервере':'');
   if(existing) await expect(photos.nth(1)).toHaveAttribute('src',removedURL);
   expect(f.mutations).toEqual([]);
+});
+
+test('@desktop @phone восстановление галереи WB перечитывает слоты перед подтверждением сохранённых фото', async ({page}) => {
+  const state = await fixture(page);
+  const desired = state.media[0].url;
+  const slot = 'https://basket-01.wbbasket.ru/big/1.webp';
+  const base = {productId:'716',offerId:'891-D11',photos:[slot],photoSources:[desired+'?original']};
+  const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
+  const wb = {...blank,category:{id:'6627',name:'Комнатные растения'},article:base.offerId, existingId:base.productId, gallery:[desired],galleryBase:base, mode:'link'};
+  const plan = {variants:[{variantId:10,photoOrder:[{url:desired,marketplaceOnly:true}],marketplace:{article:"",name:"",description:"",brand:"",model:"",tnved:"",units:1,ozon:blank,wb}}]};
+  let current = desired+'?refresh1';
+  await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{
+    config:plan,links:{10:{wb:base.productId}},articles:{10:{wb:base.offerId}},barcodes:{},publicationMode:'live',
+    publications:[{variantId:10,channel:'wb',status:'needs_attention',stage:'gallery-conflict',externalIds:{productId:base.productId,offerId:base.offerId},message:'Галерея Wildberries изменилась'}],
+  }}));
+  await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',route=>
+    route.fulfill({json:{cards:{wb:{...base,photoSources:[current]}},groups:[[desired,current]]}}));
+  await open(page);
+  let editor=await edit(page);
+  const allCommits=()=>state.mutations.filter(m=>m.path.endsWith('/editor-commit'));
+  await editor.getByRole('textbox',{name:'О растении',exact:true}).fill('Сохранено без изменения галереи');
+  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await expect(editor).toHaveCount(0);
+  expect(allCommits()).toHaveLength(1);
+  expect(allCommits()[0].body.config.variants[0].marketplace.wb.galleryBase).toEqual(base);
+  editor=await edit(page);
+  await editor.getByRole('tab',{name:'Маркетплейсы'}).click();
+  const inspect=editor.getByRole('button',{name:'Проверить фото Wildberries'});
+  await inspect.evaluate(button=>button.scrollIntoView({block:'center'}));
+  await inspect.click();
+  const recovery=editor.getByRole('region',{name:'Восстановление галереи Wildberries'});
+  await expect(recovery.getByRole('group',{name:'Сохранённые фото для отправки'}).getByRole('img')).toHaveAttribute('src',desired);
+  await expect(recovery.getByRole('group',{name:'Сейчас на Wildberries'}).getByRole('img')).toHaveAttribute('src',current);
+  const choose=recovery.getByRole('button',{name:'Заменить фото Wildberries сохранённым списком'});
+  const save=editor.getByRole('button',{name:'Сохранить',exact:true});
+  await choose.click();
+  const commits=()=>allCommits().slice(1);
+  expect(commits()).toHaveLength(0);
+  current=desired+'?refresh2';
+  await save.click();
+  await expect(editor.getByRole('alert').first()).toContainText('изменились');
+  expect(commits()).toHaveLength(0);
+  await choose.click();
+  await save.click();
+  await expect.poll(()=>commits().length).toBe(1);
+  const saved=commits()[0].body.config.variants.find((row:{variantId:number})=>row.variantId===10);
+  expect(saved.marketplace.wb.gallery).toEqual([desired]);
+  expect(saved.marketplace.wb.galleryBase.photoSources).toEqual([current]);
+  expect(saved.marketplace.ozon.gallery).toBeUndefined();
+  expect(saved.flowwow.gallery).toBeUndefined();
 });

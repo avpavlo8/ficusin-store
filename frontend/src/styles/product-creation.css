@@ -1417,6 +1417,9 @@
     scroll-margin-block: calc(var(--ws-topbar) + 12px)
       calc(var(--ws-tabbar) + 80px + env(safe-area-inset-bottom));
   }
+  .editor-wb-gallery-review {
+    scroll-margin-block-end: calc(var(--ws-tabbar) + 80px + env(safe-area-inset-bottom));
+  }
   .admin-page .editor-save-actions {
     bottom: calc(var(--ws-tabbar) + env(safe-area-inset-bottom));
     flex-wrap: wrap;

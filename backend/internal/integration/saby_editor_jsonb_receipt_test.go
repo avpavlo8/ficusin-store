@@ -66,7 +66,10 @@ func TestSabyEditorPreparedReceiptPostgresJSONBRoundTrip(t *testing.T) {
 		t.Fatalf("send: %+v/%v updates=%d", sent, err, f.updates)
 	}
 	roundTrip(sent.Progress, &restored)
-	verified, err := p.Advance(ctx, "saby", request, restored)
+	changedRequest := request
+	brand := "Новый бренд для Wildberries"
+	changedRequest.Marketplace.WB.Brand = &brand
+	verified, err := p.Advance(ctx, "saby", changedRequest, restored)
 	if err != nil || verified.Status != "synced" || f.updates != 1 {
 		t.Fatalf("verify: %+v/%v updates=%d", verified, err, f.updates)
 	}

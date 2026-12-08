@@ -349,6 +349,20 @@ func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, r
 			return nil, err
 		}
 	}
+	if excludesSiteCover(channel) {
+		_, cover, err := editorSitePhotosWithCover(ctx, tx, productID, variant, r.editorSiteURL, 1)
+		if err != nil {
+			return nil, err
+		}
+		images = withoutSiteCover(images, cover)
+		if len(images) == 0 {
+			delete(config, "gallery")
+			delete(config, "galleryBase")
+			payload["preserveChannelGallery"] = true
+		} else if _, explicit := config["gallery"]; explicit {
+			config["gallery"] = images
+		}
+	}
 	payload["images"] = images
 	if channel != "saby" {
 		var season string

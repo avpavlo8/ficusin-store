@@ -125,7 +125,7 @@ func TestEditorPublicationLocalDatabase(t *testing.T) {
 	if e = pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, id).Scan(&frozen); e != nil {
 		t.Fatal(e)
 	}
-	if len(frozen.Schema) == 0 || frozen.Packaging.Weight != 1250 || len(frozen.Images) != 2 || frozen.Images[0] != "https://images.example.test/cover.jpg" || frozen.Images[1] != "https://images.example.test/own.jpg" {
+	if len(frozen.Schema) == 0 || frozen.Packaging.Weight != 1250 || len(frozen.Images) != 1 || frozen.Images[0] != "https://images.example.test/cover.jpg" {
 		t.Fatalf("snapshot incomplete: %+v", frozen)
 	}
 	drive(20)

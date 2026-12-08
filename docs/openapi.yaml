@@ -8704,7 +8704,7 @@ components:
             ozon: { type: string, format: uri }
             wb: { type: string, format: uri }
         photoOrder:
-          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. The first six are available to Flowwow.
+          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. Ozon and Wildberries exclude the first storefront-visible photo. Flowwow receives up to six photos including the first storefront-visible photo.
           type: array
           maxItems: 500
           items:
@@ -8899,6 +8899,12 @@ components:
             - type: "null"
         publicationPaused:
           type: boolean
+        brand:
+          type: string
+          description: Wildberries brand for this variant. An empty string selects an unbranded item. Older plans without this field use the shared brand.
+        tnved:
+          type: string
+          description: Wildberries HS code as a ten-digit string, including leading zeroes. An empty string clears an optional characteristic. Older plans use the shared TN VED value.
         excludeDocuments:
           type: boolean
           description: For Wildberries only. Explicit seller choice for documents.excludeDocuments on this variant. When omitted, a new WB card without documents defaults to true. An existing card keeps its current setting.

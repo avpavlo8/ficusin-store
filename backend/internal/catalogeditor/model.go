@@ -24,6 +24,8 @@ type GalleryBaseline struct {
 }
 
 type Channel struct {
+	Brand               *string          `json:"brand,omitempty"`
+	TNVED               *string          `json:"tnved,omitempty"`
 	ExcludeDocuments    *bool            `json:"excludeDocuments,omitempty"`
 	Gallery             *[]string        `json:"gallery,omitempty"`
 	GalleryBase         *GalleryBaseline `json:"galleryBase,omitempty"`
@@ -240,13 +242,34 @@ func TNVEDCode(label string) (string, error) {
 	}
 	return match[1], nil
 }
-func CommonValue(a Attribute, m Marketplace, ch string, name, description string) any {
+
+// Channel overrides distinguish an explicitly unbranded item (empty string)
+// from an older plan that uses the shared Ozon dictionary label (nil).
+func (c Channel) WBBrand(m Marketplace) string {
+	if c.Brand != nil {
+		return strings.TrimSpace(*c.Brand)
+	}
+	return strings.TrimSpace(m.Brand)
+}
+func (c Channel) WBTNVED(m Marketplace) string {
+	if c.TNVED != nil {
+		return strings.TrimSpace(*c.TNVED)
+	}
+	return m.TNVED
+}
+func CommonValue(a Attribute, m Marketplace, channel Channel, ch string, name, description string) any {
 	switch a.Role(ch) {
 	case "type":
 		return []Value{{Value: strconv.FormatInt(m.Ozon.Category.TypeID, 10), DictionaryID: m.Ozon.Category.TypeID}}
 	case "brand":
+		if ch == "wb" {
+			return channel.WBBrand(m)
+		}
 		return []Value{{Value: m.Brand, DictionaryID: m.BrandID}}
 	case "tnved":
+		if ch == "wb" {
+			return channel.WBTNVED(m)
+		}
 		return []Value{{Value: m.TNVED, DictionaryID: m.TNVEDID}}
 	case "name":
 		return name

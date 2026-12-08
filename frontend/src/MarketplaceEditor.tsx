@@ -103,16 +103,11 @@ function DictionaryField({
   marketplace: MarketplaceCommon;
   onChange: (value: string, id?: number) => void;
 }) {
-  const channel =
-    !marketplace.ozon.publicationPaused &&
-    (marketplace.ozon.enabled || !!marketplace.ozon.category.id || !marketplace.wb.category.id)
-      ? "ozon"
-      : "wb";
-  const category = marketplace[channel].category;
+  const category = marketplace.ozon.category;
   const [attribute, setAttribute] = useState<number>();
   const [error, setError] = useState("");
   useEffect(() => {
-    if (channel !== "ozon" || !category.id) return;
+    if (!category.id) return;
     let active = true;
     api<{ data: { result: OzonAttribute[] } }>(
       `/api/v1/admin/catalog-editor/references?channel=ozon&kind=attributes&category=${category.id}&typeId=${category.typeId || 0}`,
@@ -129,10 +124,10 @@ function DictionaryField({
     return () => {
       active = false;
     };
-  }, [channel, category.id, category.typeId, kind]);
+  }, [category.id, category.typeId, kind]);
   return (
     <div>
-      {channel === "ozon" && !attribute ? (
+      {!attribute ? (
         <label>
           {label} *
           <input
@@ -143,16 +138,14 @@ function DictionaryField({
         </label>
       ) : (
         <MarketplaceDictionary
-          key={`${channel}:${category.id}:${category.typeId}:${attribute}`}
+          key={`ozon:${category.id}:${category.typeId}:${attribute}`}
           label={`${label} *`}
-          channel={channel}
+          channel="ozon"
           category={category}
-          kind={channel === "ozon" ? "values" : kind}
+          kind="values"
           attribute={attribute}
           selected={value ? [{ value, id }] : []}
-          onChange={(values) =>
-            onChange(values[0]?.value || "", channel === "ozon" ? values[0]?.id : undefined)
-          }
+          onChange={(values) => onChange(values[0]?.value || "", values[0]?.id)}
         />
       )}
       {error && (
@@ -415,7 +408,14 @@ export function MarketplaceEditor({
                     value={value[channel].category}
                     onChange={(category) =>
                       editContent({
-                        [channel]: { ...value[channel], category, attributes: {} },
+                        [channel]: {
+                          ...ch,
+                          category,
+                          attributes: {},
+                          ...(channel === "wb" && ch.category.id !== category.id
+                            ? { brand: "", tnved: "" }
+                            : {}),
+                        },
                       })
                     }
                   />
@@ -438,16 +438,35 @@ export function MarketplaceEditor({
                   )}
 
                   {channel === "wb" && (
-                    <label className="wide editor-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={wbDocumentsExcluded(ch, linked.wb)}
-                        onChange={(event) =>
-                          editContent({ wb: { ...ch, excludeDocuments: event.target.checked } })
-                        }
-                      />
-                      Документы, подтверждающие безопасность, не требуются
-                    </label>
+                    <>
+                      <label className="wide editor-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={wbDocumentsExcluded(ch, linked.wb)}
+                          onChange={(event) =>
+                            editContent({ wb: { ...ch, excludeDocuments: event.target.checked } })
+                          }
+                        />
+                        Документы, подтверждающие безопасность, не требуются
+                      </label>
+                      {(["brand", "tnved"] as const).map((field) => {
+                        const selected = ch[field] ?? value[field];
+                        return (
+                          <MarketplaceDictionary
+                            key={ch.category.id + ":" + field}
+                            label={field === "brand" ? "Бренд Wildberries" : "ТН ВЭД Wildberries"}
+                            channel="wb"
+                            category={ch.category}
+                            kind={field}
+                            selected={selected ? [{ value: selected }] : []}
+                            placeholder={field === "brand" ? "Без бренда" : undefined}
+                            onChange={(values) =>
+                              editContent({ wb: { ...ch, [field]: values[0]?.value || "" } })
+                            }
+                          />
+                        );
+                      })}
+                    </>
                   )}
                   <ChannelAttributes
                     onRequired={(flag) => reportRequired(channel, flag)}
@@ -468,9 +487,9 @@ export function MarketplaceEditor({
           onDescriptionRequired={(flag) => reportRequired("flowwow", flag)}
         />
       </div>
-      {(showFields("ozon") || showFields("wb")) && (
+      {showFields("ozon") && (
         <fieldset className="editor-marketplace-common">
-          <legend>Общие поля Ozon и Wildberries</legend>
+          <legend>Справочники Ozon</legend>
           <div className="editor-fields">
             <DictionaryField
               key={`brand:${value.ozon.category.id}:${value.ozon.category.typeId}:${value.ozon.mode}`}

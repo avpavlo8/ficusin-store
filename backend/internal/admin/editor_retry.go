@@ -176,7 +176,16 @@ func resumeEditorPublication(ctx context.Context, tx pgx.Tx, variantID int64, ch
 	}
 	preserveLockBackoff := channel == "flowwow" && progress.LockedReads > 0
 	progress.LockedReads = 0
-	progress.Checks = 0
+	// One status request is enough to resume the live-card check for an
+	// already timed-out update. Do not start another full polling window.
+	if channel == "ozon" && status == "needs_attention" && progress.Stage == "ozon-poll" &&
+		progress.Checks > ce.OzonImportPollLimit && progress.UpdateRequest != nil &&
+		progress.UpdateRequest.Action == "updating" && !progress.ReapplyPayload &&
+		!progress.UpdateRequest.PackagingOnly && !progress.UpdateRequest.ProcurementMeasurements {
+		progress.Checks = ce.OzonImportPollLimit
+	} else {
+		progress.Checks = 0
+	}
 	raw, _ := json.Marshal(progress)
 	if _, e := tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='queued',progress=$3,attempts=0,next_attempt_at=CASE WHEN $4 THEN GREATEST(next_attempt_at,NOW()) ELSE NOW() END,lease_until=NULL,message='Запрошена повторная проверка',updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variantID, channel, raw, preserveLockBackoff); e != nil {
 		return e

@@ -318,6 +318,10 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				continue
 			}
 			ch.Gallery = v.publicationGallery(channel, ch)
+			if excludesSiteCover(channel) && v.PhotoOrder != nil && len(*v.PhotoOrder) > 0 && ch.Gallery != nil && len(*ch.Gallery) == 0 {
+				// The save transaction distinguishes a new card from an existing link.
+				continue
+			}
 			if err := validateEditorChannelGallery(channel, ch); err != nil {
 				return err
 			}
@@ -358,7 +362,13 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				return fmt.Errorf("%w: укажите название модели и количество единиц для Ozon", ErrInvalidInput)
 			}
 
-			if m.SellerArticle(map[string]string{"Ozon": "ozon", "Wildberries": "wb"}[name]) == "" || strings.TrimSpace(m.Brand) == "" || strings.TrimSpace(m.TNVED) == "" {
+			if name == "Wildberries" {
+				if m.SellerArticle("wb") == "" {
+					return fmt.Errorf("%w: заполните артикул Wildberries", ErrInvalidInput)
+				}
+				continue // WB brand is optional and its subject schema controls TN VED.
+			}
+			if m.SellerArticle("ozon") == "" || strings.TrimSpace(m.Brand) == "" || strings.TrimSpace(m.TNVED) == "" {
 				return fmt.Errorf("%w: заполните артикул, бренд и ТН ВЭД для %s", ErrInvalidInput, name)
 			}
 		}
@@ -662,6 +672,10 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		if e != nil {
 			return e
 		}
+		_, siteCover, err := editorSitePhotosWithCover(ctx, tx, productID, v.VariantID, r.editorSiteURL, 1)
+		if err != nil {
+			return err
+		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
 			newFromConflict := linked[channel] == "!ambiguous" && v.selectsNewArticle(channel, ch)
@@ -738,6 +752,21 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			} else {
 				ch.Gallery = v.publicationGallery(channel, ch)
+				if excludesSiteCover(channel) {
+					channelImages = withoutSiteCover(channelImages, siteCover)
+					if ch.Gallery != nil {
+						eligible := withoutSiteCover(*ch.Gallery, siteCover)
+						if len(eligible) == 0 && action == "update" {
+							ch.Gallery, ch.GalleryBase = nil, nil
+							channelImages = eligible
+						} else {
+							if len(eligible) == 0 {
+								return fmt.Errorf("%w: добавьте фото для %s помимо главного фото сайта", ErrInvalidInput, channel)
+							}
+							ch.Gallery = &eligible
+						}
+					}
+				}
 				if err := validateEditorChannelGallery(channel, ch); err != nil {
 					return err
 				}
@@ -755,6 +784,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				if err != nil {
 					return err
 				}
+			}
+			if excludesSiteCover(channel) && action == "create" && len(channelImages) == 0 {
+				return fmt.Errorf("%w: добавьте фото для %s помимо главного фото сайта", ErrInvalidInput, channel)
 			}
 			if channel != "saby" && (action == "create" || channel == "wb" && ch.StaleLinkID != "" && ch.ExistingID == "") {
 				if price <= 0 || len(channelImages) == 0 {
@@ -811,6 +843,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			payload := map[string]any{"variantId": v.VariantID, "productId": productID, "name": name, "description": description, "priceMinor": price, "barcode": channelBarcode, "sku": sku, "sabyId": sabyID, "sabyUUID": sabyUUID, "saby": v.Saby, "marketplace": v.Marketplace, "channel": ch, "ozonPrice": v.OzonPrice, "wbPrice": v.WBPrice, "attributes": attrs, "images": channelImages, "vat": "0", "season": "shared", "actorId": actor.CustomerID}
+			if excludesSiteCover(channel) && len(channelImages) == 0 {
+				payload["preserveChannelGallery"] = true
+			}
 			if channel == "wb" && v.wbInitialPrice != nil && action == "resolve" {
 				payload["wbInitialPrice"] = v.wbInitialPrice
 			}

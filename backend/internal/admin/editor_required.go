@@ -67,7 +67,7 @@ func validateEditorDictionaries(ctx context.Context, tx pgx.Tx, v EditorVariantP
 			return e
 		}
 		for _, a := range schema {
-			if a.Role(channel) == "vat" {
+			if a.Role(channel) == "vat" || channel == "wb" && a.Role(channel) == "brand" {
 				continue
 			}
 			raw := ch.Attributes[strconv.FormatInt(a.Key(), 10)]
@@ -75,7 +75,7 @@ func validateEditorDictionaries(ctx context.Context, tx pgx.Tx, v EditorVariantP
 				raw = content.SiteAttributes[code]
 			}
 			if a.Role(channel) != "" {
-				raw = ce.CommonValue(a, v.Marketplace, channel, name, description)
+				raw = ce.CommonValue(a, v.Marketplace, ch, channel, name, description)
 			}
 			values, e := ce.AttributeValues(a, raw, channel)
 			if e != nil {

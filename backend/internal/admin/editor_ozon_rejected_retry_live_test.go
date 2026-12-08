@@ -63,7 +63,9 @@ func TestOzonRejectedSavePreservesCreationReceiptOnLocalDatabase(t *testing.T) {
 		_, err = pool.Exec(ctx, `INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,to_jsonb($3::int) FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value`, variantID, code, value)
 		must(err)
 	}
-	_, err = pool.Exec(ctx, `INSERT INTO product_media(product_id,object_key,is_primary) VALUES($1,'https://images.example.test/fixture.jpg',1)`, productID)
+	_, err = pool.Exec(ctx, `INSERT INTO product_media(product_id,object_key,is_primary,sort_order) VALUES
+		($1,'https://images.example.test/fixture-cover.jpg',1,0),
+		($1,'https://images.example.test/fixture.jpg',0,1)`, productID)
 	must(err)
 	mock := integration.NewMockCatalog()
 	schema, err := mock.Executor.ReadEditorReference(ctx, "ozon", "attributes", 900001, 900002, 0, "")
@@ -84,6 +86,9 @@ func TestOzonRejectedSavePreservesCreationReceiptOnLocalDatabase(t *testing.T) {
 	must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, variantID).Scan(&oldRequest))
 	if oldRequest.Packaging.Weight != 1 || oldRequest.Barcode == "" {
 		t.Fatal("fixture did not freeze original one-gram request")
+	}
+	if len(oldRequest.Images) != 1 || oldRequest.Images[0] != "https://images.example.test/fixture.jpg" {
+		t.Fatalf("Ozon creation gallery = %v, want the marketplace frame only", oldRequest.Images)
 	}
 	proof, _ := json.Marshal(ce.Progress{Stage: "ozon-poll", TaskID: 123, CreateAttempted: true, UpdateRequest: &oldRequest})
 	_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',progress=$2 WHERE variant_id=$1 AND channel='ozon'`, variantID, proof)

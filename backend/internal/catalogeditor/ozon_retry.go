@@ -1,5 +1,7 @@
 package catalogeditor
 
+const OzonImportPollLimit = 90
+
 // OzonCreationRetry carries creation provenance across an explicitly changed
 // payload. It does not establish remote ownership: the provider must still
 // read the exact article, nonempty barcode and any previously known remote ID.

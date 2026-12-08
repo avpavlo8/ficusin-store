@@ -35,6 +35,7 @@ type sabyEditorPublishState struct {
 	ImageIDs            []string                  `json:"imageIds,omitempty"`
 	PreparedData        json.RawMessage           `json:"preparedData,omitempty"`
 	PreparedHash        string                    `json:"preparedHash,omitempty"`
+	PreparedRequest     json.RawMessage           `json:"preparedRequest,omitempty"`
 	PreparedRequestHash string                    `json:"preparedRequestHash,omitempty"`
 	PreparedBaseHash    string                    `json:"preparedBaseHash,omitempty"`
 	PreparedID          string                    `json:"preparedId,omitempty"`
@@ -273,8 +274,11 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		native.ImageIDs = imageIDs
 		native.PreparedData = data
 		native.PreparedHash = sabyEditorPayloadHash(data)
-		requestData, _ := json.Marshal(r)
-		native.PreparedRequestHash = sabyEditorPayloadHash(requestData)
+		native.PreparedRequest, err = json.Marshal(r)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		native.PreparedRequestHash = sabyEditorPayloadHash(native.PreparedRequest)
 		native.PreparedBaseHash, err = sabyEditorBaselineHash(card, data)
 		if err != nil {
 			return ce.Result{Progress: s}, err
@@ -325,7 +329,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// Requalify the handoff on every read. Any failed receipt, identity or
 		// content check must restore exclusive ownership of the content lane.
 		s.Stage = "verify"
-		if problem := sabyEditorPreparedProblem(native, r, s.IDs.ProductID, p.Client.priceListID); problem != "" {
+		if problem := sabyEditorReceiptProblem(native, r, s.IDs.ProductID, p.Client.priceListID, true); problem != "" {
 			return result("needs_attention", problem+" Повторный запрос в СБИС не отправлен.")
 		}
 		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
@@ -483,6 +487,10 @@ func sabyEditorSaveReview(native sabyEditorPublishState, r ce.Request, s ce.Prog
 const sabyEditorGalleryMismatch = "Состав фотографий в подготовленном обновлении отличается от сохранённого задания."
 
 func sabyEditorPreparedProblem(native sabyEditorPublishState, r ce.Request, id string, priceListID int64) string {
+	return sabyEditorReceiptProblem(native, r, id, priceListID, false)
+}
+
+func sabyEditorReceiptProblem(native sabyEditorPublishState, r ce.Request, id string, priceListID int64, readback bool) string {
 	switch {
 	case native.PreparedID == "" || native.PreparedID != id:
 		return "Идентификатор карточки в подготовленном обновлении отличается от сохранённой связи."
@@ -492,7 +500,7 @@ func sabyEditorPreparedProblem(native sabyEditorPublishState, r ce.Request, id s
 		return "Данные, подготовленные для СБИС, отличаются от сохранённой копии."
 	}
 	requestData, _ := json.Marshal(r)
-	if sabyEditorPayloadHash(requestData) != native.PreparedRequestHash {
+	if sabyEditorPayloadHash(requestData) != native.PreparedRequestHash && !(readback && sabyCompatibleReadback(native, r)) {
 		return "Задание сайта изменилось после подготовки обновления СБИС."
 	}
 	if !native.BasePriceIncluded && sabyEditorPreparedContainsBasePrice(native.PreparedData) {

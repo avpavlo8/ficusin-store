@@ -72,7 +72,8 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 				exec(`insert into variant_attribute_values(variant_id,attribute_id,value) select $1,id,'20'::jsonb from attribute_definitions where code=$2 on conflict(variant_id,attribute_id) do update set value=excluded.value`, v, code)
 			}
 			const photo = "https://images.example.test/editor-157.jpg"
-			exec("insert into product_media(product_id,object_key,is_primary) values($1,$2,1)", product.ID, photo)
+			const cover = "https://images.example.test/editor-157-site.jpg"
+			exec("insert into product_media(product_id,object_key,is_primary,sort_order) values($1,$2,1,0),($1,$3,0,1)", product.ID, cover, photo)
 			exec(`insert into catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) values($1,'wb','mock',$2,$3)`, v, previous, article)
 			wb := integration.NewMockCatalog()
 			seller := &integration.EditorPricePublisher{Marketplaces: wb.Executor, Mock: true}
@@ -157,6 +158,9 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 			createCalls := 0
 			pub := editorPublisherFunc(func(ctx context.Context, channel string, r ce.Request, p ce.Progress) (ce.Result, error) {
 				if p.Stage == "create" {
+					if len(r.Images) != 1 || r.Images[0] != photo {
+						t.Fatalf("WB creation gallery = %v, want the marketplace frame only", r.Images)
+					}
 					createCalls++
 				}
 				return worker.Advance(ctx, channel, r, p)
