@@ -68,7 +68,7 @@ func TestManagerExistingEditorSyncOnLiveDatabase(t *testing.T) {
 	prior := ce.Request{ProductID: product.ID, VariantID: variant, Action: "update", ExistingID: remote, Name: "Old site name", Description: "Old site description", PriceMinor: 10000, SKU: "protected-sku", Barcode: "2000000000008", OzonPrice: "999", WBPrice: "888", Marketplace: ce.Marketplace{Name: "Old site name", Description: "Custom vendor copy", Brand: "Protected brand", TNVED: "0602909900"}, Channel: ce.Channel{Category: ce.Category{ID: "protected-category"}}, Images: []string{"https://example.test/old.jpg"}}
 	raw, _ := json.Marshal(prior)
 	exec(`INSERT INTO catalog_editor_publications(variant_id,channel,fingerprint,payload,status,execution_mode) VALUES($1,'wb',$2,$3,'synced','mock')`, variant, editorPublicationFingerprint("wb", raw), raw)
-	exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary) VALUES($1,NULL,'https://example.test/new.jpg',1),($1,$2,'https://example.test/video.mp4?signature=not-an-image',0)`, product.ID, variant)
+	exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary) VALUES($1,NULL,'https://example.test/site-cover.jpg',1),($1,$2,'https://example.test/new.jpg',0),($1,$2,'https://example.test/video.mp4?signature=not-an-image',0)`, product.ID, variant)
 	for code, n := range map[string]int{"package_length_cm": 31, "package_width_cm": 21, "package_height_cm": 41, "package_weight_grams": 1250, "pot_diameter_cm": 13} {
 		exec(`INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,to_jsonb($3::int) FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value`, variant, code, n)
 	}
