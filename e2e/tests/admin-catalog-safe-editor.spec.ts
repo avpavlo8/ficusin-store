@@ -983,7 +983,7 @@ test('@desktop @phone повтор сохранения после обрыва 
  await expect(e.getByRole('button',{name:'Сохранить',exact:true})).toBeEnabled();
  expect(f.updates).toHaveLength(0);expect(f.mutations.filter(x=>x.path.endsWith('/editor-commit'))).toHaveLength(0);
  await page.reload();await saveEditor(e);expect(uploads).toEqual(['first.png','second.png','second.png']);
- expect(f.updates[0].body.description).toBe('Текст и обе фотографии');expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['https://gallery.example.test/assets/hero-monstera.webp','first.png','second.png']);
+ expect(f.updates[0].body.description).toBe('Текст и обе фотографии');expect(f.media.filter(row=>row.variantId===10).map(row=>row.url)).toEqual(['first.png','second.png']);
 });
 
 test('@desktop @phone после обрыва до записи сохранение повторяет тот же запрос из черновика',async({page})=>{
