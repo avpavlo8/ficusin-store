@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,15 @@ type previewPrices map[string]int64
 
 func (p previewPrices) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
 	return ce.SellerPrice{Minor: p[ch], Shop: "unit-test", Category: 119}, nil
+}
+
+type unavailableOzonPrices struct{ previewPrices }
+
+func (p unavailableOzonPrices) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
+	if ch == "ozon" {
+		return ce.SellerPrice{}, context.DeadlineExceeded
+	}
+	return p.previewPrices.ReadSellerPrice(ctx, ch, target, offer)
 }
 
 func TestAtomicRetailPreviewAndRetry(t *testing.T) {
@@ -310,6 +320,46 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	if ch != "flowwow" {
 		t.Fatal(ch)
 	}
+	t.Run("an unavailable automatic channel is checked after the site price is saved", func(t *testing.T) {
+		exec("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", v)
+		repo.WithEditorPriceReader(unavailableOzonPrices{prices})
+		retail := next + 10000
+		quote, err := repo.PreviewEditorPrices(ctx, actor, product.ID, []RetailPriceChange{{VariantID: v, SitePriceMinor: retail}})
+		must(err)
+		if quote.Fingerprint == "" || len(quote.Prices) != 2 || len(quote.Warnings) != 1 || !strings.Contains(quote.Warnings[0], "Ozon: истекло время ожидания") {
+			t.Fatalf("unexpected quote: %+v", quote)
+		}
+		base := revision()
+		command := EditorCommit{
+			Base: &base, SaveID: fmt.Sprintf("20000000-0000-4000-8000-%012d", v), PriceApproval: quote.Fingerprint,
+			Product: ProductUpdate{Variants: []VariantEdit{{ID: v, PriceMinor: &retail}}},
+		}
+		_, err = repo.CommitEditor(ctx, actor, product.ID, command)
+		must(err)
+		var saved int64
+		var waiting bool
+		must(pool.QueryRow(ctx, "SELECT base_price_minor FROM product_variants WHERE id=$1", v).Scan(&saved))
+		must(pool.QueryRow(ctx, "SELECT due_at<=now() FROM marketplace_price_checks WHERE variant_id=$1 AND channel='ozon'", v).Scan(&waiting))
+		if saved != retail || !waiting {
+			t.Fatalf("site price=%d, background check due=%t", saved, waiting)
+		}
+		assertOzonJobs := func(want int) {
+			t.Helper()
+			var count int
+			must(pool.QueryRow(ctx, "SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='ozon' AND expected_site_price_minor=$2", v, retail).Scan(&count))
+			if count != want {
+				t.Fatalf("Ozon price jobs=%d, want %d", count, want)
+			}
+		}
+		assertOzonJobs(0)
+		if err = repo.checkMarketplacePrice(ctx, v, "ozon", &MarketplacePriceObservation{}); err == nil {
+			t.Fatal("the reader is still unavailable")
+		}
+		assertOzonJobs(0)
+		repo.WithEditorPriceReader(prices)
+		must(repo.checkMarketplacePrice(ctx, v, "ozon", &MarketplacePriceObservation{}))
+		assertOzonJobs(1)
+	})
 }
 
 func TestOptionalWBChecksShareBudgetAndWarning(t *testing.T) {
