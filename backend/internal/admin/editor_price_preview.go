@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -54,6 +55,7 @@ type frozenSellerPrice struct {
 	EditorPriceLine
 	Automatic                 bool
 	OptionalWB, UnavailableWB bool
+	DeferredRead              bool `json:",omitempty"`
 	WBRecovery                *WBPriceRecovery
 	ManualWBMinor             *int64
 	Retail                    int64
@@ -287,6 +289,9 @@ func (r *PostgresRepository) PreviewEditorPrices(ctx context.Context, actor Acto
 // Optional drift checks share one time budget across all sizes in this save.
 // A failed optional check records a warning and cannot produce a price job.
 func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Context, rows []frozenSellerPrice, dimensions map[int64]map[string]any, out *EditorPricePreview) error {
+	// Leave time for the rest of the preview within the editor's 30-second request.
+	automaticCtx, cancelAutomatic := context.WithTimeout(ctx, 22*time.Second)
+	defer cancelAutomatic()
 	addWarning := func(message string) {
 		if !slices.Contains(out.Warnings, message) {
 			out.Warnings = append(out.Warnings, message)
@@ -310,6 +315,11 @@ func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Contex
 		}
 		if r.editorPriceReader == nil {
 			return ErrPriceChannelUnavailable
+		}
+		deferAutomatic := !f.OptionalWB && f.ManualWBMinor == nil && f.WBRecovery == nil
+		calcParent := readParent
+		if deferAutomatic {
+			readParent = automaticCtx
 		}
 		readCtx, cancel := context.WithTimeout(readParent, 10*time.Second)
 		var remote ce.SellerPrice
@@ -340,10 +350,20 @@ func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Contex
 				addWarning("Не удалось проверить цену Wildberries. Цена на площадке не отправлена.")
 				continue
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if deferAutomatic {
+				// The hourly checker is woken by CommitEditor. It must confirm the
+				// live seller price before it can enqueue a write for this channel.
+				f.DeferredRead = true
+				addWarning(fmt.Sprintf("%s: %s. Сверка цены продолжится после сохранения.", sellerPriceChannelName(f.Channel), sellerPriceReadReason(err)))
+				continue
+			}
 			return fmt.Errorf("%w: не удалось проверить текущую цену %s", ErrInvalidInput, f.Channel)
 		}
 		f.PreviousMinor, f.Shop, f.Category = remote.Minor, remote.Shop, remote.Category
-		if e := fillSellerCalculation(readParent, r.pool, f, dimensions[f.VariantID]); e != nil {
+		if e := fillSellerCalculation(calcParent, r.pool, f, dimensions[f.VariantID]); e != nil {
 			if f.OptionalWB {
 				f.UnavailableWB = true
 				addWarning("Не удалось рассчитать цену Wildberries. Цена на площадке не отправлена.")
@@ -362,6 +382,34 @@ func (r *PostgresRepository) compareSellerPrices(ctx, optionalCtx context.Contex
 	}
 	return nil
 }
+func sellerPriceChannelName(channel string) string {
+	switch channel {
+	case "wb":
+		return "Wildberries"
+	case "ozon":
+		return "Ozon"
+	default:
+		return "Flowwow"
+	}
+}
+
+func sellerPriceReadReason(err error) string {
+	var limit interface{ RateLimitCause() string }
+	if errors.As(err, &limit) {
+		if reason := limit.RateLimitCause(); reason != "" {
+			return reason
+		}
+	}
+	var remote interface{ HTTPStatus() int }
+	if errors.As(err, &remote) {
+		return fmt.Sprintf("API ответил HTTP %d", remote.HTTPStatus())
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "истекло время ожидания ответа API"
+	}
+	return "не удалось подтвердить текущую цену продавца"
+}
+
 func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.Tx, actor Actor, pid, rev int64, in EditorCommit) ([]frozenSellerPrice, error) {
 	if r.editorPublicationMode != "live" && r.editorPublicationMode != "mock" {
 		return nil, nil
@@ -474,7 +522,7 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 }
 func (r *PostgresRepository) queueEditorPrices(ctx context.Context, tx pgx.Tx, actor Actor, pid int64, rows []frozenSellerPrice) error {
 	for _, f := range rows {
-		if f.UnavailableWB {
+		if f.UnavailableWB || f.DeferredRead {
 			continue
 		}
 		now := f
