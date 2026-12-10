@@ -4605,8 +4605,8 @@ paths:
               properties:
                 action:
                   type: string
-                  enum: [restore-photo-order, confirm-current-flowwow-gallery]
-                  description: Restore a saved Flowwow selection or confirm the current seller order.
+                  enum: [restore-photo-order, confirm-current-flowwow-gallery, select-ozon-photos]
+                  description: Restore or confirm a Flowwow order, or select photos for an overflowing Ozon gallery while preserving its cover.
                 photos:
                   type: array
                   minItems: 1

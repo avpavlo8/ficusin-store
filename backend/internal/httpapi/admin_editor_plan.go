@@ -202,6 +202,21 @@ func editorPublicationRetryHandler(h adminHandlers) http.HandlerFunc {
 			writeJSON(w, 400, errorResponse{Error: "Ссылки на фото принимаются только для подтверждения текущей галереи Flowwow"})
 			return
 		}
+		if in.Action == "select-ozon-photos" && r.PathValue("channel") == "ozon" {
+			repo, ok := h.repository.(interface {
+				RetryWithOzonPhotoSelection(context.Context, admin.Actor, int64, int64) error
+			})
+			if !ok {
+				writeJSON(w, 503, errorResponse{Error: "Отбор фотографий Ozon недоступен"})
+				return
+			}
+			if err := repo.RetryWithOzonPhotoSelection(r.Context(), actor, product, in.VariantID); err != nil {
+				h.failed(w, "select Ozon photos", err)
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"queued": true})
+			return
+		}
 		if in.Action != "" {
 			if in.Action != "restore-photo-order" || r.PathValue("channel") != "flowwow" {
 				writeJSON(w, 400, errorResponse{Error: "Неизвестное действие обмена"})

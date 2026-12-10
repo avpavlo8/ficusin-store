@@ -216,7 +216,7 @@ func (m *catalogMockTransport) RoundTrip(r *http.Request) (*http.Response, error
 				if c.IsCreated != nil {
 					created = *c.IsCreated
 				}
-				items = append(items, map[string]any{"id": c.ID, "offer_id": c.Offer, "barcodes": []string{c.Barcode}, "images": c.Images, "sources": []any{map[string]any{"sku": c.ID + 100000000}}, "statuses": map[string]any{"status_name": "Локальный тест", "is_created": created}})
+				items = append(items, map[string]any{"id": c.ID, "offer_id": c.Offer, "barcodes": []string{c.Barcode}, "primary_image": c.Images[:min(1, len(c.Images))], "images": c.Images, "sources": []any{map[string]any{"sku": c.ID + 100000000}}, "statuses": map[string]any{"status_name": "Локальный тест", "is_created": created}})
 			}
 		}
 		out = map[string]any{"items": items}

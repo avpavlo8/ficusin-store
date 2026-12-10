@@ -12,18 +12,21 @@ import (
 )
 
 func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string) error {
-	return r.retryEditorPublication(ctx, actor, productID, variantID, channel, false, nil)
+	return r.retryEditorPublication(ctx, actor, productID, variantID, channel, false, nil, false)
 }
 func (r *PostgresRepository) RestoreFlowwowPhotoOrder(ctx context.Context, actor Actor, productID, variantID int64) error {
-	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", true, nil)
+	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", true, nil, false)
 }
 func (r *PostgresRepository) RetryWithObservedFlowwowGallery(ctx context.Context, actor Actor, productID, variantID int64, photos []string) error {
 	if _, ok := ce.FlowwowPhotoKeys(photos); !ok {
 		return fmt.Errorf("%w: нужен полный список неповторяющихся фото из кабинета Flowwow", ErrInvalidInput)
 	}
-	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", false, photos)
+	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", false, photos, false)
 }
-func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string, restoreOrder bool, observedPhotos []string) error {
+func (r *PostgresRepository) RetryWithOzonPhotoSelection(ctx context.Context, actor Actor, productID, variantID int64) error {
+	return r.retryEditorPublication(ctx, actor, productID, variantID, "ozon", false, nil, true)
+}
+func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string, restoreOrder bool, observedPhotos []string, selectOzonPhotos bool) error {
 	if !Can(actor.Role, PermissionProductsManage) {
 		return ErrForbidden
 	}
@@ -56,6 +59,31 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	}
 	if !restoreOrder && status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
+	}
+	if selectOzonPhotos {
+		var request ce.Request
+		if err := json.Unmarshal(payload, &request); err != nil {
+			return err
+		}
+		hydrated := progress.UpdateRequest
+		if mode != r.editorPublicationMode || mode != "live" || pending ||
+			status != "needs_attention" || !strings.HasPrefix(message, "Ozon: после объединения получится ") ||
+			progress.Stage != "update" || progress.TaskID != 0 || progress.Ambiguous || progress.ReapplyPayload ||
+			progress.IDs.ProductID == "" || progress.IDs.OfferID == "" || hydrated == nil ||
+			hydrated.Action != "updating" || hydrated.ExistingID != progress.IDs.OfferID ||
+			request.ProductID != productID || request.VariantID != variantID ||
+			request.Price != nil || hydrated.Price != nil || hydrated.Channel.Gallery != nil ||
+			hydrated.PackagingOnly || hydrated.ProcurementMeasurements {
+			return fmt.Errorf("%w: доступен только отбор для остановленного обновления связанной галереи Ozon", ErrInvalidInput)
+		}
+		links, err := editorLinkedChannels(ctx, tx, variantID, mode)
+		if err != nil {
+			return err
+		}
+		if links["ozon"] != progress.IDs.OfferID {
+			return fmt.Errorf("%w: связь с карточкой Ozon изменилась", ErrInvalidInput)
+		}
+		progress.OzonSelectPhotos = true
 	}
 	if len(observedPhotos) != 0 || restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress) || progress.Stage == ce.GalleryConflictStage) || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
 		if mode != r.editorPublicationMode || mode == "disabled" {
@@ -165,6 +193,9 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	}
 	if len(observedPhotos) != 0 {
 		action = "catalog.editor.flowwow.retry_observed_gallery"
+	}
+	if selectOzonPhotos {
+		action = "catalog.editor.ozon.select_photos"
 	}
 	if e = insertAudit(ctx, tx, actor, action, "product", fmt.Sprint(productID), nil, map[string]any{"variantId": variantID, "channel": channel}); e != nil {
 		return e

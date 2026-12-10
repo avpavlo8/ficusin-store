@@ -753,7 +753,7 @@ export function ProductCreationPage({
   async function retryPublication(
     variantId: number,
     channel: string,
-    action?: "restore-photo-order" | "confirm-current-flowwow-gallery",
+    action?: "restore-photo-order" | "confirm-current-flowwow-gallery" | "select-ozon-photos",
     photos?: string[],
   ) {
     setRetryingPublication(true);
@@ -3587,6 +3587,23 @@ export function ProductCreationPage({
                             Сохранить текущие фото и повторить обмен Flowwow
                           </button>
                         </span>
+                      )}
+                    {canManage &&
+                      publicationMode === "live" &&
+                      status.channel === "ozon" &&
+                      status.status === "needs_attention" &&
+                      status.stage === "update" &&
+                      status.message.startsWith("Ozon: после объединения получится ") && (
+                        <button
+                          type="button"
+                          className="admin-action"
+                          disabled={saving || retryingPublication}
+                          onClick={() =>
+                            void retryPublication(status.variantId, "ozon", "select-ozon-photos")
+                          }
+                        >
+                          Сохранить обложку Ozon и отобрать остальные фото
+                        </button>
                       )}
                     {publicationRetryError?.channel === status.channel &&
                       publicationRetryError.variantId === status.variantId && (

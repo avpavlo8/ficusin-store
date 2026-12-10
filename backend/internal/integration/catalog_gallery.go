@@ -87,6 +87,37 @@ func (matcher *catalogPhotoMatcher) distinctInOrder(ctx context.Context, photos 
 	return unique, nil
 }
 
+// Keep the confirmed seller cover first. Prefer the saved site sequence, then
+// fill unused slots with the remaining seller images in their existing order.
+func (matcher *catalogPhotoMatcher) selectOzonGallery(ctx context.Context, cover string, combined, siteOrder []string) ([]string, error) {
+	candidates, err := matcher.distinctInOrder(ctx, append([]string{cover}, combined...))
+	if err != nil {
+		return nil, err
+	}
+	selected := []string{cover}
+	for _, site := range siteOrder {
+		if len(selected) == ozonCatalogPhotoLimit {
+			break
+		}
+		indices, err := matcher.matches(ctx, site, candidates)
+		if err != nil {
+			return nil, err
+		}
+		if len(indices) == 1 && !slices.Contains(selected, candidates[indices[0]]) {
+			selected = append(selected, candidates[indices[0]])
+		}
+	}
+	for _, photo := range candidates {
+		if len(selected) == ozonCatalogPhotoLimit {
+			break
+		}
+		if !slices.Contains(selected, photo) {
+			selected = append(selected, photo)
+		}
+	}
+	return selected, nil
+}
+
 func (matcher *catalogPhotoMatcher) removedIndices(ctx context.Context, current, removed []string) ([]int, error) {
 	var indices []int
 	for _, source := range removed {

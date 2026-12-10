@@ -394,9 +394,10 @@ type Saby struct {
 
 // RemoteGallery is returned by a live read and never written to a receipt.
 type RemoteGallery struct {
-	Photos     []string
-	Incomplete bool
-	Video      string
+	PrimaryPhoto string
+	Photos       []string
+	Incomplete   bool
+	Video        string
 }
 
 type RemoteIDs struct {
@@ -438,6 +439,7 @@ type Progress struct {
 	PhotoOrderRepairUsed    bool               `json:"photoOrderRepairUsed,omitempty"`
 	LockedReads             int                `json:"lockedReads,omitempty"`
 	WBPhotoMatching         bool               `json:"wbPhotoMatching,omitempty"`
+	OzonSelectPhotos        bool               `json:"ozonSelectPhotos,omitempty"`
 	PhotoCount              *int               `json:"photoCount,omitempty"`
 	SitePhotos              *SitePhotoBaseline `json:"sitePhotos,omitempty"`
 	PhotoWrite              []string           `json:"photoWrite,omitempty"`
