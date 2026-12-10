@@ -1,6 +1,7 @@
 import { ReturnReceiptBadge, ReturnStateIcon } from "./ReturnState";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Dialog } from "./adminShared";
+import { DiscountStickerDialog } from "./DiscountStickerDialog";
 import { ReturnIntakeDialog } from "./ReturnIntakeDialog";
 import { ReturnDetails } from "./ReturnDetails";
 import { downloadReturnLabels, returnMoney } from "./returnHelpers";
@@ -64,6 +65,7 @@ export function AdminReturns({
     selectedButton = useRef<HTMLButtonElement | null>(null),
     listScroll = useRef(0),
     detailHeading = useRef<HTMLDivElement>(null);
+  const [stickerOpen, setStickerOpen] = useState(false);
   const canDelete = can("returns.delete");
   const registerFlush = useCallback((flush: () => Promise<void>) => {
     flushRef.current = flush;
@@ -92,13 +94,14 @@ export function AdminReturns({
     }
   }, [onError]);
   useEffect(() => registerBeforeLeave?.(guard), [guard, registerBeforeLeave]);
-  // Same-tab links also await the current assessment. New tabs do not discard it.
+  // Same-tab navigation awaits the assessment; downloads keep the current page open.
   useEffect(() => {
     const click = (event: MouseEvent) => {
       const anchor = (event.target as Element).closest?.("a[href]") as HTMLAnchorElement | null;
       if (
         !anchor ||
         anchor.target === "_blank" ||
+        anchor.hasAttribute("download") ||
         event.defaultPrevented ||
         event.button !== 0 ||
         event.metaKey ||
@@ -316,6 +319,9 @@ export function AdminReturns({
           <p>Примите растения, оцените состояние и оформите дальнейшие действия.</p>
         </div>
         <div className="returns-heading-actions">
+          <button type="button" onClick={() => setStickerOpen(true)}>
+            Создать стикер
+          </button>
           {can("returns.edit") && (
             <button type="button" className="returns-create" onClick={() => openDocument()}>
               + Принять возврат
@@ -907,6 +913,7 @@ export function AdminReturns({
           }}
         />
       )}
+      {stickerOpen && <DiscountStickerDialog onClose={() => setStickerOpen(false)} />}
       {deletion && (
         <Dialog
           title="Удалить записи возвратов?"

@@ -41,3 +41,7 @@ Scope: the 25-point live design review, except point 3 explicitly excluded by th
 ## Rollback
 
 Revert the application commit and allow the normal main deployment. The migration is additive; preserve `public_comment` and photo `deleted_at`, rather than dropping evidence. The previous UI does not expose archive/photo restoration. Existing Saby identifiers and journal records are never deleted or re-created by restoration.
+
+## Стикер скидки
+
+В разделе «Возвраты» кнопка «Создать стикер» открывает ввод целой скидки от 1 до 100%. «Скачать» формирует одностраничный PDF 58 × 40 мм с крупной чёрной надписью скидки. Печать — 100%, без подгонки. Создание стикера не меняет цены, возвраты или документы СБИС; файл формируется в браузере.

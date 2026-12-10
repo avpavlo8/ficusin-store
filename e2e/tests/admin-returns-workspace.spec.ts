@@ -65,3 +65,34 @@ for (const saleStatus of ["ordered", "sold"] as const) {
   expect(state.receiptCalls()).toBe(0);
  });
 }
+
+test('@desktop @phone discount sticker downloads without changing returns', async ({page}) => {
+ await setup(page);
+ const writes: string[] = [];
+ page.on('request', request => { if (request.url().includes('/api/v1/admin/returns') && request.method() !== 'GET') writes.push(request.url()); });
+ await page.getByRole('button', {name:'Создать стикер',exact:true}).click();
+ const dialog = page.getByRole('dialog',{name:'Создать стикер'});
+ const input = dialog.getByRole('spinbutton',{name:'Размер скидки, %'});
+ const button = dialog.getByRole('button',{name:'Скачать',exact:true});
+ for (const invalid of ['', '0', '101', '-20', '2.5']) {
+  await input.fill(invalid);
+  await expect(button).toBeDisabled();
+ }
+ await input.fill('35');
+ await expect(dialog).toContainText('−35%');
+ const downloadPromise = page.waitForEvent('download');
+ await button.click();
+ const download = await downloadPromise;
+ expect(download.suggestedFilename()).toBe('discount-35-58x40.pdf');
+ const stream = await download.createReadStream();
+ const chunks: Buffer[] = [];
+ for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+ const pdf = Buffer.concat(chunks).toString('ascii');
+ expect(pdf).toContain('%PDF-1.4');
+ expect(pdf).toContain('(-35%) Tj');
+ expect(pdf).toContain('/MediaBox [0 0 164.409449 113.385827]');
+ expect(writes).toEqual([]);
+ expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+ await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+});
