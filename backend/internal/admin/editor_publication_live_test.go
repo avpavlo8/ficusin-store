@@ -192,7 +192,23 @@ func TestEditorPublicationLocalDatabase(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		size := plan.Variants[0]
-		photos := []EditorOrderedPhoto{{URL: "https://images.example.test/cover.jpg"}}
+		size.VariantPhotosOnly = true
+		rows, err := tx.Query(ctx, `SELECT object_key FROM product_media WHERE product_id=$1 AND variant_id=$2 ORDER BY sort_order,id`, p.ID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var photos []EditorOrderedPhoto
+		for rows.Next() {
+			var url string
+			if err := rows.Scan(&url); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			photos = append(photos, EditorOrderedPhoto{URL: editorPhotoAlias(repo.editorSiteURL, url)})
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
 		for i := range 16 {
 			photos = append(photos, EditorOrderedPhoto{URL: fmt.Sprintf("https://images.example.test/wb-%d.jpg", i), MarketplaceOnly: true})
 		}
