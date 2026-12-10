@@ -383,6 +383,10 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		images, imagesOK := catalogPhotoURLs(v.Images)
 		primary, primaryOK := catalogPhotoURLs(v.PrimaryImage)
 		cover := slices.Clone(primary)
+		primaryPhoto := ""
+		if len(primary) == 1 && primaryOK {
+			primaryPhoto = primary[0]
+		}
 		for _, photo := range images {
 			if index := slices.Index(cover, photo); index >= 0 {
 				cover = slices.Delete(cover, index, index+1)
@@ -391,7 +395,7 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 			primary = append(primary, photo)
 		}
 		ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.OfferID,
-			ImageCount: len(primary), Gallery: &ce.RemoteGallery{Photos: primary, Incomplete: !imagesOK || !primaryOK},
+			ImageCount: len(primary), Gallery: &ce.RemoteGallery{PrimaryPhoto: primaryPhoto, Photos: primary, Incomplete: !imagesOK || !primaryOK},
 			RemoteStatus: v.Statuses.StatusName, IsCreated: v.Statuses.IsCreated}
 		if len(v.Barcodes) > 0 {
 			ids.Barcode = v.Barcodes[0]
@@ -973,6 +977,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					r.Images = live.Gallery.Photos
 				} else if r.Channel.Gallery == nil {
 					matcher := p.galleryMatcher("ozon")
+					siteOrder := r.Images
 					changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images)
 					if err != nil {
 						return ce.Result{Progress: s}, err
@@ -980,7 +985,16 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					photos := live.Gallery.Photos
 					r.Images = changes.apply(photos)
 					toVerify := changes.Added
-					if len(r.Images) > ozonCatalogPhotoLimit {
+					if s.OzonSelectPhotos {
+						if live.Gallery.PrimaryPhoto == "" {
+							return result("needs_attention", "Ozon не подтвердил текущую обложку. Отбор фотографий остановлен.")
+						}
+						r.Images, err = matcher.selectOzonGallery(ctx, live.Gallery.PrimaryPhoto, r.Images, siteOrder)
+						if err != nil {
+							return ce.Result{Progress: s}, err
+						}
+						toVerify = r.Images
+					} else if len(r.Images) > ozonCatalogPhotoLimit {
 						var unique []string
 						unique, err = matcher.distinctInOrder(ctx, r.Images)
 						if err != nil {
@@ -1233,7 +1247,8 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if ids.ProductID == "" {
 			return result("queued", "Ожидаем синхронизацию карточки Ozon.")
 		}
-		if s.ReapplyPayload && (ids.ProductID != s.IDs.ProductID || r.Barcode == "" || ids.Barcode != r.Barcode) || r.Channel.Gallery != nil && s.IDs.ProductID != "" && ids.ProductID != s.IDs.ProductID {
+		if s.ReapplyPayload && (ids.ProductID != s.IDs.ProductID || r.Barcode == "" || ids.Barcode != r.Barcode) ||
+			(r.Channel.Gallery != nil || s.OzonSelectPhotos) && s.IDs.ProductID != "" && ids.ProductID != s.IDs.ProductID {
 			return result("needs_attention", "Ozon не подтвердил идентификаторы обновлённой карточки. Проверьте связь; повтор не отправлен.")
 		}
 		s.IDs = ids

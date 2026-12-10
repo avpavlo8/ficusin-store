@@ -223,6 +223,14 @@ func TestOzonOverLimitRemovesDuplicatesBeforeImport(t *testing.T) {
 				if result.Status != "needs_attention" || !strings.Contains(result.Message, "16 фото") || !slices.Equal(mock.cards[key].Images, card.Images) {
 					t.Fatalf("over-limit distinct photos changed the seller gallery: %+v", result)
 				}
+				retry := result.Progress
+				retry.OzonSelectPhotos = true
+				result = advance(retry)
+				selected := mock.cards[key].Images
+				if result.Status != "synced" || len(selected) != ozonCatalogPhotoLimit ||
+					selected[0] != original[0] || !slices.Equal(selected[1:4], req.Images) {
+					t.Fatalf("selection did not preserve the cover and prioritize site photos: %+v / %v", result, selected)
+				}
 				return
 			}
 			if want := append(original, req.Images...); result.Status != "synced" || !slices.Equal(mock.cards[key].Images, want) {
