@@ -94,6 +94,9 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			}
 		} else {
 			progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)
+			if channel == "flowwow" && message == ce.FlowwowUnknownCover && pending {
+				safe = false
+			}
 			if safe && progress.Stage == ce.FlowwowRetrySavedGallery {
 				var current bool
 				err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_plans p

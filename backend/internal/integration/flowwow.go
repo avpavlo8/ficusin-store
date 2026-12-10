@@ -472,6 +472,18 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 				p.FlowwowSubmittedText = &ce.FlowwowSubmittedText{Name: r.Name, Description: r.Description}
 				gallery, coverKnown := c.editorGallery(ctx, remote)
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
+					if !retryGallery && !coverKnown && r.Action == "update" && r.Price == nil &&
+						ce.FlowwowKeepsExistingGallery(r, p.SitePhotos) && gallery != nil &&
+						len(*gallery) > 0 && len(*gallery) <= ce.FlowwowGalleryLimit {
+						// No photo change was requested. The seller's unordered list is
+						// sufficient for comparing the other fields, never for a write.
+						readback := r
+						readback.Images = *gallery
+						fields, err := c.productPayload(ctx, readback, offer, remote)
+						if err == nil && flowwowFieldsAlreadyMatch(fields, readback, remote) {
+							return result("done", "synced", "Поля уже совпадают с карточкой Flowwow. Галерея не изменялась."), nil
+						}
+					}
 					if (retryGallery || !coverKnown) && gallery != nil {
 						ordered := c.savedFlowwowPhotoOrder(ctx, r, remote)
 						if ordered == nil && retryGallery && slices.Equal(*gallery, r.Channel.GalleryBase.Photos) {

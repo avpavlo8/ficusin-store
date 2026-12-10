@@ -8,6 +8,13 @@ import (
 const FlowwowRetrySavedGallery = "flowwow-retry-saved-gallery"
 const FlowwowUnknownCover = "Не удалось подтвердить текущую обложку Flowwow. Проверьте галерею и выберите обложку в редакторе."
 
+// A linked update without an explicit selection changes the gallery only
+// when it carries a delta against a known site baseline.
+func FlowwowKeepsExistingGallery(r Request, baseline *SitePhotoBaseline) bool {
+	return r.Channel.Gallery == nil && (r.PreserveChannelGallery || baseline == nil ||
+		len(baseline.Before) == 0 || slices.Equal(baseline.Before, r.Images))
+}
+
 func FrozenFlowwowGallery(r Request, ids RemoteIDs) bool {
 	b := r.Channel.GalleryBase
 	g := r.Channel.Gallery

@@ -44,8 +44,10 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 	set := func(key string, value any) { fields[key], _ = json.Marshal(value) }
 	set("Name", strings.TrimSpace(r.Name))
 	set("NameBase", strings.TrimSpace(r.Name))
-	category, _ := strconv.ParseInt(r.Saby.Category.ID, 10, 64)
-	set("Category", category)
+	if r.Saby.Category.ID != "" {
+		category, _ := strconv.ParseInt(r.Saby.Category.ID, 10, 64)
+		set("Category", category)
+	}
 	if state.Created {
 		folder, _ := strconv.ParseInt(r.Saby.Folder.ID, 10, 64)
 		set("Folder", folder)
@@ -226,7 +228,14 @@ func sabyEditorWritesDescription(r ce.Request, state sabyEditorPublishState) boo
 var errSabyDescriptionMismatch = errors.New("СБИС не подтвердил сохранённое описание")
 
 func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
-	for field, want := range map[string]string{"Name": strings.TrimSpace(r.Name), "Category": r.Saby.Category.ID, "Folder": r.Saby.Folder.ID} {
+	expected := map[string]string{"Name": strings.TrimSpace(r.Name)}
+	if r.Saby.Category.ID != "" {
+		expected["Category"] = r.Saby.Category.ID
+	}
+	if r.Saby.Folder.ID != "" {
+		expected["Folder"] = r.Saby.Folder.ID
+	}
+	for field, want := range expected {
 		got, e := card.scalarString(field)
 		if e != nil || got != want {
 			return fmt.Errorf("СБИС ещё не подтвердил поле %s. Повторное создание не выполнялось", field)
