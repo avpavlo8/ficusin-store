@@ -12,12 +12,18 @@ import (
 )
 
 func (r *PostgresRepository) RetryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string) error {
-	return r.retryEditorPublication(ctx, actor, productID, variantID, channel, false)
+	return r.retryEditorPublication(ctx, actor, productID, variantID, channel, false, nil)
 }
 func (r *PostgresRepository) RestoreFlowwowPhotoOrder(ctx context.Context, actor Actor, productID, variantID int64) error {
-	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", true)
+	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", true, nil)
 }
-func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string, restoreOrder bool) error {
+func (r *PostgresRepository) RetryWithObservedFlowwowGallery(ctx context.Context, actor Actor, productID, variantID int64, photos []string) error {
+	if _, ok := ce.FlowwowPhotoKeys(photos); !ok {
+		return fmt.Errorf("%w: нужен полный список неповторяющихся фото из кабинета Flowwow", ErrInvalidInput)
+	}
+	return r.retryEditorPublication(ctx, actor, productID, variantID, "flowwow", false, photos)
+}
+func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor Actor, productID, variantID int64, channel string, restoreOrder bool, observedPhotos []string) error {
 	if !Can(actor.Role, PermissionProductsManage) {
 		return ErrForbidden
 	}
@@ -51,7 +57,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	if !restoreOrder && status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
 	}
-	if restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress) || progress.Stage == ce.GalleryConflictStage) || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
+	if len(observedPhotos) != 0 || restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress) || progress.Stage == ce.GalleryConflictStage) || channel == "wb" && (progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
 		if mode != r.editorPublicationMode || mode == "disabled" {
 			return ErrInvalidInput
 		}
@@ -60,7 +66,27 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			return err
 		}
 		var safe bool
-		if restoreOrder {
+		if len(observedPhotos) != 0 {
+			var request ce.Request
+			if err := json.Unmarshal(payload, &request); err != nil {
+				return err
+			}
+			safe = mode == "live" && !pending && status == "needs_attention" &&
+				(message == ce.FlowwowUnknownCover || message == ce.FlowwowObservedGalleryMismatch) &&
+				progress.Stage == ce.GalleryConflictStage && !progress.Ambiguous && !progress.ReapplyPayload &&
+				progress.PhotoCount == nil && len(progress.PhotoWrite) == 0 &&
+				remote != "" && offer != "" && progress.IDs.ProductID == remote && progress.IDs.OfferID == offer &&
+				request.ProductID == productID && request.VariantID == variantID && request.Price == nil &&
+				!request.ProcurementMeasurements && !request.PackagingOnly &&
+				(request.Action == "update" && request.ExistingID == offer ||
+					request.Action == "link" && request.Channel.ExistingID == remote)
+			if safe {
+				progress.Stage = ce.FlowwowRetryObservedGallery
+				progress.FlowwowObservedOrder = observedPhotos
+				count := len(observedPhotos)
+				progress.PhotoCount, progress.PhotoWrite = &count, observedPhotos
+			}
+		} else if restoreOrder {
 			safe = !pending && canRestoreFlowwowPhotoOrder(productID, variantID, status, message, remote, offer, payload, progress)
 			if safe {
 				var request ce.Request
@@ -136,6 +162,9 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	action := "catalog.editor.publication.retry"
 	if restoreOrder {
 		action = "catalog.editor.flowwow.restore_photo_order"
+	}
+	if len(observedPhotos) != 0 {
+		action = "catalog.editor.flowwow.retry_observed_gallery"
 	}
 	if e = insertAudit(ctx, tx, actor, action, "product", fmt.Sprint(productID), nil, map[string]any{"variantId": variantID, "channel": channel}); e != nil {
 		return e

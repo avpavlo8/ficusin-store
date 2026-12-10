@@ -4603,7 +4603,16 @@ paths:
               type: object
               required: [variantId]
               properties:
-                action: { type: string, enum: [restore-photo-order], description: Explicit one-time repair of an existing Flowwow gallery. }
+                action:
+                  type: string
+                  enum: [restore-photo-order, confirm-current-flowwow-gallery]
+                  description: Restore a saved Flowwow selection or confirm the current seller order.
+                photos:
+                  type: array
+                  minItems: 1
+                  maxItems: 6
+                  items: { type: string, format: uri }
+                  description: For confirm-current-flowwow-gallery only. Current seller image URLs in order, starting with the cover.
                 variantId: { type: integer, minimum: 1 }
       responses:
         2XX:

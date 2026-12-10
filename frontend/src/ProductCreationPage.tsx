@@ -245,6 +245,7 @@ export function ProductCreationPage({
   const [remoteRevision, setRemoteRevision] = useState(0);
   const [collectionsRevision, setCollectionsRevision] = useState(0);
   const [retryingPublication, setRetryingPublication] = useState(false);
+  const [observedFlowwowOrder, setObservedFlowwowOrder] = useState<Record<number, string>>({});
   const [publicationRetryError, setPublicationRetryError] = useState<{
     variantId: number;
     channel: string;
@@ -752,14 +753,15 @@ export function ProductCreationPage({
   async function retryPublication(
     variantId: number,
     channel: string,
-    action?: "restore-photo-order",
+    action?: "restore-photo-order" | "confirm-current-flowwow-gallery",
+    photos?: string[],
   ) {
     setRetryingPublication(true);
     setPublicationRetryError(undefined);
     try {
       await api(`/api/v1/admin/products/${productId}/editor-publications/${channel}/retry`, {
         method: "POST",
-        body: JSON.stringify({ variantId, action }),
+        body: JSON.stringify({ variantId, action, photos }),
       });
       setChannelStatuses((rows) =>
         rows.map((row) =>
@@ -3542,6 +3544,49 @@ export function ProductCreationPage({
                             Восстановить порядок фото Flowwow
                           </button>
                         </>
+                      )}
+                    {canManage &&
+                      publicationMode === "live" &&
+                      status.channel === "flowwow" &&
+                      status.stage === "gallery-conflict" &&
+                      (status.message.startsWith(
+                        "Не удалось подтвердить текущую обложку Flowwow.",
+                      ) ||
+                        status.message.startsWith("Галерея Flowwow изменилась. Скопируйте")) && (
+                        <span>
+                          <label>
+                            Фото в кабинете Flowwow (с обложки, по одной ссылке на строку)
+                            <textarea
+                              rows={2}
+                              value={observedFlowwowOrder[status.variantId] || ""}
+                              onChange={(event) =>
+                                setObservedFlowwowOrder({
+                                  ...observedFlowwowOrder,
+                                  [status.variantId]: event.currentTarget.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="admin-action"
+                            disabled={
+                              saving ||
+                              retryingPublication ||
+                              !observedFlowwowOrder[status.variantId]?.trim()
+                            }
+                            onClick={() =>
+                              void retryPublication(
+                                status.variantId,
+                                "flowwow",
+                                "confirm-current-flowwow-gallery",
+                                observedFlowwowOrder[status.variantId].trim().split(/\s+/),
+                              )
+                            }
+                          >
+                            Сохранить текущие фото и повторить обмен Flowwow
+                          </button>
+                        </span>
                       )}
                     {publicationRetryError?.channel === status.channel &&
                       publicationRetryError.variantId === status.variantId && (
