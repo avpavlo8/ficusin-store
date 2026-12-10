@@ -3488,7 +3488,8 @@ export function ProductCreationPage({
                       ((status.canRetryRead &&
                         (status.channel === "flowwow" || status.channel === "wb")) ||
                         (status.channel === "saby" &&
-                          status.status === "needs_attention" &&
+                          (status.status === "needs_attention" ||
+                            (status.status === "failed" && status.stage === "hydrate")) &&
                           status.externalIds?.productId &&
                           status.externalIds.productId ===
                             sabyLinks[String(status.variantId)]?.id) ||

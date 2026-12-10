@@ -159,7 +159,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			s.Stage = "done"
 			return result("linked", "Карточка СБИС найдена и связана. Данные площадки не изменялись.")
 		}
-		if err = validateSabyEditorPublishRequest(r); err != nil {
+		if err = validateSabyEditorRequest(r, !native.Created && r.Action == "update"); err != nil {
 			return ce.Result{Progress: s}, err
 		}
 		// A queued create can inherit a verified card ID from the previous
@@ -178,7 +178,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			native.Gallery = &gallery
 		}
 		folder, _ := card.scalarString("Folder")
-		if folder != r.Saby.Folder.ID && !native.Created {
+		if r.Saby.Folder.ID != "" && folder != r.Saby.Folder.ID && !native.Created {
 			s.Stage = "move"
 			saveState()
 			return result("queued", "Подготовлен перенос карточки СБИС в выбранный раздел.")
@@ -409,6 +409,10 @@ func sabyEditorCardFields() []string {
 	return []string{"CodeList", "Images", "ImageData", "PriceData", "Category", "CategoryName", "CategoryObject", "Number", "Name", "NameBase", "Description", "Identifier", "IsDraft", "VAT", "MeasureUnit", "Path"}
 }
 func validateSabyEditorPublishRequest(r ce.Request) error {
+	return validateSabyEditorRequest(r, false)
+}
+
+func validateSabyEditorRequest(r ce.Request, preserveMissingHierarchy bool) error {
 	if _, err := sabyEditorDescription(r.Description); err != nil {
 		return err
 	}
@@ -416,6 +420,9 @@ func validateSabyEditorPublishRequest(r ce.Request) error {
 		return errors.New("Заполните название и цену сайта для СБИС")
 	}
 	for _, id := range []string{r.Saby.Category.ID, r.Saby.Folder.ID} {
+		if preserveMissingHierarchy && id == "" {
+			continue
+		}
 		n, err := strconv.ParseInt(id, 10, 64)
 		if err != nil || n <= 0 {
 			return errors.New("Выберите действительные категорию и раздел СБИС")

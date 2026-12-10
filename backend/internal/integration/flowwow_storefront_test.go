@@ -156,6 +156,34 @@ func TestFlowwowUnconfirmedCoverRequiresExplicitGallery(t *testing.T) {
 	}
 }
 
+func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *testing.T) {
+	client := NewMockFlowwowClient()
+	mock := client.client.Transport.(*flowwowMockTransport)
+	r := flowwowFixtureRequest()
+	r.Action, r.PreserveChannelGallery = "update", true
+	live := []string{
+		"https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg",
+		"https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg",
+	}
+	card := FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: live, Name: r.Name, Description: r.Description,
+		Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5,
+		Properties: map[string]any{"height": r.Channel.Attributes["height"]}}
+	mock.cards[r.SKU] = card
+	progress := ce.Progress{Stage: "update", IDs: ce.RemoteIDs{ProductID: "123", OfferID: r.SKU}}
+	out, err := client.Advance(t.Context(), "flowwow", r, progress)
+	if err != nil || out.Status != "synced" || out.Progress.PhotoCount != nil || !slices.Equal(mock.cards[r.SKU].Images, live) {
+		t.Fatalf("matching card should need no write: %+v %v", out, err)
+	}
+
+	r.Name += " с изменением"
+	r.ApplySiteName = true
+	out, err = client.Advance(t.Context(), "flowwow", r, progress)
+	if err != nil || out.Status != "needs_attention" || out.Message != ce.FlowwowUnknownCover ||
+		mock.cards[r.SKU].Name != card.Name || !slices.Equal(mock.cards[r.SKU].Images, live) {
+		t.Fatalf("unknown cover must still block a full update: %+v %v", out, err)
+	}
+}
+
 func TestFlowwowUpdateRetainsSavedOrderWithUnconfirmedPublicCover(t *testing.T) {
 	const remoteCover = "https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg"
 	const remoteDetail = "https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg"

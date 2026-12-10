@@ -331,6 +331,29 @@ func TestSabyEditorNativeExistingUpdateNeverCreatesAndReconcilesLostSaveReply(t 
 		t.Fatalf("lost reply replayed or not reconciled: %+v", result)
 	}
 }
+func TestSabyEditorLinkedUpdatePreservesUnspecifiedHierarchy(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	r := sabyEditorRequestFixture()
+	r.Action = "update"
+	r.SabyID = "1101"
+	r.Saby.Category.ID = ""
+	r.Saby.Folder.ID = ""
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "synced" || f.creates != 0 || f.updates != 1 {
+		t.Fatalf("linked update failed: %+v", result)
+	}
+	if sabyRecordField(f.card, "Category") != float64(1041) || sabyRecordField(f.card, "Folder") != float64(3333) {
+		t.Fatal("omitted hierarchy changed the linked card")
+	}
+	if err := validateSabyEditorPublishRequest(r); err == nil {
+		t.Fatal("request without hierarchy would be accepted for creation")
+	}
+	r.Saby.Category.ID = "invalid"
+	if err := validateSabyEditorRequest(r, true); err == nil {
+		t.Fatal("explicit invalid category accepted for linked update")
+	}
+}
+
 func TestSabyEditorExistingPreservesNumberAndAllOriginalCodes(t *testing.T) {
 	f := newSabyEditorNativeFixture(t)
 	r := sabyEditorRequestFixture()
