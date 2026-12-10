@@ -65,6 +65,16 @@ func TestCatalogGalleryDeltaPreservesVendorPhotosAndMatchesRehostedFiles(t *test
 			t.Fatalf("duplicate or lost cover: %+v, %v", changes, err)
 		}
 	})
+	t.Run("rehosted duplicates retain first photo and distinct frames", func(t *testing.T) {
+		cover := cdn + "manual-80.jpg"
+		detail := cdn + "keep-site-80.jpg"
+		distinct := site + "new-one-120.jpg"
+		photos := []string{cover, detail, site + "manual-120.jpg", cover, site + "keep-site-120.jpg", distinct}
+		got, err := newCatalogPhotoMatcher(client).distinctInOrder(ctx, photos)
+		if err != nil || !slices.Equal(got, []string{cover, detail, distinct}) {
+			t.Fatalf("changed cover or removed a distinct photo: %v, %v", got, err)
+		}
+	})
 	t.Run("ambiguous legacy matches are not deleted", func(t *testing.T) {
 		ambiguous := append(slices.Clone(before), before[1])
 		if _, err := newCatalogPhotoMatcher(client).delta(ctx, ambiguous, &ce.SitePhotoBaseline{Before: prior}, after); err == nil {
@@ -163,6 +173,60 @@ func TestCatalogExistingCardsUseTheirGalleryPolicy(t *testing.T) {
 				if !slices.Equal(m.cards[key].Images, append([]string{manual}, after...)) {
 					t.Fatalf("WB legacy receipt did not reconcile old photos: %v", m.cards[key].Images)
 				}
+			}
+		})
+	}
+}
+
+func TestOzonOverLimitRemovesDuplicatesBeforeImport(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		t.Run(fmt.Sprint("distinct overflow=", overflow), func(t *testing.T) {
+			ctx := t.Context()
+			p := NewMockCatalog()
+			req := cardFixture("ozon")
+			req.Images = nil
+			for i := range 13 {
+				req.Images = append(req.Images, fmt.Sprintf("https://site.test/ozon-%d.jpg", i))
+			}
+			advance := func(state ce.Progress) ce.Result {
+				t.Helper()
+				for range 18 {
+					out, err := p.Advance(ctx, "ozon", req, state)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if out.Status != "queued" {
+						return out
+					}
+					state = out.Progress
+				}
+				t.Fatal("publication never finished")
+				return ce.Result{}
+			}
+			created := advance(ce.Progress{})
+			if created.Status != "created" {
+				t.Fatalf("fixture was not created: %+v", created)
+			}
+			mock := p.Executor.client.Transport.(*catalogMockTransport)
+			key := "ozon:" + req.SellerArticle("ozon")
+			card := mock.cards[key]
+			original := slices.Clone(card.Images)
+			card.Images = append(card.Images, original[2])
+			mock.cards[key] = card
+			req.Action, req.ExistingID = "update", created.Progress.IDs.OfferID
+			req.Images = []string{"https://site.test/new-one.jpg", "https://site.test/new-two.jpg"}
+			if overflow {
+				req.Images = append(req.Images, "https://site.test/new-three.jpg")
+			}
+			result := advance(ce.Progress{})
+			if overflow {
+				if result.Status != "needs_attention" || !strings.Contains(result.Message, "16 фото") || !slices.Equal(mock.cards[key].Images, card.Images) {
+					t.Fatalf("over-limit distinct photos changed the seller gallery: %+v", result)
+				}
+				return
+			}
+			if want := append(original, req.Images...); result.Status != "synced" || !slices.Equal(mock.cards[key].Images, want) {
+				t.Fatalf("gallery order and distinct images were not preserved: %+v / %v", result, mock.cards[key].Images)
 			}
 		})
 	}

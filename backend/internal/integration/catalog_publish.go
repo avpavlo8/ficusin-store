@@ -972,18 +972,31 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if r.ProcurementMeasurements || r.PackagingOnly || r.PreserveChannelGallery {
 					r.Images = live.Gallery.Photos
 				} else if r.Channel.Gallery == nil {
-					changes, err := p.galleryMatcher("ozon").delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images)
+					matcher := p.galleryMatcher("ozon")
+					changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images)
 					if err != nil {
 						return ce.Result{Progress: s}, err
 					}
 					photos := live.Gallery.Photos
 					r.Images = changes.apply(photos)
+					toVerify := changes.Added
+					if len(r.Images) > ozonCatalogPhotoLimit {
+						var unique []string
+						unique, err = matcher.distinctInOrder(ctx, r.Images)
+						if err != nil {
+							return ce.Result{Progress: s}, err
+						}
+						if len(unique) < len(r.Images) {
+							r.Images = unique
+							toVerify = unique
+						}
+					}
 					if len(r.Images) > ozonCatalogPhotoLimit {
 						return result("needs_attention", fmt.Sprintf("Ozon: после объединения получится %d фото, максимум %d. На Ozon уже %d фото. Выберите, какие фотографии оставить.", len(r.Images), ozonCatalogPhotoLimit, len(photos)))
 					}
-					if len(changes.Added)+len(changes.Removed) > 0 {
+					if len(toVerify)+len(changes.Removed) > 0 {
 						count := len(r.Images)
-						s.PhotoCount, s.PhotoWrite = &count, changes.Added
+						s.PhotoCount, s.PhotoWrite = &count, toVerify
 					}
 				}
 			}
