@@ -68,6 +68,25 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 	return changes, nil
 }
 
+// Keep the first occurrence, including the current cover. An ambiguous visual
+// match is not enough to drop a photo from a seller's gallery.
+func (matcher *catalogPhotoMatcher) distinctInOrder(ctx context.Context, photos []string) ([]string, error) {
+	unique := make([]string, 0, len(photos))
+	for _, photo := range photos {
+		if slices.Contains(unique, photo) {
+			continue
+		}
+		matches, err := matcher.matches(ctx, photo, unique)
+		if err != nil {
+			return nil, err
+		}
+		if len(matches) != 1 {
+			unique = append(unique, photo)
+		}
+	}
+	return unique, nil
+}
+
 func (matcher *catalogPhotoMatcher) removedIndices(ctx context.Context, current, removed []string) ([]int, error) {
 	var indices []int
 	for _, source := range removed {
