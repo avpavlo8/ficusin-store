@@ -1,6 +1,7 @@
 import { ReturnReceiptBadge, ReturnStateIcon } from "./ReturnState";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Dialog } from "./adminShared";
+import { DiscountStickerDialog } from "./DiscountStickerDialog";
 import { ReturnIntakeDialog } from "./ReturnIntakeDialog";
 import { ReturnDetails } from "./ReturnDetails";
 import { downloadReturnLabels, returnMoney } from "./returnHelpers";
@@ -64,6 +65,7 @@ export function AdminReturns({
     selectedButton = useRef<HTMLButtonElement | null>(null),
     listScroll = useRef(0),
     detailHeading = useRef<HTMLDivElement>(null);
+  const [stickerOpen, setStickerOpen] = useState(false);
   const canDelete = can("returns.delete");
   const registerFlush = useCallback((flush: () => Promise<void>) => {
     flushRef.current = flush;
@@ -316,6 +318,9 @@ export function AdminReturns({
           <p>Примите растения, оцените состояние и оформите дальнейшие действия.</p>
         </div>
         <div className="returns-heading-actions">
+          <button type="button" onClick={() => setStickerOpen(true)}>
+            Создать стикер
+          </button>
           {can("returns.edit") && (
             <button type="button" className="returns-create" onClick={() => openDocument()}>
               + Принять возврат
@@ -907,6 +912,7 @@ export function AdminReturns({
           }}
         />
       )}
+      {stickerOpen && <DiscountStickerDialog onClose={() => setStickerOpen(false)} />}
       {deletion && (
         <Dialog
           title="Удалить записи возвратов?"
