@@ -67,6 +67,22 @@ test("saving names each active marketplace and size with missing attributes, inc
     "Flowwow · D12 — Высота, Разновидность",
   ]);
 });
+test("a new WB card requires its own TN VED code and loads its subject dictionary", async () => {
+  const row = variant();
+  row.marketplace.ozon.enabled = false;
+  row.flowwow.enabled = false;
+  const requests = [];
+  const readWB = async (path) => {
+    requests.push(path);
+    return { data: { data: [{ charcID: 8, name: "Код ТН ВЭД", required: true }] } };
+  };
+  assert.deepEqual(await requiredEditorAttributes(draft(row), {}, readWB), [
+    "Wildberries · D9 — Код ТН ВЭД",
+  ]);
+  row.marketplace.wb.tnved = "0604204000";
+  assert.deepEqual(await requiredEditorAttributes(draft(row), {}, readWB), []);
+  assert.ok(requests.some((path) => path.includes("kind=tnved&category=10&q=0604204000")));
+});
 test("existing remote attributes survive unsupplied values, explicit clears are checked", async () => {
   const row = variant();
   row.marketplace.ozon.attributes = { 3: " " };

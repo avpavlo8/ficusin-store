@@ -246,10 +246,15 @@ func TNVEDCode(label string) (string, error) {
 // Channel overrides distinguish an explicitly unbranded item (empty string)
 // from an older plan that uses the shared Ozon dictionary label (nil).
 func (c Channel) WBBrand(m Marketplace) string {
+	brand := m.Brand
 	if c.Brand != nil {
-		return strings.TrimSpace(*c.Brand)
+		brand = *c.Brand
 	}
-	return strings.TrimSpace(m.Brand)
+	brand = strings.TrimSpace(brand)
+	if strings.EqualFold(brand, "Нет бренда") || strings.EqualFold(brand, "Без бренда") {
+		return ""
+	}
+	return brand
 }
 func (c Channel) WBTNVED(m Marketplace) string {
 	if c.TNVED != nil {
@@ -425,6 +430,7 @@ type Progress struct {
 	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
 	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`
 	WBSubmittedDocumentFlag *bool              `json:"wbSubmittedDocumentFlag,omitempty"`
+	WBSubmittedAt           *time.Time         `json:"wbSubmittedAt,omitempty"`
 	GalleryBefore           *[]string          `json:"galleryBefore,omitempty"`
 	PhotoOrderSnapshot      json.RawMessage    `json:"photoOrderSnapshot,omitempty"`
 	PhotoOrderVATRetry      bool               `json:"photoOrderVatRetry,omitempty"`

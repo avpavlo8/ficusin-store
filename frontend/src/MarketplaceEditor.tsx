@@ -450,7 +450,7 @@ export function MarketplaceEditor({
                         Документы, подтверждающие безопасность, не требуются
                       </label>
                       {(["brand", "tnved"] as const).map((field) => {
-                        const selected = ch[field] ?? value[field];
+                        const selected = ch[field];
                         return (
                           <MarketplaceDictionary
                             key={ch.category.id + ":" + field}

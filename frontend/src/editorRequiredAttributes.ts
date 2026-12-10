@@ -57,7 +57,7 @@ function missingMarketplace(
           : description);
     } else if (role === "tnved" && channel === "wb") {
       if (!creating && ch.tnved === undefined) continue;
-      value = ch.tnved ?? market.tnved;
+      value = ch.tnved;
     } else if (role === "type") {
       value = ch.category.typeId || undefined;
     } else if (role) {
@@ -220,6 +220,17 @@ export async function requiredEditorAttributes(
         continue;
       }
       let names: string[];
+      const wbCode = market.wb.tnved?.trim();
+      if (channel === "wb" && creating && wbCode) {
+        // Refresh the exact code for the subject before the server validates the save.
+        const params = new URLSearchParams({
+          channel,
+          kind: "tnved",
+          category: ch.category.id,
+          q: wbCode,
+        });
+        await read(`/api/v1/admin/catalog-editor/references?${params}`);
+      }
       if (channel === "flowwow") {
         const data = (await read(
           "/api/v1/admin/flowwow/references?kind=attributes&category=" +

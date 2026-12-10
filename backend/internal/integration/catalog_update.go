@@ -199,6 +199,12 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 	r.Marketplace.Article = ids.OfferID
 	r.Channel.Article = &ids.OfferID
 	r.Barcode = ids.Barcode
+	if ch == "wb" {
+		// Shared dictionary values describe Ozon. When a WB field was not
+		// edited, resolve it from this card's own snapshot instead.
+		r.Marketplace.Brand, _ = card["brand"].(string)
+		r.Marketplace.TNVED = ""
+	}
 	for _, a := range r.Schema {
 		values := ce.Values(old[strconv.FormatInt(a.Key(), 10)])
 		if len(values) == 0 {

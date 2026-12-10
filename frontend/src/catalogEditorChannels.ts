@@ -100,7 +100,13 @@ export function marketplaceOf(v: DraftVariant): MarketplaceCommon {
     delete payload.galleryEdited;
     return payload;
   };
-  return { ...v.marketplace, wb: channel(v.marketplace.wb), ozon: channel(v.marketplace.ozon) };
+  const wb = channel(v.marketplace.wb);
+  if (wb.mode === "create" && wb.enabled && !wb.existingId && !v.marketplace.wb.linkedArticle) {
+    // The top-level dictionaries belong to Ozon. A new WB card has its own choices.
+    wb.brand ??= "";
+    wb.tnved ??= "";
+  }
+  return { ...v.marketplace, wb, ozon: channel(v.marketplace.ozon) };
 }
 export function sabyOf(v: DraftVariant): SabyEditorConfig {
   return v.sabyEditor;

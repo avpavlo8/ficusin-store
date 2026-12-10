@@ -23,6 +23,20 @@ export function normalizeDraftVariant(value: Fields, root: Fields = {}): DraftVa
     return {
       ...blankMarketplaceChannel(),
       ...saved,
+      ...(name === "wb" && {
+        brand:
+          typeof saved.brand === "string"
+            ? saved.brand
+            : typeof old.brand === "string"
+              ? old.brand
+              : undefined,
+        tnved:
+          typeof saved.tnved === "string"
+            ? saved.tnved
+            : typeof old.tnved === "string"
+              ? old.tnved
+              : undefined,
+      }),
       enabled: typeof saved.enabled === "boolean" ? saved.enabled : old.enabled === true,
       category: {
         ...blankCategory(),

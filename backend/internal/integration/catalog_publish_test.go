@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func cardFixture(ch string) ce.Request {
@@ -277,6 +278,28 @@ func TestCatalogWBCurrentBatchErrorsAreNotIgnored(t *testing.T) {
 		t.Fatalf("batch errors ignored: %v", e)
 	}
 }
+func TestWBCreationIgnoresEarlierAndDifferentSubjectErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data":{"items":[
+			{"updatedAt":"2026-12-10T17:00:00Z","subjects":{"nobilis":{"id":6015}},"errors":{"nobilis":["Старый отказ"]}},
+			{"updatedAt":"2026-12-10T17:02:00Z","subjects":{"nobilis":{"id":6483}},"errors":{"nobilis":["Другая категория"]}},
+			{"updatedAt":"2026-12-10T17:02:01Z","subjects":{"nobilis":{"id":6015}},"errors":{"nobilis":["Текущий отказ"]}}
+		],"cursor":{"next":false}},"error":false}`))
+	}))
+	defer server.Close()
+	p := NewMockCatalog()
+	p.Executor.wbContentBase = server.URL
+	p.Executor.client = server.Client()
+	sent := time.Date(2026, 12, 10, 17, 1, 0, 0, time.UTC)
+	if err := p.wbCardErrorsSince(t.Context(), "nobilis", 6015, &sent); err == nil || !strings.Contains(err.Error(), "Текущий отказ") {
+		t.Fatalf("expected the current rejection only, got %v", err)
+	}
+	if err := p.wbCardErrorsSince(t.Context(), "nobilis", 7295, &sent); err != nil {
+		t.Fatalf("unrelated rejection stopped a new upload: %v", err)
+	}
+}
+
 func TestCatalogDefiniteRejectionDoesNotBecomeEndlessReconciliation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)

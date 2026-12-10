@@ -334,6 +334,10 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if !ambiguousTarget && progress.Stage == "create" {
 		progress.CreateAttempted = true
+		if channel == "wb" {
+			now := time.Now().UTC()
+			progress.WBSubmittedAt = &now
+		}
 	}
 	stateRaw, _ = json.Marshal(progress)
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='processing',execution_mode=$3,progress=$4,lease_until=NOW()+INTERVAL '3 minutes',attempts=attempts+1 WHERE variant_id=$1 AND channel=$2`, variant, channel, mode, stateRaw); e != nil {

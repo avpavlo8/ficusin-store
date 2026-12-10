@@ -182,6 +182,7 @@ func TestOzonRejectedSavePreservesCreationReceiptOnLocalDatabase(t *testing.T) {
 	wbSchema, err := mock.Executor.ReadEditorReference(ctx, "wb", "attributes", 900003, 0, 0, "")
 	must(err)
 	must(repo.CacheEditorReference(ctx, "wb", "attributes", "900003:0:0:", wbSchema))
+	cacheWBPublicationReferences(t, ctx, repo, mock.Executor)
 	plan.Variants[0].Marketplace.WB = EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "900003"}, Attributes: map[string]any{"15000001": "Россия"}}
 	plan.Variants[0].WBPrice = "1000"
 	_, err = repo.SaveEditorPlan(ctx, actor, productID, plan, true)
