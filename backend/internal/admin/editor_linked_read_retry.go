@@ -34,11 +34,10 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	if channel == "flowwow" && (p.Stage == ce.GalleryConflictStage || p.Stage == ce.FlowwowRetrySavedGallery) {
 		stopped := p.Stage == ce.GalleryConflictStage && status == "needs_attention" && message == ce.FlowwowUnknownCover
 		locked := p.Stage == ce.FlowwowRetrySavedGallery && status == "failed" && strings.HasPrefix(message, flowwowLockedProducts)
-		if stopped && !p.Ambiguous && !p.CreateAttempted && !p.ReapplyPayload &&
+		if stopped && !p.Ambiguous && !p.ReapplyPayload &&
 			p.PhotoCount == nil && len(p.PhotoWrite) == 0 && !p.PhotoOrderRepairUsed &&
 			!r.PackagingOnly && !r.ProcurementMeasurements && r.Price == nil &&
-			r.Action == "update" && r.ExistingID == offer && r.PreserveChannelGallery &&
-			r.Channel.Gallery == nil && p.IDs.ProductID == remote && p.IDs.OfferID == offer {
+			r.Action == "update" && r.ExistingID == offer && ce.FlowwowKeepsExistingGallery(r, p.SitePhotos) && p.IDs.ProductID == remote && p.IDs.OfferID == offer {
 			p.Stage = "update"
 			return p, true
 		}

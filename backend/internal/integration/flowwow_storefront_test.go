@@ -160,7 +160,7 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 	client := NewMockFlowwowClient()
 	mock := client.client.Transport.(*flowwowMockTransport)
 	r := flowwowFixtureRequest()
-	r.Action, r.PreserveChannelGallery = "update", true
+	r.Action = "update"
 	live := []string{
 		"https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg",
 		"https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg",
@@ -173,6 +173,13 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 	out, err := client.Advance(t.Context(), "flowwow", r, progress)
 	if err != nil || out.Status != "synced" || out.Progress.PhotoCount != nil || !slices.Equal(mock.cards[r.SKU].Images, live) {
 		t.Fatalf("matching card should need no write: %+v %v", out, err)
+	}
+
+	changedPhotos := progress
+	changedPhotos.SitePhotos = &ce.SitePhotoBaseline{Before: []string{"https://site.test/old.jpg"}}
+	out, err = client.Advance(t.Context(), "flowwow", r, changedPhotos)
+	if err != nil || out.Status != "needs_attention" || out.Message != ce.FlowwowUnknownCover {
+		t.Fatalf("an unconfirmed gallery edit must remain blocked: %+v %v", out, err)
 	}
 
 	r.Name += " с изменением"

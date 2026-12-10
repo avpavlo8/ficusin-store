@@ -472,8 +472,8 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 				p.FlowwowSubmittedText = &ce.FlowwowSubmittedText{Name: r.Name, Description: r.Description}
 				gallery, coverKnown := c.editorGallery(ctx, remote)
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
-					if !retryGallery && !coverKnown && r.Action == "update" && r.PreserveChannelGallery &&
-						r.Channel.Gallery == nil && r.Price == nil && gallery != nil &&
+					if !retryGallery && !coverKnown && r.Action == "update" && r.Price == nil &&
+						ce.FlowwowKeepsExistingGallery(r, p.SitePhotos) && gallery != nil &&
 						len(*gallery) > 0 && len(*gallery) <= ce.FlowwowGalleryLimit {
 						// No photo change was requested. The seller's unordered list is
 						// sufficient for comparing the other fields, never for a write.
