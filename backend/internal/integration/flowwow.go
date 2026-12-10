@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -407,8 +408,9 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		}
 		p.IDs = ce.RemoteIDs{ProductID: fmt.Sprint(remote.ProductID), OfferID: remote.OfferID}
 		return result("verify", "queued", "Созданная карточка найдена. Проверяем её поля и фотографии"), nil
-	case "create", "update", ce.FlowwowRetrySavedGallery:
+	case "create", "update", ce.FlowwowRetrySavedGallery, ce.FlowwowRetryObservedGallery:
 		retryGallery := p.Stage == ce.FlowwowRetrySavedGallery
+		observedGallery := p.Stage == ce.FlowwowRetryObservedGallery
 		savedOrderConfirmed := false
 		if retryGallery {
 			if !ce.FrozenFlowwowGallery(r, p.IDs) || p.Ambiguous || r.ProcurementMeasurements || r.PackagingOnly || r.Price != nil {
@@ -416,7 +418,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			}
 		}
 		var remote *FlowwowProduct
-		if p.Stage == "update" || retryGallery {
+		if p.Stage == "update" || retryGallery || observedGallery {
 			var e error
 			remote, e = c.find(ctx, offer, "")
 			if e != nil {
@@ -470,7 +472,22 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 					r.Description = remote.Description
 				}
 				p.FlowwowSubmittedText = &ce.FlowwowSubmittedText{Name: r.Name, Description: r.Description}
-				gallery, coverKnown := c.editorGallery(ctx, remote)
+				var gallery *[]string
+				var coverKnown bool
+				if observedGallery {
+					order, match := ce.FlowwowOrderObservedPhotos(p.FlowwowObservedOrder, remote.Images)
+					if !match {
+						p.FlowwowObservedOrder, p.PhotoWrite, p.PhotoCount = nil, nil, nil
+						return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowObservedGalleryMismatch), nil
+					}
+					r.PreserveChannelGallery = true
+					r.Channel.Attributes = maps.Clone(r.Channel.Attributes)
+					// The separate stock exchange owns current quantities.
+					delete(r.Channel.Attributes, "stock")
+					gallery, coverKnown = &order, true
+				} else {
+					gallery, coverKnown = c.editorGallery(ctx, remote)
+				}
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
 					if !retryGallery && !coverKnown && r.Action == "update" && r.Price == nil &&
 						ce.FlowwowKeepsExistingGallery(r, p.SitePhotos) && gallery != nil &&
@@ -529,14 +546,14 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			if e != nil {
 				return ce.Result{}, e
 			}
-			if retryGallery && savedOrderConfirmed && flowwowFieldsAlreadyMatch(item, r, remote) {
+			if (observedGallery || retryGallery && savedOrderConfirmed) && flowwowFieldsAlreadyMatch(item, r, remote) {
 				return result("done", "synced", "Сохранённые данные, фотографии и обложка уже совпадают с карточкой Flowwow."), nil
 			}
 			count := len(r.Images)
 			p.PhotoCount = &count
 			p.PhotoWrite = r.Images
 		}
-		if retryGallery {
+		if retryGallery || observedGallery {
 			p.Stage = "update"
 		}
 		path := "products/" + p.Stage

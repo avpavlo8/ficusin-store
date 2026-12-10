@@ -426,6 +426,7 @@ type FlowwowSubmittedText struct {
 
 type Progress struct {
 	FlowwowSubmittedText *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
+	FlowwowObservedOrder []string              `json:"flowwowObservedOrder,omitempty"`
 
 	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
 	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`

@@ -175,11 +175,31 @@ func editorPublicationRetryHandler(h adminHandlers) http.HandlerFunc {
 			return
 		}
 		var in struct {
-			VariantID int64  `json:"variantId"`
-			Action    string `json:"action,omitempty"`
+			VariantID int64    `json:"variantId"`
+			Action    string   `json:"action,omitempty"`
+			Photos    []string `json:"photos,omitempty"`
 		}
 		if decodeJSON(r, &in) != nil || in.VariantID <= 0 {
 			writeJSON(w, 400, errorResponse{Error: "Укажите вариант товара"})
+			return
+		}
+		if in.Action == "confirm-current-flowwow-gallery" && r.PathValue("channel") == "flowwow" {
+			repo, ok := h.repository.(interface {
+				RetryWithObservedFlowwowGallery(context.Context, admin.Actor, int64, int64, []string) error
+			})
+			if !ok {
+				writeJSON(w, 503, errorResponse{Error: "Подтверждение галереи Flowwow недоступно"})
+				return
+			}
+			if err := repo.RetryWithObservedFlowwowGallery(r.Context(), actor, product, in.VariantID, in.Photos); err != nil {
+				h.failed(w, "confirm current Flowwow gallery", err)
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"queued": true})
+			return
+		}
+		if len(in.Photos) != 0 {
+			writeJSON(w, 400, errorResponse{Error: "Ссылки на фото принимаются только для подтверждения текущей галереи Flowwow"})
 			return
 		}
 		if in.Action != "" {

@@ -191,6 +191,44 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 	}
 }
 
+func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
+	const prefix = "https://content2.flowwow-images.com/data/flowers/"
+	live := []string{prefix + "1000x1000/17/detail.jpg", prefix + "1000x1000/55/cover.jpg"}
+	observed := []string{prefix + "524x524/55/cover.jpg", prefix + "524x524/17/detail.jpg"}
+	for _, changedSinceObservation := range []bool{false, true} {
+		client := NewMockFlowwowClient()
+		mock := client.client.Transport.(*flowwowMockTransport)
+		r := flowwowFixtureRequest()
+		r.Action, r.ExistingID, r.ApplySiteName = "update", r.SKU, true
+		r.Channel.Attributes["stock"] = 147
+		card := FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: slices.Clone(live), Name: "Прежнее название",
+			Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5}
+		if changedSinceObservation {
+			card.Images[0] = prefix + "1000x1000/17/different.jpg"
+		}
+		mock.cards[r.SKU] = card
+		n := len(observed)
+		progress := ce.Progress{Stage: ce.FlowwowRetryObservedGallery, IDs: ce.RemoteIDs{ProductID: "123", OfferID: r.SKU},
+			FlowwowObservedOrder: observed, PhotoCount: &n, PhotoWrite: observed}
+		out, err := client.Advance(t.Context(), "flowwow", r, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mock.cards[r.SKU]
+		if changedSinceObservation {
+			if out.Status != "needs_attention" || out.Message != ce.FlowwowObservedGalleryMismatch ||
+				out.Progress.PhotoCount != nil || got.Name != card.Name || !slices.Equal(got.Images, card.Images) {
+				t.Fatalf("changed image set reached a write: %+v", out)
+			}
+			continue
+		}
+		if out.Progress.Stage != "verify" || got.Name != r.Name || got.Stock != card.Stock ||
+			!slices.Equal(got.Images, []string{live[1], live[0]}) {
+			t.Fatalf("saved cover and remaining photo were not preserved: %+v, %v", out, got.Images)
+		}
+	}
+}
+
 func TestFlowwowUpdateRetainsSavedOrderWithUnconfirmedPublicCover(t *testing.T) {
 	const remoteCover = "https://content2.flowwow-images.com/data/flowers/1000x1000/19/cover.jpg"
 	const remoteDetail = "https://content2.flowwow-images.com/data/flowers/1000x1000/07/detail.jpg"
