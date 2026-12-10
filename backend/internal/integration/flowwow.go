@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -480,6 +481,9 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 						return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowObservedGalleryMismatch), nil
 					}
 					r.PreserveChannelGallery = true
+					r.Channel.Attributes = maps.Clone(r.Channel.Attributes)
+					// The separate stock exchange owns current quantities.
+					delete(r.Channel.Attributes, "stock")
 					gallery, coverKnown = &order, true
 				} else {
 					gallery, coverKnown = c.editorGallery(ctx, remote)

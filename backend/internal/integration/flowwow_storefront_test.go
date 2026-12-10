@@ -200,6 +200,7 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 		mock := client.client.Transport.(*flowwowMockTransport)
 		r := flowwowFixtureRequest()
 		r.Action, r.ExistingID, r.ApplySiteName = "update", r.SKU, true
+		r.Channel.Attributes["stock"] = 147
 		card := FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: slices.Clone(live), Name: "Прежнее название",
 			Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5}
 		if changedSinceObservation {
@@ -221,7 +222,7 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 			}
 			continue
 		}
-		if out.Progress.Stage != "verify" || got.Name != r.Name ||
+		if out.Progress.Stage != "verify" || got.Name != r.Name || got.Stock != card.Stock ||
 			!slices.Equal(got.Images, []string{live[1], live[0]}) {
 			t.Fatalf("saved cover and remaining photo were not preserved: %+v, %v", out, got.Images)
 		}
