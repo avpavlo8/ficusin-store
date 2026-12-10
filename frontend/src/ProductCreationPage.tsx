@@ -1947,6 +1947,7 @@ export function ProductCreationPage({
         .map((row) => ({
           variantId: variantIds.get(row.id)!,
           variantPhotosOnly: true,
+          preserveGalleries: [] as ("ozon" | "wb")[],
           photoOrder:
             projection.get(row.id)?.order ??
             (row.photoOrder &&
@@ -2028,6 +2029,21 @@ export function ProductCreationPage({
             );
           for (const channel of photoChannels) {
             const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
+            if (
+              channel !== "flowwow" &&
+              links[channel] &&
+              links[channel] !== "!ambiguous" &&
+              !ch.replaceLink &&
+              !draftRow.marketplace[channel].staleLinkId &&
+              !draftRow.photoOrderEdited &&
+              !draftRow.photoCoverEdits?.[channel] &&
+              (row.photoOrder ||
+                (ch.gallery && (!ch.gallery.length || ch.gallery.length > galleryLimits[channel])))
+            ) {
+              // A new destination can rebuild the shared order without editing this card.
+              row.preserveGalleries.push(channel);
+              continue;
+            }
             if (
               row.photoOrder &&
               !ch.publicationPaused &&

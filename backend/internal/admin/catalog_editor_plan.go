@@ -60,6 +60,7 @@ type EditorVariantPlan struct {
 	VariantPhotosOnly  bool                          `json:"variantPhotosOnly,omitempty"`
 	PhotoCovers        map[string]string             `json:"photoCovers,omitempty"`
 	PhotoOrder         *[]EditorOrderedPhoto         `json:"photoOrder,omitempty"`
+	PreserveGalleries  []string                      `json:"preserveGalleries,omitempty"`
 	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
 	wbInitialPrice     *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
 	ArticleSelections  map[string]string             `json:"articleSelections,omitempty"`
@@ -314,7 +315,15 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				return fmt.Errorf("%w: выберите обложку %s из текущей галереи размера", ErrInvalidInput, channel)
 			}
 		}
+		for _, channel := range v.PreserveGalleries {
+			if !excludesSiteCover(channel) {
+				return ErrInvalidInput
+			}
+		}
 		for channel, ch := range map[string]EditorChannel{"ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if slices.Contains(v.PreserveGalleries, channel) {
+				continue
+			}
 			if v.PhotoOrder != nil && !ch.Enabled {
 				continue
 			}
@@ -415,6 +424,16 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 	var stored EditorPlan
 	if err := tx.QueryRow(ctx, `SELECT config FROM catalog_editor_plans WHERE product_id=$1`, productID).Scan(&stored); err != nil && err != pgx.ErrNoRows {
 		return err
+	}
+	for i := range plan.Variants {
+		v := &plan.Variants[i]
+		for _, channel := range v.PreserveGalleries {
+			if !excludesSiteCover(channel) {
+				return ErrInvalidInput
+			}
+			ch := v.galleryChannel(channel)
+			ch.Gallery, ch.GalleryBase = nil, nil
+		}
 	}
 	inheritEditorChannelGalleries(&plan, stored)
 	for i := range plan.Variants {
@@ -746,8 +765,15 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 				continue
 			}
+			preserveGallery := slices.Contains(v.PreserveGalleries, channel)
+			if preserveGallery && action != "update" {
+				return fmt.Errorf("%w: сохранение галереи доступно только для связанной карточки %s", ErrInvalidInput, channel)
+			}
 			channelImages := images
-			if channel == "saby" {
+			if preserveGallery {
+				ch.Gallery, ch.GalleryBase = nil, nil
+				channelImages = nil
+			} else if channel == "saby" {
 				channelImages, err = editorSitePhotos(ctx, tx, productID, v.VariantID, r.editorSiteURL, 0)
 				if err != nil {
 					return err
@@ -1011,6 +1037,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 	// A choice authorizes this save only, never a later save of the restored plan.
 	for i := range plan.Variants {
 		plan.Variants[i].ArticleSelections = nil
+		plan.Variants[i].PreserveGalleries = nil
 		plan.Variants[i].Marketplace.WB.StaleLinkID = ""
 	}
 	raw, _ := json.Marshal(plan)

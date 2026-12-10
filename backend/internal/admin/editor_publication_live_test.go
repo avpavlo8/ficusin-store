@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
@@ -10,9 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
+
+func cacheWBPublicationReferences(t *testing.T, ctx context.Context, repo *PostgresRepository, executor *integration.MarketplaceExecutor) {
+	t.Helper()
+	for _, kind := range []string{"brand", "tnved"} {
+		raw, err := executor.ReadEditorReference(ctx, "wb", kind, 900003, 0, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CacheEditorReference(ctx, "wb", kind, "900003:0:0:", raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestEditorPublicationLocalDatabase(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -118,6 +133,19 @@ func TestEditorPublicationLocalDatabase(t *testing.T) {
 	}
 	m := EditorMarketplace{Name: "Локальная Нолина", Description: "Описание площадки", Article: "local-" + tag, Brand: "Фикусин", BrandID: 900101, TNVED: "0602909900", TNVEDID: 900102, Model: "Нолина", Units: 1, Ozon: EditorChannel{Mode: "create", Enabled: true, Category: EditorCategory{ID: "900001", TypeID: 900002}, Attributes: map[string]any{"90002": []ce.Value{{Value: "Россия", DictionaryID: 900103}}}}, WB: EditorChannel{Mode: "create", Enabled: true, Category: EditorCategory{ID: "900003"}, Attributes: map[string]any{"15000001": "Россия", "15000002": "13"}}}
 	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: m, OzonPrice: "5000", WBPrice: "4000"}}}
+	cacheWBPublicationReferences(t, ctx, repo, mock.Executor)
+	for _, bad := range []struct{ kind, value string }{{"brand", "Бренд другой категории"}, {"tnved", "0604202000"}} {
+		wrong := plan.Variants[0]
+		if bad.kind == "brand" {
+			wrong.Marketplace.WB.Brand = &bad.value
+		} else {
+			wrong.Marketplace.WB.TNVED = &bad.value
+		}
+		_, err := repo.SaveEditorPlan(ctx, actor, p.ID, EditorPlan{Variants: []EditorVariantPlan{wrong}}, true)
+		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), bad.value) {
+			t.Fatalf("WB accepted incompatible %s: %v", bad.kind, err)
+		}
+	}
 	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e != nil {
 		t.Fatal(e)
 	}
@@ -155,6 +183,50 @@ func TestEditorPublicationLocalDatabase(t *testing.T) {
 	if e = pool.QueryRow(ctx, `SELECT COUNT(*) FROM product_external_ids WHERE variant_id=$1 AND provider IN ('ozon','wildberries')`, id).Scan(&leaked); e != nil || leaked != 0 {
 		t.Fatal("mock IDs leaked into working integrations")
 	}
+	// Linking a destination can render a shared order that exceeds Ozon's limit.
+	// Verify the real save transaction prepares an update using its live photos.
+	func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		size := plan.Variants[0]
+		size.VariantPhotosOnly = true
+		rows, err := tx.Query(ctx, `SELECT object_key FROM product_media WHERE product_id=$1 AND variant_id=$2 ORDER BY sort_order,id`, p.ID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var photos []EditorOrderedPhoto
+		for rows.Next() {
+			var url string
+			if err := rows.Scan(&url); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			photos = append(photos, EditorOrderedPhoto{URL: editorPhotoAlias(repo.editorSiteURL, url)})
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 16 {
+			photos = append(photos, EditorOrderedPhoto{URL: fmt.Sprintf("https://images.example.test/wb-%d.jpg", i), MarketplaceOnly: true})
+		}
+		size.PhotoOrder, size.PreserveGalleries = &photos, []string{"ozon"}
+		size.Marketplace.WB.GalleryBase = &ce.GalleryBaseline{
+			ProductID: before["wb"], OfferID: m.Article, Photos: []string{"https://images.example.test/own.jpg"},
+		}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, EditorPlan{Variants: []EditorVariantPlan{size}}, true, false); err != nil {
+			t.Fatal(err)
+		}
+		var request ce.Request
+		if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, id).Scan(&request); err != nil {
+			t.Fatal(err)
+		}
+		if !request.PreserveChannelGallery || request.Channel.Gallery != nil || len(request.Images) != 0 {
+			t.Fatalf("unrelated gallery would be overwritten: %+v", request)
+		}
+	}()
 	// Repeated Save retains the receipt and must not recreate cards.
 	if _, e = repo.SaveEditorPlan(ctx, actor, p.ID, plan, true); e != nil {
 		t.Fatal(e)

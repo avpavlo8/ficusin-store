@@ -818,13 +818,15 @@ test('@desktop справочники Wildberries сохраняют бренд 
   const editor = await edit(page);
   await editor.getByRole('tab', {name: 'Маркетплейсы'}).click();
   const wb = editor.getByRole('region', {name: 'Wildberries', exact: true});
-  await wb.getByRole('combobox', {name: 'Бренд Wildberries', exact: true}).click();
-  await wb.getByRole('option', {name: 'Нет бренда', exact: true}).click();
+  const brand = wb.getByRole('combobox', {name: 'Бренд Wildberries', exact: true});
+  await expect(brand).toHaveValue('');
+  await brand.click();
+  await wb.getByRole('option', {name: 'Без бренда', exact: true}).click();
   await wb.getByRole('combobox', {name: 'ТН ВЭД Wildberries', exact: true}).click();
   await wb.getByRole('option', {name: '0604204000', exact: true}).click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('ficusin:product-edit-draft:v2:1:1') || '{}').variants?.find((row: {serverId:number}) => row.serverId === 10)?.marketplace)).toMatchObject({
     brand: marketplace.brand, brandId: 99, tnved: marketplace.tnved, tnvedId: 100,
-    wb: {brand: 'Нет бренда', tnved: '0604204000'},
+    wb: {brand: '', tnved: '0604204000'},
   });
   await page.reload();
   await expect(wb.getByRole('combobox', {name: 'ТН ВЭД Wildberries', exact: true})).toHaveValue('0604204000');

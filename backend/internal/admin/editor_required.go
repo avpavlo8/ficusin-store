@@ -62,6 +62,11 @@ func validateEditorDictionaries(ctx context.Context, tx pgx.Tx, v EditorVariantP
 				return fmt.Errorf("%w: заполните вес и размеры выбранного сезона упаковки", ErrInvalidInput)
 			}
 		}
+		if channel == "wb" && submit {
+			if err := validateWBCreationDictionaries(ctx, tx, ch, v.Marketplace, mode); err != nil {
+				return err
+			}
+		}
 		schema, e := editorSchema(ctx, tx, channel, ch, mode)
 		if e != nil {
 			return e
@@ -93,6 +98,44 @@ func validateEditorDictionaries(ctx context.Context, tx pgx.Tx, v EditorVariantP
 					}
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// A correctly formatted code is not necessarily allowed for this WB subject.
+// Only trust values from the same subject's recently fetched vendor dictionaries.
+func validateWBCreationDictionaries(ctx context.Context, tx pgx.Tx, ch EditorChannel, market EditorMarketplace, mode string) error {
+	subjectID, err := strconv.ParseInt(ch.Category.ID, 10, 64)
+	if err != nil || subjectID <= 0 {
+		return fmt.Errorf("%w: Wildberries: выберите категорию из справочника", ErrInvalidInput)
+	}
+	scope := fmt.Sprintf("%d:%d:0:%%", subjectID, ch.Category.TypeID)
+	for _, field := range []struct{ kind, array, key, value, label string }{
+		{"brand", "brands", "name", ch.WBBrand(market), "бренд"},
+		{"tnved", "data", "tnved", strings.TrimSpace(ch.WBTNVED(market)), "ТН ВЭД"},
+	} {
+		if field.value == "" {
+			continue
+		}
+		if field.kind == "tnved" {
+			code, err := ce.TNVEDCode(field.value)
+			if err != nil {
+				return fmt.Errorf("%w: Wildberries: %v", ErrInvalidInput, err)
+			}
+			field.value = code
+		}
+		var available bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM catalog_editor_references r
+			CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.payload->$3::text)='array' THEN r.payload->$3::text ELSE '[]'::jsonb END) item
+			WHERE r.channel='wb' AND r.kind=$1 AND r.scope LIKE $2 AND r.fetched_at>NOW()-INTERVAL '24 hours'
+			AND item->>$4::text=$5
+		)`, editorReferenceKind(mode, field.kind), scope, field.array, field.key, field.value).Scan(&available); err != nil {
+			return err
+		}
+		if !available {
+			return fmt.Errorf("%w: Wildberries: %s «%s» не подтверждён для выбранной категории. Выберите значение из справочника Wildberries", ErrInvalidInput, field.label, field.value)
 		}
 	}
 	return nil

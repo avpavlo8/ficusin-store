@@ -81,6 +81,7 @@ func TestWBMissing157EditorSaveCreatesOnceOrAdoptsReplacement(t *testing.T) {
 			raw, err := wb.Executor.ReadEditorReference(ctx, "wb", "attributes", 900003, 0, 0, "")
 			must(err)
 			must(repo.CacheEditorReference(ctx, "wb", "attributes", "900003:0:0:", raw))
+			cacheWBPublicationReferences(t, ctx, repo, wb.Executor)
 			var schema struct{ Data []ce.Attribute }
 			must(json.Unmarshal(raw, &schema))
 			ch := EditorChannel{Mode: "create", Enabled: true, Category: EditorCategory{ID: "900003"}, Article: &article, Attributes: map[string]any{"15000001": "Россия", "15000002": "6"}}

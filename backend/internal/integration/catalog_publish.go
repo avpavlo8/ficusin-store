@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -891,7 +892,8 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				return result("needs_attention", "Площадка не подтвердила создание. Повторная отправка заблокирована во избежание дубля; проверьте кабинет.")
 			}
 			if ch == "wb" {
-				if e := p.wbCardErrors(ctx, r.SellerArticle(ch)); e != nil {
+				subjectID, _ := strconv.ParseInt(r.Channel.Category.ID, 10, 64)
+				if e := p.wbCardErrorsSince(ctx, r.SellerArticle(ch), subjectID, s.WBSubmittedAt); e != nil {
 					return ce.Result{}, e
 				}
 			}
@@ -1079,6 +1081,10 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					flag := docs["excludeDocuments"].(bool)
 					s.WBSubmittedDocumentFlag = &flag
 				}
+			}
+			if !updating && s.WBSubmittedAt == nil {
+				now := time.Now().UTC()
+				s.WBSubmittedAt = &now
 			}
 			e = p.write(ctx, ch, endpoint, requestBody, &out)
 			if e != nil {
@@ -1419,6 +1425,10 @@ func ambiguousCatalogError(err error) bool {
 	return !errors.As(err, &remote) || remote.Status >= 500
 }
 func (p *CatalogPublisher) wbCardErrors(ctx context.Context, article string) error {
+	return p.wbCardErrorsSince(ctx, article, 0, nil)
+}
+
+func (p *CatalogPublisher) wbCardErrorsSince(ctx context.Context, article string, subjectID int64, submittedAt *time.Time) error {
 	cursor := map[string]any{"limit": 100}
 	for page := 0; page < 100; page++ {
 		var out struct {
@@ -1430,7 +1440,11 @@ func (p *CatalogPublisher) wbCardErrors(ctx context.Context, article string) err
 		// Current API returns batches; retain support for older array responses.
 		var batches struct {
 			Items []struct {
-				Errors map[string][]string `json:"errors"`
+				Errors    map[string][]string `json:"errors"`
+				UpdatedAt time.Time           `json:"updatedAt"`
+				Subjects  map[string]struct {
+					ID int64 `json:"id"`
+				} `json:"subjects"`
 			} `json:"items"`
 			Cursor struct {
 				Next      bool   `json:"next"`
@@ -1440,6 +1454,12 @@ func (p *CatalogPublisher) wbCardErrors(ctx context.Context, article string) err
 		}
 		if json.Unmarshal(out.Data, &batches) == nil {
 			for _, batch := range batches.Items {
+				if submittedAt != nil && (batch.UpdatedAt.IsZero() || batch.UpdatedAt.Before(submittedAt.Truncate(time.Second))) {
+					continue
+				}
+				if remoteSubject := batch.Subjects[article].ID; subjectID != 0 && remoteSubject != 0 && remoteSubject != subjectID {
+					continue
+				}
 				if messages := batch.Errors[article]; len(messages) > 0 {
 					return fmt.Errorf("Wildberries: %s", safeRemoteMessage(strings.Join(messages, "; ")))
 				}
@@ -1459,6 +1479,10 @@ func (p *CatalogPublisher) wbCardErrors(ctx context.Context, article string) err
 		}
 		if e := json.Unmarshal(out.Data, &old); e != nil {
 			return e
+		}
+		// A legacy error list has no timestamps to associate with a new upload.
+		if submittedAt != nil {
+			return nil
 		}
 		for _, v := range old {
 			if v.VendorCode == article {

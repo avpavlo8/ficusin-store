@@ -166,6 +166,19 @@ export function MarketplaceDictionary({
             </>
           )}
           {!busy && !error && visibleChoices.length === 0 && <p>Нет подходящих значений</p>}
+          {channel === "wb" && kind === "brand" && (
+            <button
+              type="button"
+              role="option"
+              aria-selected={!selected.length}
+              onClick={() => {
+                onChange([]);
+                setOpen(false);
+              }}
+            >
+              Без бренда
+            </button>
+          )}
           {visibleChoices.map((v) => {
             const checked = selected.some((s) => s.value === v.value && (!v.id || s.id === v.id));
             return (
