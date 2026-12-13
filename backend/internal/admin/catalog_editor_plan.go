@@ -886,6 +886,13 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				payload["wbInitialPrice"] = v.wbInitialPrice
 			}
 			if channel == "saby" {
+				parts, err := snapshotSabyBundle(ctx, tx, v.VariantID, r.editorPublicationMode)
+				if err != nil {
+					return err
+				}
+				if len(parts) > 0 {
+					payload["sabyBundle"] = parts
+				}
 				payload["action"], payload["existingId"] = action, existing
 			}
 			if channel != "saby" {

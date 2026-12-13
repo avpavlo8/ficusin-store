@@ -55,6 +55,9 @@ func runPublicationLane(ctx context.Context, pool *pgxpool.Pool, publisher Publi
 	}
 	for {
 		if lane != flowwowCardVerification {
+			if err := queueBundlePriceChanges(ctx, pool, mode); err != nil && ctx.Err() == nil {
+				logger.Error("queue bundle prices", "error", err)
+			}
 			runDuePriceSteps(ctx, pool, publisher, mode, logger, limit)
 		}
 		for i := 0; i < limit && ctx.Err() == nil; i++ {
@@ -137,6 +140,18 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
+	}
+	if channel == "saby" {
+		var bundle bool
+		if e = tx.QueryRow(ctx, `SELECT bundle_discount IS NOT NULL FROM product_variants WHERE id=$1`, variant).Scan(&bundle); e != nil {
+			return e
+		}
+		if bundle != (len(request.SabyBundle) > 0) && !request.ProcurementMeasurements {
+			if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',lease_until=NULL,message='Сохраните актуальный состав комплекта в редакторе перед отправкой в СБИС',updated_at=now() WHERE variant_id=$1 AND channel=$2`, variant, channel); e != nil {
+				return e
+			}
+			return tx.Commit(ctx)
+		}
 	}
 	if channel == "flowwow" && (progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery || progress.Stage == FlowwowRetryObservedGallery) && status != "processing" {
 		var current bool

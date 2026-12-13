@@ -179,6 +179,7 @@ type OrderItem struct {
 }
 
 type Product struct {
+	HasBundle            bool                  `json:"hasBundle,omitempty"`
 	EditorRevision       int64                 `json:"editorRevision"`
 	TotalStock           int                   `json:"totalStock"`
 	MinPrice             float64               `json:"minPrice"`

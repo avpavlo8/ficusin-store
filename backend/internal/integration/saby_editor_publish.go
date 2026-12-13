@@ -54,7 +54,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			return result("needs_attention", "Повреждён сохранённый результат СБИС. Повторное создание не выполнялось.")
 		}
 	}
-	if native.BasePriceIncluded && !native.Created {
+	if native.BasePriceIncluded && !native.Created && len(r.SabyBundle) == 0 {
 		return result("needs_attention", "Подтверждение начальной цены СБИС не относится к созданию карточки")
 	}
 	saveState := func() { s.Native, _ = json.Marshal(native) }
@@ -101,7 +101,11 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		}
 		category, _ := strconv.ParseInt(r.Saby.Category.ID, 10, 64)
 		folder, _ := strconv.ParseInt(r.Saby.Folder.ID, 10, 64)
-		data := sabyRecord(map[string]any{"Name": strings.TrimSpace(r.Name), "Category": category, "Folder": folder, "IsDraft": true})
+		values := map[string]any{"Name": strings.TrimSpace(r.Name), "Category": category, "Folder": folder, "IsDraft": true}
+		if len(r.SabyBundle) > 0 {
+			values["Type"] = sabyKitType
+		}
+		data := sabyRecord(values)
 		var response json.RawMessage
 		if err := p.Client.sabyEditorWriteRPCOnce(ctx, "Nomenclature.Create", map[string]any{"Data": data, "Option": sabyRecord(map[string]any{}), "AdditionalFields": sabyEditorCardFields()}, &response); err != nil {
 			s.Stage = "reconcile"
@@ -138,9 +142,14 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		return result("needs_attention", problem)
 	}
 	if s.Stage == "hydrate" || s.Stage == "update" || s.Stage == "reconcile" {
-		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
+		card, err := p.Client.readSabyEditorNativeCard(ctx, id, len(r.SabyBundle) > 0)
 		if err != nil {
 			return ce.Result{Progress: s}, err
+		}
+		if len(r.SabyBundle) > 0 {
+			if _, e := parseBundle(card); e != nil {
+				return result("needs_attention", e.Error())
+			}
 		}
 		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
@@ -189,7 +198,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 	}
 
 	if s.Stage == "move" || s.Stage == "move-verify" {
-		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
+		card, err := p.Client.readSabyEditorNativeCard(ctx, id, len(r.SabyBundle) > 0)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
@@ -248,8 +257,8 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		return result("queued", "Фотографии подготовлены. Сохраняем сведения карточки СБИС.")
 	}
 	if s.Stage == "save" {
-		native.BasePriceIncluded = native.Created
-		card, err := p.readSabyEditorPublishCard(ctx, id, native.BasePriceIncluded)
+		native.BasePriceIncluded = native.Created || len(r.SabyBundle) > 0
+		card, err := p.readSabyEditorPublishCard(ctx, id, native.BasePriceIncluded, len(r.SabyBundle) > 0)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
@@ -263,6 +272,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			fields = map[string]json.RawMessage{"Name": name, "NameBase": name}
 		} else {
 			fields, imageIDs, err = p.buildSabyEditorFields(card, r, native)
+			if err == nil && len(r.SabyBundle) > 0 {
+				fields["Modifiers"], err = p.bundleFields(ctx, card, r.SabyBundle)
+			}
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
@@ -295,7 +307,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if problem != "" && !reprepare {
 			return result("needs_attention", problem+" Запрос в СБИС не отправлен.")
 		}
-		card, err := p.readSabyEditorPublishCard(ctx, id, native.BasePriceIncluded)
+		card, err := p.readSabyEditorPublishCard(ctx, id, native.BasePriceIncluded, len(r.SabyBundle) > 0)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
@@ -334,7 +346,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if problem != "" && !legacyText {
 			return result("needs_attention", problem+" Повторный запрос в СБИС не отправлен.")
 		}
-		card, err := p.Client.readSabyEditorNativeCard(ctx, id)
+		card, err := p.Client.readSabyEditorNativeCard(ctx, id, len(r.SabyBundle) > 0)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
@@ -374,7 +386,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			}
 			return result("needs_attention", err.Error())
 		}
-		if native.Created {
+		if native.Created || len(r.SabyBundle) > 0 {
 			merged, readErr := p.Client.readSabyEditorNativeBasePrice(ctx, id, card)
 			matched := false
 			if readErr == nil {
@@ -413,6 +425,9 @@ func validateSabyEditorPublishRequest(r ce.Request) error {
 }
 
 func validateSabyEditorRequest(r ce.Request, preserveMissingHierarchy bool) error {
+	if e := validateBundle(r.SabyBundle); e != nil {
+		return e
+	}
 	if _, err := sabyEditorDescription(r.Description); err != nil {
 		return err
 	}
@@ -475,7 +490,7 @@ func StoredSabySaveProblem(payloadRaw, progressRaw []byte, priceListID int64) st
 	if problem := sabyEditorTargetMismatch(r, s.IDs.ProductID); problem != "" {
 		return problem
 	}
-	if native.BasePriceIncluded && !native.Created {
+	if native.BasePriceIncluded && !native.Created && len(r.SabyBundle) == 0 {
 		return "Подтверждение начальной цены СБИС не относится к созданию карточки."
 	}
 	if native.BasePriceIncluded && priceListID <= 0 {
@@ -601,6 +616,7 @@ func sabyEditorBaselineHash(card *sabyEditorNativeRecord, prepared json.RawMessa
 	for field, names := range map[string][]string{
 		"CodeList":  {"Id", "Code", "Type", "Order", "Packing", "PartyCode", "AccountCode"},
 		"PriceData": {"Id", "PriceList", "Price", "MeasureUnit"},
+		"Modifiers": {"@Modifier", "Group@", "Group", "GroupType", "Nomenclature", "BaseQty", "IsKitComposition", "Type", "OrdinalNumber", "IsLinked"},
 		"ImageData": {"id", "isMaster", "canEdit", "canDelete", "isMarketImage"},
 	} {
 		if _, ok := owned.fields[field]; !ok {
@@ -637,9 +653,9 @@ func sabyEditorBaselineHash(card *sabyEditorNativeRecord, prepared json.RawMessa
 	return sabyEditorPayloadHash(baseline), nil
 }
 
-func (p *SabyEditorPublisher) readSabyEditorPublishCard(ctx context.Context, id int64, basePrice bool) (*sabyEditorNativeRecord, error) {
+func (p *SabyEditorPublisher) readSabyEditorPublishCard(ctx context.Context, id int64, basePrice bool, kit bool) (*sabyEditorNativeRecord, error) {
 	if basePrice {
-		return p.Client.readSabyEditorNativeCardWithBasePrice(ctx, id)
+		return p.Client.readSabyEditorNativeCardWithBasePrice(ctx, id, kit)
 	}
-	return p.Client.readSabyEditorNativeCard(ctx, id)
+	return p.Client.readSabyEditorNativeCard(ctx, id, kit)
 }

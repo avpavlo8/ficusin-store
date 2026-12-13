@@ -82,6 +82,28 @@ func TestSabyEditorPublicationLocalDatabase(t *testing.T) {
 		exec(`UPDATE catalog_editor_publications SET next_attempt_at=NOW() WHERE variant_id=ANY($1::bigint[])`, variants)
 		must(ce.PublicationStep(ctx, pool, publisher, "live"))
 	}
+	t.Run("editor save queues both kit references and discounted price", func(t *testing.T) {
+		repo, product, plan := newCard("mock")
+		id := plan.Variants[0].VariantID
+		component := func(price int64) BundlePart {
+			_, _, partPlan := newCard("mock")
+			part := partPlan.Variants[0].VariantID
+			var sku string
+			must(pool.QueryRow(ctx, "UPDATE product_variants SET saby_id=id::text,base_price_minor=$2 WHERE id=$1 RETURNING sku", part, price).Scan(&sku))
+			return BundlePart{SKU: sku, Quantity: 1}
+		}
+		bundle := VariantBundle{Discount: 10, Parts: []BundlePart{component(100000), component(120000)}}
+		var save string
+		var rev int64
+		must(pool.QueryRow(ctx, "SELECT gen_random_uuid()::text,editor_revision FROM products WHERE id=$1", product.ID).Scan(&save, &rev))
+		_, err := repo.CommitEditor(ctx, actor, product.ID, EditorCommit{SaveID: save, Base: &rev, Config: &plan, Bundles: map[int64]*VariantBundle{id: &bundle}})
+		must(err)
+		var outbound ce.Request
+		must(pool.QueryRow(ctx, "SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel='saby'", id).Scan(&outbound))
+		if len(outbound.SabyBundle) != 2 || outbound.SabyBundle[0].NomenclatureID != variants[len(variants)-2] || outbound.SabyBundle[1].NomenclatureID != variants[len(variants)-1] || outbound.SabyBundle[0].Quantity != 1 || outbound.SabyBundle[1].Quantity != 1 || outbound.PriceMinor != 198000 {
+			t.Fatalf("invalid editor kit snapshot: %v price %d", outbound.SabyBundle, outbound.PriceMinor)
+		}
+	})
 	t.Run("site gallery order and empty selection replace a legacy receipt", func(t *testing.T) {
 		repo, product, plan := newCard("mock")
 		variant := plan.Variants[0].VariantID

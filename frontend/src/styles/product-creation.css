@@ -407,6 +407,22 @@
 .editor-section:last-child {
   border-bottom: 0;
 }
+.editor-bundle {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.editor-bundle label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.editor-bundle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
 .editor-section h2 {
   font-size: 20px;
   margin: 0 0 14px;

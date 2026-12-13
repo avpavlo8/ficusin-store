@@ -41,6 +41,7 @@ export type EffectiveAttribute = AttributeDefinition & {
 };
 export type VariantMapping = { provider: string; type: string; externalId: string };
 export type AdminVariant = {
+  bundle?: import("./VariantBundleEditor").VariantBundle | null;
   siteGalleryExplicit?: boolean;
   contentOverrides?: VariantContent;
   id: number;

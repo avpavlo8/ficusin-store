@@ -1377,7 +1377,8 @@ export function Products({
                               )}
                             </div>
                             <small>
-                              Артикул {product.sku} ·{" "}
+                              {product.hasBundle && <strong>Комплект · </strong>}Артикул{" "}
+                              {product.sku} ·{" "}
                               {product.variantCount && product.variantCount > 1
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}

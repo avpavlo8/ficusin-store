@@ -354,7 +354,14 @@ type WBInitialPrice struct {
 
 func (price WBInitialPrice) SellerMinor() int64 { return price.BaseRubles * (100 - price.Discount) }
 
+// SabyBundlePart identifies a specific existing nomenclature, independent of
+// the site SKU or the human-readable Saby item number.
+type SabyBundlePart struct {
+	NomenclatureID int64 `json:"nomenclatureId"`
+	Quantity       int   `json:"quantity"`
+}
 type Request struct {
+	SabyBundle              []SabyBundlePart     `json:"sabyBundle,omitempty"`
 	ApplySiteName           bool                 `json:"applySiteName,omitempty"`
 	ApplySiteDescription    bool                 `json:"applySiteDescription,omitempty"`
 	PreserveChannelGallery  bool                 `json:"preserveChannelGallery,omitempty"`

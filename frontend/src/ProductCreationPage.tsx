@@ -60,6 +60,7 @@ import { ProductPackagingEditor } from "./ProductPackagingEditor";
 import { PlantWarningsEditor } from "./PlantWarningsEditor";
 import { CareFieldDisclosure } from "./CareFieldDisclosure";
 import { PlantCareEditor } from "./PlantCareEditor";
+
 import { ProductCollectionsEditor } from "./ProductCollectionsEditor";
 import { AttributeFields } from "./AdminCatalogDialogs";
 import { ProductPhotoGallery } from "./ProductPhotoGallery";
@@ -105,6 +106,9 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
+const VariantBundleEditor = lazy(() =>
+  import("./VariantBundleEditor").then((m) => ({ default: m.VariantBundleEditor })),
+);
 const MarketplaceEditor = lazy(() =>
   import("./MarketplaceEditor").then((module) => ({ default: module.MarketplaceEditor })),
 );
@@ -1528,6 +1532,23 @@ export function ProductCreationPage({
       setRemoteError("Заполните вопрос и ответ в каждой строке FAQ.");
       return;
     }
+    if (
+      variants.some(
+        (row) =>
+          !row.removePending &&
+          !row.archived &&
+          row.bundle &&
+          (!row.bundle.parts.length ||
+            row.bundle.parts.some(
+              (part) => !Number.isInteger(part.quantity) || part.quantity < 1,
+            ) ||
+            row.bundle.discount < 0 ||
+            row.bundle.discount > 100),
+      )
+    ) {
+      setRemoteError("Добавьте товары в комплект и проверьте количество и скидку.");
+      return;
+    }
     if (plant && variants.some((item) => !item.removePending && !item.archived && !item.label)) {
       setRemoteError("Укажите диаметр горшка для каждого варианта в характеристиках.");
       return;
@@ -2121,6 +2142,14 @@ export function ProductCreationPage({
           product: body,
           remove: removed.map((row) => row.serverId),
           galleries,
+          bundles: Object.fromEntries(
+            variants
+              .filter((row) => row.bundleEdited && !row.archived && !row.removePending)
+              .map((row) => [
+                variantIds.get(row.id),
+                row.bundle ? { parts: row.bundle.parts, discount: row.bundle.discount } : null,
+              ]),
+          ),
           collections: latest.current.collectionMemberships || {},
           ...(canManage && { config: { variants: planVariants } }),
         }),
@@ -2334,6 +2363,7 @@ export function ProductCreationPage({
     <label>
       Цена на сайте, ₽ *
       <NumericInput
+        readOnly={!!variant.bundle}
         required
         disabled={Boolean(product) && !canManage}
         min="0"
@@ -3289,6 +3319,23 @@ export function ProductCreationPage({
                 </section>
               )}
               <section className="editor-section">
+                {canManage && !variant.archived && !variant.removePending && (
+                  <fieldset className="editor-bundle" disabled={saving}>
+                    <Suspense fallback={null}>
+                      <VariantBundleEditor
+                        sku={variant.sku || ""}
+                        value={variant.bundle}
+                        onChange={(bundle, price) =>
+                          changeVariant({
+                            bundle,
+                            bundleEdited: true,
+                            ...(price !== undefined && { price }),
+                          })
+                        }
+                      />
+                    </Suspense>
+                  </fieldset>
+                )}
                 <h2>Подборки</h2>
                 <ProductCollectionsEditor
                   productId={productId}

@@ -287,6 +287,19 @@ func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, r
 	if channel == "saby" {
 		payload["name"] = editorSabyName(name, attrs)
 		payload["sabyId"] = linked
+		parts, err := snapshotSabyBundle(ctx, tx, variant, r.editorPublicationMode)
+		if err != nil {
+			return nil, err
+		}
+		delete(payload, "sabyBundle")
+		if len(parts) > 0 {
+			var price int64
+			if err := tx.QueryRow(ctx, "SELECT base_price_minor FROM product_variants WHERE id=$1", variant).Scan(&price); err != nil {
+				return nil, err
+			}
+			payload["sabyBundle"] = parts
+			payload["priceMinor"] = price
+		}
 	}
 	// Explicit vendor copy remains an override. Previously inherited copy
 	// follows the site's saved content without changing vendor configuration.
