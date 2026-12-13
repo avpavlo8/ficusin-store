@@ -114,7 +114,7 @@ if len(kits) == 1:
                       "Option":{"_type":"record", "s":[], "d":[]}}}
     response = request_json(urllib.request.Request(
         "https://online.sbis.ru/service/?srv=1", data=json.dumps(call).encode(),
-        headers={"X-SBISAccessToken":token,"Content-Type":"application/json"}))
+        headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))
     if response.get("error"):
         raise SystemExit("Native kit read failed")
     record=response["result"]
@@ -122,6 +122,18 @@ if len(kits) == 1:
         return dict(zip((f["n"] for f in record["s"]),record["d"]))
     fields=cells(record)
     print("Kit category enum:",fields.get("TypeCategory"))
+    print("Kit type (vendor dictionary):",fields.get("Type"))
+    modifiers = fields["Modifiers"]
+    rows = [dict(zip((f["n"] for f in modifiers["s"]),r)) for r in modifiers["d"]]
+    for r in rows:
+        print("Rule", {k:r.get(k) for k in ("Type","GroupType","PriceMode","MinQty","MaxQty","Qty","BaseQty","Group@","IsKitComposition","IsModifier","IsLinked","ManualCost","ComposionModifier","OrdinalNumber")})
+        relationships={}
+        for k in ("@Modifier","Group","ParentNomenclature","BaseNomenclature","Nomenclature","UniqueParentId","UniqueId","ParentInSetId"):
+            val=r.get(k)
+            if val is None: relationships[k]="null"
+            elif val==kits[0]["id"]: relationships[k]="kit"
+            else: relationships[k]=[str(j)+":"+other for j,row in enumerate(rows) for other in ("@Modifier","UniqueId","Group","BaseNomenclature","Nomenclature") if row.get(other)==val]
+        print("Relationship",relationships)
     def inspect_native(value,level=0):
         if level>3 or not isinstance(value,dict): return
         if isinstance(value.get("s"),list):
