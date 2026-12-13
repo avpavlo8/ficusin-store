@@ -3320,7 +3320,7 @@ export function ProductCreationPage({
               )}
               <section className="editor-section">
                 {canManage && !variant.archived && !variant.removePending && (
-                  <fieldset disabled={saving}>
+                  <fieldset className="editor-bundle" disabled={saving}>
                     <Suspense fallback={null}>
                       <VariantBundleEditor
                         sku={variant.sku || ""}
