@@ -25,7 +25,7 @@ func (p *EditorPricePublisher) advanceSabyPrice(ctx context.Context, r ce.Reques
 	if err != nil || id <= 0 {
 		return result("needs_attention", "Для цены СБИС нужна существующая числовая связь")
 	}
-	card, err := p.Saby.readSabyEditorNativeCardWithBasePrice(ctx, id)
+	card, err := p.Saby.readSabyEditorNativeCardWithBasePrice(ctx, id, len(r.SabyBundle) > 0)
 	if err != nil {
 		return ce.Result{Progress: s}, err
 	}
@@ -35,6 +35,11 @@ func (p *EditorPricePublisher) advanceSabyPrice(ctx context.Context, r ce.Reques
 	}
 	if err = validateSabyEditorNativeIdentity(card, identity, ce.RemoteIDs{ProductID: target, UUID: r.SabyUUID}); err != nil {
 		return result("needs_attention", err.Error())
+	}
+	if len(r.SabyBundle) > 0 {
+		if err := verifyBundle(card, r.SabyBundle); err != nil {
+			return result("needs_attention", err.Error())
+		}
 	}
 	var draft bool
 	if json.Unmarshal(card.value("IsDraft"), &draft) != nil || draft {

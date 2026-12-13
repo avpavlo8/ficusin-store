@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -78,4 +80,42 @@ func (r *PostgresRepository) BundleOptions(ctx context.Context) ([]BundleOption,
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[BundleOption])
+}
+
+// snapshotSabyBundle resolves all parts in the editor transaction. Missing or
+// conflicting links cannot turn a kit into a regular item in the outbound job.
+func snapshotSabyBundle(ctx context.Context, tx pgx.Tx, variant int64) ([]catalogeditor.SabyBundlePart, error) {
+	rows, err := tx.Query(ctx, `SELECT v.sku,p.quantity,ARRAY(
+ SELECT DISTINCT ref FROM (
+  SELECT v.saby_id AS ref
+  UNION ALL SELECT l.remote_id FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel='saby' AND l.execution_mode='live'
+  UNION ALL SELECT e.external_id FROM product_external_ids e WHERE e.variant_id=v.id AND e.provider='saby' AND e.id_type='id' AND e.status='active'
+ ) candidates WHERE ref ~ '^[1-9][0-9]*$'
+ ) FROM variant_bundle_parts p JOIN product_variants v ON v.id=p.component_id
+ WHERE p.bundle_id=$1 ORDER BY p.component_id`, variant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var parts []catalogeditor.SabyBundlePart
+	seen := map[int64]bool{}
+	for rows.Next() {
+		var sku string
+		var refs []string
+		var part catalogeditor.SabyBundlePart
+		if err := rows.Scan(&sku, &part.Quantity, &refs); err != nil {
+			return nil, err
+		}
+		if len(refs) != 1 {
+			return nil, fmt.Errorf("%w: проверьте связь артикула %s с карточкой СБИС", ErrInvalidInput, sku)
+		}
+		id, err := strconv.ParseInt(refs[0], 10, 64)
+		if err != nil || seen[id] {
+			return nil, fmt.Errorf("%w: артикул %s имеет неоднозначную связь со СБИС", ErrInvalidInput, sku)
+		}
+		seen[id] = true
+		part.NomenclatureID = id
+		parts = append(parts, part)
+	}
+	return parts, rows.Err()
 }

@@ -96,11 +96,14 @@ func (r *sabyEditorNativeRecord) selectFields(values map[string]json.RawMessage)
 
 // Read binding is verbatim LocalCatalogCard/Nomenclature/Loader.passNomRead.
 // Folder is a base property; it is not a default AdditionalFields projection.
-func (c *SabyClient) readSabyEditorNativeCard(ctx context.Context, id int64) (*sabyEditorNativeRecord, error) {
+func (c *SabyClient) readSabyEditorNativeCard(ctx context.Context, id int64, kit ...bool) (*sabyEditorNativeRecord, error) {
 	if id <= 0 {
 		return nil, errors.New("Нужен числовой идентификатор карточки СБИС")
 	}
 	fields := sabyEditorCardFields()
+	if len(kit) > 0 && kit[0] {
+		fields = append(fields, "Modifiers", "TypeCategory")
+	}
 	option := sabyRecord(map[string]any{})
 	if c.priceListID > 0 {
 		option = map[string]any{"_type": "record", "s": []any{map[string]any{"n": "PriceList", "t": map[string]any{"n": "Массив", "t": "Число целое"}}}, "d": []any{[]int64{c.priceListID}}}
@@ -127,8 +130,8 @@ func (c *SabyClient) readSabyEditorNativeProjection(ctx context.Context, id int6
 // Saby exposes the main "Цена" under the null price-list key, separately
 // from the explicitly selected retail price list. Read both exact projections;
 // never invent a None_base row or overwrite another list/unit.
-func (c *SabyClient) readSabyEditorNativeCardWithBasePrice(ctx context.Context, id int64) (*sabyEditorNativeRecord, error) {
-	card, err := c.readSabyEditorNativeCard(ctx, id)
+func (c *SabyClient) readSabyEditorNativeCardWithBasePrice(ctx context.Context, id int64, kit ...bool) (*sabyEditorNativeRecord, error) {
+	card, err := c.readSabyEditorNativeCard(ctx, id, kit...)
 	if err != nil {
 		return nil, err
 	}

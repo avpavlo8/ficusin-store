@@ -66,7 +66,7 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 	fields["CodeList"] = codes
 	// Existing-card content saves do not approve a price change. Omit the
 	// unmanaged price list so only the explicit price publication can alter it.
-	if state.Created {
+	if state.Created || len(r.SabyBundle) > 0 {
 		if state.BasePriceIncluded {
 			fields["PriceData"], err = sabyEditorSetPricePair(card.value("PriceData"), p.Client.priceListID, r.PriceMinor)
 		} else {
@@ -228,6 +228,11 @@ func sabyEditorWritesDescription(r ce.Request, state sabyEditorPublishState) boo
 var errSabyDescriptionMismatch = errors.New("СБИС не подтвердил сохранённое описание")
 
 func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
+	if len(r.SabyBundle) > 0 {
+		if err := verifyBundle(card, r.SabyBundle); err != nil {
+			return err
+		}
+	}
 	expected := map[string]string{"Name": strings.TrimSpace(r.Name)}
 	if r.Saby.Category.ID != "" {
 		expected["Category"] = r.Saby.Category.ID
@@ -279,7 +284,7 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 			return errors.New("Основная цена СБИС не совпала с ценой сайта")
 		}
 	}
-	if state.Created {
+	if state.Created || len(r.SabyBundle) > 0 {
 		prices, err := parseSabyEditorNativeRecordSet(card.value("PriceData"))
 		if err != nil {
 			return err

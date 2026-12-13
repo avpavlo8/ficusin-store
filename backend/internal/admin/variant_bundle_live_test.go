@@ -36,7 +36,7 @@ func TestVariantBundleRepricesOnComponentChange(t *testing.T) {
 		return id, sku
 	}
 	a, skuA := variant(100000)
-	_, skuB := variant(120000)
+	other, skuB := variant(120000)
 	id, _ := variant(500)
 	b := VariantBundle{Discount: 10, Parts: []BundlePart{{skuA, 1}, {skuB, 1}}}
 	if err = saveVariantBundle(ctx, tx, product, id, &b); err != nil {
@@ -49,6 +49,16 @@ func TestVariantBundleRepricesOnComponentChange(t *testing.T) {
 		}
 	}
 	price(198000)
+	if _, err := snapshotSabyBundle(ctx, tx, id); err == nil {
+		t.Fatal("unlinked components accepted")
+	}
+	if _, err := tx.Exec(ctx, "UPDATE product_variants SET saby_id=id::text WHERE id IN ($1,$2)", a, other); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := snapshotSabyBundle(ctx, tx, id)
+	if err != nil || len(parts) != 2 || parts[0].NomenclatureID != a || parts[1].NomenclatureID != other || parts[0].Quantity != 1 || parts[1].Quantity != 1 {
+		t.Fatalf("invalid bundle snapshot: %v %v", parts, err)
+	}
 	if _, err = tx.Exec(ctx, `UPDATE product_variants SET base_price_minor=110000 WHERE id=$1`, a); err != nil {
 		t.Fatal(err)
 	}

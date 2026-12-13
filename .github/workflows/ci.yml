@@ -358,7 +358,7 @@ jobs:
           go -C backend test ./internal/admin -run '^TestSabyEditorPublicationLocalDatabase$' -count=1
           go -C backend test ./internal/admin -run '^TestOzonRejectedSavePreservesCreationReceiptOnLocalDatabase$|^TestPendingWBRevisionRunsAfterDefinitivePreflightFailureOnLocalDatabase$|^TestEditorMarketplaceLinksExcludeSabyReceiptsPostgres$' -count=1
           go -C backend test ./internal/integration ./internal/catalogeditor -run '^TestSabyEditorPreparedReceiptPostgresJSONBRoundTrip$|^TestSabyPublicationDecodeKeepsExactNumbersAfterJSONB$' -count=1
-          go -C backend test ./internal/admin -run '^TestEditorPricesLocalDatabase$|^TestEditorPriceQueueLocalDatabase$' -count=1
+          go -C backend test ./internal/admin -run '^TestVariantBundleRepricesOnComponentChange$|^TestEditorPricesLocalDatabase$|^TestEditorPriceQueueLocalDatabase$' -count=1
           go -C backend test -p 1 ./internal/catalogeditor ./internal/orderworkflow -run 'LiveDatabase|LocalDatabase' -count=1
           go -C backend test -p 1 ./internal/fileassets ./internal/chat -count=1
 

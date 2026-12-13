@@ -82,6 +82,10 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				return
 			}
 			f.reads++
+			if id := req.Params["Id"]; id == float64(229) || id == float64(91) {
+				reply(native([]string{"Id", "Identifier", "Name", "TypeCategory"}, []any{"Число целое", "UUID", "Строка", "Число целое"}, []any{id, fmt.Sprintf("0f56c2bd-2669-473f-9b94-%012d", int(id.(float64))), "Растение", 0}))
+				return
+			}
 			if req.Params["Id"] != float64(1101) {
 				t.Error("wrong product")
 			}
@@ -106,6 +110,20 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			data, _ := req.Params["Data"].(map[string]any)
 			if sabyRecordField(data, "IsDraft") != true || sabyRecordField(data, "Category") != float64(1041) || sabyRecordField(data, "Folder") != float64(3333) {
 				t.Error("unverified create schema")
+			}
+			if typ := sabyRecordField(data, "Type"); typ != nil {
+				if typ != float64(9) {
+					t.Fatal("unexpected kit type")
+				}
+				names := []string{"@Modifier", "Group@", "GroupType", "Group", "Type", "Label", "OrdinalNumber", "Nomenclature", "ParentNomenclature", "BaseNomenclature", "BaseNomenclatureUUID", "IsLinked", "BaseQty", "Nom", "ComposionModifier", "IsKitComposition"}
+				types := make([]any, len(names))
+				for i := range types {
+					types[i] = "Строка"
+				}
+				modifiers := native(names, types, []any{})
+				modifiers["_type"] = "recordset"
+				f.card["s"] = append(f.card["s"].([]any), map[string]any{"n": "Modifiers", "t": "Выборка"}, map[string]any{"n": "TypeCategory", "t": "Число целое"})
+				f.card["d"] = append(f.card["d"].([]any), modifiers, typ)
 			}
 			setSabyRecordField(f.card, "IsDraft", true)
 			if f.lostCreate {
@@ -570,5 +588,31 @@ func TestSabyExistingGalleryKeepsManualPhotoAndItsCover(t *testing.T) {
 		if string(got.cell(i, "id")) == `"site-old-id"` {
 			t.Fatal("deleted site photo still exists")
 		}
+	}
+}
+
+func TestSabyEditorKitCreateWritesAndVerifiesCompositionAndPrice(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	r := sabyEditorRequestFixture()
+	r.PriceMinor = 198000
+	r.SabyBundle = []ce.SabyBundlePart{{NomenclatureID: 229, Quantity: 1}, {NomenclatureID: 91, Quantity: 1}}
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "created" || f.creates != 1 || f.updates != 1 {
+		t.Fatalf("kit creation: %+v", result)
+	}
+	rows := sabyRecordField(f.card, "Modifiers").(map[string]any)
+	if len(rows["d"].([]any)) != 3 {
+		t.Fatal("missing kit components")
+	}
+	for i, raw := range rows["s"].([]any) {
+		if raw.(map[string]any)["n"] == "BaseQty" {
+			rows["d"].([]any)[1].([]any)[i] = float64(2)
+		}
+	}
+	progress := result.Progress
+	progress.Stage = "verify"
+	checked := driveSabyEditorFixture(t, f.publisher(), r, progress)
+	if checked.Status != "needs_attention" || f.updates != 1 {
+		t.Fatalf("wrong quantity reported as success: %+v", checked)
 	}
 }
