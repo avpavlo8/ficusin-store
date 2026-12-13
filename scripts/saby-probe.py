@@ -101,6 +101,38 @@ print("Из них товаров (не разделов):", len(products))
 if not products:
     raise SystemExit("товаров не нашлось — уточните SABY_PROBE_SEARCH")
 
+# Inspect the native composition contract only for a kit found by this search.
+# Public logs contain field names and rules, never catalog identities or prices.
+kits = [item for item in products if item.get("isKit") is True]
+if len(kits) == 1:
+    call = {"jsonrpc":"2.0", "protocol":6, "id":1, "method":"Nomenclature.Read",
+            "params":{"Id":int(kits[0]["id"]), "AdditionalFields":["Modifiers","TypeCategory","Type"],
+                      "Option":{"_type":"record", "s":[], "d":[]}}}
+    response = request_json(urllib.request.Request(
+        "https://online.sbis.ru/service/?srv=1", data=json.dumps(call).encode(),
+        headers={"X-SBISAccessToken":token,"Content-Type":"application/json"}))
+    if response.get("error"):
+        raise SystemExit("Native kit read failed")
+    record=response["result"]
+    def cells(record):
+        return dict(zip((f["n"] for f in record["s"]),record["d"]))
+    fields=cells(record)
+    print("Kit category enum:",fields.get("TypeCategory"))
+    def inspect_native(value,level=0):
+        if level>3 or not isinstance(value,dict): return
+        if isinstance(value.get("s"),list):
+            print("  "*level, value.get("_type"), [(f["n"],f.get("t")) for f in value["s"]])
+            rows=value.get("d",[])
+            if value.get("_type")=="record": rows=[rows]
+            for row in rows[:3]:
+                for field, cell in zip(value["s"],row):
+                    if isinstance(cell,dict):
+                        print("  "*level,field["n"],sorted(cell))
+                        inspect_native(cell,level+1)
+        else:
+            print("keys",sorted(value))
+    inspect_native(fields.get("Modifiers"))
+    print("Composition type:",type(fields.get("Modifiers")).__name__)
 seen = {}
 for item in products:
     for key, value in item.items():
