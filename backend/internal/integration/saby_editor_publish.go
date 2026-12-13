@@ -616,6 +616,7 @@ func sabyEditorBaselineHash(card *sabyEditorNativeRecord, prepared json.RawMessa
 	for field, names := range map[string][]string{
 		"CodeList":  {"Id", "Code", "Type", "Order", "Packing", "PartyCode", "AccountCode"},
 		"PriceData": {"Id", "PriceList", "Price", "MeasureUnit"},
+		"Modifiers": {"@Modifier", "Group@", "Group", "GroupType", "Nomenclature", "BaseQty", "IsKitComposition", "Type", "OrdinalNumber", "IsLinked"},
 		"ImageData": {"id", "isMaster", "canEdit", "canDelete", "isMarketImage"},
 	} {
 		if _, ok := owned.fields[field]; !ok {

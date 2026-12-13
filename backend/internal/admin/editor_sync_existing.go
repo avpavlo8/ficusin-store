@@ -287,7 +287,7 @@ func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, r
 	if channel == "saby" {
 		payload["name"] = editorSabyName(name, attrs)
 		payload["sabyId"] = linked
-		parts, err := snapshotSabyBundle(ctx, tx, variant)
+		parts, err := snapshotSabyBundle(ctx, tx, variant, r.editorPublicationMode)
 		if err != nil {
 			return nil, err
 		}

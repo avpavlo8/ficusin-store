@@ -49,13 +49,13 @@ func TestVariantBundleRepricesOnComponentChange(t *testing.T) {
 		}
 	}
 	price(198000)
-	if _, err := snapshotSabyBundle(ctx, tx, id); err == nil {
+	if _, err := snapshotSabyBundle(ctx, tx, id, "mock"); err == nil {
 		t.Fatal("unlinked components accepted")
 	}
 	if _, err := tx.Exec(ctx, "UPDATE product_variants SET saby_id=id::text WHERE id IN ($1,$2)", a, other); err != nil {
 		t.Fatal(err)
 	}
-	parts, err := snapshotSabyBundle(ctx, tx, id)
+	parts, err := snapshotSabyBundle(ctx, tx, id, "mock")
 	if err != nil || len(parts) != 2 || parts[0].NomenclatureID != a || parts[1].NomenclatureID != other || parts[0].Quantity != 1 || parts[1].Quantity != 1 {
 		t.Fatalf("invalid bundle snapshot: %v %v", parts, err)
 	}

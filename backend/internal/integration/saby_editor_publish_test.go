@@ -113,7 +113,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			}
 			if typ := sabyRecordField(data, "Type"); typ != nil {
 				if typ != float64(9) {
-					t.Fatal("unexpected kit type")
+					t.Error("unexpected kit type")
 				}
 				names := []string{"@Modifier", "Group@", "GroupType", "Group", "Type", "Label", "OrdinalNumber", "Nomenclature", "ParentNomenclature", "BaseNomenclature", "BaseNomenclatureUUID", "IsLinked", "BaseQty", "Nom", "ComposionModifier", "IsKitComposition"}
 				types := make([]any, len(names))

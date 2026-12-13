@@ -60,7 +60,7 @@ import { ProductPackagingEditor } from "./ProductPackagingEditor";
 import { PlantWarningsEditor } from "./PlantWarningsEditor";
 import { CareFieldDisclosure } from "./CareFieldDisclosure";
 import { PlantCareEditor } from "./PlantCareEditor";
-import { VariantBundleEditor } from "./VariantBundleEditor";
+
 import { ProductCollectionsEditor } from "./ProductCollectionsEditor";
 import { AttributeFields } from "./AdminCatalogDialogs";
 import { ProductPhotoGallery } from "./ProductPhotoGallery";
@@ -106,6 +106,9 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
+const VariantBundleEditor = lazy(() =>
+  import("./VariantBundleEditor").then((m) => ({ default: m.VariantBundleEditor })),
+);
 const MarketplaceEditor = lazy(() =>
   import("./MarketplaceEditor").then((module) => ({ default: module.MarketplaceEditor })),
 );
@@ -3318,17 +3321,19 @@ export function ProductCreationPage({
               <section className="editor-section">
                 {canManage && !variant.archived && !variant.removePending && (
                   <fieldset disabled={saving}>
-                    <VariantBundleEditor
-                      sku={variant.sku || ""}
-                      value={variant.bundle}
-                      onChange={(bundle, price) =>
-                        changeVariant({
-                          bundle,
-                          bundleEdited: true,
-                          ...(price !== undefined && { price }),
-                        })
-                      }
-                    />
+                    <Suspense fallback={null}>
+                      <VariantBundleEditor
+                        sku={variant.sku || ""}
+                        value={variant.bundle}
+                        onChange={(bundle, price) =>
+                          changeVariant({
+                            bundle,
+                            bundleEdited: true,
+                            ...(price !== undefined && { price }),
+                          })
+                        }
+                      />
+                    </Suspense>
                   </fieldset>
                 )}
                 <h2>Подборки</h2>

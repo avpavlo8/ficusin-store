@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"strconv"
+
+	"github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -84,15 +85,15 @@ func (r *PostgresRepository) BundleOptions(ctx context.Context) ([]BundleOption,
 
 // snapshotSabyBundle resolves all parts in the editor transaction. Missing or
 // conflicting links cannot turn a kit into a regular item in the outbound job.
-func snapshotSabyBundle(ctx context.Context, tx pgx.Tx, variant int64) ([]catalogeditor.SabyBundlePart, error) {
+func snapshotSabyBundle(ctx context.Context, tx pgx.Tx, variant int64, mode string) ([]catalogeditor.SabyBundlePart, error) {
 	rows, err := tx.Query(ctx, `SELECT v.sku,p.quantity,ARRAY(
  SELECT DISTINCT ref FROM (
   SELECT v.saby_id AS ref
-  UNION ALL SELECT l.remote_id FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel='saby' AND l.execution_mode='live'
+  UNION ALL SELECT l.remote_id FROM catalog_editor_remote_links l WHERE l.variant_id=v.id AND l.channel='saby' AND l.execution_mode=$2
   UNION ALL SELECT e.external_id FROM product_external_ids e WHERE e.variant_id=v.id AND e.provider='saby' AND e.id_type='id' AND e.status='active'
  ) candidates WHERE ref ~ '^[1-9][0-9]*$'
  ) FROM variant_bundle_parts p JOIN product_variants v ON v.id=p.component_id
- WHERE p.bundle_id=$1 ORDER BY p.component_id`, variant)
+ WHERE p.bundle_id=$1 ORDER BY p.component_id`, variant, mode)
 	if err != nil {
 		return nil, err
 	}
