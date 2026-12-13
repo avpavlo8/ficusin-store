@@ -35,17 +35,3 @@ END $$;
 CREATE TRIGGER refresh_component_bundles AFTER UPDATE OF base_price_minor ON product_variants
   FOR EACH ROW WHEN (NEW.base_price_minor IS DISTINCT FROM OLD.base_price_minor)
   EXECUTE FUNCTION refresh_component_bundles();
-
-DO $$
-DECLARE bundle bigint;
-BEGIN
-  SELECT v.id INTO bundle FROM product_variants v JOIN products p ON p.id=v.product_id
-    WHERE v.sku='164' AND v.archived_at IS NULL AND p.name ILIKE '%пальм%'
-      AND p.name ILIKE '%арека%' AND p.name ILIKE '%хамедоре%';
-  IF bundle IS NOT NULL AND (SELECT count(*) FROM product_variants v JOIN products p ON p.id=v.product_id
-    WHERE v.archived_at IS NULL AND ((v.sku='229' AND p.name ILIKE '%хамедоре%')
-    OR (v.sku='91' AND p.name ILIKE '%арека%')))=2 THEN
-    INSERT INTO variant_bundle_parts SELECT bundle,id,1 FROM product_variants WHERE sku IN ('229','91');
-    UPDATE product_variants SET bundle_discount=10,base_price_minor=base_price_minor,updated_at=now() WHERE id=bundle;
-  END IF;
-END $$;
