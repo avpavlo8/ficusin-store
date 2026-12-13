@@ -78,6 +78,7 @@ type CategoryAttributeInput struct {
 }
 
 type AdminVariant struct {
+	Bundle              *VariantBundle `json:"bundle,omitempty"`
 	SiteGalleryExplicit bool           `json:"siteGalleryExplicit,omitempty"`
 	ContentOverrides    map[string]any `json:"contentOverrides,omitempty"`
 	ID                  int64          `json:"id"`
@@ -513,7 +514,11 @@ func decodeStrings(raw []byte) []string {
 
 func (repository *PostgresRepository) ListProductVariants(ctx context.Context, productID int64) ([]AdminVariant, error) {
 	rows, err := repository.pool.Query(ctx, `
-		SELECT v.id,v.product_id,v.sku,v.label,v.base_price_minor,
+		SELECT CASE WHEN v.bundle_discount IS NOT NULL THEN (SELECT jsonb_build_object('discount',v.bundle_discount,
+          'parts',jsonb_agg(jsonb_build_object('sku',c.sku,'quantity',p.quantity) ORDER BY c.sku),
+          'cost',CASE WHEN count(c.current_unit_cost_rub)=count(*) THEN sum(c.current_unit_cost_rub*p.quantity) END)
+          FROM variant_bundle_parts p JOIN product_variants c ON c.id=p.component_id WHERE p.bundle_id=v.id) END,
+          v.id,v.product_id,v.sku,v.label,v.base_price_minor,
 			COALESCE((SELECT SUM(GREATEST(i.available_qty-i.reserved_qty,0)) FROM inventory i WHERE i.variant_id=v.id),0)::INTEGER,
 			v.wholesale_min_qty,v.is_active=1,v.archived_at IS NOT NULL,v.content_overrides,v.site_gallery_explicit,
 			COALESCE((SELECT jsonb_object_agg(d.code,av.value) FROM variant_attribute_values av JOIN attribute_definitions d ON d.id=av.attribute_id WHERE av.variant_id=v.id),'{}'::jsonb),
@@ -530,7 +535,7 @@ func (repository *PostgresRepository) ListProductVariants(ctx context.Context, p
 		var item AdminVariant
 		var priceMinor int64
 		var attributes, external, images []byte
-		if err := rows.Scan(&item.ID, &item.ProductID, &item.SKU, &item.Label, &priceMinor, &item.Stock, &item.WholesaleMinQty, &item.Active, &item.Archived, &item.ContentOverrides, &item.SiteGalleryExplicit, &attributes, &external, &images); err != nil {
+		if err := rows.Scan(&item.Bundle, &item.ID, &item.ProductID, &item.SKU, &item.Label, &priceMinor, &item.Stock, &item.WholesaleMinQty, &item.Active, &item.Archived, &item.ContentOverrides, &item.SiteGalleryExplicit, &attributes, &external, &images); err != nil {
 			return nil, err
 		}
 		item.Price = float64(priceMinor) / 100

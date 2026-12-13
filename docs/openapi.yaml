@@ -1723,6 +1723,18 @@ paths:
           description: Permission denied
         "404":
           description: Product or collection not found
+  /admin/bundle-options:
+    get:
+      operationId: get_admin_bundle_options
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.manage]
+      x-source: backend/internal/httpapi/admin_bundle.go#bundleOptionsHandler
+      responses:
+        "200":
+          description: Активные варианты для состава комплекта с ценой в копейках и себестоимостью в рублях.
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/collection-definitions:
     get:
       operationId: get_admin_collection_definitions
@@ -8637,6 +8649,25 @@ components:
       $ref: "#/components/schemas/catalogeditor.Channel"
     admin.EditorCommit:
       properties:
+        bundles:
+          type: object
+          description: Изменения состава по идентификатору варианта. null отключает комплект.
+          additionalProperties:
+            anyOf:
+              - type: "null"
+              - type: object
+                required: [discount, parts]
+                properties:
+                  discount: { type: number, minimum: 0, maximum: 100 }
+                  parts:
+                    type: array
+                    minItems: 1
+                    items:
+                      type: object
+                      required: [sku, quantity]
+                      properties:
+                        sku: { type: string }
+                        quantity: { type: integer, minimum: 1 }
         baseRevision:
           anyOf:
             - type: integer

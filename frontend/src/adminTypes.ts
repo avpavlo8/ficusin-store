@@ -216,6 +216,7 @@ export type Order = {
 };
 
 export type Product = {
+  hasBundle?: boolean;
   editorRevision?: number;
   totalStock?: number;
   minPrice?: number;

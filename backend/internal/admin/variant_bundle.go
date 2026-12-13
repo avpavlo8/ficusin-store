@@ -1,0 +1,81 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type BundlePart struct {
+	SKU      string `json:"sku"`
+	Quantity int    `json:"quantity"`
+}
+
+type VariantBundle struct {
+	Discount float64      `json:"discount"`
+	Parts    []BundlePart `json:"parts"`
+	Cost     *float64     `json:"cost,omitempty"`
+}
+
+func saveVariantBundle(ctx context.Context, tx pgx.Tx, product, variant int64, bundle *VariantBundle) error {
+	var lockedID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM product_variants WHERE id=$1 AND product_id=$2 AND archived_at IS NULL FOR UPDATE`, variant, product).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidInput
+		}
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM variant_bundle_parts WHERE bundle_id=$1`, variant); err != nil {
+		return err
+	}
+	if bundle == nil {
+		_, err := tx.Exec(ctx, `UPDATE product_variants SET bundle_discount=NULL WHERE id=$1`, variant)
+		return err
+	}
+	if len(bundle.Parts) == 0 || bundle.Discount < 0 || bundle.Discount > 100 {
+		return fmt.Errorf("%w: проверьте состав и скидку комплекта", ErrInvalidInput)
+	}
+	var used bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM variant_bundle_parts WHERE component_id=$1)`, variant).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return fmt.Errorf("%w: товар уже входит в другой комплект", ErrInvalidInput)
+	}
+	seen := map[string]bool{}
+	for _, p := range bundle.Parts {
+		if p.Quantity <= 0 || seen[p.SKU] {
+			return fmt.Errorf("%w: проверьте количество и повторяющиеся артикулы", ErrInvalidInput)
+		}
+		seen[p.SKU] = true
+		res, err := tx.Exec(ctx, `INSERT INTO variant_bundle_parts(bundle_id,component_id,quantity)
+    SELECT $1,id,$3 FROM product_variants WHERE sku=$2 AND id<>$1 AND bundle_discount IS NULL AND archived_at IS NULL AND is_active<>0 FOR UPDATE`, variant, p.SKU, p.Quantity)
+		if err != nil {
+			return err
+		}
+		if res.RowsAffected() != 1 {
+			return fmt.Errorf("%w: артикул %s недоступен как составляющая комплекта", ErrInvalidInput, p.SKU)
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE product_variants SET bundle_discount=$2,base_price_minor=base_price_minor WHERE id=$1`, variant, bundle.Discount)
+	return err
+}
+
+type BundleOption struct {
+	SKU        string   `json:"sku"`
+	Name       string   `json:"name"`
+	PriceMinor int64    `json:"priceMinor"`
+	Cost       *float64 `json:"cost"`
+}
+
+func (r *PostgresRepository) BundleOptions(ctx context.Context) ([]BundleOption, error) {
+	rows, err := r.pool.Query(ctx, `SELECT v.sku,p.name || ' · ' || v.label,v.base_price_minor,v.current_unit_cost_rub
+ FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.archived_at IS NULL AND v.is_active<>0
+ AND v.bundle_discount IS NULL AND p.status<>'archived' ORDER BY p.name,v.label,v.id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[BundleOption])
+}

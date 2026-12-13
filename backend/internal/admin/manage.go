@@ -524,7 +524,7 @@ func listEditorProductsFrom(ctx context.Context, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, id int64, mode string) ([]Product, error) {
 	rows, err := db.Query(ctx, `
-		SELECT p.editor_revision, p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
+		SELECT EXISTS(SELECT 1 FROM product_variants b WHERE b.product_id=p.id AND b.archived_at IS NULL AND b.bundle_discount IS NOT NULL), p.editor_revision, p.id, p.slug, p.product_code::TEXT, p.name, p.latin_name,
 			p.short_description, p.description, p.care_instructions, p.status,
 			p.is_featured <> 0, p.catalog_section, COALESCE(p.plant_kind, ''),
 			COALESCE(p.light_level, ''), COALESCE(p.watering, ''),
@@ -649,7 +649,7 @@ func listEditorProductsFrom(ctx context.Context, db interface {
 		var externalIDs []byte
 		var attributes []byte
 		var variantTasks, variantEnumTasks []byte
-		if err := rows.Scan(&item.EditorRevision, &item.ID, &item.Slug, &item.ProductCode, &item.Name,
+		if err := rows.Scan(&item.HasBundle, &item.EditorRevision, &item.ID, &item.Slug, &item.ProductCode, &item.Name,
 			&item.LatinName, &item.ShortDescription, &item.Description,
 			&item.CareInstructions, &item.Status, &item.Featured,
 			&item.CatalogSection, &item.PlantKind, &item.LightLevel, &item.Watering,

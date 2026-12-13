@@ -20,6 +20,8 @@ export type DraftMedia = {
   serverId?: number;
 };
 export type DraftVariant = {
+  bundle?: import("./VariantBundleEditor").VariantBundle | null;
+  bundleEdited?: boolean;
   marketplaceTextEdits?: import("./marketplaceTexts").MarketplaceTextEdits;
   photoOrder?: PhotoOrder;
   photoCovers?: PhotoCovers;

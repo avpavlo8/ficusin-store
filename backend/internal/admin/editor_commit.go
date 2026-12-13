@@ -32,15 +32,16 @@ type EditorGallery struct {
 	Photos    []EditorPhotoRef `json:"photos"`
 }
 type EditorCommit struct {
-	PreserveManualWB []int64         `json:"preserveManualWB,omitempty"`
-	PriceApproval    string          `json:"priceApproval,omitempty"`
-	SaveID           string          `json:"saveId"`
-	Base             *int64          `json:"baseRevision"`
-	Product          ProductUpdate   `json:"product"`
-	Galleries        []EditorGallery `json:"galleries"`
-	Remove           []int64         `json:"remove"`
-	Collections      map[int64]bool  `json:"collections"`
-	Config           *EditorPlan     `json:"config"`
+	Bundles          map[int64]*VariantBundle `json:"bundles,omitempty"`
+	PreserveManualWB []int64                  `json:"preserveManualWB,omitempty"`
+	PriceApproval    string                   `json:"priceApproval,omitempty"`
+	SaveID           string                   `json:"saveId"`
+	Base             *int64                   `json:"baseRevision"`
+	Product          ProductUpdate            `json:"product"`
+	Galleries        []EditorGallery          `json:"galleries"`
+	Remove           []int64                  `json:"remove"`
+	Collections      map[int64]bool           `json:"collections"`
+	Config           *EditorPlan              `json:"config"`
 }
 type EditorCommitResult struct {
 	Product    Product         `json:"product"`
@@ -222,6 +223,14 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		}
 		result.Archived, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 		if err != nil {
+			return result, err
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(in.Bundles)) {
+		if !Can(actor.Role, PermissionProductsManage) {
+			return result, ErrForbidden
+		}
+		if err = saveVariantBundle(ctx, tx, id, resolve(n), in.Bundles[n]); err != nil {
 			return result, err
 		}
 	}

@@ -27,6 +27,7 @@ export function variantToDraft(variant: AdminVariant): DraftVariant {
   return normalizeDraftVariant({
     id: `variant-${variant.id}`,
     serverId: variant.id,
+    bundle: variant.bundle,
     siteGalleryExplicit: variant.siteGalleryExplicit,
     contentOverrides: variant.contentOverrides,
     label: variant.label,

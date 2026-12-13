@@ -138,6 +138,18 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
 	}
+	if channel == "saby" {
+		var bundle bool
+		if e = tx.QueryRow(ctx, `SELECT bundle_discount IS NOT NULL FROM product_variants WHERE id=$1`, variant).Scan(&bundle); e != nil {
+			return e
+		}
+		if bundle {
+			if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',lease_until=NULL,message='Требуется публикация состава комплекта в СБИС',updated_at=now() WHERE variant_id=$1 AND channel=$2`, variant, channel); e != nil {
+				return e
+			}
+			return tx.Commit(ctx)
+		}
+	}
 	if channel == "flowwow" && (progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery || progress.Stage == FlowwowRetryObservedGallery) && status != "processing" {
 		var current bool
 		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
