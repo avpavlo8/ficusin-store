@@ -9,8 +9,10 @@ const FlowwowGalleryLimit = 6
 // SitePhotoBaseline belongs to an individual publication, not the editor draft.
 // A queued revision receives its baseline when the preceding revision finishes.
 type SitePhotoBaseline struct {
-	Before    []string `json:"before"`
-	Unmanaged []string `json:"unmanaged,omitempty"`
+	FlowwowProductID   string   `json:"flowwowProductId,omitempty"`
+	FlowwowSellerOrder []string `json:"flowwowSellerOrder,omitempty"`
+	Before             []string `json:"before"`
+	Unmanaged          []string `json:"unmanaged,omitempty"`
 }
 
 // CarrySitePhotos retains the last confirmed site gallery for the same card.
@@ -38,6 +40,15 @@ func CarrySitePhotos(channel, status string, previous, next Request, receipt Pro
 		return &SitePhotoBaseline{Before: previous.Images, Unmanaged: previous.Images}
 	case "created", "synced", "simulated":
 		baseline := &SitePhotoBaseline{Before: previous.Images}
+		// A confirmed cabinet order survives a text-only edit. Keep the
+		// marketplace ID alongside it so a recycled article cannot inherit it.
+		if channel == "flowwow" && status == "synced" && receipt.IDs.ProductID != "" && receipt.IDs.OfferID == target &&
+			receipt.PhotoCount != nil && *receipt.PhotoCount == len(receipt.PhotoWrite) && next.Channel.Gallery == nil && slices.Equal(previous.Images, next.Images) {
+			if _, valid := FlowwowPhotoKeys(receipt.PhotoWrite); valid {
+				baseline.FlowwowProductID = receipt.IDs.ProductID
+				baseline.FlowwowSellerOrder = slices.Clone(receipt.PhotoWrite)
+			}
+		}
 		if receipt.SitePhotos != nil {
 			for _, photo := range receipt.SitePhotos.Unmanaged {
 				if slices.Contains(previous.Images, photo) {

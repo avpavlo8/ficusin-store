@@ -657,3 +657,28 @@ func TestFlowwowLockedCreateOnlyReadsOriginalOffer(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowwowUpdateLockOnlyChecksSubmittedCard(t *testing.T) {
+	c := NewMockFlowwowClient()
+	r := flowwowFixtureRequest()
+	r.Action, r.ExistingID, r.ApplySiteName = "update", r.SKU, true
+	mock := c.client.Transport.(*flowwowMockTransport)
+	mock.cards[r.SKU] = FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: r.Images, Name: "old", Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5}
+	writes := 0
+	c.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "products/update") {
+			writes++
+			return &http.Response{StatusCode: 423, Header: http.Header{"Retry-After": {"180"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}
+		return mock.RoundTrip(req)
+	})
+	p := ce.Progress{Stage: "update", IDs: ce.RemoteIDs{ProductID: "123", OfferID: r.SKU}}
+	out, err := c.Advance(t.Context(), "flowwow", r, p)
+	if err != nil || out.Progress.Stage != "verify" || !out.Progress.Ambiguous || out.RetryAfter != 180*time.Second || out.Status != "queued" {
+		t.Fatalf("lock %v %v", out.Message, err)
+	}
+	out, err = c.Advance(t.Context(), "flowwow", r, out.Progress)
+	if err != nil || writes != 1 || out.Status == "synced" {
+		t.Fatalf("unverified write: %v %v %d", out.Message, err, writes)
+	}
+}

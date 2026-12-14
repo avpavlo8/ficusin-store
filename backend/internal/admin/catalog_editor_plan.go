@@ -160,7 +160,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
             WHERE j.variant_id=p.variant_id AND j.channel=p.channel AND j.execution_mode=p.execution_mode
              AND j.status='needs_attention' AND (COALESCE(j.payload#>>'{price,afterContent}','false')<>'true'
                OR j.progress->>'stage'='price-verify')) AS blocked_price, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
-			(p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND (p.progress->>'stage'='verify' OR p.status='needs_attention' AND p.progress->>'stage'='gallery-conflict' AND p.pending_payload IS NULL AND p.message=$3)) OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
+			(p.channel IN ('wb','ozon') AND p.status='failed' AND COALESCE(p.progress->>'stage','')='' OR p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND (p.progress->>'stage'='verify' OR p.status='needs_attention' AND p.progress->>'stage'='gallery-conflict' AND p.pending_payload IS NULL AND p.message=$3)) OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
 		FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id
         LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
 		WHERE v.product_id=$1 AND v.archived_at IS NULL
@@ -168,6 +168,11 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	if err != nil {
 		return view, err
 	}
+	type lookupReceipt struct {
+		raw      []byte
+		progress catalogeditor.Progress
+	}
+	lookups := map[int]lookupReceipt{}
 	for rows.Next() {
 		var p EditorPublication
 		var payload, progress []byte
@@ -176,6 +181,12 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode, &payload, &progress, &remote, &offer, &p.Stage, &p.SentPhotos, &pending); err != nil {
 			rows.Close()
 			return view, err
+		}
+		if !pending && p.Status == "failed" && p.ExecutionMode == r.editorPublicationMode && failedInitialLookup(p.Channel, p.Message) && len(payload) > 0 {
+			var receipt catalogeditor.Progress
+			if json.Unmarshal(progress, &receipt) == nil {
+				lookups[len(view.Publications)] = lookupReceipt{payload, receipt}
+			}
 		}
 		if p.Channel != "saby" && p.ExecutionMode == r.editorPublicationMode && len(payload) > 0 {
 			var receipt catalogeditor.Progress
@@ -244,6 +255,12 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		links, e := editorLinkedChannels(ctx, tx, id, r.editorPublicationMode)
 		if e != nil {
 			return view, e
+		}
+		for index, saved := range lookups {
+			entry := &view.Publications[index]
+			if entry.VariantID == id {
+				entry.CanRetryRead = retryInitialLookup(productID, id, entry.Channel, links[entry.Channel], saved.raw, saved.progress)
+			}
 		}
 		view.Links[id] = links
 		articles := map[string]string{}
@@ -989,7 +1006,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			retry := resumeFailed && mode != "disabled" && priorMode == mode && (priorStatus == "failed" || priorStatus == "needs_attention")
-			sameContent := priorHash == hash || priorStatus == "synced" && !pendingProtected &&
+			stopped := stoppedContentUpdate(channel, priorStatus, priorMessage, priorPayload, priorProgress)
+			if stopped {
+				retry = false
+			}
+			sameContent := priorHash == hash || (priorStatus == "synced" || stopped) && !pendingProtected &&
 				sameEditorUpdate(channel, priorPayload, raw)
 			if sameContent && priorMode == mode && priorStatus != "cancelled" {
 				if retry {
@@ -999,7 +1020,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 				// Leave successful receipts, active leases, and their backoff intact.
 				// The current save is also authoritative when reverting a pending edit.
-				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=NULL,pending_fingerprint=NULL WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND COALESCE(pending_payload->>'procurementMeasurements','false')<>'true'`, v.VariantID, channel); err != nil {
+				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=NULL,pending_fingerprint=NULL WHERE variant_id=$1 AND channel=$2 AND pending_payload IS NOT NULL AND COALESCE(pending_payload->>'procurementMeasurements','false')<>'true' AND COALESCE(pending_payload->>'packagingOnly','false')<>'true'`, v.VariantID, channel); err != nil {
 					return err
 				}
 				continue

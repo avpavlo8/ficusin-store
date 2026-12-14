@@ -64,6 +64,15 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	if !restoreOrder && status != "failed" && status != "needs_attention" {
 		return fmt.Errorf("%w: повторная проверка доступна после ошибки", ErrInvalidInput)
 	}
+	if failedInitialLookup(channel, message) && progress.Stage == "" {
+		links, err := editorLinkedChannels(ctx, tx, variantID, mode)
+		if err != nil {
+			return err
+		}
+		if mode != r.editorPublicationMode || pending || status != "failed" || !retryInitialLookup(productID, variantID, channel, links[channel], payload, progress) {
+			return ErrInvalidInput
+		}
+	}
 	if selectOzonPhotos {
 		var request ce.Request
 		if err := json.Unmarshal(payload, &request); err != nil {
@@ -89,12 +98,18 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		}
 		if pending {
 			var raw []byte
-			var fingerprint string
-			if err := tx.QueryRow(ctx, `SELECT pending_payload, COALESCE(pending_fingerprint,'') FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, variantID).Scan(&raw, &fingerprint); err != nil {
+			var fingerprint, generated string
+			if err := tx.QueryRow(ctx, `SELECT pending_payload, COALESCE(pending_fingerprint,''),COALESCE((SELECT generated_barcode FROM product_variants WHERE id=$1),'') FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, variantID).Scan(&raw, &fingerprint, &generated); err != nil {
 				return err
 			}
 			var next ce.Request
-			if fingerprint == "" || json.Unmarshal(raw, &next) != nil || !canRefreshOzonSelection(request, next, progress) {
+			if fingerprint == "" || json.Unmarshal(raw, &next) != nil {
+				return ErrOzonSelectionChanged
+			}
+			// The editor assigns a local barcode even to pre-existing listings.
+			// Only the *stored* local code can differ. The publisher validates both
+			// the live Ozon ID and its own barcode again before importing.
+			if !canRefreshOzonSelection(request, next, progress, generated) {
 				return ErrOzonSelectionChanged
 			}
 			if _, err := tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,pending_payload=NULL,pending_fingerprint=NULL WHERE variant_id=$1 AND channel='ozon'`, variantID); err != nil {
@@ -297,7 +312,11 @@ var ErrOzonPriceBusy = errors.New("Дождитесь проверки цены 
 
 // Only a newer, implicit content edit of the same linked card can supersede
 // the pre-import receipt. Keep the original site baseline and rehydrate.
-func canRefreshOzonSelection(old, next ce.Request, p ce.Progress) bool {
+func canRefreshOzonSelection(old, next ce.Request, p ce.Progress, generated string) bool {
+	if generated != "" && next.Barcode == generated && old.Barcode == generated && p.UpdateRequest != nil && p.UpdateRequest.Barcode == p.IDs.Barcode {
+		next.Barcode = p.IDs.Barcode
+	}
+
 	return next.ProductID == old.ProductID && next.VariantID == old.VariantID &&
 		next.Action == "update" && next.ExistingID == p.IDs.OfferID && next.SellerArticle("ozon") == p.IDs.OfferID &&
 		next.Barcode != "" && next.Barcode == p.IDs.Barcode && next.Price == nil && next.WBInitialPrice == nil &&

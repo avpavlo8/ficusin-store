@@ -77,7 +77,7 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 		return errFlowwowResponseRead
 	}
 	retryDelay := time.Duration(0)
-	if resp.StatusCode == 429 || (resp.StatusCode == http.StatusLocked && (path == "products" || path == "products/create" || requestPath(path) == "categories/subCategoryProperties")) {
+	if resp.StatusCode == 429 || (resp.StatusCode == http.StatusLocked && (path == "products" || path == "products/create" || path == "products/update" || requestPath(path) == "categories/subCategoryProperties")) {
 		delay := time.Minute
 		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds <= math.MaxInt64/int64(time.Second) {
 			delay = time.Duration(seconds) * time.Second
@@ -519,6 +519,12 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 					gallery, coverKnown = &order, true
 				} else {
 					gallery, coverKnown = c.editorGallery(ctx, remote)
+					if !coverKnown && r.Action == "update" && r.ExistingID == offer && r.Channel.Gallery == nil && p.SitePhotos != nil &&
+						p.SitePhotos.FlowwowProductID == p.IDs.ProductID && slices.Equal(p.SitePhotos.Before, r.Images) {
+						if order, ok := ce.FlowwowOrderObservedPhotos(p.SitePhotos.FlowwowSellerOrder, remote.Images); ok {
+							gallery, coverKnown = &order, true
+						}
+					}
 				}
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
 					if !retryGallery && !coverKnown && r.Action == "update" && r.Price == nil &&
@@ -598,6 +604,13 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		if e != nil {
 			var rejected *FlowwowValidationError
 			var httpErr *FlowwowError
+			if p.Stage == "update" && errors.As(e, &httpErr) && httpErr.Status == http.StatusLocked {
+				p.Ambiguous = true
+				p.Checks, p.LockedReads = 0, 0
+				pending := result("verify", "queued", "Flowwow временно заблокировал обновление. Проверим результат без повторной отправки.")
+				pending.RetryAfter = max(time.Minute, httpErr.retryDelay)
+				return pending, nil
+			}
 			if p.Stage == "create" && errors.As(e, &httpErr) && httpErr.Status == http.StatusLocked {
 				p.CreateAttempted, p.Ambiguous = true, true
 				p.IDs.OfferID = offer

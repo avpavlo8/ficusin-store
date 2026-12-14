@@ -103,10 +103,10 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				skip(channel, "несколько артикулов у размера; выберите артикул в редакторе товара")
 				continue
 			}
-			var status, mode, oldHash string
+			var status, mode, oldHash, priorMessage string
 			var raw, pending []byte
 			var progress ce.Progress
-			err = tx.QueryRow(ctx, `SELECT status,execution_mode,fingerprint,payload,pending_payload,progress FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variant, channel).Scan(&status, &mode, &oldHash, &raw, &pending, &progress)
+			err = tx.QueryRow(ctx, `SELECT status,execution_mode,fingerprint,payload,pending_payload,progress,message FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2 FOR UPDATE`, variant, channel).Scan(&status, &mode, &oldHash, &raw, &pending, &progress, &priorMessage)
 			if err == pgx.ErrNoRows {
 				if linked == "" {
 					continue
@@ -207,6 +207,19 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 					out.Queued++
 					continue
 				}
+			}
+			if retry && stoppedContentUpdate(channel, status, priorMessage, raw, progress) {
+				if hash == oldHash || sameEditorUpdate(channel, raw, updated) {
+					continue
+				}
+				if status == "needs_attention" || progress.Ambiguous || progress.CreateAttempted {
+					if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=$3,pending_fingerprint=$4,updated_at=NOW() WHERE variant_id=$1 AND channel=$2 AND COALESCE(pending_payload->>'packagingOnly','false')<>'true' AND COALESCE(pending_payload->>'procurementMeasurements','false')<>'true'`, variant, channel, updated, hash); err != nil {
+						return out, err
+					}
+					skip(channel, "предыдущая отправка требует проверки, правки сохранены на сайте")
+					continue
+				}
+				retry = false
 			}
 			if retry {
 				if err = resumeEditorPublication(ctx, tx, variant, channel, status, progress, raw); err != nil {

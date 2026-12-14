@@ -11,6 +11,10 @@ import (
 const flowwowLockedProducts = "Flowwow: API вернул HTTP 423 (products)"
 
 func stoppedWBPhotoRead(status, message string, p ce.Progress) bool {
+	if status == "needs_attention" && p.Stage == "price" && p.PhotoCount != nil && *p.PhotoCount > 0 &&
+		(message == "WB не подтвердил фотографии обновлённой карточки" || message == "Фотографии не обновлены. Связь WB изменилась. Цена не отправлялась") {
+		return true
+	}
 	return status == "needs_attention" && (p.Stage == "price" || p.Stage == "price-readback") &&
 		p.Checks > 90 && p.PhotoCount != nil && strings.HasSuffix(message, ". Проверьте галерею в кабинете Wildberries.")
 }
@@ -42,6 +46,13 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	if r.Channel.Article != nil {
 		article = strings.TrimSpace(*r.Channel.Article)
 	}
+	if channel == "flowwow" && status == "failed" && message == "Flowwow: API вернул HTTP 423 (products/update)" && p.Stage == "update" &&
+		p.FlowwowSubmittedText != nil && p.PhotoCount != nil && *p.PhotoCount > 0 && *p.PhotoCount == len(p.PhotoWrite) &&
+		p.IDs.ProductID == remote && p.IDs.OfferID == offer && article == offer && r.Price == nil && !r.PackagingOnly && !r.ProcurementMeasurements &&
+		(r.Action == "update" && r.ExistingID == offer || r.Action == "link" && r.Channel.ExistingID == remote) {
+		p.Stage, p.Ambiguous = "verify", true
+		return p, true
+	}
 	if channel == "flowwow" && p.Stage == ce.FlowwowRetryObservedGallery {
 		const categoryLock = "Flowwow: API вернул HTTP 423 (categories/subCategoryProperties)"
 		locked := message == categoryLock || strings.HasPrefix(message, categoryLock+" — ") || message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")
@@ -72,7 +83,8 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	}
 	locked := status == "failed" && (message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — "))
 	stoppedGallery := stoppedFlowwowGalleryRead(status, message, p)
-	if channel != "flowwow" || (!locked && !stoppedGallery) || stoppedGallery && len(ce.FlowwowSubmittedGallery(r, p)) == 0 {
+	legacyVerification := stoppedGallery && strings.HasPrefix(message, "Flowwow пока не подтвердил все поля и фотографии") && r.Action == "update" && len(r.Images) > 0 && p.PhotoCount == nil && len(p.PhotoWrite) == 0
+	if channel != "flowwow" || (!locked && !stoppedGallery) || stoppedGallery && !legacyVerification && len(ce.FlowwowSubmittedGallery(r, p)) == 0 {
 		return p, false
 	}
 	switch r.Action {
@@ -101,7 +113,7 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 }
 
 func stoppedFlowwowGalleryRead(status, message string, p ce.Progress) bool {
-	return status == "needs_attention" && p.Stage == "verify" && (p.PhotoOrderRepairUsed ||
+	return status == "needs_attention" && p.Stage == "verify" && (p.PhotoOrderRepairUsed || strings.HasPrefix(message, "Flowwow пока не подтвердил все поля и фотографии") ||
 		strings.HasPrefix(message, "На витрине Flowwow отличается фото №") ||
 		strings.HasPrefix(message, "В Flowwow не подтверждено фото сайта №") ||
 		strings.HasPrefix(message, "В карточке Flowwow пока отличается фото №") ||

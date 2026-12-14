@@ -86,12 +86,13 @@ func TestOzonPollingTimeoutChecksLinkedCardWithoutResending(t *testing.T) {
 	snapshot.ExistingID = ids.OfferID
 	snapshot.Images = ids.Gallery.Photos
 	r.Action, r.ExistingID = "update", ids.OfferID
+	code := http.StatusOK
 	pollBody := `{"result":{"items":[]}}`
 	transport := p.Executor.client.Transport
 	p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/v1/product/import/info":
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(pollBody))}, nil
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(pollBody))}, nil
 		case "/v3/product/import":
 			t.Fatal("polling timeout resent the import")
 		}
@@ -114,6 +115,13 @@ func TestOzonPollingTimeoutChecksLinkedCardWithoutResending(t *testing.T) {
 	if err != nil || result.Status != "synced" || result.Progress.TaskID != receipt.TaskID {
 		t.Fatalf("skipped update not confirmed from live card: %+v %v", result, err)
 	}
+	code = 404
+	pollBody = `{"code":5,"message":"task not found id: 6222460274"}`
+	result, err = p.Advance(t.Context(), "ozon", r, receipt)
+	if err != nil || result.Status != "synced" {
+		t.Fatalf("missing task not reconciled: %v %v", result.Message, err)
+	}
+	code = 200
 	pollBody = skippedBody + `1}]}}`
 	result, err = p.Advance(t.Context(), "ozon", r, receipt)
 	if err != nil || result.Status != "needs_attention" {
@@ -174,5 +182,33 @@ func TestLostWBContentReplyNeverRepeatsWrite(t *testing.T) {
 	}
 	if writes != 1 {
 		t.Fatalf("card writes = %d, want 1", writes)
+	}
+}
+
+func TestOzonReadbackUsesSubmittedPrecisionAndDictionaryIDs(t *testing.T) {
+	a := ce.Request{Packaging: ce.Packaging{Length: 2.01, Width: 5, Height: 3, Weight: 11.2}}
+	b := a
+	b.Packaging.Length, b.Packaging.Weight = 2.1, 12
+	attrs := func(label string, id int64) []map[string]any {
+		return []map[string]any{{"id": int64(4), "complex_id": int64(0), "values": []map[string]any{{"value": label, "dictionary_value_id": id}}}, {"id": int64(5), "complex_id": int64(0), "values": []map[string]any{{"value": "abc"}}}}
+	}
+	live := attrs("новая подпись", 17)
+	live[0], live[1] = live[1], live[0]
+	if issue := ozonFieldDifference(a, b, attrs("старая", 17), live); issue != "" {
+		t.Fatal(issue)
+	}
+	if ozonFieldDifference(a, b, attrs("старая", 18), live) == "" {
+		t.Fatal("different dictionary entry")
+	}
+	b.Packaging.Weight = 13
+	if ozonFieldDifference(a, b, live, live) == "" {
+		t.Fatal("different weight")
+	}
+}
+
+func TestSabyRequestReadbackIncludesKit(t *testing.T) {
+	a := ce.Request{SabyBundle: []ce.SabyBundlePart{{NomenclatureID: 17, Quantity: 1}}}
+	if !sameSabyRequest(a, a) || sameSabyRequest(a, ce.Request{}) {
+		t.Fatal("kit identity not checked")
 	}
 }
