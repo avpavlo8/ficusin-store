@@ -120,7 +120,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		}
 		progress.OzonSelectPhotos = true
 	}
-	if len(observedPhotos) != 0 || restoreOrder || channel == "flowwow" && (strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress) || progress.Stage == ce.GalleryConflictStage) || channel == "wb" && (message == ce.WBVideoProtected || progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
+	if len(observedPhotos) != 0 || restoreOrder || channel == "flowwow" && (flowwowSellerCorrection(message) || message == flowwowLongDescription || strings.HasPrefix(message, "Flowwow: API вернул HTTP 423") || stoppedFlowwowGalleryRead(status, message, progress) || progress.Stage == ce.GalleryConflictStage) || channel == "wb" && (message == ce.WBVideoProtected || progress.Stage == ce.WBLinkedGalleryReadback || stoppedWBPhotoRead(status, message, progress)) {
 		if mode != r.editorPublicationMode || mode == "disabled" {
 			return ErrInvalidInput
 		}
@@ -182,7 +182,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 				}
 			}
 		} else {
-			if pending && message == ce.WBVideoProtected {
+			if pending && (message == ce.WBVideoProtected || flowwowSellerCorrection(message)) {
 				return ErrInvalidInput
 			}
 			progress, safe = linkedReadRetry(productID, variantID, channel, status, message, remote, offer, payload, progress)

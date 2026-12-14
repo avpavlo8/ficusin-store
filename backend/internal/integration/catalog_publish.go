@@ -1320,6 +1320,16 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				}
 				media = changes.apply(live.Gallery.Photos)
 				s.PhotoWrite = slices.Clone(changes.Added)
+				if len(media) > 30 && len(live.Gallery.Photos) > 0 {
+					media, _, err = matcher.appendAvailable(ctx, live.Gallery.Photos, changes.Added, 30)
+					if err != nil {
+						return ce.Result{Progress: s}, err
+					}
+					if len(media) == len(live.Gallery.Photos) {
+						return result("synced", "Контент Wildberries обновлён. Галерея сохранена, свободных мест для новых фото нет.")
+					}
+					s.PhotoWrite = slices.Clone(media[len(live.Gallery.Photos):])
+				}
 			}
 			if err := validateCatalogPhotos(ch, media, p.Mock); err != nil {
 				return ce.Result{Progress: s}, err

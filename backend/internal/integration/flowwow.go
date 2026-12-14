@@ -575,7 +575,18 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 						return ce.Result{Progress: p}, err
 					}
 					if conflict != "" {
-						return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
+						base := r.Channel.GalleryBase
+						if !coverKnown || gallery == nil || base == nil || base.ProductID != ids.ProductID || base.OfferID != ids.OfferID {
+							return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
+						}
+						if _, ok := ce.FlowwowOrderObservedPhotos(base.Photos, *gallery); !ok {
+							return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
+						}
+						filled, _, fillErr := matcher.appendAvailable(ctx, *gallery, r.Images, ce.FlowwowGalleryLimit)
+						if fillErr != nil {
+							return ce.Result{Progress: p}, fillErr
+						}
+						r.Images = filled
 					}
 				}
 			}

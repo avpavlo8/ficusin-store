@@ -8,7 +8,13 @@ import (
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
 
+const flowwowLongDescription = "Flowwow: сократите описание до 5000 символов"
+
 const flowwowLockedProducts = "Flowwow: API вернул HTTP 423 (products)"
+
+func flowwowSellerCorrection(message string) bool {
+	return strings.HasPrefix(message, `Flowwow: товар не принят — {"name":"Товар с таким названием уже есть`) || strings.HasPrefix(message, "Flowwow допускает до 6 фото.")
+}
 
 func stoppedWBPhotoRead(status, message string, p ce.Progress) bool {
 	if status == "needs_attention" && p.Stage == "price" && p.PhotoCount != nil && *p.PhotoCount > 0 &&
@@ -29,8 +35,9 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 		h := p.UpdateRequest
 		stoppedAfterPhotos := stoppedWBPhotoRead(status, message, p)
 		if status == "needs_attention" && message == ce.WBVideoProtected && p.Stage == "media" && !p.Ambiguous && !p.ReapplyPayload &&
-			h != nil && h.Channel.Gallery != nil && !h.PreserveChannelGallery && p.PhotoCount != nil && *p.PhotoCount > 0 &&
-			*p.PhotoCount == len(h.Images) && slices.Equal(h.Images, p.PhotoWrite) && len(p.WBSubmittedPhotos) == 0 {
+			h != nil && !h.PreserveChannelGallery && p.PhotoCount != nil && *p.PhotoCount > 0 &&
+			len(p.WBSubmittedPhotos) == 0 && ((h.Channel.Gallery != nil && *p.PhotoCount == len(h.Images) && slices.Equal(h.Images, p.PhotoWrite)) ||
+			(h.Channel.Gallery == nil && len(h.Images) > 0 && len(p.PhotoWrite) > 0 && p.WBPhotoMatching)) {
 			p.RequireWBVideo = true
 			stoppedAfterPhotos = true
 		}
@@ -46,6 +53,13 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	if r.Channel.Article != nil {
 		article = strings.TrimSpace(*r.Channel.Article)
 	}
+	if channel == "flowwow" && flowwowSellerCorrection(message) {
+		return p, (status == "failed" || status == "needs_attention") && p.Stage == "update" &&
+			!p.Ambiguous && !p.ReapplyPayload && !p.CreateAttempted && r.Price == nil && !r.PackagingOnly && !r.ProcurementMeasurements &&
+			!r.ApplySiteName && r.Channel.Name == nil && r.Channel.Gallery == nil && article == offer &&
+			p.IDs.ProductID == remote && p.IDs.OfferID == offer &&
+			(r.Action == "update" && r.ExistingID == offer || r.Action == "link" && r.Channel.ExistingID == remote)
+	}
 	if channel == "flowwow" && status == "failed" && message == "Flowwow: API вернул HTTP 423 (products/update)" && p.Stage == "update" &&
 		p.FlowwowSubmittedText != nil && p.PhotoCount != nil && *p.PhotoCount > 0 && *p.PhotoCount == len(p.PhotoWrite) &&
 		p.IDs.ProductID == remote && p.IDs.OfferID == offer && article == offer && r.Price == nil && !r.PackagingOnly && !r.ProcurementMeasurements &&
@@ -57,7 +71,10 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 		const categoryLock = "Flowwow: API вернул HTTP 423 (categories/subCategoryProperties)"
 		locked := message == categoryLock || strings.HasPrefix(message, categoryLock+" — ") || message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")
 		_, valid := ce.FlowwowPhotoKeys(p.FlowwowObservedOrder)
-		return p, status == "failed" && locked && valid && article == offer && !p.Ambiguous && !p.CreateAttempted && !p.ReapplyPayload &&
+		// An inherited seller description can be corrected in the seller UI.
+		// Rehydrate it only when the editor did not supply an override.
+		corrected := message == flowwowLongDescription && !r.ApplySiteDescription && r.Channel.Description == nil
+		return p, status == "failed" && (locked || corrected) && valid && article == offer && !p.Ambiguous && !p.CreateAttempted && !p.ReapplyPayload &&
 			p.IDs.ProductID == remote && p.IDs.OfferID == offer && p.PhotoCount != nil && *p.PhotoCount == len(p.FlowwowObservedOrder) &&
 			slices.Equal(p.PhotoWrite, p.FlowwowObservedOrder) && r.Price == nil && !r.PackagingOnly && !r.ProcurementMeasurements &&
 			(r.Action == "update" && r.ExistingID == offer || r.Action == "link" && r.Channel.ExistingID == remote)

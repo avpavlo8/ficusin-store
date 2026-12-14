@@ -111,7 +111,13 @@ func (c *FlowwowClient) defaultUpdateGallery(ctx context.Context, r ce.Request, 
 		return live
 	}
 	merged := changes.apply(live)
-	if len(merged) == 0 || len(merged) > ce.FlowwowGalleryLimit {
+	if len(merged) > ce.FlowwowGalleryLimit {
+		if filled, _, err := matcher.appendAvailable(ctx, live, changes.Added, ce.FlowwowGalleryLimit); err == nil {
+			return filled
+		}
+		return live
+	}
+	if len(merged) == 0 {
 		return live
 	}
 	return merged
