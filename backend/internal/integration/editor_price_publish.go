@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/avpavlo8/ficusin-store/backend/internal/money"
@@ -75,6 +76,11 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	if r.Price.PreviousMinor != nil && (s.Stage == "" || s.Stage == "price-send") {
 		got, e := p.ReadSellerPrice(ctx, ch, r.Price.TargetID, r.ExistingID)
 		if e != nil {
+			var remote *remoteError
+			if errors.As(e, &remote) && remote.Status == 429 && s.LockedReads < 5 {
+				s.LockedReads++
+				return ce.Result{Status: "queued", Progress: s, RetryAfter: time.Minute << (s.LockedReads - 1), Message: "Площадка ограничила чтение цены. Проверим автоматически."}, nil
+			}
 			return ce.Result{Progress: s}, e
 		}
 		intended := r.Price.PriceMinor
@@ -160,6 +166,12 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		s.Stage = "price-verify"
 		if err != nil {
 			var remote *remoteError
+			if execution.ExternalOperationID == "" && errors.As(err, &remote) && remote.Status == 429 && s.Checks < 5 {
+				s.Stage = "price-send"
+				s.Checks++
+				s.Native = nil
+				return ce.Result{Status: "queued", Progress: s, RetryAfter: time.Minute << (s.Checks - 1), Message: "Площадка ограничила частоту запросов. Повторим отправку цены автоматически."}, nil
+			}
 			if execution.ExternalOperationID == "" || errors.As(err, &remote) && remote.Status >= 400 && remote.Status < 500 {
 				s.Stage = "price-rejected"
 				state.OperationID = ""

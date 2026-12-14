@@ -56,10 +56,13 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 			conn.Conn().Close(clean)
 		}
 	}()
-	if p.Stage == "" || p.Stage == "create" || p.Stage == "update" {
+	if p.Stage == "" || p.Stage == "create" || p.Stage == "update" || p.WaitingStock {
 		var stock *int
 		if e = conn.QueryRow(ctx, `SELECT `+desiredStockSQL+` FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, r.VariantID).Scan(&stock); e != nil {
 			return ce.Result{}, e
+		}
+		if p.WaitingStock && (stock == nil || *stock <= 0) {
+			return ce.Result{Progress: p, Status: "queued", Message: "Ожидаем поступления или свежего остатка СБИС для обновления Flowwow", RetryAfter: 5 * time.Minute}, nil
 		}
 		attrs := map[string]any{}
 		for k, v := range r.Channel.Attributes {

@@ -1297,6 +1297,16 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				return result("needs_attention", conflict)
 			}
 			remotePhotos = live.Gallery.Photos
+			if r.Action == "updating" && r.Channel.Gallery != nil && len(r.Images) > 0 && len(remotePhotos) == len(r.Images) && missingWBOriginal(r.Images, r.Channel.GalleryBase) == "" {
+				issue, err := orderedPhotoIssue(ctx, p.galleryMatcher(ch), r.Images, remotePhotos)
+				if err != nil {
+					return ce.Result{Progress: s}, err
+				}
+				if issue == "" {
+					s.IDs = live
+					return result("synced", "Wildberries подтвердил фотографии и обложку без замены галереи")
+				}
+			}
 			if r.Channel.Gallery != nil {
 				s.PhotoWrite = r.Images
 			} else {

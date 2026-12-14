@@ -3528,7 +3528,18 @@ export function ProductCreationPage({
                         : status.channel === "flowwow"
                           ? "Flowwow"
                           : "СБИС"}
-                    : {status.message}
+                    {" · "}
+                    {["synced", "created"].includes(status.status)
+                      ? "Сохранено"
+                      : ["failed", "needs_attention", "blocked"].includes(status.status)
+                        ? "Требуется действие"
+                        : status.status === "processing"
+                          ? "Обновляется"
+                          : "Ожидает"}
+                    {" · "}
+                    {status.message}
+                    {priceChecksByVariant[String(status.variantId)]?.[status.channel]?.status ===
+                      "matches" && " · Цена подтверждена"}
                     {status.channel === "saby"
                       ? status.externalIds?.offerId && <> · Код {status.externalIds.offerId}</>
                       : status.externalIds?.productId && <> · ID {status.externalIds.productId}</>}

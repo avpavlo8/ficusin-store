@@ -130,3 +130,31 @@ func TestEditorWBGalleryBaselineCopies(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorChangeRouting(t *testing.T) {
+	for _, channel := range []string{"wb", "ozon", "flowwow"} {
+		before := []byte(`{"productId":3,"variantId":7,"action":"update","existingId":"A","priceMinor":400,"images":["a","b"],"marketplace":{"wb":{},"ozon":{}}}`)
+		after := func(field string, value any) []byte {
+			var request map[string]any
+			if err := json.Unmarshal(before, &request); err != nil {
+				t.Fatal(err)
+			}
+			request[field] = value
+			raw, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+		for _, field := range []string{"priceMinor", "wbPrice", "ozonPrice"} {
+			if !sameEditorUpdate(channel, before, after(field, 500)) {
+				t.Fatalf("%s resent for %s", channel, field)
+			}
+		}
+		for field, value := range map[string]any{"action": "create", "existingId": "B", "images": []string{"b", "a"}, "variantId": 9, "name": "new", "attributes": map[string]any{"height": 42}} {
+			if sameEditorUpdate(channel, before, after(field, value)) {
+				t.Fatalf("%s lost %s", channel, field)
+			}
+		}
+	}
+}

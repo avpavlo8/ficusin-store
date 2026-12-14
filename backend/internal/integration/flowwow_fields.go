@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -22,6 +23,9 @@ func flowwowPresent(v any) bool {
 	}
 	return true
 }
+
+var errFlowwowMissingStock = errors.New("Flowwow: ожидаем подтверждённый остаток для обновления карточки")
+
 func ValidateFlowwowFields(fields []FlowwowField, item map[string]any) error {
 	// Round-trip normalizes Go integers and browser JSON values alike.
 	raw, _ := json.Marshal(item)
@@ -43,6 +47,9 @@ func ValidateFlowwowFields(fields []FlowwowField, item map[string]any) error {
 		}
 		if !present {
 			if f.Required && !alternative {
+				if f.Field == "stock" {
+					return errFlowwowMissingStock
+				}
 				return fmt.Errorf("Flowwow: заполните «%s»", f.Name)
 			}
 			continue

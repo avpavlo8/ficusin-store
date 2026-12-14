@@ -331,6 +331,31 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 	switch p.Stage {
 	case "packaging-obsolete":
 		return result("done", "synced", "Упаковка или связь карточки изменилась. Старая отправка пропущена."), nil
+	case "flowwow-compare":
+		// Read-only recovery. A seller can return gallery frames in an arbitrary
+		// order. Never use that order as a replacement gallery.
+		if r.Action != "update" || r.ExistingID != offer || !ce.FlowwowKeepsExistingGallery(r, p.SitePhotos) || p.Ambiguous || r.PackagingOnly || r.ProcurementMeasurements {
+			return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil
+		}
+		card, err := c.find(ctx, offer, "")
+		if err != nil {
+			return ce.Result{Progress: p}, err
+		}
+		if card == nil || card.IsArchived || card.OfferID != offer || fmt.Sprint(card.ProductID) != p.IDs.ProductID || len(card.Images) == 0 || len(card.Images) > ce.FlowwowGalleryLimit {
+			return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil
+		}
+		if r.Channel.Name == nil && !r.ApplySiteName {
+			r.Name = card.Name
+		}
+		if r.Channel.Description == nil && !r.ApplySiteDescription {
+			r.Description = card.Description
+		}
+		r.Images = card.Images
+		item, err := c.productPayload(ctx, r, offer, card)
+		if err == nil && flowwowFieldsAlreadyMatch(item, r, card) {
+			return result("done", "synced", "Поля Flowwow проверены. Изменения фотографий не запрашивались."), nil
+		}
+		return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil
 	case ce.GalleryConflictStage:
 		return result(p.Stage, "needs_attention", "Откройте актуальную галерею Flowwow и сохраните новый выбор."), nil
 	case "gallery-update-unknown":
@@ -409,6 +434,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		p.IDs = ce.RemoteIDs{ProductID: fmt.Sprint(remote.ProductID), OfferID: remote.OfferID}
 		return result("verify", "queued", "Созданная карточка найдена. Проверяем её поля и фотографии"), nil
 	case "create", "update", ce.FlowwowRetrySavedGallery, ce.FlowwowRetryObservedGallery:
+		p.WaitingStock = false
 		retryGallery := p.Stage == ce.FlowwowRetrySavedGallery
 		observedGallery := p.Stage == ce.FlowwowRetryObservedGallery
 		savedOrderConfirmed := false
@@ -543,6 +569,10 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			}
 			r.Images = flowwowImages(r.Images)
 			item, e = c.productPayload(ctx, r, offer, remote)
+			if remote != nil && !p.Ambiguous && errors.Is(e, errFlowwowMissingStock) {
+				p.WaitingStock = true
+				return ce.Result{Progress: p, Status: "queued", Message: e.Error(), RetryAfter: 5 * time.Minute}, nil
+			}
 			if e != nil {
 				return ce.Result{}, e
 			}

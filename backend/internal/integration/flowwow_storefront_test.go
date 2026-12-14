@@ -175,6 +175,13 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 		t.Fatalf("matching card should need no write: %+v %v", out, err)
 	}
 
+	compare := progress
+	compare.Stage = "flowwow-compare"
+	r.ExistingID = r.SKU
+	out, err = client.Advance(t.Context(), "flowwow", r, compare)
+	if err != nil || out.Status != "synced" {
+		t.Fatalf("read-only comparison: %+v %v", out, err)
+	}
 	changedPhotos := progress
 	changedPhotos.SitePhotos = &ce.SitePhotoBaseline{Before: []string{"https://site.test/old.jpg"}}
 	out, err = client.Advance(t.Context(), "flowwow", r, changedPhotos)
@@ -184,6 +191,10 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 
 	r.Name += " с изменением"
 	r.ApplySiteName = true
+	out, err = client.Advance(t.Context(), "flowwow", r, compare)
+	if err != nil || out.Status != "needs_attention" || mock.cards[r.SKU].Name != card.Name {
+		t.Fatalf("unexpected write: %+v %v", out, err)
+	}
 	out, err = client.Advance(t.Context(), "flowwow", r, progress)
 	if err != nil || out.Status != "needs_attention" || out.Message != ce.FlowwowUnknownCover ||
 		mock.cards[r.SKU].Name != card.Name || !slices.Equal(mock.cards[r.SKU].Images, live) {

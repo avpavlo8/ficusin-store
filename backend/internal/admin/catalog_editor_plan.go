@@ -978,7 +978,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			retry := resumeFailed && mode != "disabled" && priorMode == mode && (priorStatus == "failed" || priorStatus == "needs_attention")
-			if priorHash == hash && priorMode == mode && priorStatus != "cancelled" {
+			sameContent := priorHash == hash || priorStatus == "synced" && !pendingProtected &&
+				sameEditorUpdate(channel, priorPayload, raw)
+			if sameContent && priorMode == mode && priorStatus != "cancelled" {
 				if retry {
 					if err = resumeEditorPublication(ctx, tx, v.VariantID, channel, priorStatus, priorProgress, priorPayload); err != nil {
 						return err
@@ -1063,6 +1065,42 @@ func editorVideoURL(path string) bool {
 	}
 	p := strings.ToLower(path)
 	return strings.HasSuffix(p, ".mp4") || strings.HasSuffix(p, ".mov") || strings.HasSuffix(p, ".webm") || strings.HasSuffix(p, ".m3u8")
+}
+
+// Compare only the content of an established destination. Original fingerprints
+// still bind in-flight writes, creations, links and explicit gallery baselines.
+func sameEditorUpdate(channel string, before, after []byte) bool {
+	if channel != "wb" && channel != "ozon" && channel != "flowwow" {
+		return false
+	}
+	content := func(raw []byte) string {
+		var payload map[string]any
+		if json.Unmarshal(raw, &payload) != nil || payload["action"] != "update" ||
+			payload["price"] != nil || payload["packagingOnly"] == true || payload["procurementMeasurements"] == true {
+			return ""
+		}
+		target, _ := payload["existingId"].(string)
+		if target == "" {
+			return ""
+		}
+		// Prices for linked products have a separately approved command.
+		delete(payload, "priceMinor")
+		delete(payload, "ozonPrice")
+		delete(payload, "wbPrice")
+		if channel == "flowwow" {
+			delete(payload, "marketplace")
+		} else if market, ok := payload["marketplace"].(map[string]any); ok {
+			if channel == "wb" {
+				delete(market, "ozon")
+			} else {
+				delete(market, "wb")
+			}
+		}
+		normalized, _ := json.Marshal(payload)
+		return target + "/" + editorPublicationFingerprint(channel, normalized)
+	}
+	first := content(before)
+	return first != "" && first == content(after)
 }
 
 // editorPublicationFingerprint keeps content sync and owner submission idempotent.
