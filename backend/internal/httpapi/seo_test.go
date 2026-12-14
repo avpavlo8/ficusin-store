@@ -524,3 +524,32 @@ func TestBareCatalogRedirectsBeforeJavaScriptAndPreservesQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSearchMeta(t *testing.T) {
+	h, d := 140, 27
+	for _, tc := range []struct {
+		variants    []catalog.Variant
+		title, desc string
+	}{
+		{[]catalog.Variant{{Price: 13404, Stock: 1, HeightCM: &h, PotDiameterCM: &d}}, "купить в Рязани за 13 404 ₽", "В наличии за 13 404 ₽. Высота 140 см. Диаметр горшка 27 см."},
+		{[]catalog.Variant{{Price: 900}, {Price: 4390, Stock: 2}, {Price: 1350, Stock: 1}}, "купить в Рязани от 1 350 ₽", "В наличии от 1 350 ₽."},
+		{[]catalog.Variant{{Price: 15.5, Stock: 1}, {Price: 15.5, Stock: 3}}, "купить в Рязани за 15,50 ₽", "В наличии за 15,50 ₽."},
+		{[]catalog.Variant{{Price: 250, HasIncomingStock: true}}, "цена и наличие в Рязани", "Фикус в Рязани. Самовывоз"},
+		{nil, "цена и наличие в Рязани", "Фикус в Рязани. Самовывоз"},
+	} {
+		shell := []byte(`<html><head><title>shop</title><meta name="description" content="shop"></head><body><div id="root"></div></body></html>`)
+		page, _, err := withProductMeta(context.Background(), slog.Default(), productMetaStub{detail: catalog.ProductDetail{Name: "Фикус", CatalogSection: "plants", Variants: tc.variants}}, "https://ficusin.ru", "42", shell)
+		if err != nil {
+			t.Fatal(err)
+		}
+		title := "Фикус — " + tc.title + " | Фикусин"
+		for _, want := range []string{"<title>" + title + "</title>", `property="og:title" content="` + title + `"`, `name="description" content="Фикус в Рязани. `, tc.desc, "Новосёлов, 40А", "<h1>Фикус</h1>"} {
+			if !strings.Contains(string(page), want) {
+				t.Errorf("missing %q in %s", want, page)
+			}
+		}
+		if len(tc.variants) > 0 && tc.variants[0].HasIncomingStock && !strings.Contains(string(page), "schema.org/OutOfStock") {
+			t.Error("incoming item must match storefront status")
+		}
+	}
+}
