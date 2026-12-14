@@ -73,7 +73,7 @@ import {
   commonCover,
 } from "./galleryOrder";
 import { SabyEditorFields } from "./SabyEditorFields";
-import { SabyEditorPrice, MarketplacePriceReadback } from "./SabyEditorPrice";
+
 import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
   marketplaceOf,
@@ -106,6 +106,12 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
+const SabyEditorPrice = lazy(() =>
+  import("./SabyEditorPrice").then((m) => ({ default: m.SabyEditorPrice })),
+);
+const MarketplacePriceReadback = lazy(() =>
+  import("./SabyEditorPrice").then((m) => ({ default: m.MarketplacePriceReadback })),
+);
 const VariantBundleEditor = lazy(() =>
   import("./VariantBundleEditor").then((m) => ({ default: m.VariantBundleEditor })),
 );
@@ -3038,13 +3044,15 @@ export function ProductCreationPage({
                           (!sabyEditor.existingCode ||
                             sabyEditor.existingCode.trim().toUpperCase() ===
                               sabyLinks[String(variant.serverId)].code.toUpperCase()) && (
-                            <SabyEditorPrice
-                              key={variant.serverId}
-                              productId={productId}
-                              variantId={variant.serverId}
-                              code={sabyLinks[String(variant.serverId)].code}
-                              sitePriceMinor={Math.round(Number(variant.price) * 100)}
-                            />
+                            <Suspense fallback={null}>
+                              <SabyEditorPrice
+                                key={variant.serverId}
+                                productId={productId}
+                                variantId={variant.serverId}
+                                code={sabyLinks[String(variant.serverId)].code}
+                                sitePriceMinor={Math.round(Number(variant.price) * 100)}
+                              />
+                            </Suspense>
                           )}
                       </fieldset>
                     )}
@@ -3589,17 +3597,19 @@ export function ProductCreationPage({
                                 productId &&
                                 market &&
                                 linkedMarketplaces[market] && (
-                                  <MarketplacePriceReadback
-                                    key={status.variantId + market + linkedMarketplaces[market]}
-                                    productId={productId}
-                                    variantId={status.variantId}
-                                    channel={market}
-                                    target={
-                                      market === "flowwow"
-                                        ? status.externalIds?.productId || ""
-                                        : linkedMarketplaces[market] || ""
-                                    }
-                                  />
+                                  <Suspense fallback={null}>
+                                    <MarketplacePriceReadback
+                                      key={status.variantId + market + linkedMarketplaces[market]}
+                                      productId={productId}
+                                      variantId={status.variantId}
+                                      channel={market}
+                                      target={
+                                        market === "flowwow"
+                                          ? status.externalIds?.productId || ""
+                                          : linkedMarketplaces[market] || ""
+                                      }
+                                    />
+                                  </Suspense>
                                 )}{" "}
                               {status.message}
                               {channel === "saby"
