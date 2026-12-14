@@ -77,7 +77,7 @@ func (c *FlowwowClient) call(ctx context.Context, method, path string, body any,
 		return errFlowwowResponseRead
 	}
 	retryDelay := time.Duration(0)
-	if resp.StatusCode == 429 || (resp.StatusCode == http.StatusLocked && (path == "products" || path == "products/create")) {
+	if resp.StatusCode == 429 || (resp.StatusCode == http.StatusLocked && (path == "products" || path == "products/create" || requestPath(path) == "categories/subCategoryProperties")) {
 		delay := time.Minute
 		if seconds, e := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); e == nil && seconds >= 0 && seconds <= math.MaxInt64/int64(time.Second) {
 			delay = time.Duration(seconds) * time.Second
@@ -258,11 +258,11 @@ func (c *FlowwowClient) batch(ctx context.Context, method, path, key string, ite
 
 // Advance uses the existing durable publication lease. The create boundary is
 // persisted by the worker BEFORE POST; an unknown response is only reconciled.
-// A products lock happens before any write at this step. Preserve the stage:
+// A products or category read lock happens before any write at this step. Preserve the stage:
 // update still requires its guarded preparation, verify can only read.
-func flowwowProductsReadFailure(p ce.Progress, err error) (ce.Result, error) {
+func flowwowReadFailure(p ce.Progress, err error) (ce.Result, error) {
 	var locked *FlowwowError
-	if !errors.As(err, &locked) || locked.Status != http.StatusLocked || locked.Operation != "products" {
+	if !errors.As(err, &locked) || locked.Status != http.StatusLocked || (locked.Operation != "products" && locked.Operation != "categories/subCategoryProperties") {
 		return ce.Result{Progress: p}, err
 	}
 	p.LockedReads++
@@ -367,7 +367,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		}
 		remote, e := c.find(ctx, offer, productID)
 		if e != nil {
-			return flowwowProductsReadFailure(p, e)
+			return flowwowReadFailure(p, e)
 		}
 		p.LockedReads = 0
 		if remote != nil {
@@ -425,7 +425,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 	case "reconcile":
 		remote, e := c.find(ctx, offer, "")
 		if e != nil {
-			return flowwowProductsReadFailure(p, e)
+			return flowwowReadFailure(p, e)
 		}
 		p.LockedReads = 0
 		if remote == nil {
@@ -448,7 +448,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			var e error
 			remote, e = c.find(ctx, offer, "")
 			if e != nil {
-				return flowwowProductsReadFailure(p, e)
+				return flowwowReadFailure(p, e)
 			}
 			if remote == nil || remote.IsArchived || fmt.Sprint(remote.ProductID) != p.IDs.ProductID || remote.OfferID != offer {
 				return result("update", "needs_attention", "Связь карточки Flowwow изменилась; проверьте её перед обновлением"), nil
@@ -580,7 +580,8 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 				return ce.Result{Progress: p, Status: "queued", Message: e.Error(), RetryAfter: 5 * time.Minute}, nil
 			}
 			if e != nil {
-				return ce.Result{}, e
+				p.FlowwowSubmittedText = nil
+				return flowwowReadFailure(p, e)
 			}
 			if (observedGallery || retryGallery && savedOrderConfirmed) && flowwowFieldsAlreadyMatch(item, r, remote) {
 				return result("done", "synced", "Сохранённые данные, фотографии и обложка уже совпадают с карточкой Flowwow."), nil
@@ -633,7 +634,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			remote, e = c.find(ctx, offer, "")
 		}
 		if e != nil {
-			return flowwowProductsReadFailure(p, e)
+			return flowwowReadFailure(p, e)
 		}
 		p.Checks++
 		if r.PackagingOnly {

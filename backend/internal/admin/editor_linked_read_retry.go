@@ -38,6 +38,19 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 		p.Stage = ce.WBLinkedGalleryReadback
 		return p, true
 	}
+	article := strings.TrimSpace(r.SKU)
+	if r.Channel.Article != nil {
+		article = strings.TrimSpace(*r.Channel.Article)
+	}
+	if channel == "flowwow" && p.Stage == ce.FlowwowRetryObservedGallery {
+		const categoryLock = "Flowwow: API вернул HTTP 423 (categories/subCategoryProperties)"
+		locked := message == categoryLock || strings.HasPrefix(message, categoryLock+" — ") || message == flowwowLockedProducts || strings.HasPrefix(message, flowwowLockedProducts+" — ")
+		_, valid := ce.FlowwowPhotoKeys(p.FlowwowObservedOrder)
+		return p, status == "failed" && locked && valid && article == offer && !p.Ambiguous && !p.CreateAttempted && !p.ReapplyPayload &&
+			p.IDs.ProductID == remote && p.IDs.OfferID == offer && p.PhotoCount != nil && *p.PhotoCount == len(p.FlowwowObservedOrder) &&
+			slices.Equal(p.PhotoWrite, p.FlowwowObservedOrder) && r.Price == nil && !r.PackagingOnly && !r.ProcurementMeasurements &&
+			(r.Action == "update" && r.ExistingID == offer || r.Action == "link" && r.Channel.ExistingID == remote)
+	}
 	if channel == "flowwow" && (p.Stage == ce.GalleryConflictStage || p.Stage == ce.FlowwowRetrySavedGallery) {
 		stopped := p.Stage == ce.GalleryConflictStage && status == "needs_attention" && message == ce.FlowwowUnknownCover
 		locked := p.Stage == ce.FlowwowRetrySavedGallery && status == "failed" && strings.HasPrefix(message, flowwowLockedProducts)
@@ -61,10 +74,6 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	stoppedGallery := stoppedFlowwowGalleryRead(status, message, p)
 	if channel != "flowwow" || (!locked && !stoppedGallery) || stoppedGallery && len(ce.FlowwowSubmittedGallery(r, p)) == 0 {
 		return p, false
-	}
-	article := strings.TrimSpace(r.SKU)
-	if r.Channel.Article != nil {
-		article = strings.TrimSpace(*r.Channel.Article)
 	}
 	switch r.Action {
 	case "update", "link", "create", "resolve":

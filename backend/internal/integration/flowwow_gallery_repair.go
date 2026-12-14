@@ -33,7 +33,7 @@ func (c *FlowwowClient) restorePhotoOrder(ctx context.Context, r ce.Request, p c
 	card, fields, err := c.readGalleryRepairCard(ctx, p.IDs)
 	if err != nil {
 		if p.Stage == ce.FlowwowRestorePhotoOrder {
-			return flowwowProductsReadFailure(p, err)
+			return flowwowReadFailure(p, err)
 		}
 		return stop("Не удалось проверить карточку перед восстановлением порядка: " + err.Error())
 	}

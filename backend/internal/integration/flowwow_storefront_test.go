@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -206,7 +207,7 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 	const prefix = "https://content2.flowwow-images.com/data/flowers/"
 	live := []string{prefix + "1000x1000/17/detail.jpg", prefix + "1000x1000/55/cover.jpg"}
 	observed := []string{prefix + "524x524/55/cover.jpg", prefix + "524x524/17/detail.jpg"}
-	for _, scenario := range []string{"preserve", "changed", "fresh"} {
+	for _, scenario := range []string{"preserve", "changed", "fresh", "locked"} {
 		changedSinceObservation := scenario == "changed"
 		client := NewMockFlowwowClient()
 		mock := client.client.Transport.(*flowwowMockTransport)
@@ -228,6 +229,25 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 		n := len(observed)
 		progress := ce.Progress{Stage: ce.FlowwowRetryObservedGallery, IDs: ce.RemoteIDs{ProductID: "123", OfferID: r.SKU},
 			FlowwowObservedOrder: observed, PhotoCount: &n, PhotoWrite: observed}
+		if scenario == "locked" {
+			client.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "categories/subCategoryProperties") {
+					return &http.Response{StatusCode: 423, Header: http.Header{"Retry-After": {"200"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				}
+				if strings.HasSuffix(req.URL.Path, "products/update") {
+					t.Fatal("unexpected write")
+				}
+				return mock.RoundTrip(req)
+			})
+			for attempt, want := range []string{"queued", "queued", "failed"} {
+				out, err := client.Advance(t.Context(), "flowwow", r, progress)
+				if err != nil || out.Status != want || out.Progress.Stage != ce.FlowwowRetryObservedGallery || out.Progress.LockedReads != attempt+1 || out.RetryAfter != 200*time.Second || !slices.Equal(out.Progress.FlowwowObservedOrder, observed) {
+					t.Fatalf("locked read: %+v %v", out, err)
+				}
+				progress = out.Progress
+			}
+			continue
+		}
 		out, err := client.Advance(t.Context(), "flowwow", r, progress)
 		if err != nil {
 			t.Fatal(err)
