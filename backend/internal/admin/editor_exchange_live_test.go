@@ -98,6 +98,14 @@ func TestEditorSaveRetryAndSlowMarketplaceOnLiveDatabase(t *testing.T) {
 	VALUES($1,$2,'wb','123',10000,10000,'{"price":{"afterContent":true}}','test','explicit','queued','mock',now()) RETURNING id`, product.ID, variant).Scan(&waitingID))
 	exec("UPDATE catalog_editor_publications SET status='needs_attention' WHERE variant_id=$1 AND channel='wb'", variant)
 	assertExchange(false, 1)
+	exec("UPDATE catalog_editor_publications SET status='prepared' WHERE variant_id=$1 AND channel='wb'", variant)
+	exec(`UPDATE catalog_editor_price_publications SET status='needs_attention',payload='{"price":{}}',progress='{"stage":"price-verify"}' WHERE id=$1`, waitingID)
+	assertExchange(false, 1)
+	blockedView, err := repo.ReadEditorPlan(ctx, product.ID)
+	must(err)
+	if !slices.ContainsFunc(blockedView.Publications, func(p EditorPublication) bool { return p.Channel == "wb" && p.Status == "blocked" }) {
+		t.Fatal("blocked content shown as updating")
+	}
 	exec("DELETE FROM catalog_editor_price_publications WHERE id=$1", waitingID)
 	exec("UPDATE catalog_editor_publications SET status='failed' WHERE variant_id=$1 AND channel='wb'", variant)
 	// Before commit a worker cannot see a retry. Rolling back leaves the visible error.

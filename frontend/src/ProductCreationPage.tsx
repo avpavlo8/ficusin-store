@@ -73,7 +73,7 @@ import {
   commonCover,
 } from "./galleryOrder";
 import { SabyEditorFields } from "./SabyEditorFields";
-import { SabyEditorPrice } from "./SabyEditorPrice";
+import { SabyEditorPrice, MarketplacePriceReadback } from "./SabyEditorPrice";
 import { mergeSabyEditor } from "./sabyEditorHydration";
 import {
   marketplaceOf,
@@ -3583,6 +3583,24 @@ export function ProductCreationPage({
                                   : "Фото —"}
                             </span>
                             <div className="editor-secondary">
+                              {check?.status === "needs_attention" &&
+                                canManage &&
+                                publicationMode === "live" &&
+                                productId &&
+                                market &&
+                                linkedMarketplaces[market] && (
+                                  <MarketplacePriceReadback
+                                    key={status.variantId + market + linkedMarketplaces[market]}
+                                    productId={productId}
+                                    variantId={status.variantId}
+                                    channel={market}
+                                    target={
+                                      market === "flowwow"
+                                        ? status.externalIds?.productId || ""
+                                        : linkedMarketplaces[market] || ""
+                                    }
+                                  />
+                                )}{" "}
                               {status.message}
                               {channel === "saby"
                                 ? status.externalIds?.offerId && (

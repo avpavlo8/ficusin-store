@@ -126,3 +126,67 @@ export function SabyEditorPrice({
     </div>
   );
 }
+
+// A stopped verification can only read the existing approved command.
+export function MarketplacePriceReadback({
+  productId,
+  variantId,
+  channel,
+  target,
+}: {
+  productId: number;
+  variantId: number;
+  channel: string;
+  target: string;
+}) {
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const path = `/api/v1/admin/products/${productId}/editor-prices`;
+  async function verify() {
+    setPending(true);
+    setMessage("");
+    try {
+      const { prices } = await api<{ prices: PricePublication[] }>(path);
+      const current = prices.find(
+        (p) =>
+          p.variantId === variantId &&
+          p.channel === channel &&
+          p.targetId === target &&
+          p.executionMode === "live" &&
+          p.status === "needs_attention" &&
+          p.canRetry,
+      );
+      if (!current) {
+        setMessage("Состояние цены изменилось. Откройте карточку заново.");
+        return;
+      }
+      const updated = await api<PricePublication>(`${path}/${current.id}/retry`, {
+        method: "POST",
+        body: JSON.stringify({ fingerprint: current.fingerprint }),
+      });
+      setMessage(
+        isSending(updated) ? "Запрошена проверка цены без повторной отправки." : updated.message,
+      );
+    } catch (error) {
+      setMessage((error as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <span>
+      {message ? (
+        <span role="status">{message}</span>
+      ) : (
+        <button
+          type="button"
+          className="admin-action"
+          disabled={pending}
+          onClick={() => void verify()}
+        >
+          Проверить цену без отправки
+        </button>
+      )}
+    </span>
+  );
+}
