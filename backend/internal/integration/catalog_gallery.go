@@ -56,7 +56,7 @@ func (matcher *catalogPhotoMatcher) delta(ctx context.Context, current []string,
 	}
 	changes.Removed = indices
 	for _, source := range added {
-		matches, err := matcher.matches(ctx, source, current)
+		matches, err := matcher.presence(ctx, source, current)
 		if err != nil {
 			return changes, err
 		}
@@ -120,7 +120,7 @@ func (matcher *catalogPhotoMatcher) appendAvailable(ctx context.Context, live, a
 	}
 	omitted := 0
 	for _, src := range unique {
-		matches, err := matcher.matches(ctx, src, out)
+		matches, err := matcher.presence(ctx, src, out)
 		if err != nil {
 			return nil, 0, err
 		}

@@ -73,7 +73,7 @@ func orderedPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, wanted
 		if !matcher.wildberries && slices.Contains(wanted, actual[i]) {
 			return issue, nil
 		}
-		matches, err := matcher.matches(ctx, source, actual[i:i+1])
+		matches, err := matcher.presence(ctx, source, actual[i:i+1])
 		if err != nil || len(matches) == 0 {
 			return issue, err
 		}

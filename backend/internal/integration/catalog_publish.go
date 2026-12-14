@@ -103,6 +103,9 @@ func validateCatalogPhotos(ch string, images []string, allowLocal bool) error {
 }
 
 func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
+	return catalogAttributesForCard(ch, r, false)
+}
+func catalogAttributesForCard(ch string, r ce.Request, submission bool) ([]map[string]any, error) {
 	result := []map[string]any{}
 	name, description := catalogContent(r)
 	for _, a := range r.Schema {
@@ -114,6 +117,11 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 			continue
 		}
 		raw := r.Channel.Attributes[strconv.FormatInt(a.Key(), 10)]
+		if submission && ch == "ozon" && a.ID == 4497 && a.ComplexID == 0 && a.DictionaryID == 0 &&
+			strings.EqualFold(strings.TrimSpace(a.Name), "Вес с упаковкой, г") && len(ce.Values(raw)) == 1 &&
+			r.Packaging.Weight > 0 && !math.IsInf(r.Packaging.Weight, 0) && !r.ProcurementMeasurements {
+			raw = math.Ceil(r.Packaging.Weight)
+		}
 		if code := ce.SiteAttributeCode(a); code != "" {
 			value := r.SiteAttributes[code]
 			if r.ProcurementMeasurements {
@@ -164,6 +172,14 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 	}
 	return result, nil
 }
+
+// Ozon mirrors gross grams in both weight and attribute 4497. Build the
+// outgoing values from the same package snapshot. Never normalize a live
+// response or mutate stored attributes while comparing it.
+func ozonSubmissionAttributes(r ce.Request) ([]map[string]any, error) {
+	return catalogAttributesForCard("ozon", r, true)
+}
+
 func BuildOzonCard(r ce.Request, allowLocal bool) (map[string]any, error) {
 	if e := validateCatalogRequest("ozon", r, allowLocal); e != nil {
 		return nil, e
@@ -177,7 +193,7 @@ func BuildOzonCard(r ce.Request, allowLocal bool) (map[string]any, error) {
 	if e != nil {
 		return nil, e
 	}
-	attrs, e := catalogAttributes("ozon", r)
+	attrs, e := ozonSubmissionAttributes(r)
 	if e != nil {
 		return nil, e
 	}

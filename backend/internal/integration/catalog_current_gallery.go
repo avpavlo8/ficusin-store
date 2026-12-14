@@ -24,7 +24,7 @@ func compareCurrentPhotos(ctx context.Context, m *catalogPhotoMatcher, s ce.Prog
 		msg = fmt.Sprintf("Галерея площадки заполнена (%d фото). Обложка и все кадры сохранены, добавление пропущено.", len(photos))
 	} else {
 		for i, src := range s.CheckSitePhotos {
-			matches, err := m.matches(ctx, src, photos)
+			matches, err := m.presence(ctx, src, photos)
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
