@@ -54,10 +54,29 @@ func TestEditorSaveReadbackConfirmsMatchingWBAndOzonWithoutWritingAgain(t *testi
 			}
 			s.IDs = ids
 			if ch == "ozon" {
+				_, site := catalogContent(current)
 				current.Description = "description from a different import"
 				result, err = p.Advance(ctx, ch, r, s)
 				if err != nil || result.Status != "needs_attention" {
 					t.Fatalf("partial import marked complete: %+v %v", result, err)
+				}
+				s.Stage = ce.OzonImportSkipped
+				s.CurrentOzonDescription = site
+				current.Action, current.ExistingID = "updating", ids.OfferID
+				result, err = p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+				if site == "" || err != nil || result.Status != "synced" {
+					t.Fatalf("current site text: %q %s %v", site, result.Message, err)
+				}
+				current.Channel.Description = &current.Description
+				result, err = p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+				if err != nil || result.Status != "needs_attention" {
+					t.Fatal("overrode explicit Ozon copy")
+				}
+				current.Channel.Description = nil
+				current.Packaging.Weight += 10
+				result, err = p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+				if err != nil || result.Status != "needs_attention" {
+					t.Fatal("masked packaging mismatch")
 				}
 			}
 		})

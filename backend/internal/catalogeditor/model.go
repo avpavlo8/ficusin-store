@@ -438,9 +438,10 @@ type FlowwowSubmittedText struct {
 const SabyKitPriceReadback = "kit-price-readback"
 
 type Progress struct {
-	CheckSitePhotos []string `json:"checkSitePhotos,omitempty"`
-	RequireWBVideo  bool     `json:"requireWBVideo,omitempty"`
-	WaitingStock    bool     `json:"waitingStock,omitempty"`
+	CurrentOzonDescription string   `json:"-"` // Read under the job lock, never sent to Ozon.
+	CheckSitePhotos        []string `json:"checkSitePhotos,omitempty"`
+	RequireWBVideo         bool     `json:"requireWBVideo,omitempty"`
+	WaitingStock           bool     `json:"waitingStock,omitempty"`
 	// Current database value used only for a readback after the kit was saved.
 	KitReadbackPrice int64 `json:"-"`
 

@@ -141,6 +141,18 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
 	}
+	// A skipped import may still point to a previous shared description.
+	// Reconcile against the current site only for an existing linked update.
+	if channel == "ozon" && progress.Stage == OzonImportSkipped && request.Action == "update" &&
+		request.ExistingID != "" && request.ExistingID == progress.IDs.OfferID && request.VariantID == variant &&
+		request.Channel.Description == nil && request.Price == nil && !request.PackagingOnly && !request.ProcurementMeasurements {
+		if e = tx.QueryRow(ctx, `SELECT CASE WHEN j.pending_payload IS NULL AND v.product_id=$2 AND v.archived_at IS NULL
+          THEN COALESCE(v.content_overrides->>'description',p.description,'') ELSE '' END
+          FROM product_variants v JOIN products p ON p.id=v.product_id JOIN catalog_editor_publications j ON j.variant_id=v.id AND j.channel='ozon'
+          WHERE v.id=$1`, variant, request.ProductID).Scan(&progress.CurrentOzonDescription); e != nil {
+			return e
+		}
+	}
 	if channel == "saby" {
 		var bundle bool
 		if e = tx.QueryRow(ctx, `SELECT bundle_discount IS NOT NULL,base_price_minor FROM product_variants WHERE id=$1`, variant).Scan(&bundle, &progress.KitReadbackPrice); e != nil {

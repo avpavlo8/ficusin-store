@@ -66,6 +66,14 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 			return result("needs_attention", "Ozon пока не подтвердил прежнюю связь с карточкой.")
 		}
 		want := *s.UpdateRequest
+		// Only change the comparison copy, never the receipt or the write.
+		// Rebuild every expected attribute including 4191 and check the rest.
+		if s.Stage == ce.OzonImportSkipped && s.CurrentOzonDescription != "" && want.Channel.Description == nil && want.Action == "updating" && want.ExistingID == s.IDs.OfferID {
+			_, description := catalogContent(live)
+			if description == s.CurrentOzonDescription {
+				want.Description, want.Marketplace.Description = description, description
+			}
+		}
 		wantedAttrs, err := catalogAttributes(channel, want)
 		if err != nil {
 			return ce.Result{Progress: s}, err
