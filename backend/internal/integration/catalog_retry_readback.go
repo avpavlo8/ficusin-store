@@ -165,6 +165,25 @@ func (p *CatalogPublisher) verifyLinkedWBGallery(ctx context.Context, s ce.Progr
 		return stop("Wildberries не подтвердил наличие видео. Галерея не изменялась.")
 	}
 	matcher := p.galleryMatcher("wb")
+	// No upload took place for a protected implicit merge. Its proposed
+	// total includes seller photos and is not a submission receipt.
+	if s.RequireWBVideo && h.Channel.Gallery == nil {
+		if len(h.Images) == 0 || len(s.WBSubmittedPhotos) != 0 || h.PreserveChannelGallery {
+			return stop("Проверьте сохранённый выбор фотографий Wildberries.")
+		}
+		delta, err := matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, h.Images)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if len(delta.Removed)+len(delta.Added) > 0 {
+			return stop(ce.WBVideoProtected)
+		}
+		s.Stage = "done"
+		count := len(ids.Gallery.Photos)
+		s.PhotoCount = &count
+		s.PhotoWrite = nil
+		return ce.Result{Progress: s, Status: "synced", Message: "Wildberries подтвердил изменения фотографий и наличие видео без перезаписи галереи."}, nil
+	}
 	issue, err := publicationPhotoIssue(ctx, matcher, *h, ids.Gallery.Photos, s)
 	if err != nil {
 		return ce.Result{Progress: s}, err

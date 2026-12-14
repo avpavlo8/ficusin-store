@@ -105,6 +105,15 @@ func (matcher *catalogPhotoMatcher) fillOzonGallery(ctx context.Context, live *c
 	if len(out) > ozonCatalogPhotoLimit {
 		return nil, 0, errors.New("В текущей галерее Ozon больше 15 разных фотографий. Автоматический отбор остановлен")
 	}
+	return matcher.appendAvailable(ctx, out, additions, ozonCatalogPhotoLimit)
+}
+
+// Keep all live slots in seller order. Never use a visual match to remove a seller image.
+func (matcher *catalogPhotoMatcher) appendAvailable(ctx context.Context, live, additions []string, limit int) ([]string, int, error) {
+	if len(live) == 0 || len(live) > limit || slices.Contains(live, "") {
+		return nil, 0, errors.New("Не подтверждён полный список фотографий площадки")
+	}
+	out := slices.Clone(live)
 	unique, err := matcher.distinctInOrder(ctx, additions)
 	if err != nil {
 		return nil, 0, err
@@ -118,7 +127,7 @@ func (matcher *catalogPhotoMatcher) fillOzonGallery(ctx context.Context, live *c
 		if len(matches) > 0 {
 			continue
 		}
-		if len(out) == ozonCatalogPhotoLimit {
+		if len(out) == limit {
 			omitted++
 			continue
 		}

@@ -327,6 +327,12 @@ func TestProtectedWBPhotosOnlyReadCompleteSelection(t *testing.T) {
 	if _, ok := check("43"); ok {
 		t.Fatal("changed target")
 	}
+	h.Channel.Gallery = nil
+	p.WBPhotoMatching = true
+	if got, ok := check("42"); !ok || !got.RequireWBVideo || got.Stage != ce.WBLinkedGalleryReadback {
+		t.Fatal(got)
+	}
+	h.Channel.Gallery = &h.Images
 	p.PhotoWrite = h.Images[:1]
 	if _, ok := check("42"); ok {
 		t.Fatal("partial selection")
@@ -344,6 +350,13 @@ func TestObservedFlowwowLockedBeforeWrite(t *testing.T) {
 		if ok != want || p.Stage != receipt.Stage {
 			t.Fatalf("retry %s remote %s = %v", operation, remote, ok)
 		}
+	}
+	if _, ok := linkedReadRetry(1, 2, "flowwow", "failed", flowwowLongDescription, "33", "209", raw, receipt); !ok {
+		t.Fatal("seller correction blocked")
+	}
+	explicit, _ := json.Marshal(ce.Request{ProductID: 1, VariantID: 2, Action: "update", SKU: "209", ExistingID: "209", ApplySiteDescription: true})
+	if _, ok := linkedReadRetry(1, 2, "flowwow", "failed", flowwowLongDescription, "33", "209", explicit, receipt); ok {
+		t.Fatal("site override retried")
 	}
 	const op = "categories/subCategoryProperties"
 	check(op, "33", true)

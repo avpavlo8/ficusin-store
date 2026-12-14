@@ -401,6 +401,17 @@ func TestManualWBPhotoReadbackNeverPublishesMediaOrPrices(t *testing.T) {
 	if got, err := publisher.Advance(t.Context(), "wb", request, protected); err != nil || got.Status != "needs_attention" || got.Message != "Wildberries не подтвердил наличие видео. Галерея не изменялась." {
 		t.Fatalf("missing video %+v %v", got, err)
 	}
+	implicit := request
+	implicit.Channel.Gallery = nil
+	implicit.PreserveChannelGallery = false
+	protected.UpdateRequest = &implicit
+	for _, n := range []int{1, count} {
+		mock.cards["wb:"+article] = mockCard{ID: 42, Offer: article, Images: append([]string{"https://example.org/cover.jpg"}, request.Images[:n]...), Document: map[string]any{"video": "https://example.org/player.m3u8"}}
+		got, err := publisher.Advance(t.Context(), "wb", implicit, protected)
+		if err != nil || (got.Status == "synced") != (n == count) || n < count && got.Status != "needs_attention" {
+			t.Fatalf("protected %d: %+v %v", n, got, err)
+		}
+	}
 	for _, images := range [][]string{request.Images[:1], request.Images} {
 		mock.cards["wb:"+article] = mockCard{ID: 42, Offer: article, Images: images}
 		result, err := publisher.Advance(t.Context(), "wb", request, progress)
@@ -413,6 +424,20 @@ func TestManualWBPhotoReadbackNeverPublishesMediaOrPrices(t *testing.T) {
 			}
 		} else if result.Status != "synced" || result.Progress.Stage != "done" {
 			t.Fatalf("confirmed %+v", result)
+		}
+	}
+}
+
+func TestAppendAvailablePreservesCoverAndLimit(t *testing.T) {
+	m := &catalogPhotoMatcher{exactURLs: true}
+	for _, limit := range []int{6, 15, 30} {
+		live := []string{"cover"}
+		for len(live) < limit-1 {
+			live = append(live, live[len(live)-1]+"x")
+		}
+		filled, left, err := m.appendAvailable(t.Context(), live, []string{"cover", "new", "new", "other"}, limit)
+		if err != nil || left != 1 || len(filled) != limit || filled[limit-1] != "new" || strings.Join(filled[:limit-1], " ") != strings.Join(live, " ") {
+			t.Fatalf("%v %v %v", filled, left, err)
 		}
 	}
 }
