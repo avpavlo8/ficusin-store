@@ -893,6 +893,15 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					return e
 				}
 			}
+			if channel == "wb" && action == "update" {
+				article, e := wbUpdateArticle(ctx, tx, v.VariantID, r.editorPublicationMode, linked, ch, sku, false)
+				if e != nil {
+					return e
+				}
+				if article != "" {
+					ch.Article = &article
+				}
+			}
 			channelBarcode := barcode
 			if action == "resolve" || newFromConflict {
 				// A replacement card cannot reuse a barcode still owned by the old card.

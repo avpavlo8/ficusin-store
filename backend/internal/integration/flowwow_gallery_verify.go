@@ -56,6 +56,11 @@ func (c *FlowwowClient) savedFlowwowPhotoOrder(ctx context.Context, r ce.Request
 
 // Compare all outgoing fields, including explicitly cleared category properties.
 func flowwowFieldsAlreadyMatch(item map[string]any, r ce.Request, card *FlowwowProduct) bool {
+	return len(flowwowFieldDifferences(item, r, card)) == 0
+}
+
+func flowwowFieldDifferences(item map[string]any, r ce.Request, card *FlowwowProduct) []string {
+	var differences []string
 	actual := map[string]any{"offerId": card.OfferID, "productType": card.Type, "subCategoryId": card.SubCategoryID, "price": card.Price,
 		"discount": card.Discount, "stock": card.Stock, "minOrderCount": card.MinOrder, "vat": card.VAT, "name": card.Name, "description": card.Description, "isPostDelivery": card.IsPostDelivery}
 	for key, value := range item {
@@ -66,18 +71,22 @@ func flowwowFieldsAlreadyMatch(item map[string]any, r ce.Request, card *FlowwowP
 		if !found {
 			live = card.Properties[key]
 		}
+		if key == "minOrderCount" && fmt.Sprint(value) == fmt.Sprint(live) {
+			continue
+		}
 		want, err := json.Marshal(value)
 		got, liveErr := json.Marshal(live)
 		if err != nil || liveErr != nil || !bytes.Equal(want, got) {
-			return false
+			differences = append(differences, key)
 		}
 	}
 	for key, value := range r.Channel.Attributes {
 		if value == nil && item[key] == nil && card.Properties[key] != nil {
-			return false
+			differences = append(differences, key)
 		}
 	}
-	return true
+	slices.Sort(differences)
+	return slices.Compact(differences)
 }
 
 // Preserve seller frames while propagating changes to identifiable site photos.

@@ -354,7 +354,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			r.Description = card.Description
 		}
 		r.Images = card.Images
-		item, err := c.productPayload(ctx, r, offer, card)
+		item, err := c.buildFlowwowPayload(ctx, r, offer, card, nil, true)
 		if err == nil && flowwowFieldsAlreadyMatch(item, r, card) {
 			return result("done", "synced", "Поля Flowwow проверены. Изменения фотографий не запрашивались."), nil
 		}
@@ -537,7 +537,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 						// sufficient for comparing the other fields, never for a write.
 						readback := r
 						readback.Images = *gallery
-						fields, err := c.productPayload(ctx, readback, offer, remote)
+						fields, err := c.buildFlowwowPayload(ctx, readback, offer, remote, nil, true)
 						if err == nil && flowwowFieldsAlreadyMatch(fields, readback, remote) {
 							return result("done", "synced", "Поля уже совпадают с карточкой Flowwow. Галерея не изменялась."), nil
 						}
@@ -831,6 +831,25 @@ func (c *FlowwowClient) buildFlowwowPayload(ctx context.Context, r ce.Request, o
 	if remote != nil {
 		item["price"], item["discount"] = remote.Price, remote.Discount
 	}
+	// A GET compares the saved intent with the returned card. Missing
+	// required fields on both sides only block a future replacement.
+	if readOnly && remote != nil {
+		for _, f := range fields {
+			if f.Type == "bool" {
+				if n, ok := remote.Properties[f.Field].(float64); ok && (n == 0 || n == 1) {
+					if b, ok := item[f.Field].(bool); ok && b == (n == 1) {
+						item[f.Field] = n
+					}
+				}
+			}
+		}
+		for field, value := range r.Channel.Attributes {
+			if !allowed[field] && field != "stock" && field != "images" {
+				item[field] = value
+			}
+		}
+		return item, nil
+	}
 	if remote != nil {
 		for field, previous := range remote.Properties {
 			if _, sent := item[field]; sent || !flowwowPresent(previous) || allowed[field] {
@@ -860,14 +879,6 @@ func (c *FlowwowClient) buildFlowwowPayload(ctx context.Context, r ce.Request, o
 	for _, image := range r.Images {
 		if !publicFlowwowImage(image) {
 			return nil, errors.New("Flowwow: фотографии должны иметь публичные HTTPS-ссылки")
-		}
-	}
-	// Inventory is independent of a read-only content comparison.
-	if readOnly && remote != nil {
-		for i := range fields {
-			if fields[i].Field == "stock" {
-				fields[i].Required = false
-			}
 		}
 	}
 	if e = ValidateFlowwowFields(fields, item); e != nil {

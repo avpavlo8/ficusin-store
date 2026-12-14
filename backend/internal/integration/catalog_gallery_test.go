@@ -261,6 +261,17 @@ func TestWildberriesMatchesLetterboxedSitePhotoAndDeduplicatesPreviousUpload(t *
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(buf.Bytes())), ContentLength: int64(buf.Len())}, nil
 	})}
 	const domain = "https://seller.example.com"
+	files["/portrait.jpg"] = source.SubImage(image.Rect(48, 0, 144, 128))
+	reader := newCatalogPhotoMatcher(client)
+	reader.wildberries, reader.readPortrait = true, true
+	probe := ce.Progress{CheckSitePhotos: []string{domain + "/site-old.jpg"}}
+	result, e := compareCurrentPhotos(t.Context(), reader, probe, []string{domain + "/portrait.jpg"}, 30)
+	if e != nil || result.Status != "synced" {
+		t.Fatal(e, result.Message)
+	}
+	if hits, e := reader.matches(t.Context(), probe.CheckSitePhotos[0], []string{domain + "/portrait.jpg"}); e != nil || len(hits) != 0 {
+		t.Fatal("crop available for deletion")
+	}
 	previous := &ce.SitePhotoBaseline{Before: []string{domain + "/site-old.jpg"}}
 	after := []string{domain + "/site-new.jpg"}
 	live := []string{domain + "/manual.jpg", domain + "/wb-old.jpg", domain + "/wb-new.jpg"}

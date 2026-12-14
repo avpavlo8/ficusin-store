@@ -72,6 +72,24 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		if mode != r.editorPublicationMode || pending || status != "failed" || !retryInitialLookup(productID, variantID, channel, links[channel], payload, progress) {
 			return ErrInvalidInput
 		}
+		if channel == "wb" {
+			var req ce.Request
+			if err = json.Unmarshal(payload, &req); err != nil {
+				return err
+			}
+			article, err := wbUpdateArticle(ctx, tx, variantID, mode, links, req.Channel, req.SKU, true)
+			if err != nil {
+				return err
+			}
+			if article != "" && article != req.SellerArticle("wb") && req.WBInitialPrice == nil {
+				if err = tx.QueryRow(ctx, `SELECT jsonb_set($1::jsonb,'{channel,article}',to_jsonb($2::text))`, payload, article).Scan(&payload); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=$2,fingerprint=$3 WHERE variant_id=$1 AND channel='wb'`, variantID, payload, editorPublicationFingerprint(channel, payload)); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if selectOzonPhotos {
 		var request ce.Request

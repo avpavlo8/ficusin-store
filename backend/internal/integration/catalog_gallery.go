@@ -156,17 +156,18 @@ func (matcher *catalogPhotoMatcher) removedIndices(ctx context.Context, current,
 const catalogPhotoSampleSize = 24
 
 type catalogPhotoSample struct {
-	square        *catalogPhotoSample
-	width, height int
-	pixels        *image.RGBA
+	square, portrait *catalogPhotoSample
+	width, height    int
+	pixels           *image.RGBA
 }
 type catalogPhotoMatcher struct {
-	wbStorage   wbPhotoStorage
-	exactURLs   bool
-	flowwow     bool
-	client      *http.Client
-	cache       map[string]catalogPhotoSample
-	wildberries bool
+	readPortrait bool
+	wbStorage    wbPhotoStorage
+	exactURLs    bool
+	flowwow      bool
+	client       *http.Client
+	cache        map[string]catalogPhotoSample
+	wildberries  bool
 }
 
 func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
@@ -243,6 +244,17 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 		square := catalogPhotoSample{width: side, height: side, pixels: image.NewRGBA(sample.pixels.Bounds())}
 		draw.BiLinear.Scale(square.pixels, square.pixels.Bounds(), img, image.Rect(x, y, x+side, y+side), draw.Src, nil)
 		sample.square = &square
+	}
+	// Seller portrait crops are evidence only for a read-only comparison.
+	// Never use a cropped match to delete, reorder or overwrite an image.
+	if m.readPortrait && m.wildberries {
+		w, h := min(b.Dx(), b.Dy()*3/4), min(b.Dy(), b.Dx()*4/3)
+		if w > 0 && h > 0 && (w != b.Dx() || h != b.Dy()) {
+			x, y := b.Min.X+(b.Dx()-w)/2, b.Min.Y+(b.Dy()-h)/2
+			portrait := catalogPhotoSample{width: w, height: h, pixels: image.NewRGBA(sample.pixels.Bounds())}
+			draw.BiLinear.Scale(portrait.pixels, portrait.pixels.Bounds(), img, image.Rect(x, y, x+w, y+h), draw.Src, nil)
+			sample.portrait = &portrait
+		}
 	}
 	m.cache[source] = sample
 	return sample, nil

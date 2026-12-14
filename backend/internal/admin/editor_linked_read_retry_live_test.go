@@ -434,3 +434,15 @@ func TestUnrelatedSaveDoesNotReplayStoppedUpdate(t *testing.T) {
 		t.Fatal("ordinary retry disabled")
 	}
 }
+
+func TestWBDefaultArticleScope(t *testing.T) {
+	a := "97"
+	ch := EditorChannel{Mode: "create", Article: &a, ExistingID: "1234"}
+	if !wbDefaultArticle(ch, "97", "1234") || wbDefaultArticle(ch, "98", "1234") || wbDefaultArticle(ch, "97", "3456") {
+		t.Fatal("wrong article scope")
+	}
+	ch.ReplaceLink = true
+	if wbDefaultArticle(ch, "97", "1234") {
+		t.Fatal("changed explicit selection")
+	}
+}
