@@ -82,16 +82,9 @@ func orderedPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, wanted
 }
 
 func publicationPhotoIssue(ctx context.Context, matcher *catalogPhotoMatcher, r ce.Request, actual []string, s ce.Progress) (string, error) {
-	if s.OzonSelectPhotos && len(s.PhotoWrite) > 0 && len(actual) > 0 {
-		coverMatches, err := matcher.matches(ctx, s.PhotoWrite[0], actual[:1])
-		if err != nil {
-			return "", err
-		}
-		if len(coverMatches) != 1 {
-			return "Ozon не подтвердил прежнюю обложку", nil
-		}
+	if s.OzonSelectPhotos && len(s.PhotoWrite) > 0 {
+		return orderedPhotoIssue(ctx, matcher, s.PhotoWrite, actual)
 	}
-
 	if matcher.wildberries && len(s.WBSubmittedPhotos) > 0 {
 		return orderedPhotoIssue(ctx, matcher, s.WBSubmittedPhotos, actual)
 	}

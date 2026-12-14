@@ -455,6 +455,7 @@ type Progress struct {
 	PhotoOrderRepairUsed    bool               `json:"photoOrderRepairUsed,omitempty"`
 	LockedReads             int                `json:"lockedReads,omitempty"`
 	WBPhotoMatching         bool               `json:"wbPhotoMatching,omitempty"`
+	OzonOmittedPhotos       int                `json:"ozonOmittedPhotos,omitempty"`
 	OzonSelectPhotos        bool               `json:"ozonSelectPhotos,omitempty"`
 	PhotoCount              *int               `json:"photoCount,omitempty"`
 	SitePhotos              *SitePhotoBaseline `json:"sitePhotos,omitempty"`

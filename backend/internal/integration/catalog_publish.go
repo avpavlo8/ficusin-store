@@ -977,7 +977,6 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					r.Images = live.Gallery.Photos
 				} else if r.Channel.Gallery == nil {
 					matcher := p.galleryMatcher("ozon")
-					siteOrder := r.Images
 					changes, err := matcher.delta(ctx, live.Gallery.Photos, s.SitePhotos, r.Images)
 					if err != nil {
 						return ce.Result{Progress: s}, err
@@ -985,28 +984,13 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 					photos := live.Gallery.Photos
 					r.Images = changes.apply(photos)
 					toVerify := changes.Added
-					if s.OzonSelectPhotos {
-						if live.Gallery.PrimaryPhoto == "" {
-							return result("needs_attention", "Ozon не подтвердил текущую обложку. Отбор фотографий остановлен.")
-						}
-						r.Images, err = matcher.selectOzonGallery(ctx, live.Gallery.PrimaryPhoto, r.Images, siteOrder)
+					if s.OzonSelectPhotos || len(r.Images) > ozonCatalogPhotoLimit {
+						r.Images, s.OzonOmittedPhotos, err = matcher.fillOzonGallery(ctx, live.Gallery, changes.Added)
 						if err != nil {
 							return ce.Result{Progress: s}, err
 						}
+						s.OzonSelectPhotos = true
 						toVerify = r.Images
-					} else if len(r.Images) > ozonCatalogPhotoLimit {
-						var unique []string
-						unique, err = matcher.distinctInOrder(ctx, r.Images)
-						if err != nil {
-							return ce.Result{Progress: s}, err
-						}
-						if len(unique) < len(r.Images) {
-							r.Images = unique
-							toVerify = unique
-						}
-					}
-					if len(r.Images) > ozonCatalogPhotoLimit {
-						return result("needs_attention", fmt.Sprintf("Ozon: после объединения получится %d фото, максимум %d. На Ozon уже %d фото. Выберите, какие фотографии оставить.", len(r.Images), ozonCatalogPhotoLimit, len(photos)))
 					}
 					if len(toVerify)+len(changes.Removed) > 0 {
 						count := len(r.Images)
@@ -1256,7 +1240,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if ids.ImageCount == 0 || issue != "" || ids.Gallery.Incomplete && s.PhotoCount != nil {
+		if ids.ImageCount == 0 || issue != "" || ids.Gallery.Incomplete && s.PhotoCount != nil || s.OzonSelectPhotos && ids.Gallery.PrimaryPhoto == "" {
 			s.Checks++
 			if s.Checks > 90 {
 				return result("needs_attention", "Ozon создал карточку, но не подтвердил фотографии. Проверьте кабинет.")
@@ -1264,6 +1248,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			return result("queued", "Ozon обрабатывает фотографии карточки.")
 		}
 		if r.Action == "updating" {
+			if s.OzonOmittedPhotos > 0 {
+				return result("synced", fmt.Sprintf("Ozon подтвердил обновление. Сохранены обложка и прежние фото. Не поместилось новых фото — %d из-за лимита 15.", s.OzonOmittedPhotos))
+			}
 			return result("synced", "Данные связанной карточки Ozon обновлены")
 		}
 		message := "Карточка создана в Ozon. Допуск к продаже зависит от проверки площадки."
