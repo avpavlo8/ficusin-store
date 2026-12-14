@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"maps"
@@ -29,18 +28,22 @@ func compareCurrentPhotos(ctx context.Context, m *catalogPhotoMatcher, s ce.Prog
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
-			if len(matches) == 0 && m.flowwow && !m.exactURLs {
+			if len(matches) == 0 && (m.flowwow || m.wildberries) && !m.exactURLs {
 				wanted, err := m.sample(ctx, src)
 				if err != nil {
 					return ce.Result{Progress: s}, err
 				}
-				if wanted.square != nil {
+				crop := wanted.square
+				if m.wildberries {
+					crop = wanted.portrait
+				}
+				if crop != nil {
 					for n, url := range photos {
 						sample, err := m.sample(ctx, url)
 						if err != nil {
 							return ce.Result{Progress: s}, err
 						}
-						if wanted.square.equivalent(sample, false) {
+						if crop.equivalent(sample, m.wildberries) {
 							matches = append(matches, n)
 						}
 					}
@@ -74,7 +77,9 @@ func (p *CatalogPublisher) checkCurrentWB(ctx context.Context, s ce.Progress) (c
 	if s.RequireWBVideo && strings.TrimSpace(ids.Gallery.Video) == "" {
 		return stop("Wildberries не подтвердил наличие видео. Галерея не изменялась.")
 	}
-	return compareCurrentPhotos(ctx, p.galleryMatcher("wb"), s, ids.Gallery.Photos, 30)
+	matcher := p.galleryMatcher("wb")
+	matcher.readPortrait = true
+	return compareCurrentPhotos(ctx, matcher, s, ids.Gallery.Photos, 30)
 }
 
 func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p ce.Progress) (ce.Result, error) {
@@ -112,12 +117,13 @@ func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p
 		r.Images = card.Images
 		r.Channel.Attributes = maps.Clone(r.Channel.Attributes)
 		delete(r.Channel.Attributes, "stock")
+
 		item, err := c.buildFlowwowPayload(ctx, r, card.OfferID, card, nil, true)
 		if err != nil {
 			return stop(err.Error())
 		}
-		if !flowwowFieldsAlreadyMatch(item, r, card) {
-			return stop("Flowwow не подтвердил характеристики товара. Фото не изменялись.")
+		if diff := flowwowFieldDifferences(item, r, card); len(diff) > 0 {
+			return stop("Flowwow не подтвердил поля «" + strings.Join(diff, "», «") + "». Фото не изменялись.")
 		}
 	}
 	m := newCatalogPhotoMatcher(c.imageClient)

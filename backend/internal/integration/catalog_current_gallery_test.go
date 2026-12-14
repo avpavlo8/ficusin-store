@@ -73,6 +73,19 @@ func TestCurrentFlowwowGalleryFullDoesNotReplaceOrMaskText(t *testing.T) {
 	if err != nil || out.Status != "synced" || !strings.Contains(out.Message, "7 фото") {
 		t.Fatalf("%s %v", out.Message, err)
 	}
+	card.Stock = 0
+	delete(card.Properties, "stock")
+	mock.cards[r.SKU] = card
+	out, err = c.Advance(t.Context(), "flowwow", r, s)
+	if err != nil || out.Status != "synced" {
+		t.Fatalf("read-only validation: %v %s", err, out.Message)
+	}
+	r.Channel.Attributes["height"] = map[string]any{"val": 77, "measure": 3}
+	out, err = c.Advance(t.Context(), "flowwow", r, s)
+	if err != nil || out.Status != "needs_attention" || !strings.Contains(out.Message, "height") {
+		t.Fatalf("height drift: %v %s", err, out.Message)
+	}
+	r.Channel.Attributes = flowwowFixtureRequest().Channel.Attributes
 	r.Name = "Новое название"
 	out, err = c.Advance(t.Context(), "flowwow", r, s)
 	if err != nil || out.Status != "needs_attention" {
