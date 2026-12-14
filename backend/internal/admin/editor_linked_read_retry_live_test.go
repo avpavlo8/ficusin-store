@@ -313,3 +313,27 @@ func TestProtectedWBPhotosOnlyReadCompleteSelection(t *testing.T) {
 		t.Fatal("partial selection")
 	}
 }
+
+func TestObservedFlowwowLockedBeforeWrite(t *testing.T) {
+	raw, _ := json.Marshal(ce.Request{ProductID: 1, VariantID: 2, Action: "update", SKU: "209", ExistingID: "209"})
+	order := []string{"https://content2.flowwow-images.com/data/flowers/524x524/17/detail.jpg"}
+	n := len(order)
+	receipt := ce.Progress{Stage: ce.FlowwowRetryObservedGallery, IDs: ce.RemoteIDs{OfferID: "209", ProductID: "33"}, PhotoCount: &n, PhotoWrite: order, FlowwowObservedOrder: order}
+	check := func(operation, remote string, want bool) {
+		t.Helper()
+		p, ok := linkedReadRetry(1, 2, "flowwow", "failed", "Flowwow: API вернул HTTP 423 ("+operation+")", remote, "209", raw, receipt)
+		if ok != want || p.Stage != receipt.Stage {
+			t.Fatalf("retry %s remote %s = %v", operation, remote, ok)
+		}
+	}
+	const op = "categories/subCategoryProperties"
+	check(op, "33", true)
+	check("products", "33", true)
+	check("products/update", "33", false)
+	check(op, "34", false)
+	receipt.Ambiguous = true
+	check(op, "33", false)
+	receipt.Ambiguous = false
+	receipt.PhotoWrite = nil
+	check(op, "33", false)
+}

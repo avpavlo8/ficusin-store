@@ -183,7 +183,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 				if !pending && p.Channel == "flowwow" {
 					p.CanRestorePhotoOrder = canRestoreFlowwowPhotoOrder(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, receipt)
 				}
-				if !pending || p.Message != catalogeditor.WBVideoProtected {
+				if !pending || (p.Message != catalogeditor.WBVideoProtected && receipt.Stage != catalogeditor.FlowwowRetryObservedGallery) {
 					_, p.CanRetryRead = linkedReadRetry(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
 				}
 			}
