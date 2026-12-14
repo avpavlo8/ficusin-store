@@ -361,6 +361,7 @@ type SabyBundlePart struct {
 	Quantity       int   `json:"quantity"`
 }
 type Request struct {
+	FreshFlowwowStock       int                  `json:"-"` // Loaded under the stock lock, never restored from an old job.
 	SabyBundle              []SabyBundlePart     `json:"sabyBundle,omitempty"`
 	ApplySiteName           bool                 `json:"applySiteName,omitempty"`
 	ApplySiteDescription    bool                 `json:"applySiteDescription,omitempty"`

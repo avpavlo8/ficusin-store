@@ -510,6 +510,12 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 					r.Channel.Attributes = maps.Clone(r.Channel.Attributes)
 					// The separate stock exchange owns current quantities.
 					delete(r.Channel.Attributes, "stock")
+					if remote.Stock <= 0 && r.FreshFlowwowStock > 0 {
+						if r.Channel.Attributes == nil {
+							r.Channel.Attributes = map[string]any{}
+						}
+						r.Channel.Attributes["stock"] = r.FreshFlowwowStock
+					}
 					gallery, coverKnown = &order, true
 				} else {
 					gallery, coverKnown = c.editorGallery(ctx, remote)

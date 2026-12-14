@@ -56,7 +56,7 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 			conn.Conn().Close(clean)
 		}
 	}()
-	if p.Stage == "" || p.Stage == "create" || p.Stage == "update" || p.WaitingStock {
+	if p.Stage == "" || p.Stage == "create" || p.Stage == "update" || p.WaitingStock || p.Stage == ce.FlowwowRetryObservedGallery {
 		var stock *int
 		if e = conn.QueryRow(ctx, `SELECT `+desiredStockSQL+` FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1`, r.VariantID).Scan(&stock); e != nil {
 			return ce.Result{}, e
@@ -72,6 +72,7 @@ func (s *Service) Advance(ctx context.Context, ch string, r ce.Request, p ce.Pro
 		delete(attrs, "stock")
 		if stock != nil && *stock > 0 {
 			attrs["stock"] = *stock
+			r.FreshFlowwowStock = *stock
 		} else if p.Stage == "create" || p.Stage == "" && r.Action != "link" && r.Action != "update" {
 			message := "Ожидаем поступления. Карточка появится на Flowwow после получения положительного остатка из СБИС."
 			if stock == nil {
