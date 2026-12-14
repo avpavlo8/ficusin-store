@@ -627,7 +627,28 @@ export function ProductCreationPage({
           setArticleCandidates(data.articleCandidates || {});
           setSabyLinks(data.sabyLinks || {});
           setPublicationMode(data.publicationMode);
-          setChannelStatuses(data.publications || []);
+          // A price can require readback even if content has never been published here.
+          const statuses = [...(data.publications || [])];
+          for (const [key, checks] of Object.entries(data.priceChecks || {})) {
+            const variantId = Number(key);
+            for (const channel of ["wb", "ozon"] as const) {
+              const target = data.links?.[key]?.[channel];
+              if (
+                checks[channel]?.status === "needs_attention" &&
+                target &&
+                target !== "!ambiguous" &&
+                !statuses.some((row) => row.variantId === variantId && row.channel === channel)
+              ) {
+                statuses.push({
+                  variantId,
+                  channel,
+                  status: "price-only",
+                  message: data.priceCheckMessages?.[key]?.[channel] || "Проверьте цену и скидку",
+                });
+              }
+            }
+          }
+          setChannelStatuses(statuses);
           setChannelBarcodes(data.barcodes || {});
           const current = latest.current;
           const hydrated = current.variants?.map((row) => {
@@ -3555,9 +3576,12 @@ export function ProductCreationPage({
                         const check = priceChecksByVariant[String(status.variantId)]?.[channel];
                         const card =
                           market && !sources.errors?.[market] ? sources.cards[market] : undefined;
-                        const issue = ["failed", "needs_attention", "blocked"].includes(
-                          status.status,
-                        );
+                        const issue = [
+                          "failed",
+                          "needs_attention",
+                          "blocked",
+                          "price-only",
+                        ].includes(status.status);
                         return (
                           <div key={channel} className="editor-exchange-row">
                             <p role="status" className="editor-secondary">
