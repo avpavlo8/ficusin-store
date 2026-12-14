@@ -220,16 +220,9 @@ func TestOzonOverLimitRemovesDuplicatesBeforeImport(t *testing.T) {
 			}
 			result := advance(ce.Progress{})
 			if overflow {
-				if result.Status != "needs_attention" || !strings.Contains(result.Message, "16 фото") || !slices.Equal(mock.cards[key].Images, card.Images) {
-					t.Fatalf("over-limit distinct photos changed the seller gallery: %+v", result)
-				}
-				retry := result.Progress
-				retry.OzonSelectPhotos = true
-				result = advance(retry)
 				selected := mock.cards[key].Images
-				if result.Status != "synced" || len(selected) != ozonCatalogPhotoLimit ||
-					selected[0] != original[0] || !slices.Equal(selected[1:4], req.Images) {
-					t.Fatalf("selection did not preserve the cover and prioritize site photos: %+v / %v", result, selected)
+				if result.Status != "synced" || result.Progress.OzonOmittedPhotos != 1 || !strings.Contains(result.Message, "лимита 15") || !slices.Equal(selected, append(slices.Clone(original), req.Images[:2]...)) {
+					t.Fatalf("seller gallery not preserved: %+v / %v", result, selected)
 				}
 				return
 			}
@@ -331,5 +324,24 @@ func TestFlowwowReadbackRequiresSiteOrderIncludingCDNCrops(t *testing.T) {
 				t.Fatalf("issue=%q, want %q", got, fixture.issue)
 			}
 		})
+	}
+}
+
+func TestOzonFillOnlyVacantSlots(t *testing.T) {
+	m := &catalogPhotoMatcher{exactURLs: true}
+	live := &ce.RemoteGallery{PrimaryPhoto: "cover", Photos: []string{"cover"}}
+	for n := 1; n <= 15; n++ {
+		original := slices.Clone(live.Photos)
+		got, miss, err := m.fillOzonGallery(t.Context(), live, []string{"cover", "a", "a", "b"})
+		count := min(2, 15-n)
+		if err != nil || miss != 2-count || !slices.Equal(got, append(slices.Clone(original), []string{"a", "b"}[:count]...)) || !slices.Equal(live.Photos, original) {
+			t.Fatalf("size %d: %v %d %v", n, got, miss, err)
+		}
+		live.Photos = append(live.Photos, fmt.Sprint(n))
+	}
+	for _, bad := range []*ce.RemoteGallery{live, {}, {PrimaryPhoto: "a", Photos: []string{"b", "a"}}, {Incomplete: true, PrimaryPhoto: "a", Photos: []string{"a"}}} {
+		if _, _, err := m.fillOzonGallery(t.Context(), bad, nil); err == nil {
+			t.Fatal("unconfirmed gallery accepted")
+		}
 	}
 }

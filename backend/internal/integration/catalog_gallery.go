@@ -87,35 +87,44 @@ func (matcher *catalogPhotoMatcher) distinctInOrder(ctx context.Context, photos 
 	return unique, nil
 }
 
-// Keep the confirmed seller cover first. Prefer the saved site sequence, then
-// fill unused slots with the remaining seller images in their existing order.
-func (matcher *catalogPhotoMatcher) selectOzonGallery(ctx context.Context, cover string, combined, siteOrder []string) ([]string, error) {
-	candidates, err := matcher.distinctInOrder(ctx, append([]string{cover}, combined...))
+// A full implicit merge must never evict a seller photo. Deduplicate only
+// identical seller URLs. Visual similarity alone cannot transfer ownership.
+func (matcher *catalogPhotoMatcher) fillOzonGallery(ctx context.Context, live *ce.RemoteGallery, additions []string) ([]string, int, error) {
+	if live == nil || live.Incomplete || live.PrimaryPhoto == "" || len(live.Photos) == 0 || live.Photos[0] != live.PrimaryPhoto {
+		return nil, 0, errors.New("Ozon не подтвердил обложку и полный состав галереи")
+	}
+	out := make([]string, 0, ozonCatalogPhotoLimit)
+	for _, src := range live.Photos {
+		if src == "" {
+			return nil, 0, errors.New("Ozon вернул пустой адрес фотографии")
+		}
+		if !slices.Contains(out, src) {
+			out = append(out, src)
+		}
+	}
+	if len(out) > ozonCatalogPhotoLimit {
+		return nil, 0, errors.New("В текущей галерее Ozon больше 15 разных фотографий. Автоматический отбор остановлен")
+	}
+	unique, err := matcher.distinctInOrder(ctx, additions)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	selected := []string{cover}
-	for _, site := range siteOrder {
-		if len(selected) == ozonCatalogPhotoLimit {
-			break
-		}
-		indices, err := matcher.matches(ctx, site, candidates)
+	omitted := 0
+	for _, src := range unique {
+		matches, err := matcher.matches(ctx, src, out)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		if len(indices) == 1 && !slices.Contains(selected, candidates[indices[0]]) {
-			selected = append(selected, candidates[indices[0]])
+		if len(matches) > 0 {
+			continue
 		}
+		if len(out) == ozonCatalogPhotoLimit {
+			omitted++
+			continue
+		}
+		out = append(out, src)
 	}
-	for _, photo := range candidates {
-		if len(selected) == ozonCatalogPhotoLimit {
-			break
-		}
-		if !slices.Contains(selected, photo) {
-			selected = append(selected, photo)
-		}
-	}
-	return selected, nil
+	return out, omitted, nil
 }
 
 func (matcher *catalogPhotoMatcher) removedIndices(ctx context.Context, current, removed []string) ([]int, error) {
