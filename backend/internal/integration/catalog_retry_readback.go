@@ -74,7 +74,7 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 				want.Description, want.Marketplace.Description = description, description
 			}
 		}
-		wantedAttrs, err := catalogAttributes(channel, want)
+		wantedAttrs, err := ozonSubmissionAttributes(want)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}

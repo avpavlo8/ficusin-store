@@ -231,3 +231,20 @@ func TestSabyRequestReadbackIncludesKit(t *testing.T) {
 		t.Fatal("kit identity not checked")
 	}
 }
+
+func TestOzonGrossWeightInSubmissionAndReadback(t *testing.T) {
+	r := ce.Request{Action: "updating", Packaging: ce.Packaging{Weight: 399.8}, Schema: []ce.Attribute{{ID: 4497, Name: "Вес с упаковкой, г", Type: "Integer"}}, Channel: ce.Channel{Attributes: map[string]any{"4497": "300"}}}
+	sent, err := ozonSubmissionAttributes(r)
+	if err != nil || len(sent) != 1 || sent[0]["values"].([]map[string]any)[0]["value"] != "400" {
+		t.Fatal(sent, err)
+	}
+	live, err := catalogAttributes("ozon", r)
+	if err != nil || len(live) != 1 || live[0]["values"].([]map[string]any)[0]["value"] != "300" {
+		t.Fatal("masked seller value", live, err)
+	}
+	r.Schema[0].Name = "Вес без упаковки, г"
+	sent, err = ozonSubmissionAttributes(r)
+	if err != nil || sent[0]["values"].([]map[string]any)[0]["value"] != "300" {
+		t.Fatal("overrode a different field")
+	}
+}
