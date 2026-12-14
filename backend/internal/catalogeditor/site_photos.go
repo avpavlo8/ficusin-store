@@ -39,6 +39,9 @@ func CarrySitePhotos(channel, status string, previous, next Request, receipt Pro
 		// of the files already present in its gallery.
 		return &SitePhotoBaseline{Before: previous.Images, Unmanaged: previous.Images}
 	case "created", "synced", "simulated":
+		if status == "synced" && receipt.Stage == "done" && len(receipt.CheckSitePhotos) > 0 && (channel == "flowwow" || channel == "wb") {
+			return &SitePhotoBaseline{Before: receipt.CheckSitePhotos, Unmanaged: receipt.CheckSitePhotos}
+		}
 		baseline := &SitePhotoBaseline{Before: previous.Images}
 		// A confirmed cabinet order survives a text-only edit. Keep the
 		// marketplace ID alongside it so a recycled article cannot inherit it.

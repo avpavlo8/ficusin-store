@@ -202,6 +202,21 @@ func editorPublicationRetryHandler(h adminHandlers) http.HandlerFunc {
 			writeJSON(w, 400, errorResponse{Error: "Ссылки на фото принимаются только для подтверждения текущей галереи Flowwow"})
 			return
 		}
+		if in.Action == "verify-current-gallery" && (r.PathValue("channel") == "flowwow" || r.PathValue("channel") == "wb") {
+			repo, ok := h.repository.(interface {
+				VerifyCurrentGallery(context.Context, admin.Actor, int64, int64, string) error
+			})
+			if !ok {
+				writeJSON(w, 503, errorResponse{Error: "Сверка недоступна"})
+				return
+			}
+			if err := repo.VerifyCurrentGallery(r.Context(), actor, product, in.VariantID, r.PathValue("channel")); err != nil {
+				h.failed(w, "verify current gallery", err)
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"queued": true})
+			return
+		}
 		if in.Action == "select-ozon-photos" && r.PathValue("channel") == "ozon" {
 			repo, ok := h.repository.(interface {
 				RetryWithOzonPhotoSelection(context.Context, admin.Actor, int64, int64) error

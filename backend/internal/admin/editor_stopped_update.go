@@ -18,7 +18,9 @@ func stoppedContentUpdate(channel, status, message string, raw []byte, p ce.Prog
 	}
 	switch channel {
 	case "wb", "flowwow", "ozon":
-		return p.Stage == ce.GalleryConflictStage || p.Stage == ce.OzonImportSkipped || p.Stage == "ozon-rejected" ||
+		return p.Stage == ce.CurrentGalleryCheck || p.Stage == ce.WBLinkedGalleryReadback || p.Stage == "verify-gallery-on-save" ||
+			strings.HasPrefix(message, "Найдено несколько совпадений фотографий") || strings.Contains(message, "нет в текущей схеме подкатегории") ||
+			p.Stage == ce.GalleryConflictStage || p.Stage == ce.OzonImportSkipped || p.Stage == "ozon-rejected" ||
 			message == ce.WBVideoProtected || strings.HasPrefix(message, "Flowwow: API вернул HTTP 423 (products/update)") ||
 			strings.HasPrefix(message, "Flowwow: товар не принят") || strings.HasPrefix(message, "Flowwow: сократите описание") ||
 			strings.HasPrefix(message, "Ozon: после объединения получится ") || strings.Contains(message, "Связь WB изменилась") ||

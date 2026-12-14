@@ -211,7 +211,7 @@ func canReviseEditorGallery(channel, status, message string, previous ce.Progres
 	if ch.Gallery == nil || b == nil || status != "needs_attention" || previous.Ambiguous || previous.ReapplyPayload || b.ProductID != previous.IDs.ProductID || b.OfferID != previous.IDs.OfferID {
 		return false
 	}
-	if previous.Stage == ce.GalleryConflictStage {
+	if previous.Stage == ce.GalleryConflictStage || previous.Stage == ce.CurrentGalleryCheck {
 		return channel != "wb" || previous.UpdateRequest == nil || !ch.SameGallery(previous.UpdateRequest.Channel)
 	}
 	// Older workers stopped Ozon updates at this exact pre-import check.

@@ -184,8 +184,8 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	}
 	// Always reconcile directly against the seller's actual tuple. An accepted
 	// task or equal effective price alone cannot prove the discount/old_price.
-	ok, err := p.verifyMarketplacePrice(ctx, ch, item)
-	if err == nil && ok {
+	difference, err := p.marketplacePriceDifference(ctx, ch, item)
+	if err == nil && difference == "" {
 		s.Stage = "done"
 		s.Ambiguous = false
 		return result("synced", "Цена и скидка площадки подтверждены")
@@ -204,7 +204,7 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 		if err != nil {
 			return result("needs_attention", "Не удалось прочитать цену и скидку после отправки: "+safeRemoteMessage(err.Error()))
 		}
-		return result("needs_attention", "Площадка продолжает возвращать другую цену или скидку после отправки.")
+		return result("needs_attention", "Площадка продолжает возвращать другую цену или скидку после отправки. "+difference)
 	}
 	return result("queued", "Ожидаем применения цены и скидки площадки")
 }
@@ -220,20 +220,28 @@ func (executor *MarketplaceExecutor) verifyWBPriceTuple(ctx context.Context, tar
 	return card.priceDifference(base, discount, base*(100-discount)) == "", err
 }
 
-func (p *EditorPricePublisher) verifyMarketplacePrice(ctx context.Context, ch string, item procurement.ActionItem) (bool, error) {
+func (p *EditorPricePublisher) marketplacePriceDifference(ctx context.Context, ch string, item procurement.ActionItem) (string, error) {
 	if ch == "wb" {
 		base, discount := wbEditorPrice(item)
-		return p.Marketplaces.verifyWBPriceTuple(ctx, item.ExternalArticle, base, discount)
+		card, err := p.Marketplaces.readWBPriceCard(ctx, item.ExternalArticle)
+		diff := card.priceDifference(base, discount, base*(100-discount))
+		if diff != "" {
+			diff += fmt.Sprintf(". Ожидаем базовую цену %d ₽ и скидку %d%%.", base, discount)
+		}
+		return diff, err
 	}
 	price, old, e := p.Marketplaces.readEditorOzonPrice(ctx, item.ExternalArticle)
 	if e != nil {
-		return false, e
+		return "", e
 	}
 	expectedOld := float64(0)
 	if item.CompareAtValue != nil && *item.CompareAtValue > item.NewValue {
 		expectedOld = *item.CompareAtValue
 	}
-	return math.Abs(price-item.NewValue) < .01 && math.Abs(old-float64(expectedOld)) < .01, nil
+	if math.Abs(price-item.NewValue) < .01 && math.Abs(old-expectedOld) < .01 {
+		return "", nil
+	}
+	return fmt.Sprintf("На Ozon цена %.2f ₽, до скидки %.2f ₽. Ожидаем %.2f ₽ и %.2f ₽ соответственно.", price, old, item.NewValue, expectedOld), nil
 }
 func (e *MarketplaceExecutor) readEditorOzonPrice(ctx context.Context, offer string) (float64, float64, error) {
 	price, old, err := e.ozonSellerPriceFields(ctx, offer)

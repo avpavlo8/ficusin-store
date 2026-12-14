@@ -97,6 +97,7 @@ type EditorPlan struct {
 	Variants []EditorVariantPlan `json:"variants"`
 }
 type EditorPublication struct {
+	CanCheckCurrent      bool                    `json:"canCheckCurrent,omitempty"`
 	Stage                string                  `json:"stage,omitempty"`
 	SentPhotos           []string                `json:"sentPhotos,omitempty"`
 	CanRestorePhotoOrder bool                    `json:"canRestorePhotoOrder,omitempty"`
@@ -160,7 +161,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
             WHERE j.variant_id=p.variant_id AND j.channel=p.channel AND j.execution_mode=p.execution_mode
              AND j.status='needs_attention' AND (COALESCE(j.payload#>>'{price,afterContent}','false')<>'true'
                OR j.progress->>'stage'='price-verify')) AS blocked_price, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
-			(p.channel IN ('wb','ozon') AND p.status='failed' AND COALESCE(p.progress->>'stage','')='' OR p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND (p.progress->>'stage' IN ('verify','update') OR p.status='needs_attention' AND p.progress->>'stage'='gallery-conflict' AND p.pending_payload IS NULL AND p.message=$3)) OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
+			(p.channel IN ('wb','ozon') AND p.status='failed' AND COALESCE(p.progress->>'stage','')='' OR p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND (p.progress->>'stage' IN ('verify','update','check-current-gallery','gallery-conflict') OR p.status='needs_attention' AND p.progress->>'stage'='gallery-conflict' AND p.pending_payload IS NULL AND p.message=$3)) OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage' IN ('wb-linked-gallery-readback','check-current-gallery','media'))) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
 		FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id
         LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
 		WHERE v.product_id=$1 AND v.archived_at IS NULL
@@ -191,6 +192,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		if p.Channel != "saby" && p.ExecutionMode == r.editorPublicationMode && len(payload) > 0 {
 			var receipt catalogeditor.Progress
 			if json.Unmarshal(progress, &receipt) == nil {
+				p.CanCheckCurrent = !pending && currentGalleryCheck(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
 				if !pending && p.Channel == "flowwow" {
 					p.CanRestorePhotoOrder = canRestoreFlowwowPhotoOrder(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, receipt)
 				}

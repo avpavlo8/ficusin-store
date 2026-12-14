@@ -543,6 +543,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if ch == "wb" && s.Stage == ce.CurrentGalleryCheck {
+		return p.checkCurrentWB(ctx, s)
+	}
 	if ch == "wb" && !p.Mock {
 		if warning := wbReceiptPhotoWarning(r, s); warning != "" {
 			h := s.UpdateRequest
