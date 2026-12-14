@@ -356,3 +356,30 @@ func TestOzonFillOnlyVacantSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestWBContrastOnlyConfirmsPresence(t *testing.T) {
+	a, b := image.NewRGBA(image.Rect(0, 0, 24, 24)), image.NewRGBA(image.Rect(0, 0, 24, 24))
+	for i := range a.Pix {
+		v := byte(30 + (i*19)%180)
+		a.Pix[i] = v
+		b.Pix[i] = byte(int(v)*11/10 - 25)
+	}
+	m := newCatalogPhotoMatcher(nil)
+	m.wildberries = true
+	m.cache["site"] = catalogPhotoSample{width: 900, height: 1200, pixels: a}
+	m.cache["wb"] = catalogPhotoSample{width: 600, height: 800, pixels: b}
+	ctx := t.Context()
+	got, e := m.presence(ctx, "site", []string{"wb"})
+	if e != nil || len(got) != 1 {
+		t.Fatal(got, e)
+	}
+	if indices, e := m.removedIndices(ctx, []string{"wb"}, []string{"site"}); e != nil || len(indices) != 0 {
+		t.Fatal("contrast match allowed deletion")
+	}
+	for i := 0; i < 200; i++ {
+		b.Pix[i] = 0
+	}
+	if found, e := m.presence(ctx, "site", []string{"wb"}); e != nil || len(found) > 0 {
+		t.Fatal("changed frame accepted")
+	}
+}
