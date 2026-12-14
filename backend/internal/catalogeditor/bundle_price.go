@@ -15,7 +15,8 @@ func queueBundlePriceChanges(ctx context.Context, pool *pgxpool.Pool, mode strin
  FROM variant_bundle_price_changes d
  JOIN product_variants v ON v.id=d.variant_id AND v.bundle_discount IS NOT NULL AND v.archived_at IS NULL AND v.is_active<>0
  JOIN catalog_editor_publications j ON j.variant_id=v.id AND j.channel='saby' AND j.execution_mode=$1
- AND j.status IN ('synced','created') AND j.pending_payload IS NULL AND j.payload ? 'sabyBundle'
+ AND (j.status IN ('synced','created') OR (j.status='needs_attention' AND j.progress->>'stage'='kit-price-readback'))
+ AND j.pending_payload IS NULL AND j.payload ? 'sabyBundle'
  JOIN saby_nomenclature n ON n.saby_id=v.saby_id AND n.missing_since IS NULL
  AND n.code=j.progress#>>'{ids,offerId}' AND n.saby_id=j.progress#>>'{ids,productId}'
  WHERE v.base_price_minor>0 AND NOT EXISTS (

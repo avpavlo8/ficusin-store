@@ -432,7 +432,12 @@ type FlowwowSubmittedText struct {
 	Description string `json:"description"`
 }
 
+const SabyKitPriceReadback = "kit-price-readback"
+
 type Progress struct {
+	// Current database value used only for a readback after the kit was saved.
+	KitReadbackPrice int64 `json:"-"`
+
 	FlowwowSubmittedText *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
 	FlowwowObservedOrder []string              `json:"flowwowObservedOrder,omitempty"`
 

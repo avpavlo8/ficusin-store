@@ -1383,7 +1383,7 @@ export function Products({
                                 ? `${product.variantCount} размеров`
                                 : product.variantLabel}
                             </small>
-                            {sync?.pending && (
+                            {sync?.pending && !sync.errors.length && (
                               <span className="admin-pill catalog-product-updating" role="status">
                                 Обновляем
                               </span>

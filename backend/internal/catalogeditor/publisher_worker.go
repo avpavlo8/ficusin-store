@@ -124,7 +124,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		return e
 	}
 	var priceBusy bool
-	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND status IN('queued','processing','needs_attention') AND (COALESCE(payload#>>'{price,afterContent}','false')<>'true' OR status='processing' OR progress->>'stage'='price-verify'))`, variant, mode).Scan(&priceBusy); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND channel=$3 AND status IN('queued','processing','needs_attention') AND (COALESCE(payload#>>'{price,afterContent}','false')<>'true' OR status='processing' OR progress->>'stage'='price-verify'))`, variant, mode, channel).Scan(&priceBusy); e != nil {
 		return e
 	}
 	if priceBusy {
@@ -143,7 +143,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if channel == "saby" {
 		var bundle bool
-		if e = tx.QueryRow(ctx, `SELECT bundle_discount IS NOT NULL FROM product_variants WHERE id=$1`, variant).Scan(&bundle); e != nil {
+		if e = tx.QueryRow(ctx, `SELECT bundle_discount IS NOT NULL,base_price_minor FROM product_variants WHERE id=$1`, variant).Scan(&bundle, &progress.KitReadbackPrice); e != nil {
 			return e
 		}
 		if bundle != (len(request.SabyBundle) > 0) && !request.ProcurementMeasurements {
@@ -499,6 +499,11 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	delay := publicationDelay(mode, progress.Stage, result)
 	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
+	}
+	if channel == "saby" && result.Progress.Stage == SabyKitPriceReadback && result.Status == "needs_attention" && progress.Stage != SabyKitPriceReadback {
+		if _, e = tx.Exec(ctx, "INSERT INTO variant_bundle_price_changes(variant_id) VALUES($1) ON CONFLICT DO NOTHING", variant); e != nil {
+			return e
+		}
 	}
 	galleryConflict := result.Status == "needs_attention" && (channel == "wb" && result.Progress.Stage == GalleryConflictStage ||
 		channel == "ozon" && result.Progress.Stage == OzonImportSkipped)

@@ -139,7 +139,11 @@ func pricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `UPDATE catalog_editor_price_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,claim_token='',next_attempt_at=NOW()+$6*INTERVAL '1 second',updated_at=NOW() WHERE id=$1 AND claim_token=$2 AND status='processing'`, id, token, result.Status, result.Message, state, max(5*time.Second, result.RetryAfter).Seconds())
+	_, err = pool.Exec(ctx, `WITH finished AS (UPDATE catalog_editor_price_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,claim_token='',next_attempt_at=NOW()+$6*INTERVAL '1 second',updated_at=NOW() WHERE id=$1 AND claim_token=$2 AND status='processing' RETURNING *)
+ UPDATE catalog_editor_publications card SET status='queued',next_attempt_at=now(),attempts=0,updated_at=now()
+ FROM finished p WHERE p.channel='saby' AND p.status='synced' AND card.channel=p.channel AND card.variant_id=p.variant_id
+ AND card.execution_mode=p.execution_mode AND card.status='needs_attention' AND card.progress->>'stage'='kit-price-readback'
+ AND card.progress#>>'{ids,offerId}'=p.target_id AND card.progress#>>'{ids,productId}'=p.payload->>'sabyId'`, id, token, result.Status, result.Message, state, max(5*time.Second, result.RetryAfter).Seconds())
 	return err
 }
 
