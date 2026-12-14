@@ -261,6 +261,17 @@ func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
 			if stage != progress.Stage {
 				t.Fatalf("unrelated price retry changed from %s to %s", progress.Stage, stage)
 			}
+			progress.Ambiguous = false
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',progress=$2,pending_payload=NULL,pending_fingerprint=NULL,message='Связь WB изменилась. Цена не отправлялась' WHERE variant_id=$1 AND channel='wb'`, variantID, progress)
+			must(err)
+			_, err = pool.Exec(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,sort_order) VALUES($1,$2,'https://images.example.test/current.jpg',99)`, productID, variantID)
+			must(err)
+			must(repo.VerifyCurrentGallery(ctx, actor, productID, variantID, "wb"))
+			var saved ce.Progress
+			must(pool.QueryRow(ctx, `SELECT progress FROM catalog_editor_publications WHERE variant_id=$1 AND channel='wb'`, variantID).Scan(&saved))
+			if saved.Stage != ce.CurrentGalleryCheck || len(saved.CheckSitePhotos) == 0 || saved.CheckSitePhotos[len(saved.CheckSitePhotos)-1] != "https://images.example.test/current.jpg" {
+				t.Fatal("current site photos not queued")
+			}
 			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',progress='{}',pending_payload=NULL,pending_fingerprint=NULL,message='связанная карточка Wildberries не найдена' WHERE variant_id=$1 AND channel='wb'`, variantID)
 			must(err)
 			plan, err = repo.ReadEditorPlan(ctx, productID)

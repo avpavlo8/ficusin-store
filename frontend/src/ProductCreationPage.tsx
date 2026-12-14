@@ -269,6 +269,7 @@ export function ProductCreationPage({
       status: string;
       message: string;
       stage?: string;
+      canCheckCurrent?: boolean;
       canRetryRead?: boolean;
       canRestorePhotoOrder?: boolean;
       externalIds?: { productId: string; offerId?: string };
@@ -605,6 +606,7 @@ export function ProductCreationPage({
           status: string;
           message: string;
           stage?: string;
+          canCheckCurrent?: boolean;
           canRetryRead?: boolean;
           canRestorePhotoOrder?: boolean;
           externalIds?: { productId: string; offerId?: string };
@@ -784,7 +786,11 @@ export function ProductCreationPage({
   async function retryPublication(
     variantId: number,
     channel: string,
-    action?: "restore-photo-order" | "confirm-current-flowwow-gallery" | "select-ozon-photos",
+    action?:
+      | "restore-photo-order"
+      | "confirm-current-flowwow-gallery"
+      | "select-ozon-photos"
+      | "verify-current-gallery",
     photos?: string[],
   ) {
     setRetryingPublication(true);
@@ -800,6 +806,7 @@ export function ProductCreationPage({
             ? {
                 ...row,
                 status: "queued",
+                canCheckCurrent: false,
                 canRetryRead: false,
                 canRestorePhotoOrder: false,
                 message: "Обновление поставлено в очередь.",
@@ -3733,6 +3740,24 @@ export function ProductCreationPage({
                                     }
                                   >
                                     Сохранить галерею Ozon и заполнить свободные места
+                                  </button>
+                                )}
+                              {canManage &&
+                                publicationMode === "live" &&
+                                status.canCheckCurrent && (
+                                  <button
+                                    type="button"
+                                    className="admin-action"
+                                    disabled={retryingPublication || saving}
+                                    onClick={() =>
+                                      void retryPublication(
+                                        status.variantId,
+                                        status.channel,
+                                        "verify-current-gallery",
+                                      )
+                                    }
+                                  >
+                                    Сверить без замены фото
                                   </button>
                                 )}
                               {publicationRetryError?.channel === status.channel &&

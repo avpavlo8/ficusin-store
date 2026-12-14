@@ -322,6 +322,9 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 	if offer == "" || len(offer) > 50 {
 		return ce.Result{}, errors.New("Flowwow: артикул должен содержать от 1 до 50 символов")
 	}
+	if p.Stage == ce.CurrentGalleryCheck {
+		return c.checkCurrentFlowwow(ctx, r, p)
+	}
 	if r.Channel.Gallery != nil && !r.PreserveChannelGallery && (len(r.Images) == 0 || len(r.Images) > ce.FlowwowGalleryLimit) {
 		return ce.Result{}, fmt.Errorf("Для Flowwow выберите от 1 до %d фотографий", ce.FlowwowGalleryLimit)
 	}
@@ -730,6 +733,10 @@ func (c *FlowwowClient) productPayload(ctx context.Context, r ce.Request, offer 
 }
 
 func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce.Request, offer string, remote *FlowwowProduct, measurements map[string]string) (map[string]any, error) {
+	return c.buildFlowwowPayload(ctx, r, offer, remote, measurements, false)
+}
+
+func (c *FlowwowClient) buildFlowwowPayload(ctx context.Context, r ce.Request, offer string, remote *FlowwowProduct, measurements map[string]string, readOnly bool) (map[string]any, error) {
 	r.Images = flowwowImages(r.Images)
 	category := r.Channel.Category.ID
 	if remote != nil {
@@ -853,6 +860,14 @@ func (c *FlowwowClient) productPayloadWithMeasurements(ctx context.Context, r ce
 	for _, image := range r.Images {
 		if !publicFlowwowImage(image) {
 			return nil, errors.New("Flowwow: фотографии должны иметь публичные HTTPS-ссылки")
+		}
+	}
+	// Inventory is independent of a read-only content comparison.
+	if readOnly && remote != nil {
+		for i := range fields {
+			if fields[i].Field == "stock" {
+				fields[i].Required = false
+			}
 		}
 	}
 	if e = ValidateFlowwowFields(fields, item); e != nil {

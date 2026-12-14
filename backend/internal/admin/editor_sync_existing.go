@@ -150,6 +150,10 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				!progress.Ambiguous && linked != "" && linked == progress.IDs.ProductID &&
 				(prior.Action == "create" || prior.Action == "update") &&
 				(prior.SabyID == "" || prior.SabyID == linked) && (prior.ExistingID == "" || prior.ExistingID == linked)
+			if retry && progress.Stage == ce.CurrentGalleryCheck {
+				skip(channel, "повторите сверку фотографий в карточке")
+				continue
+			}
 			if retry && prior.Action != "update" && !failedSabyRead {
 				if linked != "" && progress.IDs.ProductID != linked && progress.IDs.OfferID != linked {
 					skip(channel, "связь изменилась; проверьте соответствие карточек")
