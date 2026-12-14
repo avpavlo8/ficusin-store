@@ -4324,6 +4324,7 @@ paths:
                       properties:
                         productId: {type: integer, format: int64}
                         pending: {type: boolean}
+                        waitingChannels: {type: array, items: {type: string}, description: Channels waiting for inventory before an update can start.}
                         pendingChannels: {type: array, items: {type: string}, description: Channels with outstanding publication work for active variants.}
                         errors:
                           type: array

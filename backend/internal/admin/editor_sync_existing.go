@@ -215,7 +215,7 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 				out.Queued++
 				status = "queued"
 			}
-			if hash == oldHash && len(pending) == 0 {
+			if len(pending) == 0 && (hash == oldHash || status == "synced" && sameEditorUpdate(channel, raw, updated)) {
 				continue
 			}
 			if len(pending) > 0 && hash == editorPublicationFingerprint(channel, pending) {

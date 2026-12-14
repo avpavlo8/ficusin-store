@@ -5,6 +5,7 @@ export type ExchangeStatus = {
   productId: number;
   pending: boolean;
   pendingChannels?: string[];
+  waitingChannels?: string[];
   errors: { variantId: number; variant: string; channel: string; message: string }[];
 };
 

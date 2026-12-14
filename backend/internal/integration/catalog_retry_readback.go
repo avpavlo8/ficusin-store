@@ -166,6 +166,9 @@ func (p *CatalogPublisher) verifyLinkedWBGallery(ctx context.Context, s ce.Progr
 	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Gallery == nil || ids.Gallery.Incomplete {
 		return stop("Wildberries не подтвердил связь с карточкой или полный список фотографий.")
 	}
+	if s.RequireWBVideo && ids.Gallery.Video == "" {
+		return stop("Wildberries не подтвердил наличие видео. Галерея не изменялась.")
+	}
 	matcher := p.galleryMatcher("wb")
 	issue, err := publicationPhotoIssue(ctx, matcher, *h, ids.Gallery.Photos, s)
 	if err != nil {

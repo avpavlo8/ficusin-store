@@ -153,7 +153,27 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			return tx.Commit(ctx)
 		}
 	}
-	if channel == "flowwow" && (progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery || progress.Stage == FlowwowRetryObservedGallery) && status != "processing" {
+	// Waiting for inventory precedes the POST. Promote the newest saved update
+	// only if it still targets this offer and has no separate measurement intent.
+	if channel == "flowwow" && progress.WaitingStock && status == "queued" {
+		tag, err := tx.Exec(ctx, `UPDATE catalog_editor_publications pub SET payload=pending_payload,
+			fingerprint=pending_fingerprint, pending_payload=NULL,pending_fingerprint=NULL,
+			status='prepared',progress=progress-'waitingStock'-'stage'-'flowwowSubmittedText'-'photoCount'-'photoWrite'-'flowwowObservedOrder'-'galleryBefore',
+			next_attempt_at=now(),attempts=0,message='Проверяем последнюю сохранённую версию',updated_at=now()
+			WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2 AND pending_fingerprint IS NOT NULL
+			AND pending_payload->>'action'='update' AND pending_payload->>'existingId'=$3
+			AND pending_payload->>'variantId'=variant_id::text AND pending_payload->>'productId'=payload->>'productId'
+			AND NOT (pending_payload ?| array['packagingOnly','procurementMeasurements','price'])
+			AND EXISTS (SELECT 1 FROM catalog_editor_remote_links l WHERE l.variant_id=pub.variant_id AND l.channel=pub.channel
+				AND l.execution_mode=pub.execution_mode AND l.remote_id=$4 AND l.offer_id=$3)`, variant, mode, progress.IDs.OfferID, progress.IDs.ProductID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			return tx.Commit(ctx)
+		}
+	}
+	if channel == "flowwow" && (progress.WaitingStock || progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery || progress.Stage == FlowwowRetryObservedGallery) && status != "processing" {
 		var current bool
 		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
    WHERE pub.variant_id=$1 AND pub.channel='flowwow' AND pub.execution_mode=$2 AND pub.pending_payload IS NULL AND l.remote_id=$3 AND l.offer_id=$4)`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID).Scan(&current); e != nil {
@@ -389,7 +409,10 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			}
 		}
 	}
-	if attempts > 250 && result.Status == "queued" {
+	if callErr != nil || result.Status != "queued" {
+		result.Progress.WaitingStock = false
+	}
+	if attempts > 250 && result.Status == "queued" && !result.Progress.WaitingStock {
 		result.Status = "needs_attention"
 		result.Message = "Площадка долго не подтверждает операцию. Отправка повторной карточки не выполнялась."
 	}
@@ -497,7 +520,8 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		}
 	}
 	delay := publicationDelay(mode, progress.Stage, result)
-	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
+	if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$3,message=$4,progress=$5,lease_until=NULL,
+        attempts=CASE WHEN $5::jsonb->>'waitingStock'='true' THEN 0 ELSE attempts END,next_attempt_at=NOW()+$6::interval,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, variant, channel, result.Status, result.Message, stateRaw, delay.String()); e != nil {
 		return e
 	}
 	if channel == "saby" && result.Progress.Stage == SabyKitPriceReadback && result.Status == "needs_attention" && progress.Stage != SabyKitPriceReadback {
@@ -670,7 +694,7 @@ func publicationDelay(mode, previousStage string, result Result) time.Duration {
 
 func publicationPollStage(stage string) bool {
 	switch stage {
-	case "reconcile", "ozon-poll", OzonImportSkipped, "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
+	case "flowwow-compare", "reconcile", "ozon-poll", OzonImportSkipped, "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
 		WBLinkedGalleryReadback, "measurements-readback", "wb-content-readback", "wb-media-readback", "price-readback", "verify", "mapping-verify", "move-verify":
 		return true
 	}

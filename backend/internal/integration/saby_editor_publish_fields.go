@@ -225,6 +225,7 @@ func sabyEditorWritesDescription(r ce.Request, state sabyEditorPublishState) boo
 	return !state.Created && r.Action != "create"
 }
 
+var errSabyPhotoOrder = errors.New("СБИС не подтвердил порядок фотографий и обложку")
 var errSabyDescriptionMismatch = errors.New("СБИС не подтвердил сохранённое описание")
 
 func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
@@ -342,7 +343,7 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 			_ = json.Unmarshal(expectedPhotos.cell(i, "isMaster"), &wantMaster)
 		}
 		if id != want || master != wantMaster {
-			return errors.New("СБИС не подтвердил порядок фотографий и обложку")
+			return errSabyPhotoOrder
 		}
 	}
 	return nil

@@ -361,6 +361,7 @@ type SabyBundlePart struct {
 	Quantity       int   `json:"quantity"`
 }
 type Request struct {
+	FreshFlowwowStock       int                  `json:"-"` // Loaded under the stock lock, never restored from an old job.
 	SabyBundle              []SabyBundlePart     `json:"sabyBundle,omitempty"`
 	ApplySiteName           bool                 `json:"applySiteName,omitempty"`
 	ApplySiteDescription    bool                 `json:"applySiteDescription,omitempty"`
@@ -422,6 +423,7 @@ type RemoteIDs struct {
 
 const GalleryConflictStage = "gallery-conflict"
 
+const WBVideoProtected = "Wildberries вернул только ссылку на проигрыватель видео. Измените фотографии в кабинете, чтобы сохранить видео"
 const WBLinkedGalleryReadback = "wb-linked-gallery-readback"
 
 const FlowwowRestorePhotoOrder = "flowwow-restore-photo-order"
@@ -435,6 +437,8 @@ type FlowwowSubmittedText struct {
 const SabyKitPriceReadback = "kit-price-readback"
 
 type Progress struct {
+	RequireWBVideo bool `json:"requireWBVideo,omitempty"`
+	WaitingStock   bool `json:"waitingStock,omitempty"`
 	// Current database value used only for a readback after the kit was saved.
 	KitReadbackPrice int64 `json:"-"`
 

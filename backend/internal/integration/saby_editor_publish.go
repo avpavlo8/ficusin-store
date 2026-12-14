@@ -378,6 +378,10 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		content.BasePriceIncluded = false
 		if err = p.verifySabyEditorFields(card, r, content); err != nil {
 			s.Stage = "verify" // Revoke the price-only exception on content drift.
+			if errors.Is(err, errSabyPhotoOrder) && s.Checks < 3 {
+				s.Checks++
+				return result("queued", "Сверяем обложку и порядок фотографий после обработки в СБИС")
+			}
 			if errors.Is(err, errSabyDescriptionMismatch) && native.Created {
 				// The frozen save and native identity, finalization and EAN have
 				// passed readback. Keep the content discrepancy open independently.

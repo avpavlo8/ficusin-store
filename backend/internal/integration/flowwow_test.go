@@ -63,6 +63,12 @@ func TestFlowwowCreateUpdateAndInventory(t *testing.T) {
 	r.Channel.Attributes["complianceDocuments"] = []any{map[string]any{"type": 4, "link": "https://old.example/doc"}}
 	r.PriceMinor = 223344
 	r.Action = "update"
+	delete(r.Channel.Attributes, "stock")
+	waiting, err := c.Advance(ctx, "flowwow", r, ce.Progress{Stage: "update", IDs: p.IDs})
+	if err != nil || !waiting.Progress.WaitingStock || waiting.Status != "queued" || waiting.RetryAfter <= 0 || mock.cards[r.SKU].Name == r.Name {
+		t.Fatalf("zero stock must suspend only the update: %+v %v", waiting, err)
+	}
+	r.Channel.Attributes["stock"] = 5
 	p = ce.Progress{}
 	for i := 0; i < 3; i++ {
 		out, e := c.Advance(ctx, "flowwow", r, p)

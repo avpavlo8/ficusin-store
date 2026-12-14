@@ -1717,3 +1717,32 @@
   outline: 2px solid #347452;
   outline-offset: -2px;
 }
+
+.editor-exchange {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  grid-column: 1/-1;
+  container-type: inline-size;
+}
+.editor-exchange-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px 12px;
+  padding: 12px 0;
+  border-top: 1px solid #dce5da;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.editor-exchange-row > p {
+  margin: 0;
+  grid-column: 1/-1;
+}
+.editor-exchange-issue {
+  color: #a83419;
+}
+@container (max-width: 640px) {
+  .editor-exchange-row {
+    grid-template-columns: 1fr;
+  }
+}

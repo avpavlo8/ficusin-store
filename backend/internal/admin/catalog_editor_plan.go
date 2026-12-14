@@ -125,9 +125,12 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	view := EditorPlanView{Articles: map[int64]map[string]string{}, Config: EditorPlan{Variants: []EditorVariantPlan{}}, Publications: []EditorPublication{}, Barcodes: map[int64]string{}, PublicationMode: r.editorPublicationMode, Links: map[int64]map[string]string{}}
 	var err error
 	err = r.pool.QueryRow(ctx, `SELECT COALESCE(jsonb_object_agg(variant_id,messages),'{}'),COALESCE(jsonb_object_agg(variant_id,checks),'{}') FROM (
- SELECT c.variant_id,jsonb_object_agg(c.channel,c.message) FILTER (WHERE c.message<>'') messages,jsonb_object_agg(c.channel,c.observation) checks FROM marketplace_price_checks c
+ SELECT c.variant_id,jsonb_object_agg(c.channel,c.message) FILTER (WHERE c.message<>'') messages,jsonb_object_agg(c.channel,
+   CASE WHEN EXISTS (SELECT 1 FROM catalog_editor_price_publications j
+      WHERE j.variant_id=c.variant_id AND j.channel=c.channel AND j.execution_mode=$2 AND j.status='needs_attention')
+   THEN c.observation||'{"status":"needs_attention"}'::jsonb ELSE c.observation END) checks FROM marketplace_price_checks c
  JOIN product_variants v ON v.id=c.variant_id WHERE v.product_id=$1 AND (c.message<>'' OR c.observation<>'{}'::jsonb) AND marketplace_price_auto_enabled(v.id,c.channel)
- GROUP BY c.variant_id) checks`, productID).Scan(&view.PriceCheckMessages, &view.PriceChecks)
+ GROUP BY c.variant_id) checks`, productID, r.editorPublicationMode).Scan(&view.PriceCheckMessages, &view.PriceChecks)
 	if err != nil {
 		return view, err
 	}
@@ -145,12 +148,18 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 	// Diagnose old stopped jobs from their stored data. Opening the editor
 	// must never lease a job or send a request to the channel.
 	const legacySabyMessage = "Подтверждение подготовленного сохранения СБИС не совпало. Запрос не отправлен."
-	rows, err := r.pool.Query(ctx, `SELECT variant_id,channel,status,message,ids,execution_mode,
+	rows, err := r.pool.Query(ctx, `SELECT variant_id,channel,
+        CASE WHEN blocked_price THEN 'blocked' ELSE status END,
+        CASE WHEN blocked_price THEN 'Обмен остановлен до проверки цены площадки' ELSE message END,ids,execution_mode,
 		CASE WHEN inspect THEN payload END, CASE WHEN inspect THEN progress END, remote, offer,
 		COALESCE(progress->>'stage',''),
 		CASE WHEN channel IN ('wb','flowwow') THEN progress->'photoWrite' END, pending_payload IS NOT NULL
 	FROM (
-		SELECT p.*, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
+		SELECT p.*, p.status IN ('prepared','queued') AND EXISTS (
+            SELECT 1 FROM catalog_editor_price_publications j
+            WHERE j.variant_id=p.variant_id AND j.channel=p.channel AND j.execution_mode=p.execution_mode
+             AND j.status='needs_attention' AND (COALESCE(j.payload#>>'{price,afterContent}','false')<>'true'
+               OR j.progress->>'stage'='price-verify')) AS blocked_price, COALESCE(p.progress->'ids','{}'::jsonb) AS ids,
 			(p.channel='saby' AND p.status='needs_attention' AND p.message=$2 OR p.channel='flowwow' AND (p.status='failed' OR p.status IN ('queued','needs_attention') AND (p.progress->>'stage'='verify' OR p.status='needs_attention' AND p.progress->>'stage'='gallery-conflict' AND p.pending_payload IS NULL AND p.message=$3)) OR p.channel='wb' AND (p.status='needs_attention' OR p.status='failed' AND p.progress->>'stage'='wb-linked-gallery-readback')) AS inspect, COALESCE(l.remote_id,'') AS remote, COALESCE(l.offer_id,'') AS offer
 		FROM catalog_editor_publications p JOIN product_variants v ON v.id=p.variant_id
         LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
@@ -174,7 +183,9 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 				if !pending && p.Channel == "flowwow" {
 					p.CanRestorePhotoOrder = canRestoreFlowwowPhotoOrder(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, receipt)
 				}
-				_, p.CanRetryRead = linkedReadRetry(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
+				if !pending || p.Message != catalogeditor.WBVideoProtected {
+					_, p.CanRetryRead = linkedReadRetry(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
+				}
 			}
 		}
 		if p.Channel == "saby" && len(payload) > 0 {
@@ -978,7 +989,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			}
 			retry := resumeFailed && mode != "disabled" && priorMode == mode && (priorStatus == "failed" || priorStatus == "needs_attention")
-			if priorHash == hash && priorMode == mode && priorStatus != "cancelled" {
+			sameContent := priorHash == hash || priorStatus == "synced" && !pendingProtected &&
+				sameEditorUpdate(channel, priorPayload, raw)
+			if sameContent && priorMode == mode && priorStatus != "cancelled" {
 				if retry {
 					if err = resumeEditorPublication(ctx, tx, v.VariantID, channel, priorStatus, priorProgress, priorPayload); err != nil {
 						return err
@@ -1063,6 +1076,42 @@ func editorVideoURL(path string) bool {
 	}
 	p := strings.ToLower(path)
 	return strings.HasSuffix(p, ".mp4") || strings.HasSuffix(p, ".mov") || strings.HasSuffix(p, ".webm") || strings.HasSuffix(p, ".m3u8")
+}
+
+// Compare only the content of an established destination. Original fingerprints
+// still bind in-flight writes, creations, links and explicit gallery baselines.
+func sameEditorUpdate(channel string, before, after []byte) bool {
+	if channel != "wb" && channel != "ozon" && channel != "flowwow" {
+		return false
+	}
+	content := func(raw []byte) string {
+		var payload map[string]any
+		if json.Unmarshal(raw, &payload) != nil || payload["action"] != "update" ||
+			payload["price"] != nil || payload["packagingOnly"] == true || payload["procurementMeasurements"] == true {
+			return ""
+		}
+		target, _ := payload["existingId"].(string)
+		if target == "" {
+			return ""
+		}
+		// Prices for linked products have a separately approved command.
+		delete(payload, "priceMinor")
+		delete(payload, "ozonPrice")
+		delete(payload, "wbPrice")
+		if channel == "flowwow" {
+			delete(payload, "marketplace")
+		} else if market, ok := payload["marketplace"].(map[string]any); ok {
+			if channel == "wb" {
+				delete(market, "ozon")
+			} else {
+				delete(market, "wb")
+			}
+		}
+		normalized, _ := json.Marshal(payload)
+		return target + "/" + editorPublicationFingerprint(channel, normalized)
+	}
+	first := content(before)
+	return first != "" && first == content(after)
 }
 
 // editorPublicationFingerprint keeps content sync and owner submission idempotent.

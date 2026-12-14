@@ -175,6 +175,13 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 		t.Fatalf("matching card should need no write: %+v %v", out, err)
 	}
 
+	compare := progress
+	compare.Stage = "flowwow-compare"
+	r.ExistingID = r.SKU
+	out, err = client.Advance(t.Context(), "flowwow", r, compare)
+	if err != nil || out.Status != "synced" {
+		t.Fatalf("read-only comparison: %+v %v", out, err)
+	}
 	changedPhotos := progress
 	changedPhotos.SitePhotos = &ce.SitePhotoBaseline{Before: []string{"https://site.test/old.jpg"}}
 	out, err = client.Advance(t.Context(), "flowwow", r, changedPhotos)
@@ -184,6 +191,10 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 
 	r.Name += " с изменением"
 	r.ApplySiteName = true
+	out, err = client.Advance(t.Context(), "flowwow", r, compare)
+	if err != nil || out.Status != "needs_attention" || mock.cards[r.SKU].Name != card.Name {
+		t.Fatalf("unexpected write: %+v %v", out, err)
+	}
 	out, err = client.Advance(t.Context(), "flowwow", r, progress)
 	if err != nil || out.Status != "needs_attention" || out.Message != ce.FlowwowUnknownCover ||
 		mock.cards[r.SKU].Name != card.Name || !slices.Equal(mock.cards[r.SKU].Images, live) {
@@ -195,7 +206,8 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 	const prefix = "https://content2.flowwow-images.com/data/flowers/"
 	live := []string{prefix + "1000x1000/17/detail.jpg", prefix + "1000x1000/55/cover.jpg"}
 	observed := []string{prefix + "524x524/55/cover.jpg", prefix + "524x524/17/detail.jpg"}
-	for _, changedSinceObservation := range []bool{false, true} {
+	for _, scenario := range []string{"preserve", "changed", "fresh"} {
+		changedSinceObservation := scenario == "changed"
 		client := NewMockFlowwowClient()
 		mock := client.client.Transport.(*flowwowMockTransport)
 		r := flowwowFixtureRequest()
@@ -203,6 +215,12 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 		r.Channel.Attributes["stock"] = 147
 		card := FlowwowProduct{ProductID: 123, OfferID: r.SKU, Images: slices.Clone(live), Name: "Прежнее название",
 			Type: 1, SubCategoryID: 101, Price: "1234.56", Discount: "0", Stock: 5}
+		expected := card.Stock
+		if scenario == "fresh" {
+			card.Stock = 0
+			r.FreshFlowwowStock = 3
+			expected = 3
+		}
 		if changedSinceObservation {
 			card.Images[0] = prefix + "1000x1000/17/different.jpg"
 		}
@@ -222,7 +240,7 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 			}
 			continue
 		}
-		if out.Progress.Stage != "verify" || got.Name != r.Name || got.Stock != card.Stock ||
+		if out.Progress.Stage != "verify" || got.Name != r.Name || got.Stock != expected ||
 			!slices.Equal(got.Images, []string{live[1], live[0]}) {
 			t.Fatalf("saved cover and remaining photo were not preserved: %+v, %v", out, got.Images)
 		}
