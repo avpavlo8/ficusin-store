@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -23,6 +24,12 @@ func linkedReadRetry(product, variant int64, channel, status, message, remote, o
 	if channel == "wb" {
 		h := p.UpdateRequest
 		stoppedAfterPhotos := stoppedWBPhotoRead(status, message, p)
+		if status == "needs_attention" && message == ce.WBVideoProtected && p.Stage == "media" && !p.Ambiguous && !p.ReapplyPayload &&
+			h != nil && h.Channel.Gallery != nil && !h.PreserveChannelGallery && p.PhotoCount != nil && *p.PhotoCount > 0 &&
+			*p.PhotoCount == len(h.Images) && slices.Equal(h.Images, p.PhotoWrite) && len(p.WBSubmittedPhotos) == 0 {
+			p.RequireWBVideo = true
+			stoppedAfterPhotos = true
+		}
 		alreadyReadOnly := (status == "needs_attention" || status == "failed") && p.Stage == ce.WBLinkedGalleryReadback
 		if !(stoppedAfterPhotos || alreadyReadOnly) || p.PhotoCount == nil || h == nil || h.Action != "updating" || h.ExistingID != remote || h.SellerArticle("wb") != offer ||
 			p.IDs.ProductID != remote || p.IDs.OfferID != offer {

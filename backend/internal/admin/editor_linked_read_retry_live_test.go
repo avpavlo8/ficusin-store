@@ -291,3 +291,25 @@ func TestFlowwowRetryKeepsReadsOnTheirOriginalSideOfTheWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestProtectedWBPhotosOnlyReadCompleteSelection(t *testing.T) {
+	h := ce.Request{ProductID: 1, VariantID: 2, Action: "updating", ExistingID: "42", Images: []string{"first", "second"}}
+	h.Channel.Gallery = &h.Images
+	h.Marketplace.Article = "sku"
+	raw, _ := json.Marshal(h)
+	n := len(h.Images)
+	p := ce.Progress{Stage: "media", UpdateRequest: &h, PhotoCount: &n, PhotoWrite: h.Images, IDs: ce.RemoteIDs{ProductID: "42", OfferID: "sku"}}
+	check := func(remote string) (ce.Progress, bool) {
+		return linkedReadRetry(1, 2, "wb", "needs_attention", ce.WBVideoProtected, remote, "sku", raw, p)
+	}
+	if got, ok := check("42"); !ok || !got.RequireWBVideo || got.Stage != ce.WBLinkedGalleryReadback {
+		t.Fatal(got)
+	}
+	if _, ok := check("43"); ok {
+		t.Fatal("changed target")
+	}
+	p.PhotoWrite = h.Images[:1]
+	if _, ok := check("42"); ok {
+		t.Fatal("partial selection")
+	}
+}

@@ -3508,167 +3508,233 @@ export function ProductCreationPage({
                   />
                 </Suspense>
               </fieldset>
-              {channelStatuses
-                .filter(
-                  (status) =>
-                    status.variantId === variant.serverId &&
-                    !(
-                      status.channel === "wb" &&
-                      verifiedCards?.key === cardReadKey &&
-                      verifiedCards.recoveredWB &&
-                      status.message === "связанная карточка не найдена на площадке"
-                    ),
-                )
-                .map((status) => (
-                  <p className="editor-secondary" role="status" key={status.channel}>
-                    {status.channel === "wb"
-                      ? "Wildberries"
-                      : status.channel === "ozon"
-                        ? "Ozon"
-                        : status.channel === "flowwow"
-                          ? "Flowwow"
-                          : "СБИС"}
-                    {" · "}
-                    {["synced", "created"].includes(status.status)
-                      ? "Сохранено"
-                      : ["failed", "needs_attention", "blocked"].includes(status.status)
-                        ? "Требуется действие"
-                        : status.status === "processing"
-                          ? "Обновляется"
-                          : "Ожидает"}
-                    {" · "}
-                    {status.message}
-                    {priceChecksByVariant[String(status.variantId)]?.[status.channel]?.status ===
-                      "matches" && " · Цена подтверждена"}
-                    {status.channel === "saby"
-                      ? status.externalIds?.offerId && <> · Код {status.externalIds.offerId}</>
-                      : status.externalIds?.productId && <> · ID {status.externalIds.productId}</>}
-                    {canManage &&
-                      publicationMode === "live" &&
-                      ((status.canRetryRead &&
-                        (status.channel === "flowwow" || status.channel === "wb")) ||
-                        (status.channel === "saby" &&
-                          (status.status === "needs_attention" ||
-                            (status.status === "failed" && status.stage === "hydrate")) &&
-                          status.externalIds?.productId &&
-                          status.externalIds.productId ===
-                            sabyLinks[String(status.variantId)]?.id) ||
-                        (status.channel === "wb" &&
-                          status.status === "failed" &&
-                          linkedMarketplaces.wb &&
-                          status.externalIds?.productId === linkedMarketplaces.wb) ||
-                        (status.channel === "ozon" &&
-                          (status.status === "failed" || status.status === "needs_attention") &&
-                          linkedMarketplaces.ozon &&
-                          (status.externalIds?.offerId === linkedMarketplaces.ozon ||
-                            (!status.externalIds?.offerId &&
-                              status.message === "для ozon допустимо максимум 15 фото")))) && (
+              {variant.serverId &&
+                channelStatuses.some((row) => row.variantId === variant.serverId) && (
+                  <section className="editor-exchange" aria-label="Обмен по площадкам">
+                    <strong>Обмен по площадкам</strong>
+                    <span className="editor-secondary">
+                      Остаток на сайте ·{" "}
+                      {serverVariants.current.find((row) => row.id === variant.serverId)?.stock ??
+                        "—"}{" "}
+                      шт.
+                      {variant.bundle && (
                         <>
                           {" "}
-                          <button
-                            type="button"
-                            className="admin-action"
-                            disabled={retryingPublication || saving}
-                            onClick={() => void retryPublication(status.variantId, status.channel)}
-                          >
-                            {status.channel === "saby"
-                              ? "Повторить обмен с СБИС"
-                              : status.channel === "flowwow" &&
-                                  (status.stage === "gallery-conflict" ||
-                                    status.stage === "flowwow-retry-saved-gallery")
-                                ? "Повторить обновление Flowwow"
-                                : "Повторить проверку"}
-                          </button>
+                          · Состав в редакторе ·{" "}
+                          {variant.bundle.parts
+                            .map((part) => part.sku + " × " + part.quantity)
+                            .join(", ")}
                         </>
                       )}
-                    {canManage &&
-                      publicationMode === "live" &&
-                      status.channel === "flowwow" &&
-                      status.canRestorePhotoOrder && (
-                        <>
-                          {" "}
-                          <button
-                            type="button"
-                            className="admin-action"
-                            disabled={saving || retryingPublication}
-                            onClick={() =>
-                              void retryPublication(
-                                status.variantId,
-                                "flowwow",
-                                "restore-photo-order",
-                              )
-                            }
-                          >
-                            Восстановить порядок фото Flowwow
-                          </button>
-                        </>
-                      )}
-                    {canManage &&
-                      publicationMode === "live" &&
-                      status.channel === "flowwow" &&
-                      status.stage === "gallery-conflict" &&
-                      (status.message.startsWith(
-                        "Не удалось подтвердить текущую обложку Flowwow.",
-                      ) ||
-                        status.message.startsWith("Галерея Flowwow изменилась. Скопируйте")) && (
-                        <span>
-                          <label>
-                            Фото в кабинете Flowwow (с обложки, по одной ссылке на строку)
-                            <textarea
-                              rows={2}
-                              value={observedFlowwowOrder[status.variantId] || ""}
-                              onChange={(event) =>
-                                setObservedFlowwowOrder({
-                                  ...observedFlowwowOrder,
-                                  [status.variantId]: event.currentTarget.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            className="admin-action"
-                            disabled={
-                              saving ||
-                              retryingPublication ||
-                              !observedFlowwowOrder[status.variantId]?.trim()
-                            }
-                            onClick={() =>
-                              void retryPublication(
-                                status.variantId,
-                                "flowwow",
-                                "confirm-current-flowwow-gallery",
-                                observedFlowwowOrder[status.variantId].trim().split(/\s+/),
-                              )
-                            }
-                          >
-                            Сохранить текущие фото и повторить обмен Flowwow
-                          </button>
-                        </span>
-                      )}
-                    {canManage &&
-                      publicationMode === "live" &&
-                      status.channel === "ozon" &&
-                      status.status === "needs_attention" &&
-                      status.stage === "update" &&
-                      status.message.startsWith("Ozon: после объединения получится ") && (
-                        <button
-                          type="button"
-                          className="admin-action"
-                          disabled={saving || retryingPublication}
-                          onClick={() =>
-                            void retryPublication(status.variantId, "ozon", "select-ozon-photos")
-                          }
-                        >
-                          Сохранить обложку Ozon и отобрать остальные фото
-                        </button>
-                      )}
-                    {publicationRetryError?.channel === status.channel &&
-                      publicationRetryError.variantId === status.variantId && (
-                        <span role="alert"> {publicationRetryError.message}</span>
-                      )}
-                  </p>
-                ))}
+                    </span>
+                    {channelStatuses
+                      .filter(
+                        (status) =>
+                          status.variantId === variant.serverId &&
+                          !(
+                            status.channel === "wb" &&
+                            verifiedCards?.key === cardReadKey &&
+                            verifiedCards.recoveredWB &&
+                            status.message === "связанная карточка не найдена на площадке"
+                          ),
+                      )
+                      .map((status) => {
+                        const channel = status.channel;
+                        const market =
+                          channel === "wb" || channel === "ozon" || channel === "flowwow"
+                            ? channel
+                            : undefined;
+                        const check = priceChecksByVariant[String(status.variantId)]?.[channel];
+                        const card =
+                          market && !sources.errors?.[market] ? sources.cards[market] : undefined;
+                        const issue = ["failed", "needs_attention", "blocked"].includes(
+                          status.status,
+                        );
+                        return (
+                          <div key={channel} role="status" className="editor-exchange-row">
+                            <strong>{market ? photoChannelNames[market] : "СБИС"}</strong>
+                            <span className={issue ? "editor-exchange-issue" : undefined}>
+                              {["synced", "created"].includes(status.status)
+                                ? "Сохранено"
+                                : issue
+                                  ? "Требуется действие"
+                                  : status.status === "processing"
+                                    ? "Обновляется"
+                                    : status.status === "linked"
+                                      ? "Связано"
+                                      : status.status === "cancelled"
+                                        ? "Отменено"
+                                        : "Ожидает"}
+                            </span>
+                            <span>
+                              {check?.status === "matches"
+                                ? "Цена подтверждена"
+                                : check?.status === "queued"
+                                  ? "Проверяем цену"
+                                  : check
+                                    ? "Сверить цену"
+                                    : "Цена —"}
+                            </span>
+                            <span>
+                              {card
+                                ? "Фото на площадке · " + card.photos.length
+                                : market && sources.errors?.[market]
+                                  ? "Фото не проверены"
+                                  : "Фото —"}
+                            </span>
+                            <div className="editor-secondary">
+                              {status.message}
+                              {channel === "saby"
+                                ? status.externalIds?.offerId && (
+                                    <> · Код {status.externalIds.offerId}</>
+                                  )
+                                : status.externalIds?.productId && (
+                                    <> · ID {status.externalIds.productId}</>
+                                  )}
+                              {canManage &&
+                                publicationMode === "live" &&
+                                ((status.canRetryRead &&
+                                  (status.channel === "flowwow" || status.channel === "wb")) ||
+                                  (status.channel === "saby" &&
+                                    (status.status === "needs_attention" ||
+                                      (status.status === "failed" && status.stage === "hydrate")) &&
+                                    status.externalIds?.productId &&
+                                    status.externalIds.productId ===
+                                      sabyLinks[String(status.variantId)]?.id) ||
+                                  (status.channel === "wb" &&
+                                    status.status === "failed" &&
+                                    linkedMarketplaces.wb &&
+                                    status.externalIds?.productId === linkedMarketplaces.wb) ||
+                                  (status.channel === "ozon" &&
+                                    (status.status === "failed" ||
+                                      status.status === "needs_attention") &&
+                                    linkedMarketplaces.ozon &&
+                                    (status.externalIds?.offerId === linkedMarketplaces.ozon ||
+                                      (!status.externalIds?.offerId &&
+                                        status.message ===
+                                          "для ozon допустимо максимум 15 фото")))) && (
+                                  <>
+                                    {" "}
+                                    <button
+                                      type="button"
+                                      className="admin-action"
+                                      disabled={retryingPublication || saving}
+                                      onClick={() =>
+                                        void retryPublication(status.variantId, status.channel)
+                                      }
+                                    >
+                                      {status.channel === "wb" && status.canRetryRead
+                                        ? "Проверить фото без отправки"
+                                        : status.channel === "saby"
+                                          ? "Повторить обмен с СБИС"
+                                          : status.channel === "flowwow" &&
+                                              (status.stage === "gallery-conflict" ||
+                                                status.stage === "flowwow-retry-saved-gallery")
+                                            ? "Повторить обновление Flowwow"
+                                            : "Повторить проверку"}
+                                    </button>
+                                  </>
+                                )}
+                              {canManage &&
+                                publicationMode === "live" &&
+                                status.channel === "flowwow" &&
+                                status.canRestorePhotoOrder && (
+                                  <>
+                                    {" "}
+                                    <button
+                                      type="button"
+                                      className="admin-action"
+                                      disabled={saving || retryingPublication}
+                                      onClick={() =>
+                                        void retryPublication(
+                                          status.variantId,
+                                          "flowwow",
+                                          "restore-photo-order",
+                                        )
+                                      }
+                                    >
+                                      Восстановить порядок фото Flowwow
+                                    </button>
+                                  </>
+                                )}
+                              {canManage &&
+                                publicationMode === "live" &&
+                                status.channel === "flowwow" &&
+                                status.stage === "gallery-conflict" &&
+                                (status.message.startsWith(
+                                  "Не удалось подтвердить текущую обложку Flowwow.",
+                                ) ||
+                                  status.message.startsWith(
+                                    "Галерея Flowwow изменилась. Скопируйте",
+                                  )) && (
+                                  <span>
+                                    <label>
+                                      Фото в кабинете Flowwow (с обложки, по одной ссылке на строку)
+                                      <textarea
+                                        rows={2}
+                                        value={observedFlowwowOrder[status.variantId] || ""}
+                                        onChange={(event) =>
+                                          setObservedFlowwowOrder({
+                                            ...observedFlowwowOrder,
+                                            [status.variantId]: event.currentTarget.value,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      className="admin-action"
+                                      disabled={
+                                        saving ||
+                                        retryingPublication ||
+                                        !observedFlowwowOrder[status.variantId]?.trim()
+                                      }
+                                      onClick={() =>
+                                        void retryPublication(
+                                          status.variantId,
+                                          "flowwow",
+                                          "confirm-current-flowwow-gallery",
+                                          observedFlowwowOrder[status.variantId]
+                                            .trim()
+                                            .split(/\s+/),
+                                        )
+                                      }
+                                    >
+                                      Сохранить текущие фото и повторить обмен Flowwow
+                                    </button>
+                                  </span>
+                                )}
+                              {canManage &&
+                                publicationMode === "live" &&
+                                status.channel === "ozon" &&
+                                status.status === "needs_attention" &&
+                                status.stage === "update" &&
+                                status.message.startsWith("Ozon: после объединения получится ") && (
+                                  <button
+                                    type="button"
+                                    className="admin-action"
+                                    disabled={saving || retryingPublication}
+                                    onClick={() =>
+                                      void retryPublication(
+                                        status.variantId,
+                                        "ozon",
+                                        "select-ozon-photos",
+                                      )
+                                    }
+                                  >
+                                    Сохранить обложку Ozon и отобрать остальные фото
+                                  </button>
+                                )}
+                              {publicationRetryError?.channel === status.channel &&
+                                publicationRetryError.variantId === status.variantId && (
+                                  <span role="alert"> {publicationRetryError.message}</span>
+                                )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </section>
+                )}
             </>
           )}
         </div>

@@ -395,6 +395,12 @@ func TestManualWBPhotoReadbackNeverPublishesMediaOrPrices(t *testing.T) {
 		}
 		return transport.RoundTrip(r)
 	})
+	mock.cards["wb:"+article] = mockCard{ID: 42, Offer: article, Images: request.Images}
+	protected := progress
+	protected.RequireWBVideo = true
+	if got, err := publisher.Advance(t.Context(), "wb", request, protected); err != nil || got.Status != "needs_attention" || got.Message != "Wildberries не подтвердил наличие видео. Галерея не изменялась." {
+		t.Fatalf("missing video %+v %v", got, err)
+	}
 	for _, images := range [][]string{request.Images[:1], request.Images} {
 		mock.cards["wb:"+article] = mockCard{ID: 42, Offer: article, Images: images}
 		result, err := publisher.Advance(t.Context(), "wb", request, progress)

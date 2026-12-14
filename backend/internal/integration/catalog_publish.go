@@ -1330,7 +1330,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if live.Gallery.Video != "" {
 				video, err := url.Parse(live.Gallery.Video)
 				if err != nil || video.Scheme != "https" || !(strings.HasSuffix(strings.ToLower(video.Path), ".mp4") || strings.HasSuffix(strings.ToLower(video.Path), ".mov")) {
-					return result("needs_attention", "Wildberries вернул только ссылку на проигрыватель видео. Измените фотографии в кабинете, чтобы сохранить видео")
+					return result("needs_attention", ce.WBVideoProtected)
 				}
 				videoURL = live.Gallery.Video
 			}
