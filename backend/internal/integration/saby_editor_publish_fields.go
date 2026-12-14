@@ -284,7 +284,7 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 			return errors.New("Основная цена СБИС не совпала с ценой сайта")
 		}
 	}
-	if state.Created || len(r.SabyBundle) > 0 {
+	if state.Created && len(r.SabyBundle) == 0 {
 		prices, err := parseSabyEditorNativeRecordSet(card.value("PriceData"))
 		if err != nil {
 			return err

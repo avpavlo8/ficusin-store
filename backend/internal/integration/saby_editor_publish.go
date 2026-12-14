@@ -337,7 +337,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		}
 		return result("queued", "СБИС принял сохранение. Сверяем отправленные данные с карточкой.")
 	}
-	if s.Stage == "verify" || s.Stage == "verify-main-price" {
+	if s.Stage == "verify" || s.Stage == "verify-main-price" || s.Stage == ce.SabyKitPriceReadback {
 		// Requalify the handoff on every read. Any failed receipt, identity or
 		// content check must restore exclusive ownership of the content lane.
 		s.Stage = "verify"
@@ -387,14 +387,36 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			return result("needs_attention", err.Error())
 		}
 		if native.Created || len(r.SabyBundle) > 0 {
-			merged, readErr := p.Client.readSabyEditorNativeBasePrice(ctx, id, card)
-			matched := false
-			if readErr == nil {
-				matched, readErr = sabyEditorBasePriceMatches(merged, r.PriceMinor)
+			want := r.PriceMinor
+			if len(r.SabyBundle) > 0 && s.KitReadbackPrice > 0 {
+				want = s.KitReadbackPrice
 			}
-			if readErr != nil || !matched {
-				s.Stage = "verify-main-price"
-				return result("needs_attention", "Контент СБИС проверен, основная цена — нет. Повторите проверку или отдельно подтвердите изменение цены. Сохранение повторно не отправлялось.")
+			merged, readErr := p.Client.readSabyEditorNativeBasePrice(ctx, id, card)
+			if len(r.SabyBundle) > 0 {
+				if readErr != nil {
+					return ce.Result{Progress: s}, readErr
+				}
+				base, e := sabyEditorBasePriceMatches(merged, want)
+				if e != nil {
+					return result("needs_attention", e.Error())
+				}
+				list, e := sabyEditorPriceMatches(merged, p.Client.priceListID, want)
+				if e != nil {
+					return result("needs_attention", e.Error())
+				}
+				if !base || !list {
+					s.Stage = ce.SabyKitPriceReadback
+					return result("needs_attention", "Состав комплекта подтверждён. Ожидается сверка основной цены и прайс-листа СБИС с текущей ценой сайта.")
+				}
+			} else {
+				matched := false
+				if readErr == nil {
+					matched, readErr = sabyEditorBasePriceMatches(merged, want)
+				}
+				if readErr != nil || !matched {
+					s.Stage = "verify-main-price"
+					return result("needs_attention", "Контент СБИС проверен, основная цена — нет. Повторите проверку или отдельно подтвердите изменение цены. Сохранение повторно не отправлялось.")
+				}
 			}
 		}
 		s.IDs.Barcode = r.Barcode

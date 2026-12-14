@@ -616,3 +616,39 @@ func TestSabyEditorKitCreateWritesAndVerifiesCompositionAndPrice(t *testing.T) {
 		t.Fatalf("wrong quantity reported as success: %+v", checked)
 	}
 }
+
+func TestSabyKitPriceMismatchHandsOffAfterContentAndAcceptsCurrentPrice(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	f.ignoreConfiguredPrice = true
+	r := sabyEditorRequestFixture()
+	r.PriceMinor = 209160
+	r.SabyBundle = []ce.SabyBundlePart{{NomenclatureID: 229, Quantity: 1}, {NomenclatureID: 91, Quantity: 1}}
+	stalled := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if stalled.Status != "needs_attention" || stalled.Progress.Stage != ce.SabyKitPriceReadback || f.updates != 1 {
+		t.Fatalf("no price-only handoff: %+v", stalled)
+	}
+	f.ignoreConfiguredPrice = false
+	price := &EditorPricePublisher{Saby: f.publisher().Client}
+	req := ce.Request{Action: "price", SabyBundle: r.SabyBundle, SabyID: "1101", Price: &ce.PriceRequest{TargetID: "Xfixture", PriceMinor: 209200}}
+	var progress ce.Progress
+	var status string
+	for i := 0; i < 6; i++ {
+		res, err := price.Advance(context.Background(), "saby", req, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress, status = res.Progress, res.Status
+		if status != "queued" {
+			break
+		}
+	}
+	if status != "synced" {
+		t.Fatal(status)
+	}
+	check := stalled.Progress
+	check.KitReadbackPrice = 209200
+	done := driveSabyEditorFixture(t, f.publisher(), r, check)
+	if done.Status != "created" || f.creates != 1 || f.updates != 2 {
+		t.Fatalf("card replay or stale-price check: %+v", done)
+	}
+}

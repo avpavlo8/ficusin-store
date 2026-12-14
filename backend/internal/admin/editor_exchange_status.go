@@ -24,10 +24,15 @@ func (r *PostgresRepository) EditorExchangeStatuses(ctx context.Context) ([]Edit
  FROM (
  SELECT variant_id,channel,status,message,execution_mode FROM catalog_editor_publications
  UNION ALL SELECT variant_id,channel,status,concat('Цена. ',coalesce(nullif(message,''),'Площадка не подтвердила цену')),execution_mode FROM (
-   SELECT DISTINCT ON(variant_id,channel,execution_mode) variant_id,channel,status,message,execution_mode
+   SELECT DISTINCT ON(variant_id,channel,execution_mode) variant_id,channel,status,message,execution_mode,progress
    FROM catalog_editor_price_publications WHERE approved_at IS NOT NULL AND payload#>>'{price,afterContent}'='true'
    ORDER BY variant_id,channel,execution_mode,approved_at DESC,id DESC
  ) latest
+ WHERE NOT (latest.status='queued' AND COALESCE(latest.progress->>'stage','') IN ('','price-send','price-native-send')
+   AND EXISTS(SELECT 1 FROM catalog_editor_publications card WHERE card.variant_id=latest.variant_id
+       AND card.channel=latest.channel AND card.execution_mode=latest.execution_mode
+       AND card.status IN ('failed','needs_attention','blocked')
+       AND catalog_price_content_busy(latest.variant_id,latest.channel,latest.execution_mode)))
  ) pub JOIN product_variants v ON v.id=pub.variant_id
  JOIN products p ON p.id=v.product_id WHERE v.archived_at IS NULL AND p.status<>'archived'
  AND pub.execution_mode=$1 AND pub.status IN ('failed','needs_attention','blocked','prepared','queued','processing')

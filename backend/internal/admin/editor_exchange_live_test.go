@@ -92,6 +92,14 @@ func TestEditorSaveRetryAndSlowMarketplaceOnLiveDatabase(t *testing.T) {
 		t.Fatal("missing exchange status")
 	}
 	assertExchange(false, 1)
+	// A waiting price cannot update until this exact card stops blocking it.
+	var waitingID int64
+	must(pool.QueryRow(ctx, `INSERT INTO catalog_editor_price_publications(product_id,variant_id,channel,target_id,expected_site_price_minor,price_minor,payload,fingerprint,price_origin,status,execution_mode,approved_at)
+	VALUES($1,$2,'wb','123',10000,10000,'{"price":{"afterContent":true}}','test','explicit','queued','mock',now()) RETURNING id`, product.ID, variant).Scan(&waitingID))
+	exec("UPDATE catalog_editor_publications SET status='needs_attention' WHERE variant_id=$1 AND channel='wb'", variant)
+	assertExchange(false, 1)
+	exec("DELETE FROM catalog_editor_price_publications WHERE id=$1", waitingID)
+	exec("UPDATE catalog_editor_publications SET status='failed' WHERE variant_id=$1 AND channel='wb'", variant)
 	// Before commit a worker cannot see a retry. Rolling back leaves the visible error.
 	tx, err := pool.Begin(ctx)
 	must(err)
