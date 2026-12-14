@@ -3705,7 +3705,7 @@ export function ProductCreationPage({
                                       )
                                     }
                                   >
-                                    Сохранить обложку Ozon и отобрать остальные фото
+                                    Сохранить галерею Ozon и заполнить свободные места
                                   </button>
                                 )}
                               {publicationRetryError?.channel === status.channel &&
