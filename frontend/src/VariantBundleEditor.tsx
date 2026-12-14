@@ -9,6 +9,11 @@ export type VariantBundle = {
 };
 type Option = { sku: string; name: string; priceMinor: number; cost: number | null };
 
+function bundlePriceRubles(totalMinor: number, discount: number) {
+  const discountBasisPoints = Math.round(discount * 100);
+  return Math.round((totalMinor * (10000 - discountBasisPoints)) / 1000000);
+}
+
 export function VariantBundleEditor({
   value,
   sku,
@@ -48,9 +53,7 @@ export function VariantBundleEditor({
     const total = sum(bundle, "priceMinor");
     onChange(
       bundle,
-      total === undefined
-        ? undefined
-        : String(Math.round((total * (100 - bundle.discount)) / 100) / 100),
+      total === undefined ? undefined : String(bundlePriceRubles(total, bundle.discount)),
     );
   }
   const available = options.filter(
@@ -59,22 +62,25 @@ export function VariantBundleEditor({
   const total = value && sum(value, "priceMinor");
   const cost = value && sum(value, "cost");
   return (
-    <section className="editor-section">
-      <label>
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(e) => onChange(e.target.checked ? { parts: [], discount: 0 } : null)}
-        />{" "}
+    <section className="bundle-panel">
+      <button
+        type="button"
+        className="bundle-switch"
+        role="switch"
+        aria-checked={enabled}
+        onClick={() => onChange(enabled ? null : { parts: [], discount: 0 })}
+      >
+        <span aria-hidden="true" />
         Это комплект
-      </label>
+      </button>
       {value && (
         <>
           {value.parts.map((part, index) => (
-            <div className="editor-fields" key={part.sku}>
-              <strong>
-                {options.find((o) => o.sku === part.sku)?.name} · арт. {part.sku}
-              </strong>
+            <div className="bundle-part" key={part.sku}>
+              <div className="bundle-part-name">
+                <strong>{options.find((o) => o.sku === part.sku)?.name}</strong>
+                <small>арт. {part.sku}</small>
+              </div>
               <label>
                 Количество
                 <input
@@ -94,9 +100,24 @@ export function VariantBundleEditor({
               </label>
               <button
                 type="button"
+                className="catalog-icon-button catalog-remove-button bundle-remove"
+                aria-label={`Убрать артикул ${part.sku} из комплекта`}
+                title="Убрать из комплекта"
                 onClick={() => edit({ ...value, parts: value.parts.filter((_, i) => i !== index) })}
               >
-                Убрать
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7" />
+                </svg>
               </button>
             </div>
           ))}
@@ -110,7 +131,7 @@ export function VariantBundleEditor({
             }))}
             onChange={(sku) => edit({ ...value, parts: [...value.parts, { sku, quantity: 1 }] })}
           />
-          <label>
+          <label className="bundle-discount">
             Скидка комплекта, %
             <input
               type="number"
@@ -124,9 +145,7 @@ export function VariantBundleEditor({
           {total != null && (
             <p>
               По отдельности {money.format(total / 100)} · Цена комплекта{" "}
-              <strong>
-                {money.format(Math.round((total * (100 - value.discount)) / 100) / 100)}
-              </strong>
+              <strong>{money.format(bundlePriceRubles(total, value.discount))}</strong>
             </p>
           )}
           <p>Себестоимость {cost == null ? "уточняется" : money.format(cost)}</p>

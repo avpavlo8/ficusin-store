@@ -2403,3 +2403,31 @@ test('@desktop @phone восстановление галереи WB переч�
   expect(saved.marketplace.ozon.gallery).toBeUndefined();
   expect(saved.flowwow.gallery).toBeUndefined();
 });
+
+test('@desktop @phone bundle switch, rounded price and component removal', async ({page}) => {
+  await fixture(page);
+  await page.route('**/api/v1/admin/bundle-options',route=>route.fulfill({json:{items:[
+    {sku:'91',name:'Арека (дипсис желтеющий) · 40 см · D10',priceMinor:112400,cost:560.98},
+    {sku:'229',name:'Хамедорея изящная — Элеганс · D12',priceMinor:120000,cost:500}
+  ]}}));
+  await open(page);
+  const editor=await edit(page);
+  const toggle=editor.getByRole('switch',{name:'Это комплект'});
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  const search=editor.getByRole('combobox',{name:'Добавить товар в комплект'});
+  for(const sku of ['91','229']){
+    await search.fill(sku);
+    await editor.getByRole('listbox',{name:'Найденные товары'}).getByRole('option').first().click();
+  }
+  await editor.getByLabel('Скидка комплекта, %').fill('10');
+  await expect(editor.getByLabel('Цена на сайте, ₽ *',{exact:true})).toHaveValue('2092');
+  await expect(editor.locator('.bundle-panel')).toContainText(/2\s092\s₽/);
+  expect(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await editor.getByRole('button',{name:'Убрать артикул 91 из комплекта'}).click();
+  await expect(editor.locator('.bundle-part')).toHaveCount(1);
+  await expect(editor.getByLabel('Цена на сайте, ₽ *',{exact:true})).toHaveValue('1080');
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(search).toHaveCount(0);
+});
