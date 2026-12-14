@@ -72,4 +72,14 @@ func TestVariantBundleRepricesOnComponentChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	price(306000)
+	b.Parts[0].Quantity = 1
+	if err = saveVariantBundle(ctx, tx, product, id, &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ component, expected int }{{112400, 209200}, {112360, 209100}, {112500, 209300}} {
+		if _, err = tx.Exec(ctx, "UPDATE product_variants SET base_price_minor=$2 WHERE id=$1", a, tc.component); err != nil {
+			t.Fatal(err)
+		}
+		price(tc.expected)
+	}
 }
