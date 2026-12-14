@@ -32,7 +32,7 @@ func sabyCompatibleReadback(receipt sabyEditorPublishState, current ce.Request) 
 }
 
 func sameSabyRequest(a, b ce.Request) bool {
-	return a.ProductID == b.ProductID && a.VariantID == b.VariantID && a.Action == b.Action &&
+	return slices.Equal(a.SabyBundle, b.SabyBundle) && a.ProductID == b.ProductID && a.VariantID == b.VariantID && a.Action == b.Action &&
 		a.SabyID == b.SabyID && a.ExistingID == b.ExistingID && a.SabyUUID == b.SabyUUID && a.Saby == b.Saby &&
 		a.Name == b.Name && a.Description == b.Description && a.SKU == b.SKU && a.Barcode == b.Barcode &&
 		a.PriceMinor == b.PriceMinor && a.ProcurementMeasurements == b.ProcurementMeasurements &&

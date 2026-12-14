@@ -37,7 +37,7 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 			return result("needs_attention", issue+". Проверьте галерею перед новой отправкой.")
 		}
 	}
-	if !r.PreserveChannelGallery && r.Channel.Gallery == nil && (channel != "wb" || len(s.WBSubmittedPhotos) == 0) {
+	if !(channel == "ozon" && s.OzonSelectPhotos && s.PhotoCount != nil && len(s.PhotoWrite) > 0) && !r.PreserveChannelGallery && r.Channel.Gallery == nil && (channel != "wb" || len(s.WBSubmittedPhotos) == 0) {
 		_, added = catalogSitePhotoDelta(s.SitePhotos, r.Images)
 		changes, err = matcher.delta(ctx, ids.Gallery.Photos, s.SitePhotos, r.Images)
 		if err != nil {
@@ -66,8 +66,6 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 			return result("needs_attention", "Ozon пока не подтвердил прежнюю связь с карточкой.")
 		}
 		want := *s.UpdateRequest
-		name, description := catalogContent(want)
-		currentName, currentDescription := catalogContent(live)
 		wantedAttrs, err := catalogAttributes(channel, want)
 		if err != nil {
 			return ce.Result{Progress: s}, err
@@ -76,11 +74,8 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if name != currentName || description != currentDescription || live.Channel.Category.ID != want.Channel.Category.ID ||
-			live.Channel.Category.TypeID != want.Channel.Category.TypeID || live.Packaging.Length != want.Packaging.Length ||
-			live.Packaging.Width != want.Packaging.Width || live.Packaging.Height != want.Packaging.Height ||
-			live.Packaging.Weight != want.Packaging.Weight || !reflect.DeepEqual(wantedAttrs, currentAttrs) {
-			return result("needs_attention", "Ozon пока не подтвердил все поля предыдущего импорта.")
+		if diff := ozonFieldDifference(want, live, wantedAttrs, currentAttrs); diff != "" {
+			return result("needs_attention", "Ozon не подтвердил изменения ("+diff+"). Повторной отправки не было.")
 		}
 	}
 	s.Ambiguous = false

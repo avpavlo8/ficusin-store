@@ -261,6 +261,25 @@ func TestLinkedCardReadRetryLocalDatabase(t *testing.T) {
 			if stage != progress.Stage {
 				t.Fatalf("unrelated price retry changed from %s to %s", progress.Stage, stage)
 			}
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='failed',progress='{}',pending_payload=NULL,pending_fingerprint=NULL,message='связанная карточка Wildberries не найдена' WHERE variant_id=$1 AND channel='wb'`, variantID)
+			must(err)
+			plan, err = repo.ReadEditorPlan(ctx, productID)
+			must(err)
+			found := false
+			for _, entry := range plan.Publications {
+				if entry.Channel == "wb" {
+					found = entry.CanRetryRead
+				}
+			}
+			if !found {
+				t.Fatal("missing initial read retry")
+			}
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET remote_id=remote_id||'7' WHERE variant_id=$1 AND channel='wb'`, variantID)
+			must(err)
+			if err = repo.RetryEditorPublication(ctx, actor, productID, variantID, "wb"); !errors.Is(err, ErrInvalidInput) {
+				t.Fatal("relinked initial lookup retried")
+			}
+
 		}
 	}
 }
@@ -345,8 +364,14 @@ func TestRefreshOzonSelectionSameDestinationOnly(t *testing.T) {
 	old.Channel.Article = &article
 	next := old
 	next.Images = []string{"b"}
-	if !canRefreshOzonSelection(old, next, p) {
+	if !canRefreshOzonSelection(old, next, p, "") {
 		t.Fatal("new site photo blocked")
+	}
+	local := next
+	local.Barcode = "site"
+	p.UpdateRequest = &old
+	if !canRefreshOzonSelection(local, local, p, "site") || canRefreshOzonSelection(local, local, p, "other") || canRefreshOzonSelection(old, local, p, "site") {
+		t.Fatal("local and seller barcode ownership")
 	}
 	for i, change := range []func(*ce.Request){
 		func(r *ce.Request) { r.ExistingID = "other" }, func(r *ce.Request) { r.VariantID++ }, func(r *ce.Request) { r.Barcode = "456" },
@@ -355,8 +380,33 @@ func TestRefreshOzonSelectionSameDestinationOnly(t *testing.T) {
 	} {
 		r := next
 		change(&r)
-		if canRefreshOzonSelection(old, r, p) {
+		if canRefreshOzonSelection(old, r, p, "") {
 			t.Fatalf("unsafe revision %d", i)
 		}
+	}
+}
+
+func TestOldReadbackCannotWriteOrChangeTarget(t *testing.T) {
+	r := ce.Request{ProductID: 1, VariantID: 2, Action: "update", ExistingID: "sku", SKU: "sku"}
+	raw, _ := json.Marshal(r)
+	p := ce.Progress{Stage: "update", IDs: ce.RemoteIDs{ProductID: "42", OfferID: "sku"}, FlowwowSubmittedText: &ce.FlowwowSubmittedText{Name: "name"}, PhotoWrite: []string{"photo"}}
+	n := 1
+	p.PhotoCount = &n
+	for _, remote := range []string{"42", "99"} {
+		out, ok := linkedReadRetry(1, 2, "flowwow", "failed", "Flowwow: API вернул HTTP 423 (products/update)", remote, "sku", raw, p)
+		if ok != (remote == "42") || ok && out.Stage != "verify" {
+			t.Fatalf("linked verification %v %+v", ok, out)
+		}
+	}
+}
+
+func TestUnrelatedSaveDoesNotReplayStoppedUpdate(t *testing.T) {
+	raw := []byte(`{"action":"update","existingId":"44","name":"Фикус","priceMinor":100}`)
+	after := []byte(`{"action":"update","existingId":"44","name":"Фикус","priceMinor":200}`)
+	if !stoppedContentUpdate("wb", "needs_attention", ce.WBVideoProtected, raw, ce.Progress{Stage: "media"}) || !sameEditorUpdate("wb", raw, after) {
+		t.Fatal("price edit would replay blocked media")
+	}
+	if stoppedContentUpdate("wb", "synced", ce.WBVideoProtected, raw, ce.Progress{}) || stoppedContentUpdate("wb", "failed", "timeout", raw, ce.Progress{}) {
+		t.Fatal("ordinary retry disabled")
 	}
 }

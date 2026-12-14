@@ -956,6 +956,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if ids.ProductID != s.IDs.ProductID || ids.OfferID != r.SellerArticle(ch) {
 				return ce.Result{}, errors.New("связанный товар изменился; артикул созданной карточки менять нельзя")
 			}
+			if ch == "ozon" && s.OzonSelectPhotos && (s.IDs.Barcode == "" || ids.Barcode != s.IDs.Barcode || r.Barcode != ids.Barcode) {
+				return result("needs_attention", "Ozon не подтвердил штрихкод связанной карточки. Обновление не отправлено.")
+			}
 			if ch == "wb" && s.IDs.Barcode != "" && ids.Barcode != s.IDs.Barcode {
 				return ce.Result{Progress: s}, errors.New("штрихкод связанной карточки Wildberries изменился; проверьте привязку")
 			}
@@ -1144,7 +1147,14 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			} `json:"result"`
 		}
 		if e := p.read(ctx, ch, "/v1/product/import/info", map[string]any{"task_id": s.TaskID}, &out); e != nil {
-			return ce.Result{}, e
+			var remote *remoteError
+			if errors.As(e, &remote) && remote.Status == 404 && strings.Contains(remote.Message, "task not found") && s.TaskID > 0 &&
+				(s.Stage == "ozon-poll" || s.Stage == "ozon-check-rejected" || s.Stage == ce.OzonImportSkipped) && s.UpdateRequest != nil && r.Action == "updating" &&
+				!s.ReapplyPayload && !r.PackagingOnly && !r.ProcurementMeasurements && r.Price == nil && s.IDs.ProductID != "" && s.IDs.OfferID != "" && r.ExistingID == s.IDs.OfferID && r.SellerArticle(ch) == s.IDs.OfferID && (s.IDs.IsCreated == nil || *s.IDs.IsCreated) {
+				s.Stage = "verify-gallery-on-save"
+				return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
+			}
+			return ce.Result{Progress: s}, e
 		}
 		canVerifyLinkedUpdate := (s.Stage == "ozon-poll" || s.Stage == ce.OzonImportSkipped) && r.Action == "updating" && s.UpdateRequest != nil &&
 			(s.IDs.IsCreated == nil || *s.IDs.IsCreated) &&

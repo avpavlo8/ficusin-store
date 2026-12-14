@@ -207,7 +207,7 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 	const prefix = "https://content2.flowwow-images.com/data/flowers/"
 	live := []string{prefix + "1000x1000/17/detail.jpg", prefix + "1000x1000/55/cover.jpg"}
 	observed := []string{prefix + "524x524/55/cover.jpg", prefix + "524x524/17/detail.jpg"}
-	for _, scenario := range []string{"preserve", "changed", "fresh", "locked"} {
+	for _, scenario := range []string{"preserve", "changed", "fresh", "locked", "next-save", "different-id"} {
 		changedSinceObservation := scenario == "changed"
 		client := NewMockFlowwowClient()
 		mock := client.client.Transport.(*flowwowMockTransport)
@@ -229,6 +229,23 @@ func TestFlowwowReplaysContentUsingObservedSellerGallery(t *testing.T) {
 		n := len(observed)
 		progress := ce.Progress{Stage: ce.FlowwowRetryObservedGallery, IDs: ce.RemoteIDs{ProductID: "123", OfferID: r.SKU},
 			FlowwowObservedOrder: observed, PhotoCount: &n, PhotoWrite: observed}
+		if scenario == "next-save" || scenario == "different-id" {
+			delete(r.Channel.Attributes, "stock") // The service strips cached stock before ordinary saves.
+			r.ProductID, r.VariantID = 5, 9
+			progress.PhotoWrite = []string{live[1], live[0]}
+			baseline := ce.CarrySitePhotos("flowwow", "synced", r, r, progress)
+			if scenario == "different-id" {
+				baseline.FlowwowProductID = "999"
+			}
+			progress = ce.Progress{Stage: "update", IDs: progress.IDs, SitePhotos: baseline}
+			if scenario == "different-id" {
+				out, err := client.Advance(t.Context(), "flowwow", r, progress)
+				if err != nil || out.Status != "needs_attention" || mock.cards[r.SKU].Name != card.Name {
+					t.Fatalf("transferred seller cover: %v %v", out.Message, err)
+				}
+				continue
+			}
+		}
 		if scenario == "locked" {
 			client.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
 				if strings.HasSuffix(req.URL.Path, "categories/subCategoryProperties") {
