@@ -3559,59 +3559,12 @@ export function ProductCreationPage({
                           status.status,
                         );
                         return (
-                          <div key={channel} role="status" className="editor-exchange-row">
-                            <strong>{market ? photoChannelNames[market] : "СБИС"}</strong>
-                            <span className={issue ? "editor-exchange-issue" : undefined}>
-                              {["synced", "created"].includes(status.status)
-                                ? "Сохранено"
-                                : issue
-                                  ? "Требуется действие"
-                                  : status.status === "processing"
-                                    ? "Обновляется"
-                                    : status.status === "linked"
-                                      ? "Связано"
-                                      : status.status === "cancelled"
-                                        ? "Отменено"
-                                        : "Ожидает"}
-                            </span>
-                            <span>
-                              {check?.status === "matches"
-                                ? "Цена подтверждена"
-                                : check?.status === "queued"
-                                  ? "Проверяем цену"
-                                  : check
-                                    ? "Сверить цену"
-                                    : "Цена —"}
-                            </span>
-                            <span>
-                              {card
-                                ? "Фото на площадке · " + card.photos.length
-                                : market && sources.errors?.[market]
-                                  ? "Фото не проверены"
-                                  : "Фото —"}
-                            </span>
-                            <div className="editor-secondary">
-                              {check?.status === "needs_attention" &&
-                                canManage &&
-                                publicationMode === "live" &&
-                                productId &&
-                                market &&
-                                linkedMarketplaces[market] && (
-                                  <Suspense fallback={null}>
-                                    <MarketplacePriceReadback
-                                      key={status.variantId + market + linkedMarketplaces[market]}
-                                      productId={productId}
-                                      variantId={status.variantId}
-                                      channel={market}
-                                      target={
-                                        market === "flowwow"
-                                          ? status.externalIds?.productId || ""
-                                          : linkedMarketplaces[market] || ""
-                                      }
-                                    />
-                                  </Suspense>
-                                )}{" "}
-                              {status.message}
+                          <div key={channel} className="editor-exchange-row">
+                            <p role="status" className="editor-secondary">
+                              <span>
+                                <strong>{market ? photoChannelNames[market] : "СБИС"}:</strong>{" "}
+                                {status.message}
+                              </span>
                               {channel === "saby"
                                 ? status.externalIds?.offerId && (
                                     <> · Код {status.externalIds.offerId}</>
@@ -3651,7 +3604,9 @@ export function ProductCreationPage({
                                         void retryPublication(status.variantId, status.channel)
                                       }
                                     >
-                                      {status.channel === "wb" && status.canRetryRead
+                                      {status.channel === "wb" &&
+                                      status.canRetryRead &&
+                                      status.stage === "media"
                                         ? "Проверить фото без отправки"
                                         : status.channel === "saby"
                                           ? "Повторить обмен с СБИС"
@@ -3757,7 +3712,56 @@ export function ProductCreationPage({
                                 publicationRetryError.variantId === status.variantId && (
                                   <span role="alert"> {publicationRetryError.message}</span>
                                 )}
-                            </div>
+                              {check?.status === "needs_attention" &&
+                                canManage &&
+                                publicationMode === "live" &&
+                                productId &&
+                                market &&
+                                linkedMarketplaces[market] && (
+                                  <Suspense fallback={null}>
+                                    <MarketplacePriceReadback
+                                      key={status.variantId + market + linkedMarketplaces[market]}
+                                      productId={productId}
+                                      variantId={status.variantId}
+                                      channel={market}
+                                      target={
+                                        market === "flowwow"
+                                          ? status.externalIds?.productId || ""
+                                          : linkedMarketplaces[market] || ""
+                                      }
+                                    />
+                                  </Suspense>
+                                )}{" "}
+                            </p>
+                            <span className={issue ? "editor-exchange-issue" : undefined}>
+                              {["synced", "created", "published"].includes(status.status)
+                                ? "Сохранено"
+                                : issue
+                                  ? "Требуется действие"
+                                  : status.status === "processing"
+                                    ? "Обновляется"
+                                    : status.status === "linked"
+                                      ? "Связано"
+                                      : status.status === "cancelled"
+                                        ? "Отменено"
+                                        : "Ожидает"}
+                            </span>
+                            <span>
+                              {check?.status === "matches"
+                                ? "Цена подтверждена"
+                                : check?.status === "queued"
+                                  ? "Проверяем цену"
+                                  : check
+                                    ? "Сверить цену"
+                                    : "Цена —"}
+                            </span>
+                            <span>
+                              {card
+                                ? "Фото на площадке · " + card.photos.length
+                                : market && sources.errors?.[market]
+                                  ? "Фото не проверены"
+                                  : "Фото —"}
+                            </span>
                           </div>
                         );
                       })}

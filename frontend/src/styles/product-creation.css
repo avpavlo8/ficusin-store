@@ -1727,14 +1727,15 @@
 }
 .editor-exchange-row {
   display: grid;
-  grid-template-columns: 1fr 1.4fr 1.4fr 1.3fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: 6px 12px;
   padding: 12px 0;
   border-top: 1px solid #dce5da;
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.editor-exchange-row > div {
+.editor-exchange-row > p {
+  margin: 0;
   grid-column: 1/-1;
 }
 .editor-exchange-issue {
@@ -1742,6 +1743,6 @@
 }
 @container (max-width: 640px) {
   .editor-exchange-row {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
   }
 }
