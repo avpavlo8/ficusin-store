@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -46,6 +47,9 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		return ErrInvalidInput
 	}
 	if e = ce.GuardContentPriceConflict(ctx, tx, variantID, r.editorPublicationMode); e != nil {
+		if selectOzonPhotos && errors.Is(e, ce.ErrPricePublicationBusy) {
+			return ErrOzonPriceBusy
+		}
 		return fmt.Errorf("%w: %v", ErrInvalidInput, e)
 	}
 	var status, message, mode string
@@ -66,7 +70,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			return err
 		}
 		hydrated := progress.UpdateRequest
-		if mode != r.editorPublicationMode || mode != "live" || pending ||
+		if mode != r.editorPublicationMode || mode != "live" ||
 			status != "needs_attention" || !strings.HasPrefix(message, "Ozon: после объединения получится ") ||
 			progress.Stage != "update" || progress.TaskID != 0 || progress.Ambiguous || progress.ReapplyPayload ||
 			progress.IDs.ProductID == "" || progress.IDs.OfferID == "" || hydrated == nil ||
@@ -82,6 +86,22 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		}
 		if links["ozon"] != progress.IDs.OfferID {
 			return fmt.Errorf("%w: связь с карточкой Ozon изменилась", ErrInvalidInput)
+		}
+		if pending {
+			var raw []byte
+			var fingerprint string
+			if err := tx.QueryRow(ctx, `SELECT pending_payload, COALESCE(pending_fingerprint,'') FROM catalog_editor_publications WHERE variant_id=$1 AND channel='ozon'`, variantID).Scan(&raw, &fingerprint); err != nil {
+				return err
+			}
+			var next ce.Request
+			if fingerprint == "" || json.Unmarshal(raw, &next) != nil || !canRefreshOzonSelection(request, next, progress) {
+				return ErrOzonSelectionChanged
+			}
+			if _, err := tx.Exec(ctx, `UPDATE catalog_editor_publications SET payload=pending_payload,fingerprint=pending_fingerprint,pending_payload=NULL,pending_fingerprint=NULL WHERE variant_id=$1 AND channel='ozon'`, variantID); err != nil {
+				return err
+			}
+			payload = raw
+			progress = ce.Progress{IDs: progress.IDs, SitePhotos: progress.SitePhotos}
 		}
 		progress.OzonSelectPhotos = true
 	}
@@ -270,4 +290,17 @@ func resumeEditorPublication(ctx context.Context, tx pgx.Tx, variantID int64, ch
 		return e
 	}
 	return nil
+}
+
+var ErrOzonSelectionChanged = errors.New("У товара есть другие сохранённые изменения. Проверьте состав галереи Ozon в редакторе перед отправкой.")
+var ErrOzonPriceBusy = errors.New("Дождитесь проверки цены и повторите обновление фотографий Ozon.")
+
+// Only a newer, implicit content edit of the same linked card can supersede
+// the pre-import receipt. Keep the original site baseline and rehydrate.
+func canRefreshOzonSelection(old, next ce.Request, p ce.Progress) bool {
+	return next.ProductID == old.ProductID && next.VariantID == old.VariantID &&
+		next.Action == "update" && next.ExistingID == p.IDs.OfferID && next.SellerArticle("ozon") == p.IDs.OfferID &&
+		next.Barcode != "" && next.Barcode == p.IDs.Barcode && next.Price == nil && next.WBInitialPrice == nil &&
+		!next.PackagingOnly && !next.ProcurementMeasurements && !next.PreserveChannelGallery &&
+		next.Channel.Gallery == nil && len(next.Images) > 0
 }

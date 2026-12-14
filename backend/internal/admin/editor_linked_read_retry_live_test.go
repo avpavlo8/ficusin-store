@@ -337,3 +337,26 @@ func TestObservedFlowwowLockedBeforeWrite(t *testing.T) {
 	receipt.PhotoWrite = nil
 	check(op, "33", false)
 }
+
+func TestRefreshOzonSelectionSameDestinationOnly(t *testing.T) {
+	article := "same"
+	p := ce.Progress{IDs: ce.RemoteIDs{OfferID: article, Barcode: "123", ProductID: "33"}}
+	old := ce.Request{ProductID: 1, VariantID: 2, Action: "update", ExistingID: article, Barcode: "123", Images: []string{"a"}}
+	old.Channel.Article = &article
+	next := old
+	next.Images = []string{"b"}
+	if !canRefreshOzonSelection(old, next, p) {
+		t.Fatal("new site photo blocked")
+	}
+	for i, change := range []func(*ce.Request){
+		func(r *ce.Request) { r.ExistingID = "other" }, func(r *ce.Request) { r.VariantID++ }, func(r *ce.Request) { r.Barcode = "456" },
+		func(r *ce.Request) { r.Channel.Gallery = &r.Images }, func(r *ce.Request) { r.PackagingOnly = true }, func(r *ce.Request) { r.ProcurementMeasurements = true },
+		func(r *ce.Request) { r.PreserveChannelGallery = true }, func(r *ce.Request) { r.Action = "create" },
+	} {
+		r := next
+		change(&r)
+		if canRefreshOzonSelection(old, r, p) {
+			t.Fatalf("unsafe revision %d", i)
+		}
+	}
+}

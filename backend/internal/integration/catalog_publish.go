@@ -692,6 +692,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if e != nil {
 				return ce.Result{}, e
 			}
+			if ch == "ozon" && s.OzonSelectPhotos && (ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Barcode != s.IDs.Barcode) {
+				return ce.Result{Progress: s, Status: "needs_attention", Message: "Связь с карточкой Ozon изменилась. Проверьте артикул и штрихкод."}, nil
+			}
 			if r.ProcurementMeasurements && !hasProcurementMarketplaceMeasurement(hydrated, ch) {
 				return ce.Result{Progress: s, Status: "needs_attention", Message: "В категории площадки не найдено поле для подтверждённого размера растения. Проверьте карточку."}, nil
 			}

@@ -211,7 +211,14 @@ func editorPublicationRetryHandler(h adminHandlers) http.HandlerFunc {
 				return
 			}
 			if err := repo.RetryWithOzonPhotoSelection(r.Context(), actor, product, in.VariantID); err != nil {
-				h.failed(w, "select Ozon photos", err)
+				switch {
+				case errors.Is(err, admin.ErrOzonPriceBusy), errors.Is(err, admin.ErrOzonSelectionChanged):
+					writeJSON(w, 400, errorResponse{Error: err.Error()})
+				case errors.Is(err, admin.ErrInvalidInput):
+					writeJSON(w, 400, errorResponse{Error: "Остановленное задание Ozon или привязка товара изменились. Обновите карточку и проверьте галерею."})
+				default:
+					h.failed(w, "select Ozon photos", err)
+				}
 				return
 			}
 			writeJSON(w, 200, map[string]bool{"queued": true})
