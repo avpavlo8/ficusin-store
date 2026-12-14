@@ -470,20 +470,7 @@ func withProductMeta(
 	}
 	canonicalPath := "/product/" + url.PathEscape(canonicalSlug)
 
-	title := detail.Name + " — купить с доставкой по России | Фикусин"
-	description := strings.TrimSpace(detail.ShortDescription)
-	if description == "" {
-		switch detail.CatalogSection {
-		case "plants":
-			description = detail.Name + ": живое комнатное растение с бережной упаковкой и доставкой по России."
-		case "pots":
-			description = detail.Name + ": кашпо для дома и офиса. Самовывоз в Рязани и доставка по России."
-		case "soil", "fertilizer":
-			description = detail.Name + ": товар для ухода за растениями. Самовывоз в Рязани и доставка по России."
-		default:
-			description = detail.Name + ": купить в магазине «Фикусин» с доставкой по Рязани и России."
-		}
-	}
+	title, description := productSearchMeta(detail)
 	image := productMetaImage(base, detail.Images)
 
 	offers := make([]map[string]any, 0, len(detail.Variants))
@@ -491,8 +478,11 @@ func withProductMeta(
 		availability := "https://schema.org/PreOrder"
 		if variant.Stock > 0 {
 			availability = "https://schema.org/InStock"
+		} else if variant.HasIncomingStock || variant.ExpectedArrivalDate != "" {
+			availability = "https://schema.org/OutOfStock"
 		}
 		offer := map[string]any{"@type": "Offer", "priceCurrency": "RUB", "availability": availability, "url": base + canonicalPath + "?sku=" + url.QueryEscape(variant.SKU), "sku": variant.SKU, "itemCondition": "https://schema.org/NewCondition"}
+		offer["seller"] = map[string]string{"@type": "Store", "@id": base + "/#organization", "name": "Фикусин", "url": base}
 		if variant.Price > 0 {
 			offer["price"] = strconv.FormatFloat(variant.Price, 'f', 2, 64)
 		}
@@ -501,11 +491,15 @@ func withProductMeta(
 		}
 		offers = append(offers, offer)
 	}
+	productDescription := strings.TrimSpace(detail.ShortDescription)
+	if productDescription == "" {
+		productDescription = description
+	}
 	structured := map[string]any{
 		"@context":    "https://schema.org",
 		"@type":       "Product",
 		"name":        detail.Name,
-		"description": description,
+		"description": productDescription,
 		"offers":      offers,
 		"productID":   detail.ID,
 	}
