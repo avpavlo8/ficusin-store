@@ -394,6 +394,14 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
+		// If another editor save corrected the text while verify was waiting,
+		// the original receipt is unchanged. Check every current field, not just
+		// the paragraph that differed. The comparison cannot authorize a write.
+		if text := strings.TrimSpace(s.CurrentSabyDescription); text != "" && text != strings.TrimSpace(r.Description) {
+			fresh := r
+			fresh.Description = text
+			return p.verifySabyCurrent(ctx, id, card, fresh, s, native)
+		}
 		if currentRead {
 			return p.verifySabyCurrent(ctx, id, card, r, s, native)
 		}

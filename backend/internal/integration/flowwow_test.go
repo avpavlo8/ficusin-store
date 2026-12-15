@@ -552,7 +552,7 @@ func TestFoundFlowwowArticleKeepsItsOwnTextsAndUnknownProperties(t *testing.T) {
 }
 
 func TestFlowwowProductsLockKeepsReadStageAndBoundsAttempts(t *testing.T) {
-	for _, tc := range []struct{ stage, action string }{{"", "create"}, {"", "link"}, {"", "resolve"}, {"", "update"}, {"update", "update"}, {"verify", "update"}, {"reconcile", "create"}} {
+	for _, tc := range []struct{ stage, action string }{{"", "create"}, {"", "link"}, {"", "resolve"}, {"", "update"}, {"update", "update"}, {"verify", "update"}, {"reconcile", "create"}, {ce.CurrentGalleryCheck, "update"}, {"flowwow-compare", "update"}} {
 		stage := tc.stage
 		t.Run(tc.action+"-stage-"+stage, func(t *testing.T) {
 			c := NewFlowwowClient("private-token", "1")

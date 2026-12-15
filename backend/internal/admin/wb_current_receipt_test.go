@@ -65,3 +65,74 @@ func TestPendingWBGalleryReadOnly(t *testing.T) {
 	h.Barcode = "different"
 	test(req, false)
 }
+
+func TestWBCheckCurrentUsesLinkedBarcodeAndCurrentPhotos(t *testing.T) {
+	article := "филодендрон оранж."
+	ids := ce.RemoteIDs{ProductID: "788219208", OfferID: article, Barcode: "2048625253058"}
+	n := 10
+	r := ce.Request{Action: "update", ProductID: 223, VariantID: 223, ExistingID: ids.ProductID, Barcode: "2000000000978", Channel: ce.Channel{Article: &article}}
+	oldPhotos := []string{"https://example.test/old.jpg"}
+	r.Channel.Gallery = &oldPhotos
+	h := r
+	h.Action, h.Barcode = "updating", ids.Barcode
+	p := ce.Progress{Stage: ce.WBLinkedGalleryReadback, PhotoCount: &n, IDs: ids, UpdateRequest: &h, Ambiguous: true}
+	raw, _ := json.Marshal(r)
+	check := func() (*ce.Request, bool) {
+		return wbCurrentUpdate(223, 223, "needs_attention", "В карточке 8 фото, ожидалось 10. Проверьте галерею в кабинете Wildberries.", ids.ProductID, article, raw, nil, "", p)
+	}
+	if got, ok := check(); !ok || got.Channel.Gallery != nil || got.Barcode != r.Barcode || h.Channel.Gallery == nil {
+		t.Fatalf("old selection replay: %+v", got)
+	}
+	r.Channel.Article = nil
+	r.Marketplace.Article = "shared-ozon"
+	raw, _ = json.Marshal(r)
+	if got, ok := check(); !ok || got.SellerArticle("wb") != article {
+		t.Fatal("shared Ozon identifier used as WB article")
+	}
+	h.Barcode = "wrong"
+	if _, ok := check(); ok {
+		t.Fatal("different seller barcode")
+	}
+	h.Barcode = ids.Barcode
+	r.ExistingID = "another"
+	raw, _ = json.Marshal(r)
+	if _, ok := check(); ok {
+		t.Fatal("different destination")
+	}
+}
+
+func TestWBCheckPriceRelinkIdentity(t *testing.T) {
+	article, old := "самшит 25", "старый артикул"
+	ids := ce.RemoteIDs{ProductID: "900701130", OfferID: article, Barcode: "2049809422178"}
+	r := ce.Request{Action: "update", ProductID: 81, VariantID: 81, ExistingID: ids.ProductID, Barcode: "2000000001142", Channel: ce.Channel{Article: &article}}
+	h := r
+	h.Action, h.Barcode, h.Channel.Article = "updating", ids.Barcode, &old
+	p := ce.Progress{Stage: "price", IDs: ids, UpdateRequest: &h}
+	check := func() bool {
+		raw, _ := json.Marshal(r)
+		_, ok := wbCurrentUpdate(81, 81, "needs_attention", "Связь WB изменилась. Цена не отправлялась", ids.ProductID, article, raw, nil, "", p)
+		return ok
+	}
+	if !check() {
+		t.Fatal("same nmID and barcode, latest explicit seller article")
+	}
+	p.Stage, p.CheckWBUpdate = ce.CurrentGalleryCheck, &r
+	if !check() {
+		t.Fatal("read-only retry blocked after a temporary read failure")
+	}
+	p.Stage, p.CheckWBUpdate = "price", nil
+	h.Barcode = "wrong"
+	if check() {
+		t.Fatal("another seller barcode")
+	}
+	h.Barcode = ids.Barcode
+	h.ExistingID = "other"
+	if check() {
+		t.Fatal("another nmID")
+	}
+	h.ExistingID = ids.ProductID
+	r.Channel.Article = &old
+	if check() {
+		t.Fatal("stale article")
+	}
+}

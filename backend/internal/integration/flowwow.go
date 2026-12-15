@@ -342,7 +342,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		}
 		card, err := c.find(ctx, offer, "")
 		if err != nil {
-			return ce.Result{Progress: p}, err
+			return flowwowReadFailure(p, err)
 		}
 		if card == nil || card.IsArchived || card.OfferID != offer || fmt.Sprint(card.ProductID) != p.IDs.ProductID || len(card.Images) == 0 {
 			return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil
@@ -355,7 +355,12 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		}
 		r.Images = card.Images
 		item, err := c.buildFlowwowPayload(ctx, r, offer, card, nil, true)
-		if err == nil && flowwowFieldsAlreadyMatch(item, r, card) {
+		if err != nil {
+			if locked, other := flowwowReadFailure(p, err); other == nil {
+				return locked, nil
+			}
+		} else if flowwowFieldsAlreadyMatch(item, r, card) {
+			p.LockedReads = 0
 			return result("done", "synced", "Поля Flowwow проверены. Изменения фотографий не запрашивались."), nil
 		}
 		return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil

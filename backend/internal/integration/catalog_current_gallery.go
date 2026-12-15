@@ -74,11 +74,16 @@ func (p *CatalogPublisher) checkCurrentWB(ctx context.Context, s ce.Progress) (c
 		return ce.Result{Progress: s, Status: "needs_attention", Message: msg}, nil
 	}
 	h := s.UpdateRequest
-	if h == nil || h.Action != "updating" || s.IDs.ProductID == "" || s.IDs.OfferID == "" || h.ExistingID != s.IDs.ProductID || h.SellerArticle("wb") != s.IDs.OfferID {
+	if h == nil || h.Action != "updating" || s.IDs.ProductID == "" || s.IDs.OfferID == "" || h.Price != nil || h.WBInitialPrice != nil || h.PackagingOnly || h.ProcurementMeasurements {
 		return stop("Проверьте привязку Wildberries.")
 	}
+	if h.ExistingID != s.IDs.ProductID || h.SellerArticle("wb") != s.IDs.OfferID {
+		if s.CheckWBUpdate == nil || s.IDs.Barcode == "" || h.Barcode != s.IDs.Barcode || h.ExistingID != s.IDs.ProductID && h.ExistingID != s.IDs.OfferID {
+			return stop("Проверьте привязку Wildberries.")
+		}
+	}
 	if next := s.CheckWBUpdate; next != nil {
-		if next.Action != "update" || next.ExistingID != s.IDs.ProductID || next.SellerArticle("wb") != s.IDs.OfferID || s.IDs.Barcode == "" || next.Price != nil || next.WBInitialPrice != nil {
+		if next.Action != "update" || next.ExistingID != s.IDs.ProductID || next.SellerArticle("wb") != s.IDs.OfferID || s.IDs.Barcode == "" || next.Price != nil || next.WBInitialPrice != nil || next.PackagingOnly || next.ProcurementMeasurements {
 			return stop("Проверьте связь обновления Wildberries.")
 		}
 		want, live, err := p.hydrateCatalogUpdate(ctx, "wb", *next)
@@ -111,7 +116,46 @@ func (p *CatalogPublisher) checkCurrentWB(ctx context.Context, s ce.Progress) (c
 	}
 	matcher := p.galleryMatcher("wb")
 	matcher.readPortrait = true
-	return compareCurrentPhotos(ctx, matcher, s, ids.Gallery.Photos, 30)
+	if next := s.CheckWBUpdate; next != nil && next.Channel.Gallery != nil {
+		// A pending selection may include seller-only frames. Don't mark it
+		// checked based on the smaller site gallery alone.
+		selection := s
+		selection.CheckSitePhotos = *next.Channel.Gallery
+		checked, err := compareCurrentPhotos(ctx, matcher, selection, ids.Gallery.Photos, 30)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if checked.Status != "synced" {
+			return stop("Проверьте сохранённую галерею WB. " + checked.Message)
+		}
+	}
+	result, err := compareCurrentPhotos(ctx, matcher, s, ids.Gallery.Photos, 30)
+	if err != nil || result.Status != "synced" || s.CheckWBPrice == nil {
+		return result, err
+	}
+	if s.IDs.Barcode == "" {
+		return stop("Для проверки цены WB нужен подтверждённый штрихкод продавца.")
+	}
+	card, err := p.Executor.readWBPriceCard(ctx, ids.ProductID)
+	if err != nil {
+		return ce.Result{Progress: s}, err
+	}
+	remote, err := card.sellerPrice()
+	if err != nil || remote.Unset || remote.Minor <= 0 {
+		return stop("WB не подтвердил полную цену продавца и скидки всех размеров. Цена не отправлялась.")
+	}
+	expected := s.CheckWBPrice
+	if expected.BaseRubles <= 0 || expected.Discount < 0 || expected.Discount >= 100 {
+		return stop("Проверьте расчётную цену WB.")
+	}
+	if card.priceDifference(expected.BaseRubles, expected.Discount, expected.SellerMinor()) != "" || remote.NeedsProtection("wb", expected.SellerMinor()) {
+		// Only the content job is complete. Its independent approved price
+		// job waits for this terminal content receipt before its own checks.
+		result.Message += fmt.Sprintf(" Цена или скидка WB отличается. Цена продавца %.2f ₽, расчётная %.2f ₽. Обмен ценами выполняется отдельно.", float64(remote.Minor)/100, float64(expected.SellerMinor())/100)
+	} else {
+		result.Message += " Цена продавца и скидки WB сверены."
+	}
+	return result, nil
 }
 
 func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p ce.Progress) (ce.Result, error) {
@@ -126,7 +170,7 @@ func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p
 	}
 	card, err := c.find(ctx, p.IDs.OfferID, "")
 	if err != nil {
-		return ce.Result{Progress: p}, err
+		return flowwowReadFailure(p, err)
 	}
 	if card == nil || card.IsArchived || fmt.Sprint(card.ProductID) != p.IDs.ProductID || card.OfferID != p.IDs.OfferID {
 		return stop("Flowwow не подтвердил привязку активной карточки.")
@@ -170,8 +214,12 @@ func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p
 
 		item, err := c.buildFlowwowPayload(ctx, r, card.OfferID, card, nil, true)
 		if err != nil {
+			if locked, other := flowwowReadFailure(p, err); other == nil {
+				return locked, nil
+			}
 			return stop(err.Error())
 		}
+		p.LockedReads = 0
 		if diff := flowwowFieldDifferences(item, r, card); len(diff) > 0 {
 			if len(diff) == 1 && diff[0] == "width" && item["width"] != nil {
 				return waitForStock("Ширина на Flowwow отличается от сохранённой. Фото не изменялись.")

@@ -141,6 +141,12 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
 	}
+	ozonPlanRead := channel == "ozon" && progress.Stage == OzonPlanRead
+	if ozonPlanRead {
+		if progress.CurrentOzonPlan, e = readOzonComparison(ctx, tx, variant, mode, request, progress); e != nil {
+			return e
+		}
+	}
 	// A skipped import may still point to a previous shared description.
 	// Reconcile against the current site only for an existing linked update.
 	if channel == "ozon" && (progress.Stage == OzonImportSkipped || progress.Stage == "ozon-poll") && request.Action == "update" &&
@@ -158,6 +164,9 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		}
 	}
 	if channel == "saby" {
+		if progress.CurrentSabyDescription, e = currentSabyDescription(ctx, tx, variant, request, progress); e != nil {
+			return e
+		}
 		var bundle bool
 		if e = tx.QueryRow(ctx, `SELECT bundle_discount IS NOT NULL,base_price_minor FROM product_variants WHERE id=$1`, variant).Scan(&bundle, &progress.KitReadbackPrice); e != nil {
 			return e
@@ -459,6 +468,9 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if currentProduct != product {
 		return errors.New("publication variant changed product during completion")
+	}
+	if ozonPlanRead {
+		return finishOzonPlanRead(ctx, tx, variant, mode, attempts, request, progress, result)
 	}
 	if channel == "flowwow" && result.AwaitingStock {
 		// Nothing was sent. Keep the latest saved revision editable and cancellable

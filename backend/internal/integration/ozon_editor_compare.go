@@ -107,5 +107,5 @@ func ozonDescriptionText(s string) string {
 }
 
 func sameOzonDescription(a, b string) bool {
-	return ozonDescriptionText(a) == ozonDescriptionText(b)
+	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
 }

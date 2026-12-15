@@ -225,6 +225,15 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			return fmt.Errorf("%w: проверьте связь с карточкой и этап обмена перед повторной проверкой", ErrInvalidInput)
 		}
 	}
+	if channel == "ozon" && (progress.Stage == ce.OzonPlanRead || status == "needs_attention" && (progress.Stage == "update" && progress.TaskID == 0 && strings.HasPrefix(message, "В Ozon больше 15 фото. Изменения (название, характеристика №9024)") ||
+		progress.Stage == ce.OzonImportSkipped && progress.TaskID > 0 && strings.HasPrefix(message, "Ozon не подтвердил изменения (описание, характеристика №4191)"))) {
+		var request ce.Request
+		if mode != r.editorPublicationMode || mode == "disabled" || pending || json.Unmarshal(payload, &request) != nil ||
+			request.ProductID != productID || request.VariantID != variantID || !ce.CanReadOzonPlan(request, progress) {
+			return ErrInvalidInput
+		}
+		progress.Stage = ce.OzonPlanRead
+	}
 	if channel == "ozon" && (progress.Stage == ce.OzonModerationReadback || progress.Stage == "ozon-rejected" &&
 		(strings.HasPrefix(message, "Ozon: DESCRIPTION_DECLINE:") || strings.HasPrefix(message, "Ozon: FB_CHRISTMAS_TREE:"))) {
 		var request ce.Request

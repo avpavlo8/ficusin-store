@@ -32,6 +32,8 @@ func TestCurrentShiftedCropReadOnly(t *testing.T) {
 	}{
 		{"square shifted", false, image.Rect(0, 115, 480, 595), "synced"},
 		{"portrait zoom shifted", true, image.Rect(15, 5, 477, 621), "synced"},
+		{"portrait seller zoom", true, image.Rect(24, 28, 456, 604), "synced"},
+		{"unrelated portrait detail", true, image.Rect(90, 120, 390, 520), "needs_attention"},
 		{"excessive crop", false, image.Rect(50, 90, 350, 390), "needs_attention"},
 		{"wrong format", true, image.Rect(0, 115, 480, 595), "needs_attention"},
 	} {

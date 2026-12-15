@@ -69,6 +69,9 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 			(s.IDs.Barcode != "" && target.Barcode != s.IDs.Barcode) {
 			return result("needs_attention", "Ozon пока не подтвердил прежнюю связь с карточкой.")
 		}
+		if s.Stage == ce.OzonPlanRead && !ozonPlanConfirmed(s, ids, target, live) {
+			return result("needs_attention", "Ozon не подтвердил привязку, галерею или текущее значение поля редактора. Отправки не было.")
+		}
 		if s.Stage == ce.OzonModerationReadback && !target.OzonModerationClear {
 			return result("needs_attention", "Ozon пока не подтвердил отсутствие ошибок модерации. Проверьте раздел ошибок карточки в кабинете.")
 		}

@@ -160,9 +160,9 @@ func sabyOrderedImageData(raw json.RawMessage, uploads []sabyEditorUploadedImage
 	return encoded, ids, err
 }
 
-// A newly assigned ID must match the unique photo at that exact position.
-// Known IDs in a different position still prove a reorder. With no trusted
-// IDs (a stale request), independently compare every image with the site.
+// Saby can store the cover last while presenting it first. Normalize
+// only the read projection, never the rows used to prepare an Update.
+// A rotated cover or recycled ID makes every position require pixel proof.
 func (p *SabyEditorPublisher) sabyPhotoPositions(ctx context.Context, card *sabyEditorNativeRecord, wanted, known []string) error {
 	set, e := parseSabyEditorNativeRecordSet(card.value("ImageData"))
 	if e != nil {
@@ -171,10 +171,12 @@ func (p *SabyEditorPublisher) sabyPhotoPositions(ctx context.Context, card *saby
 	if len(set.rows) != len(wanted) {
 		return fmt.Errorf("В СБИС %d фото, в задании %d", len(set.rows), len(wanted))
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	matcher := newCatalogPhotoMatcher(p.ImageClient)
+	if len(wanted) == 0 {
+		return nil
+	}
+	masterIndex := -1
 	seen := map[string]bool{}
+	requirePixels := false
 	for i := range wanted {
 		var id string
 		var master *bool
@@ -185,26 +187,67 @@ func (p *SabyEditorPublisher) sabyPhotoPositions(ctx context.Context, card *saby
 		if json.Unmarshal(set.cell(i, "isMaster"), &master) != nil || master == nil {
 			return fmt.Errorf("СБИС не вернул признак обложки фото №%d", i+1)
 		}
-		if *master != (i == 0) {
-			return fmt.Errorf("В СБИС неверно указана обложка у фото №%d", i+1)
-		}
-		if k := slices.Index(known, id); k >= 0 {
-			if k != i {
-				return fmt.Errorf("На месте №%d в СБИС находится фото №%d", i+1, k+1)
+		if *master {
+			if masterIndex >= 0 {
+				return errors.New("В СБИС указано несколько обложек")
 			}
-			continue
+			masterIndex = i
 		}
-		if err := sabyMatchPhotoAt(ctx, matcher, set, i, wanted); err != nil {
+		if k := slices.Index(known, id); k >= 0 && k != i {
+			requirePixels = true
+		}
+	}
+	switch masterIndex {
+	case 0:
+	case len(wanted) - 1:
+		if string(card.value("IsDraft")) != "false" {
+			return errors.New("В черновике СБИС обложка не на первом месте")
+		}
+		last := set.rows[masterIndex]
+		copy(set.rows[1:], set.rows[:masterIndex])
+		set.rows[0] = last
+		requirePixels = true
+	default:
+		return errors.New("В СБИС неверно указана обложка фотогалереи")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	matcher := newCatalogPhotoMatcher(p.ImageClient)
+	for i := range wanted {
+		if err := sabyMatchPhotoAt(ctx, matcher, set, i, wanted, requirePixels); err != nil {
+			if masterIndex > 0 && i == 0 {
+				return fmt.Errorf("В СБИС обложка отличается от первой фотографии сайта. %w", err)
+			}
 			return err
 		}
 	}
 	return nil
 }
 
+// URLs alone cannot resolve conflicting Saby IDs. Check each sample against
+// the entire requested gallery to reject lookalikes and duplicate matches.
+func sabyPixelMatches(ctx context.Context, matcher *catalogPhotoMatcher, url string, wanted []string) ([]int, error) {
+	actual, err := matcher.sample(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	var matches []int
+	for i, source := range wanted {
+		site, err := matcher.sample(ctx, source)
+		if err != nil {
+			return nil, err
+		}
+		if site.equivalent(actual, false) {
+			matches = append(matches, i)
+		}
+	}
+	return matches, nil
+}
+
 // Some Saby projections return only a relative fullUrl or an expired URL.
 // A second public HTTPS rendition may be used if the first is unreadable,
 // never to overturn a successfully observed mismatch.
-func sabyMatchPhotoAt(ctx context.Context, matcher *catalogPhotoMatcher, set *sabyEditorNativeRecordSet, i int, wanted []string) error {
+func sabyMatchPhotoAt(ctx context.Context, matcher *catalogPhotoMatcher, set *sabyEditorNativeRecordSet, i int, wanted []string, requirePixels bool) error {
 	var last string
 	for _, field := range []string{"fullUrl", "url"} {
 		var url string
@@ -212,7 +255,13 @@ func sabyMatchPhotoAt(ctx context.Context, matcher *catalogPhotoMatcher, set *sa
 			continue
 		}
 		last = url
-		matches, err := matcher.matches(ctx, url, wanted)
+		var matches []int
+		var err error
+		if requirePixels {
+			matches, err = sabyPixelMatches(ctx, matcher, url, wanted)
+		} else {
+			matches, err = matcher.matches(ctx, url, wanted)
+		}
 		if err != nil {
 			continue
 		}
