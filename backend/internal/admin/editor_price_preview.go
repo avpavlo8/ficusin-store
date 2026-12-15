@@ -642,6 +642,9 @@ func (r *PostgresRepository) queueSavedSabyPrices(ctx context.Context, tx pgx.Tx
 		return err
 	}
 	for _, req := range requests {
+		if ce.SabyArchivePaused("saby", req.VariantID) {
+			continue
+		}
 		// A second Save can replace a queued price only while no worker has
 		// ever claimed it. The shared target lock serializes manual approvals.
 		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, mode+":saby:"+req.Price.TargetID); err != nil {

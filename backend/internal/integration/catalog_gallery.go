@@ -156,10 +156,10 @@ func (matcher *catalogPhotoMatcher) removedIndices(ctx context.Context, current,
 const catalogPhotoSampleSize = 24
 
 type catalogPhotoSample struct {
-	square, portrait *catalogPhotoSample
-	readCrop         *image.RGBA
-	width, height    int
-	pixels           *image.RGBA
+	square, portrait   *catalogPhotoSample
+	readCrop, wbDetail *image.RGBA
+	width, height      int
+	pixels             *image.RGBA
 }
 type catalogPhotoMatcher struct {
 	readPortrait   bool
@@ -247,6 +247,10 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 		if min(w, h) >= side/2 {
 			sample.readCrop = image.NewRGBA(image.Rect(0, 0, w, h))
 			draw.BiLinear.Scale(sample.readCrop, sample.readCrop.Bounds(), img, b, draw.Src, nil)
+			if m.wildberries {
+				sample.wbDetail = image.NewRGBA(image.Rect(0, 0, 2*w, 2*h))
+				draw.BiLinear.Scale(sample.wbDetail, sample.wbDetail.Bounds(), img, b, draw.Src, nil)
+			}
 		}
 	}
 	if m.flowwow && b.Dx() != b.Dy() {

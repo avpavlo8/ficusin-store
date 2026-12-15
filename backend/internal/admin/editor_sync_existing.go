@@ -92,6 +92,9 @@ func (r *PostgresRepository) syncExistingEditorPlanTx(ctx context.Context, tx pg
 		}
 		links["saby"] = sabyID
 		for _, channel := range []string{"saby", "wb", "ozon", "flowwow"} {
+			if ce.SabyArchivePaused(channel, variant) {
+				continue
+			}
 			if plans[variant].PublicationPaused(channel) {
 				continue
 			}

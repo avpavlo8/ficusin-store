@@ -769,3 +769,7 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+.catalog-error-open + .catalog-error-open {
+  margin-inline-start: 12px;
+}

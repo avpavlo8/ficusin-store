@@ -88,17 +88,32 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 	if err != nil {
 		return err
 	}
+	planRead := false
+	if ch == "wb" && canCheckWBPlan(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p) {
+		stamp, current, err := ce.WBPlanSnapshot(ctx, tx, product, variant, r.editorPublicationMode, p.IDs)
+		if err != nil {
+			return err
+		}
+		if current != nil && stamp != "" {
+			p.WBPlanStamp = stamp
+			p.CheckWBUpdate = nil
+			planRead = true
+		}
+	}
+	if !planRead && p.WBPlanStamp != "" {
+		return ErrInvalidInput
+	}
 	var latest *ce.Request
-	if ch == "wb" && (flowwowPending != nil || !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p)) {
+	if !planRead && ch == "wb" && (flowwowPending != nil || !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p)) {
 		var ok bool
 		latest, ok = wbCurrentUpdate(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p)
 		if !ok {
 			return ErrInvalidInput
 		}
-	} else if !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p) {
+	} else if !planRead && !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p) {
 		return ErrInvalidInput
 	}
-	if flowwowPending != nil {
+	if !planRead && flowwowPending != nil {
 		if latest == nil && !canCheckPendingFlowwow(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p) {
 			return ErrInvalidInput
 		}

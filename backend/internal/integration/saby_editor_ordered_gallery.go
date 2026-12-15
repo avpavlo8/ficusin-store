@@ -164,6 +164,9 @@ func sabyOrderedImageData(raw json.RawMessage, uploads []sabyEditorUploadedImage
 // only the read projection, never the rows used to prepare an Update.
 // A rotated cover or recycled ID makes every position require pixel proof.
 func (p *SabyEditorPublisher) sabyPhotoPositions(ctx context.Context, card *sabyEditorNativeRecord, wanted, known []string) error {
+	return p.sabyComparePhotoPositions(ctx, card, wanted, known, false)
+}
+func (p *SabyEditorPublisher) sabyComparePhotoPositions(ctx context.Context, card *sabyEditorNativeRecord, wanted, known []string, requirePixels bool) error {
 	set, e := parseSabyEditorNativeRecordSet(card.value("ImageData"))
 	if e != nil {
 		return errors.New("СБИС не вернул галерею для проверки")
@@ -176,7 +179,6 @@ func (p *SabyEditorPublisher) sabyPhotoPositions(ctx context.Context, card *saby
 	}
 	masterIndex := -1
 	seen := map[string]bool{}
-	requirePixels := false
 	for i := range wanted {
 		var id string
 		var master *bool

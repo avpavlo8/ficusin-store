@@ -14,7 +14,7 @@ import { PageHeading, api, money, statusLabels } from "./adminShared";
 import { WorkspaceMore } from "./WorkspaceUI";
 import { AttributeManager } from "./AdminPim";
 import { CollectionsV2 } from "./AdminCollectionsV2";
-import { AdminProductLinks, type LinkChannel } from "./AdminProductLinks";
+import type { LinkChannel } from "./AdminProductLinks";
 import {
   catalogSlug,
   channelLabels,
@@ -28,6 +28,9 @@ import {
 import type { Category, CategoryAttribute, Product, ReviewModerationItem } from "./adminTypes";
 
 import type { ProductRemovalResult } from "./CatalogProductRemoval";
+const AdminProductLinks = lazy(() =>
+  import("./AdminProductLinks").then((m) => ({ default: m.AdminProductLinks })),
+);
 const CatalogProductRemoval = lazy(() =>
   import("./CatalogProductRemoval").then((module) => ({ default: module.CatalogProductRemoval })),
 );
@@ -685,9 +688,21 @@ export function Products({
     };
   }, [editingId]);
   const editing = items.find((x) => x.id === editingId);
-  const open = (productId: number, section: ProductEditorSection = "main") => {
+  const open = (
+    productId: number,
+    section: ProductEditorSection = "main",
+    exchangeVariant?: number,
+  ) => {
     setEditingId(productId);
-    history.pushState(null, "", catalogURL({ product: String(productId), tab: section }));
+    history.pushState(
+      null,
+      "",
+      catalogURL({
+        product: String(productId),
+        tab: section,
+        exchangeVariant: exchangeVariant ? String(exchangeVariant) : null,
+      }),
+    );
     editorURL.current = location.href;
   };
   const close = () => {
@@ -697,7 +712,7 @@ export function Products({
     history.replaceState(
       null,
       "",
-      catalogURL({ product: null, tab: null, create: null, editor: null }),
+      catalogURL({ product: null, tab: null, create: null, editor: null, exchangeVariant: null }),
     );
     editorURL.current = location.href;
   };
@@ -1370,7 +1385,7 @@ export function Products({
                                   errors={sync.errors}
                                   onOpen={
                                     can("products.edit")
-                                      ? () => open(product.id, "relationships")
+                                      ? (id) => open(product.id, "relationships", id)
                                       : undefined
                                   }
                                 />
@@ -1634,14 +1649,16 @@ export function Products({
           )}
         </section>
       ) : (
-        <AdminProductLinks
-          channel={view}
-          canOpen={can("products.edit")}
-          canManageAvito={can("integrations.edit")}
-          canLinkSaby={can("products.manage")}
-          onOpen={(id) => open(id, "relationships")}
-          onError={onError}
-        />
+        <Suspense fallback={<p role="status">Загружаем связи…</p>}>
+          <AdminProductLinks
+            channel={view}
+            canOpen={can("products.edit")}
+            canManageAvito={can("integrations.edit")}
+            canLinkSaby={can("products.manage")}
+            onOpen={(id) => open(id, "relationships")}
+            onError={onError}
+          />
+        </Suspense>
       )}
       {!loading && editingId && !editing && (
         <div className="catalog-empty" role="alert">

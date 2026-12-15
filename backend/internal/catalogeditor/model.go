@@ -442,6 +442,8 @@ type FlowwowSubmittedText struct {
 const SabyKitPriceReadback = "kit-price-readback"
 
 type Progress struct {
+	WBPlanStamp            string          `json:"wbPlanStamp,omitempty"`
+	CurrentWBPlan          *Request        `json:"-"`
 	CurrentOzonPlan        *OzonComparison `json:"-"`
 	CurrentSabyDescription string          `json:"-"`                      // Read-only comparison against the same linked variant.
 	CheckWBPrice           *WBInitialPrice `json:"checkWBPrice,omitempty"` // Read-only expectation, never an upload command.

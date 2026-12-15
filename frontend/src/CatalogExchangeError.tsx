@@ -1,3 +1,4 @@
+import { exchangeHelp } from "./exchangeHelp";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CatalogChannel } from "./CatalogChannel";
 
@@ -151,8 +152,9 @@ export function CatalogExchangeError({
 }: {
   name: string;
   errors: ExchangeStatus["errors"];
-  onOpen?: () => void;
+  onOpen?: (variantId: number) => void;
 }) {
+  const sizes = [...new Map(errors.map((e) => [e.variantId, e.variant])).entries()];
   return (
     <CatalogNotice label={`Ошибка обмена: ${name}`} error>
       <strong>Ошибка обмена</strong>
@@ -164,14 +166,18 @@ export function CatalogExchangeError({
               {error.variant && ` · ${error.variant}`}
             </strong>
             <div>{error.message}</div>
+            {exchangeHelp(error.message) && (
+              <div className="editor-secondary">{exchangeHelp(error.message)}</div>
+            )}
           </li>
         ))}
       </ul>
-      {onOpen && (
-        <button type="button" className="catalog-error-open" onClick={onOpen}>
-          Открыть обмен
-        </button>
-      )}
+      {onOpen &&
+        sizes.map(([id, label]) => (
+          <button key={id} type="button" className="catalog-error-open" onClick={() => onOpen(id)}>
+            Открыть обмен{sizes.length > 1 ? " · " + (label || id) : ""}
+          </button>
+        ))}
     </CatalogNotice>
   );
 }

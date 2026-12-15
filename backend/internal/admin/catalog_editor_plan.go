@@ -197,6 +197,13 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 				if p.Channel == "wb" && !p.CanCheckCurrent {
 					_, p.CanCheckCurrent = wbCurrentUpdate(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, flowwowPending, flowwowHash, receipt)
 				}
+				if p.Channel == "wb" && canCheckWBPlan(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, flowwowPending, flowwowHash, receipt) {
+					for _, v := range view.Config.Variants {
+						if v.VariantID == p.VariantID && v.PhotoOrder == nil && catalogeditor.MatchesWBPlan(v.Marketplace.WB, receipt.IDs) {
+							p.CanCheckCurrent = true
+						}
+					}
+				}
 				if pending && p.Channel == "flowwow" {
 					p.CanCheckCurrent = canCheckPendingFlowwow(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, flowwowPending, flowwowHash, receipt)
 				}
@@ -751,6 +758,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
+			if catalogeditor.SabyArchivePaused(channel, v.VariantID) {
+				continue
+			}
 			newFromConflict := linked[channel] == "!ambiguous" && v.selectsNewArticle(channel, ch)
 			if newFromConflict {
 				var known bool

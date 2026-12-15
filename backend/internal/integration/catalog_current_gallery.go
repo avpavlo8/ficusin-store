@@ -52,7 +52,7 @@ func compareCurrentPhotos(ctx context.Context, m *catalogPhotoMatcher, s ce.Prog
 					}
 				}
 				if len(matches) == 0 {
-					if n, ok := currentShiftedCrop(ctx, wanted, candidates, m.wildberries); ok {
+					if n, ok := currentCropProof(ctx, wanted, candidates, m.wildberries, m.wildberries); ok {
 						matches = append(matches, n)
 					} else if err := ctx.Err(); err != nil {
 						return ce.Result{Progress: s}, err
@@ -72,6 +72,17 @@ func compareCurrentPhotos(ctx context.Context, m *catalogPhotoMatcher, s ce.Prog
 func (p *CatalogPublisher) checkCurrentWB(ctx context.Context, s ce.Progress) (ce.Result, error) {
 	stop := func(msg string) (ce.Result, error) {
 		return ce.Result{Progress: s, Status: "needs_attention", Message: msg}, nil
+	}
+	if s.WBPlanStamp != "" {
+		current := s.CurrentWBPlan
+		if current == nil || !ce.MatchesWBPlan(current.Channel, s.IDs) || current.ExistingID != s.IDs.ProductID || current.Barcode != s.IDs.Barcode {
+			return stop("План WB или привязка изменились. Повторите сверку.")
+		}
+		// Supply the current identity only to this reader. The worker keeps
+		// the historical payload and lease isolated from any update stage.
+		hydrated := *current
+		hydrated.Action = "updating"
+		s.UpdateRequest, s.CheckWBUpdate = &hydrated, current
 	}
 	h := s.UpdateRequest
 	if h == nil || h.Action != "updating" || s.IDs.ProductID == "" || s.IDs.OfferID == "" || h.Price != nil || h.WBInitialPrice != nil || h.PackagingOnly || h.ProcurementMeasurements {
