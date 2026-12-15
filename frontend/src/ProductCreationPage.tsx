@@ -1,3 +1,5 @@
+import type { ExchangeRow, ExchangeAction } from "./ExchangeActions";
+import { exchangeHelp, exchangeDelay, retryExplanation, waitingStock } from "./exchangeHelp";
 import { projectMarketplaceTexts } from "./marketplaceTexts";
 import { readGallerySources } from "./readGallerySources";
 import {
@@ -106,6 +108,7 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
+const ExchangeActions = lazy(() => import("./ExchangeActions"));
 const SabyEditorPrice = lazy(() =>
   import("./SabyEditorPrice").then((m) => ({ default: m.SabyEditorPrice })),
 );
@@ -202,11 +205,17 @@ export function ProductCreationPage({
     );
   });
 
+  const [exchangeVariant] = useState(() =>
+    Number(new URLSearchParams(location.search).get("exchangeVariant")),
+  );
   const [conflict, setConflict] = useState<number>();
   const [draft, setDraft] = useState<ProductCreationDraft>(() => {
     const recovered = initial.draft;
     return {
       ...recovered,
+      selectedVariantId:
+        recovered.variants?.find((v) => v.serverId === exchangeVariant && !v.archived)?.id ||
+        recovered.selectedVariantId,
       passport: { ...product?.passport, ...recovered.passport },
       variants: recovered.variants?.length ? recovered.variants : [seedVariant(recovered)],
     };
@@ -260,21 +269,10 @@ export function ProductCreationPage({
     variantId: number;
     channel: string;
     message: string;
+    details: string;
   }>();
   const [publicationRevision, setPublicationRevision] = useState(0);
-  const [channelStatuses, setChannelStatuses] = useState<
-    Array<{
-      variantId: number;
-      channel: string;
-      status: string;
-      message: string;
-      stage?: string;
-      canCheckCurrent?: boolean;
-      canRetryRead?: boolean;
-      canRestorePhotoOrder?: boolean;
-      externalIds?: { productId: string; offerId?: string };
-    }>
-  >([]);
+  const [channelStatuses, setChannelStatuses] = useState<ExchangeRow[]>([]);
   const [channelLinks, setChannelLinks] = useState<
     Record<string, Partial<Record<"wb" | "ozon" | "flowwow", string>>>
   >({});
@@ -493,6 +491,7 @@ export function ProductCreationPage({
               ? {
                   variants: [...variants, ...newVariants],
                   selectedVariantId:
+                    variants.find((v) => v.serverId === exchangeVariant && !v.archived)?.id ||
                     variants.find((v) => v.id === latest.current.selectedVariantId)?.id ||
                     variants[0].id,
                 }
@@ -548,7 +547,7 @@ export function ProductCreationPage({
       active = false;
       controller.abort();
     };
-  }, [productId, initial.draft.updatedAt, update, remoteRevision]);
+  }, [productId, initial.draft.updatedAt, update, remoteRevision, exchangeVariant]);
   useEffect(() => {
     if (!draft.categoryId) return;
     let active = true;
@@ -584,6 +583,8 @@ export function ProductCreationPage({
     if (!productId || !remoteLoaded) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let background = false;
+    let failures = 0;
     const read = () =>
       api<{
         config: {
@@ -761,15 +762,17 @@ export function ProductCreationPage({
           });
           if (hydrated?.some((row, index) => row !== current.variants?.[index]))
             update({ variants: hydrated });
-          if (
-            data.publications?.some(
-              (p) => p.status === "prepared" || p.status === "queued" || p.status === "processing",
-            )
-          )
-            timer = setTimeout(() => void read(), 3000);
+          background = true;
+          failures = 0;
+          const delay = exchangeDelay(statuses);
+          if (delay) timer = setTimeout(() => void read(), delay);
         })
         .catch(() => {
           if (active) {
+            if (background && failures++ < 2) {
+              timer = setTimeout(() => void read(), failures * 5000);
+              return;
+            }
             retrySaveAfterPlan.current = false;
             setPlanState("failed");
             setRemoteError(
@@ -786,11 +789,7 @@ export function ProductCreationPage({
   async function retryPublication(
     variantId: number,
     channel: string,
-    action?:
-      | "restore-photo-order"
-      | "confirm-current-flowwow-gallery"
-      | "select-ozon-photos"
-      | "verify-current-gallery",
+    action?: ExchangeAction,
     photos?: string[],
   ) {
     setRetryingPublication(true);
@@ -815,7 +814,12 @@ export function ProductCreationPage({
         ),
       );
     } catch (error) {
-      setPublicationRetryError({ variantId, channel, message: (error as Error).message });
+      setPublicationRetryError({
+        variantId,
+        channel,
+        message: retryExplanation(error),
+        details: (error as Error).message,
+      });
     } finally {
       setRetryingPublication(false);
       setPublicationRevision((revision) => revision + 1);
@@ -864,6 +868,23 @@ export function ProductCreationPage({
     variants.find((item) => item.id === draft.selectedVariantId && !item.archived) ||
     variants.find((item) => !item.archived) ||
     seedVariant(draft);
+  const jumped = useRef(false);
+  useEffect(() => {
+    if (
+      !exchangeVariant ||
+      jumped.current ||
+      tab !== "channels" ||
+      variant.serverId !== exchangeVariant ||
+      !remoteLoaded
+    )
+      return;
+    const section = document.getElementById("exchange-status");
+    if (section) {
+      jumped.current = true;
+      section.focus({ preventScroll: true });
+      section.scrollIntoView({ block: "center" });
+    }
+  }, [exchangeVariant, variant.serverId, channelStatuses, tab, remoteLoaded]);
   const content = editorContent(draft, variant);
   const editDraft = (patch: Partial<ProductCreationDraft>) =>
     update({ ...patch, hasUserChanges: true });
@@ -1216,9 +1237,16 @@ export function ProductCreationPage({
         channelCount > galleryLimits[channel]
       );
     })
-    .map(
-      (channel) =>
-        `Для ${photoChannelNames[channel]} оставьте не более ${galleryLimits[channel]} фото. Сейчас в списке ${channelCount}.`,
+    .map((channel) =>
+      links[channel] &&
+      links[channel] !== "!ambiguous" &&
+      !variant.photoOrderEdited &&
+      !variant.photoCoverEdits?.[channel] &&
+      !variant.marketplace[channel].replaceLink &&
+      !variant.marketplace[channel].staleLinkId &&
+      !!variant.photoOrder
+        ? `${photoChannelNames[channel]} · лимит ${galleryLimits[channel]} фото. При правке текста или цены галерея останется прежней.`
+        : `Для ${photoChannelNames[channel]} оставьте не более ${galleryLimits[channel]} фото. Сейчас в списке ${channelCount}.`,
     )
     .join(" ");
   const displayedCovers = displayedPhotoCovers(variant.photoCovers, order, sources);
@@ -1902,6 +1930,17 @@ export function ProductCreationPage({
           !!row.photoOrder &&
           photoChannels.some((channel) => {
             const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
+            // The commit preserves an existing marketplace gallery on a text-only edit.
+            // Requiring a fresh remote image here would block the unrelated edit.
+            if (
+              channel !== "flowwow" &&
+              links[channel] &&
+              links[channel] !== "!ambiguous" &&
+              !ch?.replaceLink &&
+              !row.marketplace[channel].staleLinkId &&
+              !row.photoCoverEdits?.[channel]
+            )
+              return false;
             return (
               !ch?.gallery &&
               !ch?.publicationPaused &&
@@ -3546,7 +3585,12 @@ export function ProductCreationPage({
               </fieldset>
               {variant.serverId &&
                 channelStatuses.some((row) => row.variantId === variant.serverId) && (
-                  <section className="editor-exchange" aria-label="Обмен по площадкам">
+                  <section
+                    id="exchange-status"
+                    tabIndex={-1}
+                    className="editor-exchange"
+                    aria-label="Обмен по площадкам"
+                  >
                     <strong>Обмен по площадкам</strong>
                     <span className="editor-secondary">
                       Остаток на сайте ·{" "}
@@ -3589,6 +3633,8 @@ export function ProductCreationPage({
                           "blocked",
                           "price-only",
                         ].includes(status.status);
+                        const hint = issue ? exchangeHelp(status.message) : "";
+                        const waiting = waitingStock(status);
                         return (
                           <div key={channel} className="editor-exchange-row">
                             <p role="status" className="editor-secondary">
@@ -3603,167 +3649,52 @@ export function ProductCreationPage({
                                 : status.externalIds?.productId && (
                                     <> · ID {status.externalIds.productId}</>
                                   )}
+                              {hint && <span className="exchange-help">{hint}</span>}
                               {canManage &&
                                 publicationMode === "live" &&
-                                ((status.canRetryRead &&
-                                  (status.channel === "flowwow" ||
-                                    status.channel === "saby" ||
-                                    status.channel === "wb" ||
-                                    status.channel === "ozon")) ||
-                                  (status.channel === "saby" &&
-                                    (status.status === "needs_attention" ||
-                                      (status.status === "failed" && status.stage === "hydrate")) &&
-                                    status.externalIds?.productId &&
-                                    status.externalIds.productId ===
-                                      sabyLinks[String(status.variantId)]?.id) ||
-                                  (status.channel === "wb" &&
-                                    status.status === "failed" &&
-                                    linkedMarketplaces.wb &&
-                                    status.externalIds?.productId === linkedMarketplaces.wb) ||
-                                  (status.channel === "ozon" &&
-                                    (status.status === "failed" ||
-                                      status.status === "needs_attention") &&
-                                    linkedMarketplaces.ozon &&
-                                    (status.externalIds?.offerId === linkedMarketplaces.ozon ||
-                                      (!status.externalIds?.offerId &&
-                                        status.message ===
-                                          "для ozon допустимо максимум 15 фото")))) && (
-                                  <>
-                                    {" "}
-                                    <button
-                                      type="button"
-                                      className="admin-action"
-                                      disabled={retryingPublication || saving}
-                                      onClick={() =>
-                                        void retryPublication(status.variantId, status.channel)
-                                      }
-                                    >
-                                      {status.channel === "wb" &&
-                                      status.canRetryRead &&
-                                      status.stage === "media"
-                                        ? "Проверить фото без отправки"
-                                        : status.channel === "saby"
-                                          ? "Повторить обмен с СБИС"
-                                          : status.channel === "flowwow" &&
-                                              (status.stage === "gallery-conflict" ||
-                                                status.stage === "flowwow-retry-saved-gallery" ||
-                                                status.stage === "flowwow-retry-observed-gallery")
-                                            ? "Повторить обновление Flowwow"
-                                            : "Повторить проверку"}
-                                    </button>
-                                  </>
+                                (issue ||
+                                  status.canRetryRead ||
+                                  status.canCheckCurrent ||
+                                  status.canRestorePhotoOrder) && (
+                                  <Suspense fallback={null}>
+                                    <ExchangeActions
+                                      status={status}
+                                      sabyId={sabyLinks[String(status.variantId)]?.id}
+                                      linkedMarketplaces={linkedMarketplaces}
+                                      retryingPublication={retryingPublication}
+                                      saving={saving}
+                                      retryPublication={retryPublication}
+                                      observedFlowwowOrder={observedFlowwowOrder}
+                                      setObservedFlowwowOrder={setObservedFlowwowOrder}
+                                    />
+                                  </Suspense>
                                 )}
-                              {canManage &&
-                                publicationMode === "live" &&
-                                status.channel === "flowwow" &&
-                                status.canRestorePhotoOrder && (
-                                  <>
-                                    {" "}
+                              {publicationRetryError?.channel === status.channel &&
+                                publicationRetryError.variantId === status.variantId && (
+                                  <span role="alert" className="exchange-help">
+                                    {publicationRetryError.message}{" "}
                                     <button
                                       type="button"
                                       className="admin-action"
                                       disabled={saving || retryingPublication}
-                                      onClick={() =>
-                                        void retryPublication(
-                                          status.variantId,
-                                          "flowwow",
-                                          "restore-photo-order",
-                                        )
-                                      }
+                                      onClick={() => {
+                                        setPublicationRetryError(undefined);
+                                        setPublicationRevision((v) => v + 1);
+                                      }}
                                     >
-                                      Восстановить порядок фото Flowwow
+                                      Обновить статус
                                     </button>
-                                  </>
-                                )}
-                              {canManage &&
-                                publicationMode === "live" &&
-                                status.channel === "flowwow" &&
-                                status.stage === "gallery-conflict" &&
-                                (status.message.startsWith(
-                                  "Не удалось подтвердить текущую обложку Flowwow.",
-                                ) ||
-                                  status.message.startsWith(
-                                    "Галерея Flowwow изменилась. Скопируйте",
-                                  )) && (
-                                  <span>
-                                    <label>
-                                      Фото в кабинете Flowwow (с обложки, по одной ссылке на строку)
-                                      <textarea
-                                        rows={2}
-                                        value={observedFlowwowOrder[status.variantId] || ""}
-                                        onChange={(event) =>
-                                          setObservedFlowwowOrder({
-                                            ...observedFlowwowOrder,
-                                            [status.variantId]: event.currentTarget.value,
-                                          })
-                                        }
-                                      />
-                                    </label>
-                                    <button
-                                      type="button"
-                                      className="admin-action"
-                                      disabled={
-                                        saving ||
-                                        retryingPublication ||
-                                        !observedFlowwowOrder[status.variantId]?.trim()
-                                      }
-                                      onClick={() =>
-                                        void retryPublication(
-                                          status.variantId,
-                                          "flowwow",
-                                          "confirm-current-flowwow-gallery",
-                                          observedFlowwowOrder[status.variantId]
-                                            .trim()
-                                            .split(/\s+/),
-                                        )
-                                      }
+                                    <span
+                                      className="exchange-diagnostic"
+                                      title={publicationRetryError.details}
                                     >
-                                      Сохранить текущие фото и повторить обмен Flowwow
-                                    </button>
+                                      {
+                                        publicationRetryError.details.match(
+                                          /Код запроса: [\w-]+/,
+                                        )?.[0]
+                                      }
+                                    </span>
                                   </span>
-                                )}
-                              {canManage &&
-                                publicationMode === "live" &&
-                                status.channel === "ozon" &&
-                                status.status === "needs_attention" &&
-                                status.stage === "update" &&
-                                status.message.startsWith("Ozon: после объединения получится ") && (
-                                  <button
-                                    type="button"
-                                    className="admin-action"
-                                    disabled={saving || retryingPublication}
-                                    onClick={() =>
-                                      void retryPublication(
-                                        status.variantId,
-                                        "ozon",
-                                        "select-ozon-photos",
-                                      )
-                                    }
-                                  >
-                                    Сохранить галерею Ozon и заполнить свободные места
-                                  </button>
-                                )}
-                              {canManage &&
-                                publicationMode === "live" &&
-                                status.canCheckCurrent && (
-                                  <button
-                                    type="button"
-                                    className="admin-action"
-                                    disabled={retryingPublication || saving}
-                                    onClick={() =>
-                                      void retryPublication(
-                                        status.variantId,
-                                        status.channel,
-                                        "verify-current-gallery",
-                                      )
-                                    }
-                                  >
-                                    Сверить без замены фото
-                                  </button>
-                                )}
-                              {publicationRetryError?.channel === status.channel &&
-                                publicationRetryError.variantId === status.variantId && (
-                                  <span role="alert"> {publicationRetryError.message}</span>
                                 )}
                               {check?.status === "needs_attention" &&
                                 canManage &&
@@ -3787,26 +3718,43 @@ export function ProductCreationPage({
                                 )}{" "}
                             </p>
                             <span className={issue ? "editor-exchange-issue" : undefined}>
-                              {["synced", "created", "published"].includes(status.status)
-                                ? "Сохранено"
-                                : issue
-                                  ? "Требуется действие"
-                                  : status.status === "processing"
-                                    ? "Обновляется"
-                                    : status.status === "linked"
-                                      ? "Связано"
-                                      : status.status === "cancelled"
-                                        ? "Отменено"
-                                        : "Ожидает"}
+                              {waiting
+                                ? "Ждём остаток"
+                                : status.status === "cancelled" &&
+                                    status.message.includes("приостановлена")
+                                  ? "Приостановлено"
+                                  : ["synced", "created", "published"].includes(status.status)
+                                    ? "Сохранено"
+                                    : issue
+                                      ? "Требуется действие"
+                                      : status.status === "processing"
+                                        ? "Обновляется"
+                                        : status.status === "linked"
+                                          ? "Связано"
+                                          : status.status === "cancelled"
+                                            ? "Отменено"
+                                            : "Ожидает"}
                             </span>
                             <span>
                               {check?.status === "matches"
                                 ? "Цена подтверждена"
                                 : check?.status === "queued"
-                                  ? "Проверяем цену"
+                                  ? waiting
+                                    ? "Цена ждёт поступления"
+                                    : issue
+                                      ? "Цена в очереди"
+                                      : "Проверяем цену"
                                   : check
                                     ? "Сверить цену"
                                     : "Цена —"}
+                              {check?.sellerMinor != null &&
+                                check.targetMinor != null &&
+                                check.sellerMinor !== check.targetMinor && (
+                                  <span className="exchange-help">
+                                    У продавца {money.format(check.sellerMinor / 100)} · по расчёту{" "}
+                                    {money.format(check.targetMinor / 100)}
+                                  </span>
+                                )}
                             </span>
                             <span>
                               {card

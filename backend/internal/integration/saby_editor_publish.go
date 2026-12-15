@@ -45,6 +45,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 	result := func(status, message string) (ce.Result, error) {
 		return ce.Result{Progress: s, Status: status, Message: message}, nil
 	}
+	if ce.SabyArchivePaused(ch, r.VariantID) {
+		return result("cancelled", ce.SabyArchiveMessage)
+	}
 	if ch != "saby" || p == nil || !p.Client.Configured() {
 		return ce.Result{}, errors.New("Подключение публикации СБИС не настроено")
 	}
@@ -438,7 +441,15 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// explicitly approved price lane. Never replay or rewrite that Update.
 		content := native
 		content.BasePriceIncluded = false
-		err = p.verifySabyEditorFields(card, r, content)
+		currentOrder := ce.SabySiteOrder(r, s.IDs, s.CheckSitePhotos)
+		if currentOrder {
+			err = p.verifySabyEditorContent(card, r, content)
+			if err == nil {
+				err = p.sabyComparePhotoPositions(ctx, card, s.CheckSitePhotos, nil, true)
+			}
+		} else {
+			err = p.verifySabyEditorFields(card, r, content)
+		}
 		if errors.Is(err, errSabyPhotoOrder) && s.Checks >= 3 && r.Channel.Gallery != nil && native.Gallery != nil &&
 			native.Gallery.Order != nil && len(*native.Gallery.Order) == len(r.Images) && len(native.ImageIDs) == len(r.Images) && len(r.Images) > 0 {
 			err = p.sabyPhotoPositions(ctx, card, r.Images, native.ImageIDs)
@@ -491,7 +502,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			}
 		}
 		s.IDs.Barcode = sabyConfirmedBarcode(r)
-		if native.Gallery == nil || native.Gallery.changed() {
+		if currentOrder {
+			s.IDs.ImageCount = len(s.CheckSitePhotos)
+		} else if native.Gallery == nil || native.Gallery.changed() {
 			s.IDs.ImageCount = len(native.ImageIDs)
 		}
 		s.Stage = "done"

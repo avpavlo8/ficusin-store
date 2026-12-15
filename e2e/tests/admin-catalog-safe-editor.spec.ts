@@ -2431,3 +2431,44 @@ test('@desktop @phone bundle switch, rounded price and component removal', async
   await expect(toggle).not.toBeChecked();
   await expect(search).toHaveCount(0);
 });
+
+test('@desktop @phone ошибка обмена открывает нужный размер, обновление статуса не отправляет товар',async({page})=>{
+ const f=await fixture(page);
+ const error={variantId:11,variant:'D17',channel:'wb',message:'В карточке 8 фото, ожидалось 10.'};
+ await page.route('**/api/v1/admin/products/exchange-status',r=>r.fulfill({json:{products:[{productId:1,pending:true,errors:[error]}]}}));
+ await page.route('**/api/v1/admin/products/1/editor-plan',r=>r.fulfill({json:{config:{variants:[]},links:{11:{wb:'943'}},articles:{},barcodes:{},publicationMode:'live',publications:[{...error,status:'needs_attention',canRetryRead:true,externalIds:{productId:'943'}}]}}));
+ let retries=0;
+ await page.route('**/api/v1/admin/products/1/editor-publications/wb/retry',r=>{retries++;return r.fulfill({status:400,json:{error:'Не удалось выполнить операцию'}})});
+ await open(page);
+ await page.getByRole('button',{name:'Ошибка обмена: '+f.products[0].name}).click();
+ await page.locator('.catalog-error-detail:visible').getByRole('button',{name:'Открыть обмен'}).click();
+ const e=page.locator('.editor-page');
+ await expect(e.getByRole('button',{name:/^D17/})).toHaveAttribute('aria-pressed','true');
+ const region=e.getByRole('region',{name:'Обмен по площадкам'});
+ await expect(region).toContainText('обложку');
+ await region.getByRole('button',{name:'Повторить проверку'}).click();
+ await expect(region.getByRole('alert')).toContainText('привязку');
+ await region.getByRole('button',{name:'Обновить статус'}).click();
+ await expect(region.getByRole('alert')).toHaveCount(0);
+ expect(retries).toBe(1);
+ expect(f.mutations).toHaveLength(0);
+});
+
+test('@desktop @phone правка описания не зависит от доступности галереи связанной WB',async({page})=>{
+ const f=await fixture(page,{variantGalleryPhoto:true});
+ const media=f.media.find(row=>row.variantId===10)!;
+ const blank={enabled:false,mode:'create',existingId:'',category:{id:'',name:''}};
+ const wb={...blank,mode:'link',existingId:'716',article:'891-D11',category:{id:'6627',name:'Комнатные растения'}};
+ const plan={variants:[{variantId:10,photoOrder:[{url:media.url,marketplaceOnly:false}],marketplace:{article:"",name:"",description:"",brand:"",model:"",tnved:"",units:1,ozon:blank,wb}}]};
+ await page.route('**/api/v1/admin/products/1/editor-plan',route=>route.fulfill({json:{config:plan,links:{10:{wb:'716'}},articles:{10:{wb:wb.article}},barcodes:{},publicationMode:'live',publications:[]}}));
+ await page.route('**/api/v1/admin/products/1/marketplace-gallery?*',route=>route.fulfill({json:{cards:{},errors:{wb:'Фото временно недоступны'}}}));
+ await open(page);
+ const e=await edit(page);
+ await expect(e.locator('#product-media')).toContainText('Фото временно недоступны');
+ await e.getByRole('textbox',{name:'О растении',exact:true}).fill('Новый текст без замены фотографий');
+ await e.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(e).toHaveCount(0);
+ const commits=f.mutations.filter(m=>m.path.endsWith('/editor-commit'));
+ expect(commits).toHaveLength(1);
+ expect(commits[0].body.config.variants.find((v:any)=>v.variantId===10).preserveGalleries).toContain('wb');
+});

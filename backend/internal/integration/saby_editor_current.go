@@ -89,7 +89,12 @@ func (p *SabyEditorPublisher) verifySabyCurrent(ctx context.Context, id int64, c
 	if base, err := card.scalarString("NameBase"); err != nil || ce.SabyReadbackName(base) != ce.SabyReadbackName(r.Name) {
 		return stop(fmt.Errorf("базовое название «%.120s», ожидалось «%.120s»", base, r.Name))
 	}
-	if err := p.sabyPhotoPositions(ctx, card, r.Images, nil); err != nil {
+	wanted := r.Images
+	currentOrder := s.Stage == "verify" && ce.SabySiteOrder(r, s.IDs, s.CheckSitePhotos)
+	if currentOrder {
+		wanted = s.CheckSitePhotos
+	}
+	if err := p.sabyComparePhotoPositions(ctx, card, wanted, nil, currentOrder); err != nil {
 		return stop(err)
 	}
 	status := "synced"

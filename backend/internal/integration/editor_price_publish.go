@@ -55,6 +55,9 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 	result := func(status, message string) (ce.Result, error) {
 		return ce.Result{Progress: s, Status: status, Message: message}, nil
 	}
+	if ce.SabyArchivePaused(ch, r.VariantID) {
+		return result("superseded", ce.SabyArchiveMessage)
+	}
 	if p == nil || r.Action != "price" || r.Price == nil || r.Price.TargetID == "" || r.Price.PriceMinor <= 0 {
 		return ce.Result{}, errors.New("Нет подтверждённой цены или существующей связи площадки")
 	}

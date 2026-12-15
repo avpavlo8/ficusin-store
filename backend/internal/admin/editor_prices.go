@@ -130,6 +130,9 @@ func stageEditorPriceProposals(ctx context.Context, tx pgx.Tx, actor Actor, vari
 
 // Draft creation never approves or sends a price, even when live publishing is enabled.
 func stageEditorPrice(ctx context.Context, tx pgx.Tx, actor Actor, product, variant int64, channel, target string, site, price int64, compare *int64, origin string) error {
+	if ce.SabyArchivePaused(channel, variant) {
+		return nil
+	}
 	if target == "" || price <= 0 {
 		return nil
 	}
@@ -207,6 +210,11 @@ func (r *PostgresRepository) editorPriceRows(ctx context.Context, product, id in
 		if err = json.Unmarshal(x.raw, &req); err != nil {
 			return nil, err
 		}
+		if ce.SabyArchivePaused(x.p.Channel, x.p.VariantID) {
+			x.p.BlockReason = ce.SabyArchiveMessage
+			out = append(out, x.p)
+			continue
+		}
 		reason, e := ce.PriceSnapshotCurrent(ctx, r.pool, req, x.p.Channel, r.editorPublicationMode, x.origin)
 		if e != nil {
 			return nil, e
@@ -273,6 +281,9 @@ func (r *PostgresRepository) queueEditorPrice(ctx context.Context, a Actor, prod
 	var progress ce.Progress
 	if err = tx.QueryRow(ctx, "SELECT payload,channel,status,fingerprint,encode(sha256(convert_to(payload::text,'UTF8')),'hex'),price_origin,target_id,progress,execution_mode FROM catalog_editor_price_publications WHERE id=$1 FOR UPDATE", id).Scan(&raw, &channel, &status, &hash, &currentHash, &origin, &target, &progress, &storedMode); err != nil {
 		return EditorPricePublication{}, err
+	}
+	if ce.SabyArchivePaused(channel, variant) {
+		return EditorPricePublication{}, fmt.Errorf("%w: %s", ErrInvalidInput, ce.SabyArchiveMessage)
 	}
 	if mode == "live" && r.priceChannelsConfigured != nil && !r.priceChannelsConfigured[channel] {
 		return EditorPricePublication{}, ErrPriceChannelUnavailable

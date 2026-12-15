@@ -1746,3 +1746,12 @@
     grid-template-columns: 1fr;
   }
 }
+.exchange-help,
+.exchange-diagnostic {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.45;
+}
+.exchange-diagnostic {
+  font-size: 12px;
+}

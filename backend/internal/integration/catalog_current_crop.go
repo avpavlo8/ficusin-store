@@ -11,6 +11,10 @@ import (
 // adjust contrast. Only the read-only gallery check may use this evidence.
 // Never feed the search results into omission, deletion or replacement.
 func currentShiftedCrop(ctx context.Context, source catalogPhotoSample, candidates []catalogPhotoSample, portrait bool) (int, bool) {
+	return currentCropProof(ctx, source, candidates, portrait, false)
+}
+
+func currentCropProof(ctx context.Context, source catalogPhotoSample, candidates []catalogPhotoSample, portrait, wb bool) (int, bool) {
 	if source.readCrop == nil {
 		return 0, false
 	}
@@ -38,6 +42,8 @@ func currentShiftedCrop(ctx context.Context, source catalogPhotoSample, candidat
 	if portrait {
 		scales = append(scales, 94, 92, 90)
 	}
+	best, at := .995, -1
+	var coarse image.Rectangle
 	for _, scale := range scales {
 		w, h := (maxW*scale+50)/100, (maxH*scale+50)/100
 		cx, cy := (b.Dx()-w)/2, (b.Dy()-h)/2
@@ -51,9 +57,21 @@ func currentShiftedCrop(ctx context.Context, source catalogPhotoSample, candidat
 					if wbContrastMatch(probe, candidates[n]) {
 						return n, true
 					}
+					if wb {
+						score, ok := wbCurrentBalance(probe, candidates[n])
+						if ok {
+							return n, true
+						}
+						if score > best {
+							best, at, coarse = score, n, image.Rect(x, y, x+w, y+h)
+						}
+					}
 				}
 			}
 		}
+	}
+	if at >= 0 && source.wbDetail != nil && ctx.Err() == nil && wbRefineCurrentCrop(source.wbDetail, coarse, candidates[at]) {
+		return at, true
 	}
 	return 0, false
 }

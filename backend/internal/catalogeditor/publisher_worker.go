@@ -123,6 +123,13 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e != nil {
 		return e
 	}
+	if mode == "live" && SabyArchivePaused(channel, variant) {
+		if _, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='cancelled',message=$2,lease_until=NULL,updated_at=NOW()
+			WHERE variant_id=$1 AND channel='saby' AND execution_mode='live'`, variant, SabyArchiveMessage); e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
+	}
 	var priceBusy bool
 	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND execution_mode=$2 AND channel=$3 AND status IN('queued','processing','needs_attention') AND (COALESCE(payload#>>'{price,afterContent}','false')<>'true' OR status='processing' OR progress->>'stage'='price-verify'))`, variant, mode, channel).Scan(&priceBusy); e != nil {
 		return e
@@ -140,6 +147,16 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
+	}
+	wbPlanRead := channel == "wb" && progress.Stage == CurrentGalleryCheck && progress.WBPlanStamp != ""
+	if wbPlanRead {
+		stamp, current, err := WBPlanSnapshot(ctx, tx, request.ProductID, variant, mode, progress.IDs)
+		if err != nil {
+			return err
+		}
+		if stamp == progress.WBPlanStamp {
+			progress.CurrentWBPlan = current
+		}
 	}
 	ozonPlanRead := channel == "ozon" && progress.Stage == OzonPlanRead
 	if ozonPlanRead {
@@ -468,6 +485,9 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if currentProduct != product {
 		return errors.New("publication variant changed product during completion")
+	}
+	if wbPlanRead {
+		return finishWBPlanCheck(ctx, tx, variant, product, mode, attempts, progress, result)
 	}
 	if ozonPlanRead {
 		return finishOzonPlanRead(ctx, tx, variant, mode, attempts, request, progress, result)

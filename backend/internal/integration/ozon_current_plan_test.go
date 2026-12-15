@@ -24,7 +24,9 @@ func TestOzonReadLatestPlanWithoutImport(t *testing.T) {
 			t.Fatal(err)
 		}
 		name, description := h.CatalogContent()
-		plan := &ce.OzonComparison{Name: name, Article: id, Description: description}
+		r.Channel.Article = &id
+		r.Packaging = h.Packaging
+		plan := &ce.OzonComparison{Name: name, Article: id, Description: description, Target: ids, Expected: r}
 		old := "старый текст"
 		if task == 0 {
 			h.Channel.Name = &old
@@ -48,13 +50,23 @@ func TestOzonReadLatestPlanWithoutImport(t *testing.T) {
 				t.Fatalf("expected %s, got %+v %v", expected, res, err)
 			}
 		}
+		s.IDs.OfferID = "expired-offer"
+		r.ExistingID = "expired-offer"
+		h.ExistingID = "expired-offer"
 		check("synced")
-		h.Packaging.Width++
+		pending := plan.Expected
+		pending.Images = ids.Gallery.Photos
+		plan.Pending = &pending
+		check("synced")
+		pending.Channel.Name = &old
 		check("needs_attention")
-		h.Packaging.Width--
-		s.IDs.SKU = "unrelated"
+		plan.Pending = nil
+		plan.Expected.Packaging.Width++
 		check("needs_attention")
-		s.IDs = ids
+		plan.Expected.Packaging.Width--
+		plan.Target.SKU = "unrelated"
+		check("needs_attention")
+		plan.Target = ids
 		s.CurrentOzonPlan = nil
 		check("needs_attention")
 		s.CurrentOzonPlan = plan

@@ -46,6 +46,12 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	if e = tx.QueryRow(ctx, `SELECT id FROM product_variants WHERE id=$1 AND product_id=$2 FOR UPDATE`, variantID, productID).Scan(&id); e != nil {
 		return ErrInvalidInput
 	}
+	if ce.SabyArchivePaused(channel, variantID) && r.editorPublicationMode == "live" {
+		if e = pauseArchivedSaby(ctx, tx, actor, productID, variantID); e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
+	}
 	if e = ce.GuardContentPriceConflict(ctx, tx, variantID, r.editorPublicationMode); e != nil {
 		if selectOzonPhotos && errors.Is(e, ce.ErrPricePublicationBusy) {
 			return ErrOzonPriceBusy
@@ -227,10 +233,10 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	}
 	if channel == "ozon" && (progress.Stage == ce.OzonPlanRead || status == "needs_attention" && (progress.Stage == "update" && progress.TaskID == 0 && strings.HasPrefix(message, "В Ozon больше 15 фото. Изменения (название, характеристика №9024)") ||
 		progress.Stage == ce.OzonImportSkipped && progress.TaskID > 0 && strings.HasPrefix(message, "Ozon не подтвердил изменения (описание, характеристика №4191)"))) {
-		var request ce.Request
-		if mode != r.editorPublicationMode || mode == "disabled" || pending || json.Unmarshal(payload, &request) != nil ||
-			request.ProductID != productID || request.VariantID != variantID || !ce.CanReadOzonPlan(request, progress) {
-			return ErrInvalidInput
+		// A read-only check resolves its destination from the locked current
+		// link. A stale request or a waiting edit is not itself a destination.
+		if mode != r.editorPublicationMode || mode == "disabled" || progress.ReapplyPayload || progress.Ambiguous {
+			return fmt.Errorf("%w: проверьте режим и результат предыдущей отправки Ozon", ErrInvalidInput)
 		}
 		progress.Stage = ce.OzonPlanRead
 	}
@@ -295,6 +301,33 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		}
 		if request.Action != "update" || request.ExistingID == "" || request.ExistingID != links[channel] {
 			return fmt.Errorf("%w: проверьте связь с карточкой Ozon перед повторной отправкой", ErrInvalidInput)
+		}
+	}
+	if channel == "saby" && mode == "live" && mode == r.editorPublicationMode && progress.Stage == "verify" {
+		progress.CheckSitePhotos = nil
+		var request ce.Request
+		if ce.DecodePublicationRequest("saby", payload, &request) == nil && request.ProductID == productID && request.VariantID == variantID && len(request.Images) > 1 {
+			images, err := editorSitePhotos(ctx, tx, productID, variantID, r.editorSiteURL, 0)
+			if err != nil {
+				return err
+			}
+			if ce.SabySiteOrder(request, progress.IDs, images) && validateEditorPhotoURLs(images) == nil {
+				var matches bool
+				photos, _ := json.Marshal(images)
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_editor_publications j
+					JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
+					JOIN product_variants v ON v.id=j.variant_id
+					WHERE j.variant_id=$1 AND j.channel='saby' AND j.execution_mode='live'
+					AND v.saby_id=$2 AND l.remote_id=$2 AND l.offer_id=$3
+					AND (j.pending_payload IS NULL OR (j.pending_payload->>'action'='update'
+					AND j.pending_payload->>'existingId'=$2 AND j.pending_payload->'images'=$4::jsonb)))`,
+					variantID, progress.IDs.ProductID, progress.IDs.OfferID, photos).Scan(&matches); err != nil {
+					return err
+				}
+				if matches {
+					progress.CheckSitePhotos = images
+				}
+			}
 		}
 	}
 	if channel == "saby" && status == "needs_attention" && progress.Stage == "media-unknown" {

@@ -34,6 +34,9 @@ var ErrPricePublicationBusy = errors.New("сначала дождитесь за
 // first write. After a write has started, workers reconcile its saved receipt
 // even if the local price or link has since changed.
 func PriceSnapshotCurrent(ctx context.Context, q PriceQuery, r Request, channel, mode, origin string) (string, error) {
+	if SabyArchivePaused(channel, r.VariantID) {
+		return SabyArchiveMessage, nil
+	}
 	if r.Price == nil || r.Price.TargetID == "" || r.Price.PriceMinor <= 0 {
 		return "Нет точной цены или идентификатора канала", nil
 	}
