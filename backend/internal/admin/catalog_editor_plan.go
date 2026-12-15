@@ -369,7 +369,11 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			if v.PhotoOrder != nil && !ch.Enabled {
 				continue
 			}
+			hadSavedOzonGallery := channel == "ozon" && ch.Gallery != nil && len(*ch.Gallery) > 0
 			ch.Gallery = v.publicationGallery(channel, ch)
+			if hadSavedOzonGallery && ch.Gallery != nil && len(*ch.Gallery) == 0 {
+				continue
+			}
 			if channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder != nil && ch.Gallery != nil && len(*ch.Gallery) == 0 {
 				// The shared product cover is resolved inside the save transaction.
 				continue

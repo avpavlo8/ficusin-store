@@ -625,7 +625,7 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		if !ce.CanCheckOzonModeration(r, s) {
 			return ce.Result{Progress: s, Status: "needs_attention", Message: "Проверьте привязку отклонённой карточки Ozon."}, nil
 		}
-		return p.verifyEditorGalleryOnSave(ctx, ch, *s.UpdateRequest, s)
+		return p.verifyOzonModeration(ctx, s)
 	}
 	if s.Stage == "verify-gallery-on-save" {
 		return p.verifyEditorGalleryOnSave(ctx, ch, r, s)

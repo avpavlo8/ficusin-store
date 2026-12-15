@@ -93,6 +93,21 @@ func TestOzonModerationReadback(t *testing.T) {
 			t.Fatalf("expected %s, got %+v %v", test.status, res, err)
 		}
 	}
+	// Seller removed exactly the prohibited slide. Original receipt stays intact.
+	h.Images = append(slices.Clone(h.Images), "https://s3.twcstorage.ru/ficusin-photos/products/c8b64259dfa17db4-large.jpg")
+	h.Channel.Gallery = &h.Images
+	count := len(h.Images)
+	s.PhotoWrite, s.PhotoCount = h.Images, &count
+	verified, verifyErr := p.Advance(t.Context(), "ozon", r, s)
+	if verifyErr != nil || verified.Status != "synced" || len(verified.Progress.PhotoWrite) != count || *verified.Progress.PhotoCount != count {
+		t.Fatal("failed to reconcile approved gallery", verified, verifyErr)
+	}
+	h.Images[0], h.Images[1] = h.Images[1], h.Images[0]
+	verified, verifyErr = p.Advance(t.Context(), "ozon", r, s)
+	if verifyErr != nil || verified.Status != "needs_attention" {
+		t.Fatal("accepted a different seller cover", verified, verifyErr)
+	}
+	h.Images[0], h.Images[1] = h.Images[1], h.Images[0]
 	h.Packaging.Height++
 	res, err := p.Advance(t.Context(), "ozon", r, s)
 	if err != nil || res.Status != "needs_attention" {
