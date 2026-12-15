@@ -22,15 +22,15 @@ func (r *PostgresRepository) RunMarketplacePriceChecks(ctx context.Context, chan
 	if r.editorPriceReader == nil || (r.editorPublicationMode != "mock" && (r.editorPublicationMode != "live" || !r.priceChannelsConfigured[channel])) {
 		return
 	}
-	// On restart, recheck blocked formula jobs once using the regular rate-limited reader.
+	// On restart, recheck blocked price jobs once using the regular rate-limited reader.
 	if channel == "wb" || channel == "ozon" {
 		if _, err := r.pool.Exec(ctx, `UPDATE marketplace_price_checks c SET due_at=now()
  WHERE c.channel=$1 AND c.due_at>now() AND c.last_checked_at < now()-interval '2 minutes'
  AND EXISTS(SELECT 1 FROM catalog_editor_price_publications j
  WHERE j.variant_id=c.variant_id AND j.channel=c.channel AND j.execution_mode=$2
- AND j.status IN ('failed','needs_attention') AND j.price_origin='formula' AND j.approved_at IS NOT NULL
+ AND j.status IN ('failed','needs_attention') AND j.approved_at IS NOT NULL
  AND j.progress->>'stage' IN ('price-verify','price-rejected')
- AND j.id=(SELECT max(id) FROM catalog_editor_price_publications WHERE variant_id=c.variant_id AND channel=c.channel AND execution_mode=$2 AND approved_at IS NOT NULL))`, channel, r.editorPublicationMode); err != nil {
+ AND (j.status='needs_attention' OR j.id=(SELECT max(id) FROM catalog_editor_price_publications WHERE variant_id=c.variant_id AND channel=c.channel AND execution_mode=$2 AND approved_at IS NOT NULL)))`, channel, r.editorPublicationMode); err != nil {
 			logger.Warn("recheck blocked seller prices", "channel", channel, "error", err)
 		}
 	}
@@ -149,7 +149,7 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 			if complete && !f.SellerProtection {
 				// This is an independent scheduled read. Never retry the old request.
 				// The fresh command and closing the mismatch commit atomically.
-				if err := retirePriceMismatch(ctx, tx, r.editorPublicationMode, channel, f.Target, id, product, "Заменено текущим расчётом сайта после повторного чтения площадки"); err != nil {
+				if err := retirePriceMismatch(ctx, tx, r.editorPublicationMode, channel, f.Target, id, product); err != nil {
 					return err
 				}
 			}
@@ -189,7 +189,16 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 					return err
 				}
 			}
-			return retirePriceMismatch(ctx, tx, r.editorPublicationMode, channel, f.Target, id, product, "Площадка подтвердила текущую цену и скидку сайта. Предыдущий расчёт устарел.")
+			// A full match is read-only. An earlier explicit WB price no longer
+			// applies once the variant uses the current automatic formula.
+			// Preserve the original receipt, including its message and origin.
+			_, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now()
+ WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND product_id=$5
+ AND status='needs_attention' AND approved_at IS NOT NULL AND updated_at < $6
+ AND progress->>'stage'='price-verify'
+ AND COALESCE(payload#>>'{price,sellerProtection}','false')='false'
+ AND message LIKE 'Площадка продолжает возвращать другую цену или скидку после отправки.%'`, r.editorPublicationMode, channel, f.Target, id, product, readStarted)
+			return err
 		})
 	}
 	return nil
@@ -199,13 +208,13 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 // a different tuple after 90 checks, followed by a fresh full seller read at
 // least an hour later, resolves that uncertainty for absolute formula prices.
 // The message distinguishes legacy mismatches from failed reads at check 90.
-func retirePriceMismatch(ctx context.Context, tx pgx.Tx, mode, channel, target string, variant, product int64, message string) error {
-	_, err := tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now(),message=$6
+func retirePriceMismatch(ctx context.Context, tx pgx.Tx, mode, channel, target string, variant, product int64) error {
+	_, err := tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now()
  WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND product_id=$5
  AND price_origin='formula' AND status='needs_attention' AND approved_at IS NOT NULL
  AND updated_at < now()-interval '1 hour' AND progress->>'stage'='price-verify'
  AND (progress->>'checks')::int >= 90
  AND COALESCE(payload#>>'{price,sellerProtection}','false')='false'
- AND message LIKE 'Площадка продолжает возвращать другую цену или скидку после отправки.%'`, mode, channel, target, variant, product, message)
+ AND message LIKE 'Площадка продолжает возвращать другую цену или скидку после отправки.%'`, mode, channel, target, variant, product)
 	return err
 }

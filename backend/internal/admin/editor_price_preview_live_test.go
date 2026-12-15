@@ -257,7 +257,7 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='queued'`, v).Scan(&current))
 		base, discount := procurement.WildberriesPriceFields(current.Price.PriceMinor, *current.Price.CompareAtMinor)
 		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: base * (100 - discount), WBBaseMinor: base * 100, WBDiscount: &discount, WBClubDiscount: &zero}}
-		exec(`UPDATE catalog_editor_price_publications SET status='needs_attention', updated_at=now()-interval '2 hours',
+		exec(`UPDATE catalog_editor_price_publications SET status='needs_attention', price_origin='explicit', updated_at=now()-interval '2 hours',
  message='Площадка продолжает возвращать другую цену или скидку после отправки.',
  progress='{"stage":"price-verify","checks":90}' WHERE channel='wb' AND variant_id=$1 AND status='queued'`, v)
 		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
