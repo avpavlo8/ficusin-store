@@ -235,7 +235,19 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if stuck != 1 {
 			t.Fatal("ambiguous request was retried")
 		}
-		exec(`UPDATE catalog_editor_price_publications SET progress=progress-'ambiguous' WHERE channel='wb' AND variant_id=$1`, v)
+		reader := repo.editorPriceReader
+		defer func() { repo.editorPriceReader = reader }()
+		zero := int64(0)
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: prices["wb"], WBBaseMinor: prices["wb"], WBDiscount: &zero, WBClubDiscount: &zero, WBClubMinor: prices["wb"]}}
+		exec(`UPDATE catalog_editor_price_publications SET message='Не удалось прочитать цену' WHERE channel='wb' AND variant_id=$1`, v)
+		if err := repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}); err == nil || !strings.Contains(err.Error(), "ещё проверяется") {
+			t.Fatalf("expected unresolved comparison, got %v", err)
+		}
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='needs_attention'`, v).Scan(&stuck))
+		if stuck != 1 {
+			t.Fatal("failed read permitted resubmission")
+		}
+		exec(`UPDATE catalog_editor_price_publications SET message='Площадка продолжает возвращать другую цену или скидку после отправки.' WHERE channel='wb' AND variant_id=$1`, v)
 		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
 		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='superseded'`, v).Scan(&stuck))
 		if stuck != 1 {
@@ -244,9 +256,7 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		var current ce.Request
 		must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='queued'`, v).Scan(&current))
 		base, discount := procurement.WildberriesPriceFields(current.Price.PriceMinor, *current.Price.CompareAtMinor)
-		reader := repo.editorPriceReader
-		defer func() { repo.editorPriceReader = reader }()
-		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: base * (100 - discount), WBBaseMinor: base * 100, WBDiscount: &discount}}
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: base * (100 - discount), WBBaseMinor: base * 100, WBDiscount: &discount, WBClubDiscount: &zero}}
 		exec(`UPDATE catalog_editor_price_publications SET status='needs_attention', updated_at=now()-interval '2 hours',
  message='Площадка продолжает возвращать другую цену или скидку после отправки.',
  progress='{"stage":"price-verify","checks":90}' WHERE channel='wb' AND variant_id=$1 AND status='queued'`, v)
@@ -261,14 +271,14 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if discount == otherDiscount {
 			otherDiscount, otherBase = 0, net
 		}
-		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: net, WBBaseMinor: otherBase, WBDiscount: &otherDiscount}}
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: net, WBBaseMinor: otherBase, WBDiscount: &otherDiscount, WBClubDiscount: &zero}}
 		var drift MarketplacePriceObservation
 		must(repo.checkMarketplacePrice(ctx, v, "wb", &drift))
 		if drift.Status != "queued" {
 			t.Fatal("reference price drift ignored")
 		}
 		exec(`UPDATE catalog_editor_price_publications SET status='failed',progress='{"stage":"price-rejected"}',message='WB отклонил загрузку' WHERE channel='wb' AND variant_id=$1 AND status='queued'`, v)
-		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: net, WBBaseMinor: base * 100, WBDiscount: &discount}}
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: net, WBBaseMinor: base * 100, WBDiscount: &discount, WBClubDiscount: &zero}}
 		var confirmed MarketplacePriceObservation
 		must(repo.checkMarketplacePrice(ctx, v, "wb", &confirmed))
 		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='superseded' AND message='WB отклонил загрузку'`, v).Scan(&stuck))
