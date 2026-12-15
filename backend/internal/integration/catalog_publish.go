@@ -108,6 +108,9 @@ func catalogAttributes(ch string, r ce.Request) ([]map[string]any, error) {
 func catalogAttributesForCard(ch string, r ce.Request, submission bool) ([]map[string]any, error) {
 	result := []map[string]any{}
 	name, description := catalogContent(r)
+	if submission && ch == "ozon" {
+		description = ozonDescriptionText(description)
+	}
 	for _, a := range r.Schema {
 		role := a.Role(ch)
 		if role == "description" && ch == "wb" && a.Mandatory() && description == "" && r.Action != "updating" {

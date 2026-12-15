@@ -125,6 +125,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				f.card["s"] = append(f.card["s"].([]any), map[string]any{"n": "Modifiers", "t": "Выборка"}, map[string]any{"n": "TypeCategory", "t": "Число целое"})
 				f.card["d"] = append(f.card["d"].([]any), modifiers, typ)
 			}
+			setSabyRecordField(f.card, "Name", sabyRecordField(data, "Name"))
 			setSabyRecordField(f.card, "IsDraft", true)
 			if f.lostCreate {
 				w.WriteHeader(500)

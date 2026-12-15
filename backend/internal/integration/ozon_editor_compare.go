@@ -92,3 +92,20 @@ func sameOzonAnnotation(a, b any) bool {
 	copy["value"] = right
 	return reflect.DeepEqual(copy, y[0])
 }
+
+// Ozon strips line breaks from the annotation without inserting spaces.
+// Only replace paragraph boundaries. Never join words or alter inline spaces.
+func ozonDescriptionText(s string) string {
+	lines := strings.FieldsFunc(s, func(r rune) bool { return r == '\r' || r == '\n' || r == '\u2028' || r == '\u2029' })
+	kept := lines[:0]
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func sameOzonDescription(a, b string) bool {
+	return ozonDescriptionText(a) == ozonDescriptionText(b)
+}

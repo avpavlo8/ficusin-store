@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -159,46 +160,79 @@ func sabyOrderedImageData(raw json.RawMessage, uploads []sabyEditorUploadedImage
 	return encoded, ids, err
 }
 
-// A temporary upload ID may be replaced during processing. A new ID is
-// acceptable only at its own position with the same photo and cover flag.
-// A permutation of known IDs is a real order conflict, even for similar photos.
-func (p *SabyEditorPublisher) sabyConfirmedOrderedPhotos(ctx context.Context, card *sabyEditorNativeRecord, n sabyEditorPublishState, wanted []string) bool {
-	if n.Gallery == nil || n.Gallery.Order == nil || len(*n.Gallery.Order) != len(wanted) || len(n.ImageIDs) != len(wanted) || len(wanted) == 0 {
-		return false
-	}
+// A newly assigned ID must match the unique photo at that exact position.
+// Known IDs in a different position still prove a reorder. With no trusted
+// IDs (a stale request), independently compare every image with the site.
+func (p *SabyEditorPublisher) sabyPhotoPositions(ctx context.Context, card *sabyEditorNativeRecord, wanted, known []string) error {
 	set, e := parseSabyEditorNativeRecordSet(card.value("ImageData"))
-	if e != nil || len(set.rows) != len(wanted) {
-		return false
+	if e != nil {
+		return errors.New("СБИС не вернул галерею для проверки")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	if len(set.rows) != len(wanted) {
+		return fmt.Errorf("В СБИС %d фото, в задании %d", len(set.rows), len(wanted))
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	matcher := newCatalogPhotoMatcher(p.ImageClient)
 	seen := map[string]bool{}
 	for i := range wanted {
-		var id, url string
-		var master bool
-		if json.Unmarshal(set.cell(i, "id"), &id) != nil || id == "" || seen[id] ||
-			string(set.cell(i, "isMaster")) == "null" || json.Unmarshal(set.cell(i, "isMaster"), &master) != nil || master != (i == 0) {
-			return false
+		var id string
+		var master *bool
+		if json.Unmarshal(set.cell(i, "id"), &id) != nil || id == "" || seen[id] {
+			return fmt.Errorf("СБИС не вернул уникальный идентификатор фото №%d", i+1)
 		}
 		seen[id] = true
-		if id == n.ImageIDs[i] {
+		if json.Unmarshal(set.cell(i, "isMaster"), &master) != nil || master == nil {
+			return fmt.Errorf("СБИС не вернул признак обложки фото №%d", i+1)
+		}
+		if *master != (i == 0) {
+			return fmt.Errorf("В СБИС неверно указана обложка у фото №%d", i+1)
+		}
+		if k := slices.Index(known, id); k >= 0 {
+			if k != i {
+				return fmt.Errorf("На месте №%d в СБИС находится фото №%d", i+1, k+1)
+			}
 			continue
 		}
-		if slices.Contains(n.ImageIDs, id) || (*n.Gallery.Order)[i] != "" {
-			return false
-		}
-		_ = json.Unmarshal(set.cell(i, "fullUrl"), &url)
-		if !strings.HasPrefix(url, "https://") {
-			_ = json.Unmarshal(set.cell(i, "url"), &url)
-		}
-		if !strings.HasPrefix(url, "https://") {
-			return false
-		}
-		matches, err := matcher.matches(ctx, url, wanted)
-		if err != nil || len(matches) != 1 || matches[0] != i {
-			return false
+		if err := sabyMatchPhotoAt(ctx, matcher, set, i, wanted); err != nil {
+			return err
 		}
 	}
-	return true
+	return nil
+}
+
+// Some Saby projections return only a relative fullUrl or an expired URL.
+// A second public HTTPS rendition may be used if the first is unreadable,
+// never to overturn a successfully observed mismatch.
+func sabyMatchPhotoAt(ctx context.Context, matcher *catalogPhotoMatcher, set *sabyEditorNativeRecordSet, i int, wanted []string) error {
+	var last string
+	for _, field := range []string{"fullUrl", "url"} {
+		var url string
+		if json.Unmarshal(set.cell(i, field), &url) != nil || !strings.HasPrefix(url, "https://") || url == last {
+			continue
+		}
+		last = url
+		matches, err := matcher.matches(ctx, url, wanted)
+		if err != nil {
+			continue
+		}
+		switch len(matches) {
+		case 0:
+			return fmt.Errorf("Фото СБИС №%d отличается от фотографий сайта", i+1)
+		case 1:
+			if matches[0] != i {
+				return fmt.Errorf("На месте №%d в СБИС находится фото сайта №%d", i+1, matches[0]+1)
+			}
+			return nil
+		default:
+			return fmt.Errorf("Для фото СБИС №%d найдено несколько совпадений на сайте", i+1)
+		}
+	}
+	if last == "" {
+		return fmt.Errorf("СБИС не вернул доступную HTTPS-ссылку на фото №%d", i+1)
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("Не хватило времени на сверку фото СБИС №%d", i+1)
+	}
+	return fmt.Errorf("Не удалось прочитать фото №%d для сверки с СБИС", i+1)
 }

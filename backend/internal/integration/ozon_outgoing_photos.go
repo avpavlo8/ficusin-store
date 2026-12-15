@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"slices"
 )
 
 func ozonOutgoingPhotos(r ce.Request) ce.Request {
@@ -23,6 +25,16 @@ func ozonOutgoingPhotos(r ce.Request) ce.Request {
 // approved photos in order, but retain the original task receipt verbatim.
 func (p *CatalogPublisher) verifyOzonModeration(ctx context.Context, s ce.Progress) (ce.Result, error) {
 	check := s
+	if len(s.CheckSitePhotos) > 0 {
+		// Check the fresh selection below against two live snapshots, never
+		// the size of the old merged gallery. Keep the write receipt intact.
+		check.PhotoCount = nil
+		r := *s.UpdateRequest
+		r.PreserveChannelGallery = true
+		result, err := p.verifyEditorGalleryOnSave(ctx, "ozon", r, check)
+		result.Progress = s
+		return result, err
+	}
 	check.PhotoWrite = ce.OzonPhotos(s.PhotoWrite)
 	if omitted := len(s.PhotoWrite) - len(check.PhotoWrite); omitted > 0 && s.PhotoCount != nil {
 		count := *s.PhotoCount - omitted
@@ -39,4 +51,41 @@ func (p *CatalogPublisher) verifyOzonModeration(ctx context.Context, s ce.Progre
 	result, err := p.verifyEditorGalleryOnSave(ctx, "ozon", ozonOutgoingPhotos(*s.UpdateRequest), check)
 	result.Progress = s
 	return result, err
+}
+
+// Moderation may remove seller-only photos. Every current site photo still
+// needs its own match, including when there are no free slots. The seller's
+// cover must be identified and remain unchanged throughout the readback.
+func ozonCurrentSelectionIssue(ctx context.Context, m *catalogPhotoMatcher, s ce.Progress, first, second *ce.RemoteGallery) (string, error) {
+	if first == nil || second == nil || first.Incomplete || second.Incomplete || len(first.Photos) == 0 || slices.Contains(first.Photos, "") ||
+		first.PrimaryPhoto == "" || first.PrimaryPhoto != first.Photos[0] || first.PrimaryPhoto != second.PrimaryPhoto || !slices.Equal(first.Photos, second.Photos) {
+		return "Ozon не подтвердил обложку и стабильный состав галереи после модерации.", nil
+	}
+	var cover string
+	if s.GalleryBefore != nil && len(*s.GalleryBefore) > 0 {
+		cover = (*s.GalleryBefore)[0]
+	} else if s.OzonSelectPhotos && len(s.PhotoWrite) > 0 {
+		cover = s.PhotoWrite[0]
+	}
+	if cover != "" {
+		hits, err := m.presence(ctx, cover, first.Photos[:1])
+		if err != nil {
+			return "", err
+		}
+		if len(hits) == 0 {
+			return "Обложка Ozon изменилась после модерации. Проверьте её в кабинете.", nil
+		}
+	}
+	remaining := slices.Clone(first.Photos)
+	for i, src := range s.CheckSitePhotos {
+		hits, err := m.presence(ctx, src, remaining)
+		if err != nil {
+			return "", err
+		}
+		if len(hits) == 0 {
+			return fmt.Sprintf("Среди %d фото Ozon не найдено фото сайта №%d. Галерея не изменялась.", len(first.Photos), i+1), nil
+		}
+		remaining = slices.Delete(remaining, hits[0], hits[0]+1)
+	}
+	return "", nil
 }

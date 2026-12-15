@@ -83,24 +83,34 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 	err = tx.QueryRow(ctx, `SELECT j.status,j.message,l.remote_id,l.offer_id,j.payload,j.progress,j.pending_payload,COALESCE(j.pending_fingerprint,'')
  FROM catalog_editor_publications j JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
  JOIN product_variants v ON v.id=j.variant_id WHERE j.variant_id=$1 AND j.channel=$2 AND j.execution_mode=$3
- AND v.product_id=$4 AND v.archived_at IS NULL AND (j.pending_payload IS NULL OR j.channel='flowwow') AND j.status IN ('failed','needs_attention')
+ AND v.product_id=$4 AND v.archived_at IS NULL AND j.status IN ('failed','needs_attention')
  FOR UPDATE OF j,v FOR SHARE OF l`, variant, ch, r.editorPublicationMode, product).Scan(&status, &message, &remote, &offer, &raw, &p, &flowwowPending, &flowwowHash)
 	if err != nil {
 		return err
 	}
-	if !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p) {
+	var latest *ce.Request
+	if ch == "wb" && (flowwowPending != nil || !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p)) {
+		var ok bool
+		latest, ok = wbCurrentUpdate(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p)
+		if !ok {
+			return ErrInvalidInput
+		}
+	} else if !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p) {
 		return ErrInvalidInput
 	}
 	if flowwowPending != nil {
-		if ch != "flowwow" || !canCheckPendingFlowwow(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p) {
+		if latest == nil && !canCheckPendingFlowwow(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p) {
 			return ErrInvalidInput
 		}
 		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications
  SET payload=pending_payload,fingerprint=pending_fingerprint,pending_payload=NULL,pending_fingerprint=NULL
- WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2`, variant, r.editorPublicationMode); err != nil {
+ WHERE variant_id=$1 AND channel=$3 AND execution_mode=$2`, variant, r.editorPublicationMode, ch); err != nil {
 			return err
 		}
-		raw, p = flowwowPending, ce.Progress{IDs: p.IDs}
+		raw = flowwowPending
+		if ch == "flowwow" {
+			p = ce.Progress{IDs: p.IDs}
+		}
 	}
 	images, cover, err := editorSitePhotosWithCover(ctx, tx, product, variant, r.editorSiteURL, 0)
 	if err != nil {
@@ -109,8 +119,18 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 	if excludesSiteCover(ch) {
 		images = withoutSiteCover(images, cover)
 	}
-	if len(images) == 0 || validateEditorPhotoURLs(images) != nil {
-		return ErrInvalidInput
+	if len(images) == 0 {
+		// A linked Flowwow card may have only marketplace photos. The worker
+		// must still find a real seller gallery and verify the saved content.
+		var request ce.Request
+		if ch != "flowwow" || json.Unmarshal(raw, &request) != nil || (request.Action != "update" && request.Action != "link") {
+			return ErrInvalidInput
+		}
+	} else if err := validateEditorPhotoURLs(images); err != nil {
+		return err
+	}
+	if latest != nil {
+		p.CheckWBUpdate = latest
 	}
 	p.CheckSitePhotos = images
 	p.Stage = ce.CurrentGalleryCheck

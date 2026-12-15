@@ -152,8 +152,8 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		CASE WHEN inspect THEN payload END, CASE WHEN inspect THEN progress END, remote, offer,
 		COALESCE(progress->>'stage',''),
 		CASE WHEN channel IN ('wb','flowwow') THEN progress->'photoWrite' END, pending_payload IS NOT NULL,
-		CASE WHEN channel='flowwow' AND inspect THEN pending_payload END,
-		CASE WHEN channel='flowwow' AND inspect THEN COALESCE(pending_fingerprint,'') ELSE '' END
+		CASE WHEN channel IN ('flowwow','wb') AND inspect THEN pending_payload END,
+		CASE WHEN channel IN ('flowwow','wb') AND inspect THEN COALESCE(pending_fingerprint,'') ELSE '' END
 	FROM (
 		SELECT p.*, p.status IN ('prepared','queued') AND EXISTS (
             SELECT 1 FROM catalog_editor_price_publications j
@@ -194,6 +194,9 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 			var receipt catalogeditor.Progress
 			if json.Unmarshal(progress, &receipt) == nil {
 				p.CanCheckCurrent = !pending && currentGalleryCheck(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
+				if p.Channel == "wb" && !p.CanCheckCurrent {
+					_, p.CanCheckCurrent = wbCurrentUpdate(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, flowwowPending, flowwowHash, receipt)
+				}
 				if pending && p.Channel == "flowwow" {
 					p.CanCheckCurrent = canCheckPendingFlowwow(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, flowwowPending, flowwowHash, receipt)
 				}

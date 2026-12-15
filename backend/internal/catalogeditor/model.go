@@ -442,6 +442,7 @@ type FlowwowSubmittedText struct {
 const SabyKitPriceReadback = "kit-price-readback"
 
 type Progress struct {
+	CheckWBUpdate          *Request `json:"checkWBUpdate,omitempty"`
 	CurrentOzonDescription string   `json:"-"` // Read under the job lock, never sent to Ozon.
 	CheckSitePhotos        []string `json:"checkSitePhotos,omitempty"`
 	RequireWBVideo         bool     `json:"requireWBVideo,omitempty"`

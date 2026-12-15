@@ -5,7 +5,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -72,6 +71,15 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 		}
 		if s.Stage == ce.OzonModerationReadback && !target.OzonModerationClear {
 			return result("needs_attention", "Ozon пока не подтвердил отсутствие ошибок модерации. Проверьте раздел ошибок карточки в кабинете.")
+		}
+		if s.Stage == ce.OzonModerationReadback && len(s.CheckSitePhotos) > 0 {
+			issue, err := ozonCurrentSelectionIssue(ctx, matcher, s, ids.Gallery, target.Gallery)
+			if err != nil {
+				return ce.Result{Progress: s}, err
+			}
+			if issue != "" {
+				return result("needs_attention", issue)
+			}
 		}
 		want := *s.UpdateRequest
 		// Only change the comparison copy, never the receipt or the write.
@@ -146,11 +154,6 @@ func (p *CatalogPublisher) checkFullOzonGallery(ctx context.Context, r ce.Reques
 		return stop("В Ozon больше 15 фото. Изменения (" + diff + ") не отправлены, чтобы сохранить галерею.")
 	}
 	return ce.Result{}, true, nil
-}
-
-func sameOzonDescription(a, b string) bool {
-	normalize := func(s string) string { return strings.ReplaceAll(strings.TrimSpace(s), "\r\n", "\n") }
-	return normalize(a) == normalize(b)
 }
 
 // Retrying a failed status read is different from resubmitting a positively

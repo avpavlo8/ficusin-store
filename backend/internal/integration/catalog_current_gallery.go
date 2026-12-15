@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The manager explicitly chose to retain the seller's gallery. A full
@@ -76,6 +77,28 @@ func (p *CatalogPublisher) checkCurrentWB(ctx context.Context, s ce.Progress) (c
 	if h == nil || h.Action != "updating" || s.IDs.ProductID == "" || s.IDs.OfferID == "" || h.ExistingID != s.IDs.ProductID || h.SellerArticle("wb") != s.IDs.OfferID {
 		return stop("Проверьте привязку Wildberries.")
 	}
+	if next := s.CheckWBUpdate; next != nil {
+		if next.Action != "update" || next.ExistingID != s.IDs.ProductID || next.SellerArticle("wb") != s.IDs.OfferID || s.IDs.Barcode == "" || next.Price != nil || next.WBInitialPrice != nil {
+			return stop("Проверьте связь обновления Wildberries.")
+		}
+		want, live, err := p.hydrateCatalogUpdate(ctx, "wb", *next)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if live.ProductID != s.IDs.ProductID || live.OfferID != s.IDs.OfferID || live.Barcode != s.IDs.Barcode {
+			return stop("Wildberries не подтвердил идентификатор, артикул и штрихкод.")
+		}
+		check := s
+		check.UpdateRequest = &want
+		checked, err := p.verifyWBContent(ctx, check)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		// Consume only the read result. Never return the media stage to the worker.
+		if checked.Status != "queued" || checked.Progress.Stage != "media" {
+			return stop(checked.Message)
+		}
+	}
 	ids, err := p.lookupCatalogTarget(ctx, "wb", s.IDs)
 	if err != nil {
 		return ce.Result{Progress: s}, err
@@ -92,6 +115,9 @@ func (p *CatalogPublisher) checkCurrentWB(ctx context.Context, s ce.Progress) (c
 }
 
 func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p ce.Progress) (ce.Result, error) {
+	// The service resumes a deferred check only once Saby has fresh stock.
+	// Keep the same read-only stage. A deferred check never authorizes a write.
+	p.WaitingStock = false
 	stop := func(msg string) (ce.Result, error) {
 		return ce.Result{Progress: p, Status: "needs_attention", Message: msg}, nil
 	}
@@ -105,6 +131,21 @@ func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p
 	if card == nil || card.IsArchived || fmt.Sprint(card.ProductID) != p.IDs.ProductID || card.OfferID != p.IDs.OfferID {
 		return stop("Flowwow не подтвердил привязку активной карточки.")
 	}
+	linked := r.Action == "update" && r.ExistingID == card.OfferID || r.Action == "link" && r.Channel.ExistingID == p.IDs.ProductID
+	if len(card.Images) == 0 || slices.ContainsFunc(card.Images, func(url string) bool { return !publicFlowwowImage(url) }) {
+		return stop("Flowwow не подтвердил непустую галерею продавца. Фотографии не изменялись.")
+	}
+	// The caller only requested verification. An actual correction still
+	// requires an ordinary save. Stop if fresh stock did not resolve the drift.
+	waitForStock := func(reason string) (ce.Result, error) {
+		if !linked || p.Ambiguous || card.Stock != 0 || r.FreshFlowwowStock > 0 {
+			return stop(reason)
+		}
+		p.WaitingStock = true
+		return ce.Result{Progress: p, Status: "queued", RetryAfter: 5 * time.Minute,
+			Message: "Flowwow не подтвердил наличие. После поступления в СБИС повторим сверку без записи. " + reason}, nil
+	}
+	savedImages := r.Images
 	if r.Action == "update" || r.Action == "link" {
 		if r.Channel.Name == nil && !r.ApplySiteName {
 			r.Name = card.Name
@@ -132,10 +173,27 @@ func (c *FlowwowClient) checkCurrentFlowwow(ctx context.Context, r ce.Request, p
 			return stop(err.Error())
 		}
 		if diff := flowwowFieldDifferences(item, r, card); len(diff) > 0 {
+			if len(diff) == 1 && diff[0] == "width" && item["width"] != nil {
+				return waitForStock("Ширина на Flowwow отличается от сохранённой. Фото не изменялись.")
+			}
 			return stop("Flowwow не подтвердил поля «" + strings.Join(diff, "», «") + "». Фото не изменялись.")
 		}
 	}
+	if len(p.CheckSitePhotos) == 0 {
+		if !linked {
+			return stop("Для сверки необходимы фотографии сайта или подтверждённая привязка Flowwow.")
+		}
+		// Do not let a later edit infer ownership of the retained seller photos
+		// from an old requested selection in the publication payload.
+		p.SitePhotos = &ce.SitePhotoBaseline{Before: savedImages, Unmanaged: savedImages}
+		p.Stage, p.Ambiguous, p.PhotoCount, p.PhotoWrite = "done", false, nil, nil
+		return ce.Result{Progress: p, Status: "synced", Message: fmt.Sprintf("Поля Flowwow проверены. На сайте нет фото. Галерея продавца сохранена (%d фото).", len(card.Images))}, nil
+	}
 	m := newCatalogPhotoMatcher(c.imageClient)
 	m.flowwow = true
-	return compareCurrentPhotos(ctx, m, p, card.Images, ce.FlowwowGalleryLimit)
+	result, err := compareCurrentPhotos(ctx, m, p, card.Images, ce.FlowwowGalleryLimit)
+	if err == nil && result.Status == "needs_attention" {
+		return waitForStock(result.Message)
+	}
+	return result, err
 }

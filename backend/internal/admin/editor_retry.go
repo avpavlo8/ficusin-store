@@ -243,6 +243,33 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			if links[channel] != progress.IDs.OfferID {
 				return ErrInvalidInput
 			}
+			// A retry after moderation can use the site's current gallery when
+			// there is no explicit Ozon selection. Do not reinterpret a manual
+			// cover or replacement as consent to check an unordered subset.
+			progress.CheckSitePhotos = nil
+			var hasSelection bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS (
+                SELECT 1 FROM catalog_editor_plans p
+                CROSS JOIN LATERAL jsonb_array_elements(p.config->'variants') v
+                WHERE p.product_id=$1 AND (v->>'variantId')::bigint=$2 AND (
+                    jsonb_typeof(v->'photoOrder')='array'
+                    OR jsonb_typeof(v#>'{marketplace,ozon,gallery}')='array'
+                    OR COALESCE(v#>>'{photoCovers,ozon}','')<>''))`, productID, variantID).Scan(&hasSelection); err != nil {
+				return err
+			}
+			if !hasSelection {
+				images, cover, err := editorSitePhotosWithCover(ctx, tx, productID, variantID, r.editorSiteURL, 0)
+				if err != nil {
+					return err
+				}
+				images = ce.OzonPhotos(withoutSiteCover(images, cover))
+				if len(images) > 0 {
+					if err = validateEditorPhotoURLs(images); err != nil {
+						return err
+					}
+					progress.CheckSitePhotos = images
+				}
+			}
 			progress.Stage = ce.OzonModerationReadback
 		}
 	}
