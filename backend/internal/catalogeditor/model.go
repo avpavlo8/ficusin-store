@@ -306,6 +306,9 @@ type Packaging struct {
 	Weight float64 `json:"weightGrams"`
 }
 type SellerPrice struct {
+	WBBaseMinor        int64
+	WBDiscount         *int64
+	OzonOldMinor       *int64
 	WBClubMinor        int64
 	OzonProductID      int64
 	OzonMinimumMinor   int64

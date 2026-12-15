@@ -71,9 +71,10 @@ func (c *wbPriceCard) sellerPrice() (ce.SellerPrice, error) {
 		if regular != expectedRegular || club != expectedClub {
 			return ce.SellerPrice{}, errors.New("Цены размера WB расходятся с указанными скидками продавца")
 		}
-		if i > 0 && (regular != price.Minor || club != price.WBClubMinor) {
+		if i > 0 && (base != price.WBBaseMinor || regular != price.Minor || club != price.WBClubMinor) {
 			return ce.SellerPrice{}, errors.New("У размеров WB различаются обычные или клубные цены")
 		}
+		price.WBBaseMinor, price.WBDiscount = base, c.Discount
 		price.Minor, price.WBClubMinor = regular, club
 	}
 	price.WBClubDiscount, price.Unset = c.ClubDiscount, price.Minor == 0
