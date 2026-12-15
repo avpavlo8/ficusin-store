@@ -103,6 +103,6 @@ func (p *SabyEditorPublisher) verifySabyCurrent(ctx context.Context, id int64, c
 		}
 		status = "created"
 	}
-	s.Stage, s.Ambiguous, s.IDs.ImageCount, s.IDs.Barcode = "done", false, len(r.Images), r.Barcode
+	s.Stage, s.Ambiguous, s.IDs.ImageCount, s.IDs.Barcode = "done", false, len(r.Images), sabyConfirmedBarcode(r)
 	return ce.Result{Progress: s, Status: status, Message: "Карточка СБИС совпадает с текущим заданием. Повторная отправка не потребовалась."}, nil
 }

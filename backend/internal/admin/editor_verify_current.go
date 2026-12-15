@@ -129,8 +129,17 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 	} else if err := validateEditorPhotoURLs(images); err != nil {
 		return err
 	}
+	if ch == "wb" && (p.CheckWBPrice != nil || message == "Связь WB изменилась. Цена не отправлялась") && p.IDs.Barcode != "" {
+		p.CheckWBPrice, err = wbReadbackPrice(ctx, tx, variant, r.editorPublicationMode, p.IDs)
+		if err != nil {
+			return err
+		}
+	}
 	if latest != nil {
 		p.CheckWBUpdate = latest
+	}
+	if ch == "flowwow" {
+		p.LockedReads = 0
 	}
 	p.CheckSitePhotos = images
 	p.Stage = ce.CurrentGalleryCheck

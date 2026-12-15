@@ -188,6 +188,10 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 		}
 	}
 	for key, value := range r.Channel.Attributes {
+		if ch == "ozon" && key == "4191" {
+			// An editor snapshot of the old annotation is not a text override.
+			continue
+		}
 		if len(ce.Values(value)) > 0 {
 			old[key] = value
 		}
@@ -223,6 +227,9 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 			continue
 		}
 		v := values[0]
+		if ch == "ozon" && a.ID == 4191 && r.Description == "" && !r.ApplySiteDescription {
+			r.Description = v.Value
+		}
 		switch a.Role(ch) {
 		case "description":
 			if r.Description == "" && !r.ApplySiteDescription {

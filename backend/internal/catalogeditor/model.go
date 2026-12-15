@@ -442,11 +442,14 @@ type FlowwowSubmittedText struct {
 const SabyKitPriceReadback = "kit-price-readback"
 
 type Progress struct {
-	CheckWBUpdate          *Request `json:"checkWBUpdate,omitempty"`
-	CurrentOzonDescription string   `json:"-"` // Read under the job lock, never sent to Ozon.
-	CheckSitePhotos        []string `json:"checkSitePhotos,omitempty"`
-	RequireWBVideo         bool     `json:"requireWBVideo,omitempty"`
-	WaitingStock           bool     `json:"waitingStock,omitempty"`
+	CurrentOzonPlan        *OzonComparison `json:"-"`
+	CurrentSabyDescription string          `json:"-"`                      // Read-only comparison against the same linked variant.
+	CheckWBPrice           *WBInitialPrice `json:"checkWBPrice,omitempty"` // Read-only expectation, never an upload command.
+	CheckWBUpdate          *Request        `json:"checkWBUpdate,omitempty"`
+	CurrentOzonDescription string          `json:"-"` // Read under the job lock, never sent to Ozon.
+	CheckSitePhotos        []string        `json:"checkSitePhotos,omitempty"`
+	RequireWBVideo         bool            `json:"requireWBVideo,omitempty"`
+	WaitingStock           bool            `json:"waitingStock,omitempty"`
 	// Current database value used only for a readback after the kit was saved.
 	KitReadbackPrice int64 `json:"-"`
 

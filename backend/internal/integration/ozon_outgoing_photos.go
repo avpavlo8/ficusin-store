@@ -78,7 +78,7 @@ func ozonCurrentSelectionIssue(ctx context.Context, m *catalogPhotoMatcher, s ce
 	}
 	remaining := slices.Clone(first.Photos)
 	for i, src := range s.CheckSitePhotos {
-		hits, err := m.presence(ctx, src, remaining)
+		hits, err := ozonReadOnlyPhotoMatches(ctx, m, src, remaining)
 		if err != nil {
 			return "", err
 		}
@@ -88,4 +88,33 @@ func ozonCurrentSelectionIssue(ctx context.Context, m *catalogPhotoMatcher, s ce
 		remaining = slices.Delete(remaining, hits[0], hits[0]+1)
 	}
 	return "", nil
+}
+
+// Ozon can render a site photo as a square or portrait crop. This fallback
+// is only evidence of presence after moderation. Never apply it to a seller
+// cover identity check, a gallery replacement, or a proposed deletion.
+func ozonReadOnlyPhotoMatches(ctx context.Context, m *catalogPhotoMatcher, src string, remaining []string) ([]int, error) {
+	m.readCropSource = src
+	hits, err := m.presence(ctx, src, remaining)
+	m.readCropSource = ""
+	if err != nil || len(hits) > 0 || m.exactURLs || len(remaining) == 0 {
+		return hits, err
+	}
+	source, err := m.sample(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	samples := make([]catalogPhotoSample, len(remaining))
+	for i, photo := range remaining {
+		samples[i], err = m.sample(ctx, photo)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, portrait := range []bool{false, true} {
+		if i, ok := currentShiftedCrop(ctx, source, samples, portrait); ok {
+			return []int{i}, nil
+		}
+	}
+	return nil, ctx.Err()
 }

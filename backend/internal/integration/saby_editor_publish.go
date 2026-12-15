@@ -58,6 +58,10 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		return result("needs_attention", "Подтверждение начальной цены СБИС не относится к созданию карточки")
 	}
 	saveState := func() { s.Native, _ = json.Marshal(native) }
+	if r.VariantID == sabyRetainedVariant && !r.ProcurementMeasurements &&
+		(s.Stage == "create" || s.IDs.ProductID == "" && r.ExistingID == "" && r.SabyID == "") {
+		return result("needs_attention", "У артикула 882 есть карточка СБИС. Восстановите существующую связь вместо повторного создания.")
+	}
 	if s.Stage == "reconcile" && s.IDs.ProductID == "" {
 		return result("needs_attention", "Результат создания в СБИС неизвестен. Проверьте карточку вручную: повторное создание запрещено.")
 	}
@@ -151,7 +155,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 				return result("needs_attention", e.Error())
 			}
 		}
-		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
 		s.IDs.UUID, _ = card.scalarString("Identifier")
@@ -202,7 +206,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
 		current, _ := card.scalarString("Folder")
@@ -230,7 +234,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
 		if problem := sabyCurrentReadProblem(r, s, native); problem != "" {
@@ -294,7 +298,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
 		var fields map[string]json.RawMessage
@@ -343,8 +347,14 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
+		}
+		if r.VariantID == sabyRetainedVariant {
+			sent, parseErr := parseSabyEditorNativeRecord(native.PreparedData)
+			if parseErr != nil || sent.value("CodeList") != nil {
+				return result("needs_attention", "Старое задание меняет штрихкоды артикула 882. Отправка в СБИС остановлена.")
+			}
 		}
 		baseline, err := sabyEditorBaselineHash(card, native.PreparedData)
 		if err != nil || baseline != native.PreparedBaseHash {
@@ -391,8 +401,16 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
+		}
+		// If another editor save corrected the text while verify was waiting,
+		// the original receipt is unchanged. Check every current field, not just
+		// the paragraph that differed. The comparison cannot authorize a write.
+		if text := strings.TrimSpace(s.CurrentSabyDescription); text != "" && text != strings.TrimSpace(r.Description) {
+			fresh := r
+			fresh.Description = text
+			return p.verifySabyCurrent(ctx, id, card, fresh, s, native)
 		}
 		if currentRead {
 			return p.verifySabyCurrent(ctx, id, card, r, s, native)
@@ -434,7 +452,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			if errors.Is(err, errSabyDescriptionMismatch) && native.Created {
 				// The frozen save and native identity, finalization and EAN have
 				// passed readback. Keep the content discrepancy open independently.
-				s.IDs.Barcode = r.Barcode
+				s.IDs.Barcode = sabyConfirmedBarcode(r)
 				return ce.Result{Progress: s, Status: "needs_attention", Message: err.Error(), VerifiedSabyIdentity: true}, nil
 			}
 			return result("needs_attention", err.Error())
@@ -472,7 +490,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 				}
 			}
 		}
-		s.IDs.Barcode = r.Barcode
+		s.IDs.Barcode = sabyConfirmedBarcode(r)
 		if native.Gallery == nil || native.Gallery.changed() {
 			s.IDs.ImageCount = len(native.ImageIDs)
 		}

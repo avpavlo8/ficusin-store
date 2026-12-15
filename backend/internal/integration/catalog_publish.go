@@ -137,6 +137,10 @@ func catalogAttributesForCard(ch string, r ce.Request, submission bool) ([]map[s
 		if role != "" {
 			raw = ce.CommonValue(a, r.Marketplace, r.Channel, ch, name, description)
 		}
+		if ch == "ozon" && a.ID == 4191 && submission {
+			// A saved copy of the old annotation must not outrank editor text.
+			raw = description
+		}
 		if r.Action == "updating" && !(ch == "wb" && role == "tnved" && r.Channel.TNVED != nil) {
 			a.Required = false
 			a.IsRequired = false
@@ -564,6 +568,9 @@ func (p *CatalogPublisher) lookupResolution(ctx context.Context, channel string,
 func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request, s ce.Progress) (ce.Result, error) {
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
+	}
+	if ch == "ozon" && s.Stage == ce.OzonPlanRead {
+		return p.verifyOzonPlan(ctx, r, s)
 	}
 	if ch == "ozon" && (s.Stage == "" || s.Stage == "check" || s.Stage == "update" || s.Stage == "create") {
 		// Old queued saves may predate the editor-side exclusion. Do not
