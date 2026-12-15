@@ -572,11 +572,6 @@ func queueConfirmedMarketplacePrice(ctx context.Context, tx pgx.Tx, actor Actor,
 	if err != nil {
 		return 0, err
 	}
-	if req.Price.Automatic && (channel == "wb" || channel == "ozon") && origin == "formula" {
-		if err = retirePriceMismatch(ctx, tx, mode, channel, target, req.VariantID, req.ProductID, "Заменено текущим расчётом сайта после повторного чтения площадки"); err != nil {
-			return 0, err
-		}
-	}
 	// A fresh card save can replace an automatic command that has never been sent.
 	if actor.CustomerID != 0 {
 		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now(),message='Заменено сохранением карточки'
