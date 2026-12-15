@@ -99,6 +99,7 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
+	readStarted := time.Now()
 	remote, err := r.editorPriceReader.ReadSellerPrice(ctx, channel, f.Target, f.Offer)
 	if err != nil {
 		return err
@@ -143,7 +144,7 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 		// Validate the binding and formula again before retiring that comparison.
 		return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 			var old bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3 AND status='needs_attention')`, id, channel, r.editorPublicationMode).Scan(&old); err != nil || !old {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3 AND status IN ('needs_attention','failed'))`, id, channel, r.editorPublicationMode).Scan(&old); err != nil || !old {
 				return err
 			}
 			req := ce.Request{Action: "price", ProductID: product, VariantID: id, PriceMinor: f.Retail, Price: &ce.PriceRequest{Automatic: true, TargetID: f.Target, PriceMinor: f.Amount, CompareAtMinor: &f.Compare}}
@@ -153,6 +154,20 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 			}
 			if reason != "" {
 				return errors.New(reason)
+			}
+			// A seller can approve an initially rejected price in the WB cabinet.
+			// Retain the receipt and rejection message for audit. Only a fresh
+			// match of every seller field can retire the rejected command.
+			if channel == "wb" {
+				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now()
+ WHERE execution_mode=$1 AND channel='wb' AND target_id=$2 AND variant_id=$3 AND product_id=$4
+ AND price_origin='formula' AND status='failed' AND approved_at IS NOT NULL
+ AND payload#>>'{price,automatic}'='true' AND progress->>'stage'='price-rejected'
+ AND COALESCE(progress->>'ambiguous','false')='false'
+ AND COALESCE(payload#>>'{price,sellerProtection}','false')='false'
+ AND updated_at < $5`, r.editorPublicationMode, f.Target, id, product, readStarted); err != nil {
+					return err
+				}
 			}
 			return retirePriceMismatch(ctx, tx, r.editorPublicationMode, channel, f.Target, id, product, "Площадка подтвердила текущую цену и скидку сайта. Предыдущий расчёт устарел.")
 		})
