@@ -54,7 +54,7 @@ func TestOzonOverfullSellerGalleryNoWrite(t *testing.T) {
 }
 func TestOzonAnnotationLineEndings(t *testing.T) {
 	values := func(s string) []map[string]any { return []map[string]any{{"value": s}} }
-	if !sameOzonAnnotation(values("a\r\nb"), values("a\nb")) || sameOzonAnnotation(values("a b"), values("a\nb")) {
+	if !sameOzonAnnotation(values("a\r\nb"), values("a\nb")) || !sameOzonAnnotation(values("a b"), values("a\nb")) || sameOzonAnnotation(values("ab"), values("a\nb")) {
 		t.Fatal("annotation mismatch")
 	}
 }

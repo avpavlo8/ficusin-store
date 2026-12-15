@@ -233,8 +233,24 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
-		if !sabyCanResumeTemporaryUpload(card, native, r, s) {
-			return result("needs_attention", "Не удалось подтвердить исходную галерею и состояние карточки СБИС. Повторная загрузка остановлена.")
+		if problem := sabyCurrentReadProblem(r, s, native); problem != "" {
+			return result("needs_attention", problem)
+		}
+		switch string(card.value("IsDraft")) {
+		case "false":
+			if native.Created || sabyCheckMediaPlan(card, native.Gallery, r) != nil {
+				return p.verifySabyCurrent(ctx, id, card, r, s, native)
+			}
+		case "true":
+			if !native.Created {
+				return result("needs_attention", "СБИС вернул черновик без подтверждения создания этим заданием. Загрузка остановлена.")
+			}
+			if err := p.sabyResumeDraftPhotos(ctx, card, &native, r); err != nil {
+				return result("needs_attention", err.Error())
+			}
+			saveState()
+		default:
+			return result("needs_attention", "СБИС не вернул признак черновика. Загрузка остановлена.")
 		}
 		s.Stage, s.Ambiguous = "media", false
 		return result("queued", "Карточка и галерея СБИС проверены. Продолжаем загрузку с первого неподтверждённого фото.")
@@ -362,7 +378,13 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			problem = sabyEditorReceiptContentProblem(native, r, p.Client.priceListID)
 		}
 		legacyText := (problem == sabyEditorRequestMismatch || problem == sabyEditorGalleryMismatch) && sabyLegacyTextReceipt(native, r, s)
-		if problem != "" && !legacyText {
+		currentRead := problem == sabyEditorRequestMismatch && !legacyText
+		if currentRead {
+			if reason := sabyCurrentReadProblem(r, s, native); reason != "" {
+				return result("needs_attention", reason)
+			}
+		}
+		if problem != "" && !legacyText && !currentRead {
 			return result("needs_attention", problem+" Повторный запрос в СБИС не отправлен.")
 		}
 		card, err := p.Client.readSabyEditorNativeCard(ctx, id, len(r.SabyBundle) > 0)
@@ -371,6 +393,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		}
 		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
+		}
+		if currentRead {
+			return p.verifySabyCurrent(ctx, id, card, r, s, native)
 		}
 		if legacyText {
 			if err := verifyLegacySabyText(native.PreparedData, card); err != nil {
@@ -396,8 +421,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		content := native
 		content.BasePriceIncluded = false
 		err = p.verifySabyEditorFields(card, r, content)
-		if errors.Is(err, errSabyPhotoOrder) && s.Checks >= 3 && r.Channel.Gallery != nil && p.sabyConfirmedOrderedPhotos(ctx, card, native, r.Images) {
-			err = nil
+		if errors.Is(err, errSabyPhotoOrder) && s.Checks >= 3 && r.Channel.Gallery != nil && native.Gallery != nil &&
+			native.Gallery.Order != nil && len(*native.Gallery.Order) == len(r.Images) && len(native.ImageIDs) == len(r.Images) && len(r.Images) > 0 {
+			err = p.sabyPhotoPositions(ctx, card, r.Images, native.ImageIDs)
 		}
 		if err != nil {
 			s.Stage = "verify" // Revoke the price-only exception on content drift.

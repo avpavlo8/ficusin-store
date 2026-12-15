@@ -228,7 +228,7 @@ func sabyEditorWritesDescription(r ce.Request, state sabyEditorPublishState) boo
 var errSabyPhotoOrder = errors.New("СБИС не подтвердил порядок фотографий и обложку")
 var errSabyDescriptionMismatch = errors.New("СБИС не подтвердил сохранённое описание")
 
-func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
+func (p *SabyEditorPublisher) verifySabyEditorContent(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
 	if len(r.SabyBundle) > 0 {
 		if err := verifyBundle(card, r.SabyBundle); err != nil {
 			return err
@@ -304,6 +304,13 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 		if !priceFound {
 			return errors.New("СБИС не подтвердил цену выбранного прайс-листа")
 		}
+	}
+	return nil
+}
+
+func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecord, r ce.Request, state sabyEditorPublishState) error {
+	if err := p.verifySabyEditorContent(card, r, state); err != nil {
+		return err
 	}
 	if (state.Created && len(r.Images) == 0 && r.Channel.Gallery == nil) || (state.Gallery != nil && !state.Gallery.changed()) {
 		return nil

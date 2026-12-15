@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -112,40 +113,74 @@ func (d sabyEditorGalleryDelta) retainedRows(set *sabyEditorNativeRecordSet) ([]
 	return rows, nil
 }
 
-// A missing temporary UUID can be replaced only before a save has been
-// prepared. The media step checks the full confirmed source prefix again.
-func sabyCanResumeTemporaryUpload(card *sabyEditorNativeRecord, n sabyEditorPublishState, r ce.Request, s ce.Progress) bool {
-	if r.ProductID <= 0 || r.VariantID <= 0 || !sabyEditorUUID.MatchString(s.IDs.UUID) || s.IDs.OfferID == "" ||
-		len(n.PreparedData)+len(n.PreparedRequest)+len(n.ImageIDs) != 0 || n.PreparedHash != "" || n.PreparedID != "" ||
-		n.PreparedRequestHash != "" || n.PreparedBaseHash != "" || n.BasePriceIncluded || r.ProcurementMeasurements || r.PackagingOnly ||
-		validateSabyEditorRequest(r, !n.Created && r.Action == "update") != nil {
-		return false
+// A recovered draft may already contain the first uploads. Reuse those
+// rows only after independently proving the entire live prefix. No unknown
+// photo is removed and a later save still compares the gallery baseline.
+func (p *SabyEditorPublisher) sabyResumeDraftPhotos(ctx context.Context, card *sabyEditorNativeRecord, n *sabyEditorPublishState, r ce.Request) error {
+	for field, want := range map[string]string{"Folder": r.Saby.Folder.ID, "Category": r.Saby.Category.ID} {
+		if got, e := card.scalarString(field); e != nil || got != want || want == "" {
+			return fmt.Errorf("У черновика СБИС отличается поле %s. Получено %.40s, ожидалось %.40s", field, got, want)
+		}
 	}
-	if n.Created {
-		if !s.CreateAttempted || r.Action != "create" || string(card.value("IsDraft")) != "true" {
-			return false
-		}
-		for field, want := range map[string]string{"Folder": r.Saby.Folder.ID, "Category": r.Saby.Category.ID} {
-			if got, err := card.scalarString(field); err != nil || got != want || want == "" {
-				return false
-			}
-		}
-	} else if r.Action != "update" || r.SabyID != s.IDs.ProductID || string(card.value("IsDraft")) != "false" {
-		return false
+	set, err := parseSabyEditorNativeRecordSet(card.value("ImageData"))
+	if err != nil {
+		return errors.New("СБИС не вернул галерею черновика")
+	}
+	count := len(set.rows)
+	if count > len(r.Images) {
+		return fmt.Errorf("В черновике СБИС уже %d фотографий, в задании %d. Удаление остановлено", count, len(r.Images))
 	}
 	if n.Gallery != nil && n.Gallery.Order != nil {
-		if r.Channel.Gallery == nil || len(*n.Gallery.Order) != len(r.Images) {
-			return false
+		if err := sabyCheckMediaPlan(card, n.Gallery, r); err == nil {
+			return nil
 		}
-		var additions []string
-		for i, id := range *n.Gallery.Order {
-			if id == "" {
-				additions = append(additions, r.Images[i])
-			}
-		}
-		hash, err := sabyGalleryBaseHash(card)
-		return err == nil && hash == n.Gallery.BaseHash && slices.Equal(additions, n.Gallery.Added)
 	}
-	images, err := parseSabyEditorNativeRecordSet(card.value("ImageData"))
-	return err == nil && len(images.rows) == 0 && n.Created && n.Gallery == nil && r.Channel.Gallery == nil
+	if name, err := card.scalarString("Name"); err != nil || ce.SabyReadbackName(name) != ce.SabyReadbackName(r.Name) {
+		return fmt.Errorf("Название черновика СБИС «%.120s» отличается от «%.120s»", name, r.Name)
+	}
+	if err := p.sabyPhotoPositions(ctx, card, r.Images[:count], nil); err != nil {
+		return err
+	}
+	// Rebuilding a plan is safe only when the old temporary files still
+	// represent the same site photos. They need no extra upload or Create.
+	if len(n.Images) > len(r.Images) {
+		return errors.New("Число временных фото СБИС превышает размер галереи сайта")
+	}
+	for i, upload := range n.Images {
+		if upload.Source != r.Images[i] {
+			return fmt.Errorf("Временная фотография СБИС №%d не соответствует заданию", i+1)
+		}
+	}
+	hash, err := sabyGalleryBaseHash(card)
+	if err != nil {
+		return err
+	}
+	order := make([]string, len(r.Images))
+	for i := range set.rows {
+		if err := json.Unmarshal(set.cell(i, "id"), &order[i]); err != nil || order[i] == "" {
+			return fmt.Errorf("Не определён идентификатор фото черновика №%d", i+1)
+		}
+	}
+	n.Images = n.Images[min(count, len(n.Images)):]
+	n.Gallery = &sabyEditorGalleryDelta{BaseHash: hash, Order: &order, Added: r.Images[count:]}
+	return nil
+}
+
+func sabyCheckMediaPlan(card *sabyEditorNativeRecord, g *sabyEditorGalleryDelta, r ce.Request) error {
+	if g == nil || g.Order == nil || r.Channel.Gallery == nil || len(*g.Order) != len(r.Images) {
+		return errors.New("Нет полного исходного порядка фотографий СБИС")
+	}
+	var additions []string
+	for i, id := range *g.Order {
+		if id == "" {
+			additions = append(additions, r.Images[i])
+		}
+	}
+	if !slices.Equal(additions, g.Added) {
+		return errors.New("Список добавляемых фото СБИС изменился")
+	}
+	if hash, err := sabyGalleryBaseHash(card); err != nil || hash != g.BaseHash {
+		return errors.New("Галерея СБИС изменилась после подготовки загрузки")
+	}
+	return nil
 }
