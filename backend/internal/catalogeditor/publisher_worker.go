@@ -143,14 +143,18 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	// A skipped import may still point to a previous shared description.
 	// Reconcile against the current site only for an existing linked update.
-	if channel == "ozon" && progress.Stage == OzonImportSkipped && request.Action == "update" &&
+	if channel == "ozon" && (progress.Stage == OzonImportSkipped || progress.Stage == "ozon-poll") && request.Action == "update" &&
 		request.ExistingID != "" && request.ExistingID == progress.IDs.OfferID && request.VariantID == variant &&
 		request.Channel.Description == nil && request.Price == nil && !request.PackagingOnly && !request.ProcurementMeasurements {
-		if e = tx.QueryRow(ctx, `SELECT CASE WHEN j.pending_payload IS NULL AND v.product_id=$2 AND v.archived_at IS NULL
-          THEN COALESCE(v.content_overrides->>'description',p.description,'') ELSE '' END
+		var pendingOzon []byte
+		if e = tx.QueryRow(ctx, `SELECT CASE WHEN v.product_id=$2 AND v.archived_at IS NULL
+          THEN COALESCE(v.content_overrides->>'description',p.description,'') ELSE '' END, j.pending_payload
           FROM product_variants v JOIN products p ON p.id=v.product_id JOIN catalog_editor_publications j ON j.variant_id=v.id AND j.channel='ozon'
-          WHERE v.id=$1`, variant, request.ProductID).Scan(&progress.CurrentOzonDescription); e != nil {
+          WHERE v.id=$1`, variant, request.ProductID).Scan(&progress.CurrentOzonDescription, &pendingOzon); e != nil {
 			return e
+		}
+		if pendingOzon != nil && !allowsOzonSharedDescription(request, progress.CurrentOzonDescription, pendingOzon) {
+			progress.CurrentOzonDescription = ""
 		}
 	}
 	if channel == "saby" {
@@ -706,7 +710,7 @@ func publicationDelay(mode, previousStage string, result Result) time.Duration {
 
 func publicationPollStage(stage string) bool {
 	switch stage {
-	case "flowwow-compare", "reconcile", "ozon-poll", OzonImportSkipped, "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
+	case "flowwow-compare", "reconcile", "ozon-poll", OzonImportSkipped, OzonModerationReadback, "ozon-check-rejected", "ozon-readback", "ozon-reapply-unknown",
 		WBLinkedGalleryReadback, "measurements-readback", "wb-content-readback", "wb-media-readback", "price-readback", "verify", "mapping-verify", "move-verify":
 		return true
 	}

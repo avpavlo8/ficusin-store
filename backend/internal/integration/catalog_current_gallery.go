@@ -24,7 +24,9 @@ func compareCurrentPhotos(ctx context.Context, m *catalogPhotoMatcher, s ce.Prog
 		msg = fmt.Sprintf("Галерея площадки заполнена (%d фото). Обложка и все кадры сохранены, добавление пропущено.", len(photos))
 	} else {
 		for i, src := range s.CheckSitePhotos {
+			m.readCropSource = src
 			matches, err := m.presence(ctx, src, photos)
+			m.readCropSource = ""
 			if err != nil {
 				return ce.Result{Progress: s}, err
 			}
@@ -37,15 +39,22 @@ func compareCurrentPhotos(ctx context.Context, m *catalogPhotoMatcher, s ce.Prog
 				if m.wildberries {
 					crop = wanted.portrait
 				}
-				if crop != nil {
-					for n, url := range photos {
-						sample, err := m.sample(ctx, url)
-						if err != nil {
-							return ce.Result{Progress: s}, err
-						}
-						if crop.equivalent(sample, m.wildberries) {
-							matches = append(matches, n)
-						}
+				candidates := make([]catalogPhotoSample, len(photos))
+				for n, url := range photos {
+					sample, err := m.sample(ctx, url)
+					if err != nil {
+						return ce.Result{Progress: s}, err
+					}
+					candidates[n] = sample
+					if crop != nil && crop.equivalent(sample, m.wildberries) {
+						matches = append(matches, n)
+					}
+				}
+				if len(matches) == 0 {
+					if n, ok := currentShiftedCrop(ctx, wanted, candidates, m.wildberries); ok {
+						matches = append(matches, n)
+					} else if err := ctx.Err(); err != nil {
+						return ce.Result{Progress: s}, err
 					}
 				}
 			}

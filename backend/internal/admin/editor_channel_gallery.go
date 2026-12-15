@@ -81,6 +81,10 @@ func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) 
 		}
 		gallery = &urls
 	}
+	if channel == "ozon" && gallery != nil {
+		filtered := ce.OzonPhotos(*gallery)
+		gallery = &filtered
+	}
 	if gallery == nil || v.PhotoCovers[channel] == "" {
 		return gallery
 	}

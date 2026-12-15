@@ -47,9 +47,34 @@ func (p *SabyEditorPublisher) sabyEditorGalleryChanges(ctx context.Context, raw 
 			ids = append(ids, id)
 		}
 	}
-	indices, err := newCatalogPhotoMatcher(p.ImageClient).removedIndices(ctx, candidates, removed)
-	if err != nil {
-		return delta, err
+	// Legacy edits carry only a site delta. Similar photos in Saby may
+	// belong to the seller. Retain every ambiguous match, including its
+	// cover flag, and append only photos missing from the retained set.
+	matcher := newCatalogPhotoMatcher(p.ImageClient)
+	var indices []int
+	ambiguous := false
+	for _, source := range removed {
+		matches, err := matcher.matches(ctx, source, candidates)
+		if err != nil {
+			return delta, err
+		}
+		if len(matches) > 1 || len(matches) == 1 && slices.Contains(indices, matches[0]) {
+			ambiguous = true
+			break
+		}
+		indices = append(indices, matches...)
+	}
+	if ambiguous {
+		for _, source := range added {
+			matches, err := matcher.matches(ctx, source, candidates)
+			if err != nil {
+				return delta, err
+			}
+			if len(matches) == 0 {
+				delta.Added = append(delta.Added, source)
+			}
+		}
+		return delta, nil
 	}
 	for _, i := range indices {
 		delta.RemovedIDs = append(delta.RemovedIDs, ids[i])
@@ -85,4 +110,42 @@ func (d sabyEditorGalleryDelta) retainedRows(set *sabyEditorNativeRecordSet) ([]
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// A missing temporary UUID can be replaced only before a save has been
+// prepared. The media step checks the full confirmed source prefix again.
+func sabyCanResumeTemporaryUpload(card *sabyEditorNativeRecord, n sabyEditorPublishState, r ce.Request, s ce.Progress) bool {
+	if r.ProductID <= 0 || r.VariantID <= 0 || !sabyEditorUUID.MatchString(s.IDs.UUID) || s.IDs.OfferID == "" ||
+		len(n.PreparedData)+len(n.PreparedRequest)+len(n.ImageIDs) != 0 || n.PreparedHash != "" || n.PreparedID != "" ||
+		n.PreparedRequestHash != "" || n.PreparedBaseHash != "" || n.BasePriceIncluded || r.ProcurementMeasurements || r.PackagingOnly ||
+		validateSabyEditorRequest(r, !n.Created && r.Action == "update") != nil {
+		return false
+	}
+	if n.Created {
+		if !s.CreateAttempted || r.Action != "create" || string(card.value("IsDraft")) != "true" {
+			return false
+		}
+		for field, want := range map[string]string{"Folder": r.Saby.Folder.ID, "Category": r.Saby.Category.ID} {
+			if got, err := card.scalarString(field); err != nil || got != want || want == "" {
+				return false
+			}
+		}
+	} else if r.Action != "update" || r.SabyID != s.IDs.ProductID || string(card.value("IsDraft")) != "false" {
+		return false
+	}
+	if n.Gallery != nil && n.Gallery.Order != nil {
+		if r.Channel.Gallery == nil || len(*n.Gallery.Order) != len(r.Images) {
+			return false
+		}
+		var additions []string
+		for i, id := range *n.Gallery.Order {
+			if id == "" {
+				additions = append(additions, r.Images[i])
+			}
+		}
+		hash, err := sabyGalleryBaseHash(card)
+		return err == nil && hash == n.Gallery.BaseHash && slices.Equal(additions, n.Gallery.Added)
+	}
+	images, err := parseSabyEditorNativeRecordSet(card.value("ImageData"))
+	return err == nil && len(images.rows) == 0 && n.Created && n.Gallery == nil && r.Channel.Gallery == nil
 }

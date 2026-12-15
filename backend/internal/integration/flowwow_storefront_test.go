@@ -183,6 +183,19 @@ func TestFlowwowMatchingContentDoesNotRequireCoverReadForPreservedGallery(t *tes
 	if err != nil || out.Status != "synced" {
 		t.Fatalf("read-only comparison: %+v %v", out, err)
 	}
+	t.Run("seller gallery above the current upload limit", func(t *testing.T) {
+		original := mock.cards[r.SKU]
+		defer func() { mock.cards[r.SKU] = original }()
+		long := original
+		long.Images = append(slices.Clone(live), "3.jpg", "4.jpg", "5.jpg", "6.jpg", "7.jpg")
+		mock.cards[r.SKU] = long
+		for _, step := range []ce.Progress{progress, compare} {
+			out, err := client.Advance(t.Context(), "flowwow", r, step)
+			if err != nil || out.Status != "synced" || out.Progress.PhotoCount != nil || !slices.Equal(mock.cards[r.SKU].Images, long.Images) {
+				t.Fatalf("read-only %s: %+v %v", step.Stage, out, err)
+			}
+		}
+	})
 	changedPhotos := progress
 	changedPhotos.SitePhotos = &ce.SitePhotoBaseline{Before: []string{"https://site.test/old.jpg"}}
 	out, err = client.Advance(t.Context(), "flowwow", r, changedPhotos)
@@ -369,5 +382,29 @@ func TestFlowwowUpdateRetainsSavedOrderWithUnconfirmedPublicCover(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestFlowwowAddAfterReadOnlyCheck(t *testing.T) {
+	client := NewMockFlowwowClient()
+	baseline := &ce.SitePhotoBaseline{Before: []string{"old"}, Unmanaged: []string{"old"}}
+	live := []string{"cover", "old", "3", "4", "5"}
+	request := ce.Request{Images: []string{"new", "old", "new", "overflow"}}
+	got, err := client.defaultUpdateGallery(t.Context(), request, baseline, live)
+	if err != nil || !slices.Equal(got, []string{"cover", "old", "3", "4", "5", "new"}) {
+		t.Fatalf("append: %v %v", got, err)
+	}
+	again, err := client.defaultUpdateGallery(t.Context(), request, baseline, got)
+	if err != nil || !slices.Equal(got, again) {
+		t.Fatalf("repeat: %v %v", again, err)
+	}
+	m := newCatalogPhotoMatcher(nil)
+	m.flowwow = true
+	frame := catalogPhotoSample{width: 3, height: 3, pixels: image.NewRGBA(image.Rect(0, 0, 3, 3))}
+	m.cache["live"] = frame
+	m.cache["site"] = catalogPhotoSample{width: 3, height: 4, pixels: frame.pixels, square: &frame}
+	got, err = m.appendFlowwowPhotos(t.Context(), []string{"live"}, []string{"site"})
+	if err != nil || !slices.Equal(got, []string{"live"}) {
+		t.Fatalf("duplicate square: %v %v", got, err)
 	}
 }

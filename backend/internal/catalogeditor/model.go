@@ -412,16 +412,17 @@ type RemoteGallery struct {
 }
 
 type RemoteIDs struct {
-	WBExcludeDocuments *bool          `json:"-"`
-	Gallery            *RemoteGallery `json:"-"`
-	IsCreated          *bool          `json:"isCreated,omitempty"`
-	UUID               string         `json:"uuid,omitempty"`
-	ImageCount         int            `json:"imageCount,omitempty"`
-	RemoteStatus       string         `json:"remoteStatus,omitempty"`
-	ProductID          string         `json:"productId,omitempty"`
-	OfferID            string         `json:"offerId,omitempty"`
-	SKU                string         `json:"sku,omitempty"`
-	Barcode            string         `json:"barcode,omitempty"`
+	OzonModerationClear bool           `json:"-"`
+	WBExcludeDocuments  *bool          `json:"-"`
+	Gallery             *RemoteGallery `json:"-"`
+	IsCreated           *bool          `json:"isCreated,omitempty"`
+	UUID                string         `json:"uuid,omitempty"`
+	ImageCount          int            `json:"imageCount,omitempty"`
+	RemoteStatus        string         `json:"remoteStatus,omitempty"`
+	ProductID           string         `json:"productId,omitempty"`
+	OfferID             string         `json:"offerId,omitempty"`
+	SKU                 string         `json:"sku,omitempty"`
+	Barcode             string         `json:"barcode,omitempty"`
 }
 
 const GalleryConflictStage = "gallery-conflict"

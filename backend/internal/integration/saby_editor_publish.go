@@ -223,6 +223,22 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		}
 		return result("queued", "Перенос отправлен в СБИС. Проверяем выбранный раздел.")
 	}
+	if s.Stage == "saby-check-media" {
+		// Only an explicit retry with a checked local link reaches this stage.
+		// UploadTemporary has no effect on the published gallery until Update.
+		card, err := p.Client.readSabyEditorNativeCard(ctx, id, len(r.SabyBundle) > 0)
+		if err != nil {
+			return ce.Result{Progress: s}, err
+		}
+		if err = validateSabyEditorNativeIdentity(card, r, s.IDs); err != nil {
+			return result("needs_attention", err.Error())
+		}
+		if !sabyCanResumeTemporaryUpload(card, native, r, s) {
+			return result("needs_attention", "Не удалось подтвердить исходную галерею и состояние карточки СБИС. Повторная загрузка остановлена.")
+		}
+		s.Stage, s.Ambiguous = "media", false
+		return result("queued", "Карточка и галерея СБИС проверены. Продолжаем загрузку с первого неподтверждённого фото.")
+	}
 	if s.Stage == "media" {
 		sources := r.Images
 		if native.Gallery != nil {
@@ -342,6 +358,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// content check must restore exclusive ownership of the content lane.
 		s.Stage = "verify"
 		problem := sabyEditorReceiptProblem(native, r, s.IDs.ProductID, p.Client.priceListID, true)
+		if problem == sabyEditorRequestMismatch && sabyLegacyContentReceipt(native, r, s, p.Client.priceListID) {
+			problem = sabyEditorReceiptContentProblem(native, r, p.Client.priceListID)
+		}
 		legacyText := (problem == sabyEditorRequestMismatch || problem == sabyEditorGalleryMismatch) && sabyLegacyTextReceipt(native, r, s)
 		if problem != "" && !legacyText {
 			return result("needs_attention", problem+" Повторный запрос в СБИС не отправлен.")
@@ -376,7 +395,11 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// explicitly approved price lane. Never replay or rewrite that Update.
 		content := native
 		content.BasePriceIncluded = false
-		if err = p.verifySabyEditorFields(card, r, content); err != nil {
+		err = p.verifySabyEditorFields(card, r, content)
+		if errors.Is(err, errSabyPhotoOrder) && s.Checks >= 3 && r.Channel.Gallery != nil && p.sabyConfirmedOrderedPhotos(ctx, card, native, r.Images) {
+			err = nil
+		}
+		if err != nil {
 			s.Stage = "verify" // Revoke the price-only exception on content drift.
 			if errors.Is(err, errSabyPhotoOrder) && s.Checks < 3 {
 				s.Checks++
@@ -563,6 +586,10 @@ func sabyEditorReceiptProblem(native sabyEditorPublishState, r ce.Request, id st
 		return sabyEditorRequestMismatch
 	}
 
+	return sabyEditorReceiptContentProblem(native, r, priceListID)
+}
+
+func sabyEditorReceiptContentProblem(native sabyEditorPublishState, r ce.Request, priceListID int64) string {
 	if !native.BasePriceIncluded && sabyEditorPreparedContainsBasePrice(native.PreparedData) {
 		return "В обновление попала основная цена СБИС без подтверждения её отправки."
 	}

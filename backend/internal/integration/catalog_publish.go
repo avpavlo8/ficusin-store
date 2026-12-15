@@ -363,11 +363,12 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		}
 		var out struct {
 			Items []struct {
-				ID           int64    `json:"id"`
-				OfferID      string   `json:"offer_id"`
-				Barcodes     []string `json:"barcodes"`
-				Images       any      `json:"images"`
-				PrimaryImage any      `json:"primary_image"`
+				ID           int64             `json:"id"`
+				OfferID      string            `json:"offer_id"`
+				Barcodes     []string          `json:"barcodes"`
+				Images       any               `json:"images"`
+				PrimaryImage any               `json:"primary_image"`
+				Errors       []json.RawMessage `json:"errors"`
 				Statuses     struct {
 					StatusName string `json:"status_name"`
 					IsCreated  *bool  `json:"is_created"`
@@ -413,6 +414,8 @@ func (p *CatalogPublisher) lookup(ctx context.Context, ch, identifier string, by
 		ids := ce.RemoteIDs{ProductID: strconv.FormatInt(v.ID, 10), OfferID: v.OfferID,
 			ImageCount: len(primary), Gallery: &ce.RemoteGallery{PrimaryPhoto: primaryPhoto, Photos: primary, Incomplete: !imagesOK || !primaryOK},
 			RemoteStatus: v.Statuses.StatusName, IsCreated: v.Statuses.IsCreated}
+		ids.OzonModerationClear = v.Errors != nil && len(v.Errors) == 0 && ids.IsCreated != nil && *ids.IsCreated &&
+			(ids.RemoteStatus == "Продаётся" || ids.RemoteStatus == "Продается" || ids.RemoteStatus == "Готов к продаже")
 		if len(v.Barcodes) > 0 {
 			ids.Barcode = v.Barcodes[0]
 		}
@@ -559,6 +562,20 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 	if ch != "wb" && ch != "ozon" {
 		return ce.Result{}, errors.New("неизвестная площадка")
 	}
+	if ch == "ozon" && (s.Stage == "" || s.Stage == "check" || s.Stage == "update" || s.Stage == "create") {
+		// Old queued saves may predate the editor-side exclusion. Do not
+		// change receipts already submitted or any seller gallery baseline.
+		r = ozonOutgoingPhotos(r)
+		if s.UpdateRequest != nil {
+			current := ozonOutgoingPhotos(*s.UpdateRequest)
+			s.UpdateRequest = &current
+		}
+		if s.SitePhotos != nil {
+			base := *s.SitePhotos
+			base.Before = ce.OzonPhotos(base.Before)
+			s.SitePhotos = &base
+		}
+	}
 	if ch == "wb" && s.Stage == ce.CurrentGalleryCheck {
 		return p.checkCurrentWB(ctx, s)
 	}
@@ -603,6 +620,12 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		}
 		s.Stage, s.Ambiguous = "price", false
 		return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Wildberries подтвердил отправленные фото. Ожидается первичная отправка цены."}, nil
+	}
+	if ch == "ozon" && s.Stage == ce.OzonModerationReadback {
+		if !ce.CanCheckOzonModeration(r, s) {
+			return ce.Result{Progress: s, Status: "needs_attention", Message: "Проверьте привязку отклонённой карточки Ozon."}, nil
+		}
+		return p.verifyOzonModeration(ctx, s)
 	}
 	if s.Stage == "verify-gallery-on-save" {
 		return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
@@ -998,7 +1021,16 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if live.Gallery.Incomplete {
 					return result("needs_attention", "Ozon не вернул полный список фотографий. Галерею нужно проверить")
 				}
-				if r.ProcurementMeasurements || r.PackagingOnly || r.PreserveChannelGallery {
+				if len(live.Gallery.Photos) >= ozonCatalogPhotoLimit && (r.Channel.Gallery == nil || r.PreserveChannelGallery) &&
+					!s.ReapplyPayload && !s.Ambiguous && r.Action == "updating" && r.Price == nil && !r.ProcurementMeasurements && !r.PackagingOnly {
+					checked, send, err := p.checkFullOzonGallery(ctx, r, s, live)
+					if err != nil || !send {
+						return checked, err
+					}
+					r.Images = live.Gallery.Photos
+					count := len(r.Images)
+					s.OzonSelectPhotos, s.PhotoCount, s.PhotoWrite = true, &count, r.Images
+				} else if r.ProcurementMeasurements || r.PackagingOnly || r.PreserveChannelGallery {
 					r.Images = live.Gallery.Photos
 				} else if r.Channel.Gallery == nil {
 					matcher := p.galleryMatcher("ozon")
@@ -1170,7 +1202,11 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if errors.As(e, &remote) && remote.Status == 404 && strings.Contains(remote.Message, "task not found") && s.TaskID > 0 &&
 				(s.Stage == "ozon-poll" || s.Stage == "ozon-check-rejected" || s.Stage == ce.OzonImportSkipped) && s.UpdateRequest != nil && r.Action == "updating" &&
 				!s.ReapplyPayload && !r.PackagingOnly && !r.ProcurementMeasurements && r.Price == nil && s.IDs.ProductID != "" && s.IDs.OfferID != "" && r.ExistingID == s.IDs.OfferID && r.SellerArticle(ch) == s.IDs.OfferID && (s.IDs.IsCreated == nil || *s.IDs.IsCreated) {
-				s.Stage = "verify-gallery-on-save"
+				// A known skipped task keeps its shared-description policy
+				// even after Ozon expires the original task number.
+				if s.Stage != ce.OzonImportSkipped {
+					s.Stage = "verify-gallery-on-save"
+				}
 				return p.verifyEditorGalleryOnSave(ctx, ch, r, s)
 			}
 			return ce.Result{Progress: s}, e

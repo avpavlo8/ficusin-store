@@ -385,6 +385,9 @@ func (r *PostgresRepository) editorSyncContent(ctx context.Context, tx pgx.Tx, r
 			return nil, err
 		}
 		images = withoutSiteCover(images, cover)
+		if channel == "ozon" {
+			images = ce.OzonPhotos(images)
+		}
 		if len(images) == 0 {
 			delete(config, "gallery")
 			delete(config, "galleryBase")

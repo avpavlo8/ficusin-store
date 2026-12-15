@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	urlpkg "net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,12 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var editorPotSuffix = regexp.MustCompile(`(?i)\s+[dд]\s*\d+(?:[.,]\d+)?(?:\s*см)?$`)
-
 func editorSabyName(name string, attributes map[string]any) string {
 	name = strings.TrimSpace(name)
 	if pot := attributes["pot_diameter_cm"]; pot != nil {
-		return strings.TrimSpace(editorPotSuffix.ReplaceAllString(name, "")) + " D" + fmt.Sprint(pot)
+		return catalogeditor.SabyVariantName(name, fmt.Sprint(pot))
 	}
 	return name
 }
@@ -154,7 +151,9 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
         CASE WHEN blocked_price THEN 'Обмен остановлен до проверки цены площадки' ELSE message END,ids,execution_mode,
 		CASE WHEN inspect THEN payload END, CASE WHEN inspect THEN progress END, remote, offer,
 		COALESCE(progress->>'stage',''),
-		CASE WHEN channel IN ('wb','flowwow') THEN progress->'photoWrite' END, pending_payload IS NOT NULL
+		CASE WHEN channel IN ('wb','flowwow') THEN progress->'photoWrite' END, pending_payload IS NOT NULL,
+		CASE WHEN channel='flowwow' AND inspect THEN pending_payload END,
+		CASE WHEN channel='flowwow' AND inspect THEN COALESCE(pending_fingerprint,'') ELSE '' END
 	FROM (
 		SELECT p.*, p.status IN ('prepared','queued') AND EXISTS (
             SELECT 1 FROM catalog_editor_price_publications j
@@ -179,7 +178,9 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 		var payload, progress []byte
 		var remote, offer string
 		var pending bool
-		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode, &payload, &progress, &remote, &offer, &p.Stage, &p.SentPhotos, &pending); err != nil {
+		var flowwowPending []byte
+		var flowwowHash string
+		if err = rows.Scan(&p.VariantID, &p.Channel, &p.Status, &p.Message, &p.ExternalIDs, &p.ExecutionMode, &payload, &progress, &remote, &offer, &p.Stage, &p.SentPhotos, &pending, &flowwowPending, &flowwowHash); err != nil {
 			rows.Close()
 			return view, err
 		}
@@ -193,6 +194,9 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 			var receipt catalogeditor.Progress
 			if json.Unmarshal(progress, &receipt) == nil {
 				p.CanCheckCurrent = !pending && currentGalleryCheck(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
+				if pending && p.Channel == "flowwow" {
+					p.CanCheckCurrent = canCheckPendingFlowwow(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, flowwowPending, flowwowHash, receipt)
+				}
 				if !pending && p.Channel == "flowwow" {
 					p.CanRestorePhotoOrder = canRestoreFlowwowPhotoOrder(productID, p.VariantID, p.Status, p.Message, remote, offer, payload, receipt)
 				}
@@ -200,6 +204,14 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 					_, p.CanRetryRead = linkedReadRetry(productID, p.VariantID, p.Channel, p.Status, p.Message, remote, offer, payload, receipt)
 				}
 			}
+		}
+		// During creation the verified draft may have a remote link before
+		// the final Saby ID is promoted to the variant.
+		if p.Channel == "saby" && p.ExecutionMode == "live" && p.ExecutionMode == r.editorPublicationMode &&
+			p.Status == "needs_attention" && (p.Stage == "media-unknown" || p.Stage == "saby-check-media" || p.Stage == "verify") &&
+			view.SabyLinks[p.VariantID].ID == "" && remote != "" && offer != "" &&
+			p.ExternalIDs.ProductID == remote && p.ExternalIDs.OfferID == offer && p.ExternalIDs.UUID != "" {
+			p.CanRetryRead = true
 		}
 		if p.Channel == "saby" && len(payload) > 0 {
 			if problem := integration.StoredSabySaveProblem(payload, progress, r.editorSabyPriceListID); problem != "" {
@@ -357,7 +369,11 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			if v.PhotoOrder != nil && !ch.Enabled {
 				continue
 			}
+			hadSavedOzonGallery := channel == "ozon" && ch.Gallery != nil && len(*ch.Gallery) > 0
 			ch.Gallery = v.publicationGallery(channel, ch)
+			if hadSavedOzonGallery && ch.Gallery != nil && len(*ch.Gallery) == 0 {
+				continue
+			}
 			if channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder != nil && ch.Gallery != nil && len(*ch.Gallery) == 0 {
 				// The shared product cover is resolved inside the save transaction.
 				continue
@@ -820,6 +836,9 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 				if excludesSiteCover(channel) {
 					channelImages = withoutSiteCover(channelImages, siteCover)
+					if channel == "ozon" {
+						channelImages = catalogeditor.OzonPhotos(channelImages)
+					}
 					if ch.Gallery != nil {
 						eligible := withoutSiteCover(*ch.Gallery, siteCover)
 						if len(eligible) == 0 && action == "update" {

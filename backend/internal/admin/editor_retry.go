@@ -225,6 +225,27 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			return fmt.Errorf("%w: проверьте связь с карточкой и этап обмена перед повторной проверкой", ErrInvalidInput)
 		}
 	}
+	if channel == "ozon" && (progress.Stage == ce.OzonModerationReadback || progress.Stage == "ozon-rejected" &&
+		(strings.HasPrefix(message, "Ozon: DESCRIPTION_DECLINE:") || strings.HasPrefix(message, "Ozon: FB_CHRISTMAS_TREE:"))) {
+		var request ce.Request
+		if err := json.Unmarshal(payload, &request); err != nil {
+			return err
+		}
+		if request.Action == "update" || progress.Stage == ce.OzonModerationReadback {
+			if mode != r.editorPublicationMode || mode == "disabled" || pending ||
+				request.ProductID != productID || request.VariantID != variantID || !ce.CanCheckOzonModeration(request, progress) {
+				return ErrInvalidInput
+			}
+			links, err := editorLinkedChannels(ctx, tx, variantID, mode)
+			if err != nil {
+				return err
+			}
+			if links[channel] != progress.IDs.OfferID {
+				return ErrInvalidInput
+			}
+			progress.Stage = ce.OzonModerationReadback
+		}
+	}
 	if channel == "ozon" && progress.IDs.OfferID == "" && message == "для ozon допустимо максимум 15 фото" {
 		// Older gallery failures discarded the receipt. Use the immutable
 		// update's target, verified against the variant's current association.
@@ -239,6 +260,14 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 		if request.Action != "update" || request.ExistingID == "" || request.ExistingID != links[channel] {
 			return fmt.Errorf("%w: проверьте связь с карточкой Ozon перед повторной отправкой", ErrInvalidInput)
 		}
+	}
+	if channel == "saby" && status == "needs_attention" && progress.Stage == "media-unknown" {
+		var request ce.Request
+		if mode != "live" || mode != r.editorPublicationMode || ce.DecodePublicationRequest("saby", payload, &request) != nil ||
+			request.ProductID != productID || request.VariantID != variantID {
+			return ErrInvalidInput
+		}
+		progress.Stage = "saby-check-media"
 	}
 	if e = resumeEditorPublication(ctx, tx, variantID, channel, status, progress, payload); e != nil {
 		return e
@@ -262,7 +291,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 // Caller holds the publication row lock. Preserve native receipts and unknown
 // write boundaries, including a newer payload waiting behind this operation.
 func resumeEditorPublication(ctx context.Context, tx pgx.Tx, variantID int64, channel, status string, progress ce.Progress, payload []byte) error {
-	if channel == "saby" && status == "needs_attention" && progress.Stage == "send-save" {
+	if channel == "saby" && status == "needs_attention" && (progress.Stage == "send-save" || progress.Stage == "saby-check-media") {
 		// This step can write to the saved card. A retry must still own that
 		// destination, even when a newer edit is already waiting behind it.
 		var linked bool

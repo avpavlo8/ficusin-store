@@ -89,47 +89,97 @@ func flowwowFieldDifferences(item map[string]any, r ce.Request, card *FlowwowPro
 	return slices.Compact(differences)
 }
 
+// A square crop is evidence of presence only, never ownership of a frame.
+// Flowwow may keep a cropped copy when rehosting the original.
+func (m *catalogPhotoMatcher) appendFlowwowPhotos(ctx context.Context, live, additions []string) ([]string, error) {
+	if len(live) > ce.FlowwowGalleryLimit {
+		return nil, fmt.Errorf("На Flowwow уже %d фото. Обновление ограничено %d фотографиями, все кадры сохранены", len(live), ce.FlowwowGalleryLimit)
+	}
+	if len(live) == ce.FlowwowGalleryLimit {
+		return live, nil
+	}
+	var missing []string
+	for _, src := range additions {
+		hits, err := m.matches(ctx, src, live)
+		if err != nil {
+			return nil, err
+		}
+		if len(hits) > 0 {
+			continue
+		}
+		if !m.exactURLs {
+			wanted, err := m.sample(ctx, src)
+			if err != nil {
+				return nil, err
+			}
+			if wanted.square != nil {
+				for i, url := range live {
+					frame, err := m.sample(ctx, url)
+					if err != nil {
+						return nil, err
+					}
+					if wanted.square.equivalent(frame, false) {
+						hits = append(hits, i)
+						break
+					}
+				}
+			}
+		}
+		if len(hits) == 0 {
+			missing = append(missing, src)
+		}
+	}
+	filled, _, err := m.appendAvailable(ctx, live, missing, ce.FlowwowGalleryLimit)
+	return filled, err
+}
+
 // Preserve seller frames while propagating changes to identifiable site photos.
-func (c *FlowwowClient) defaultUpdateGallery(ctx context.Context, r ce.Request, baseline *ce.SitePhotoBaseline, live []string) []string {
+func (c *FlowwowClient) defaultUpdateGallery(ctx context.Context, r ce.Request, baseline *ce.SitePhotoBaseline, live []string) ([]string, error) {
 	after := flowwowImages(r.Images)
-	if r.PreserveChannelGallery || baseline == nil || len(baseline.Unmanaged) > 0 || len(after) == 0 {
-		return live
+	if r.PreserveChannelGallery || baseline == nil || len(after) == 0 {
+		return live, nil
 	}
 	before := flowwowImages(baseline.Before)
 	if slices.Equal(before, after) || len(before) == 0 {
-		return live
+		return live, nil
 	}
 	matcher := newCatalogPhotoMatcher(c.imageClient)
 	matcher.flowwow = true
 	// Rehosted Flowwow originals live on the seller CDN. Other source URLs can
 	// be compared directly without fetching unrelated merchant-hosted images.
 	matcher.exactURLs = !nativeFlowwowGallery(live)
+	if len(baseline.Unmanaged) > 0 {
+		// After a read-only check, the seller owns the entire gallery. A
+		// simple addition is safe. A wholesale replacement needs a new review.
+		if !slices.ContainsFunc(baseline.Unmanaged, func(photo string) bool { return slices.Contains(after, photo) }) {
+			return live, nil
+		}
+		_, added := catalogSitePhotoDelta(baseline, after)
+		return matcher.appendFlowwowPhotos(ctx, live, added)
+	}
 	if slices.Equal(before, live) || !matcher.exactURLs && flowwowGalleryIssue(ctx, matcher, before, live) == "" {
-		return after
+		return after, nil
 	}
 	// In a mixed gallery only change photos with exact, unique evidence of site
 	// ownership. Keep a custom cover and the relative order of all other frames.
 	for _, source := range before {
 		matches, err := matcher.matches(ctx, source, live)
 		if err != nil || len(matches) != 1 {
-			return live
+			return live, nil
 		}
 	}
 	changes, err := matcher.delta(ctx, live, &ce.SitePhotoBaseline{Before: before}, after)
 	if err != nil {
-		return live
+		return live, nil
 	}
 	merged := changes.apply(live)
 	if len(merged) > ce.FlowwowGalleryLimit {
-		if filled, _, err := matcher.appendAvailable(ctx, live, changes.Added, ce.FlowwowGalleryLimit); err == nil {
-			return filled
-		}
-		return live
+		return matcher.appendFlowwowPhotos(ctx, live, changes.Added)
 	}
 	if len(merged) == 0 {
-		return live
+		return live, nil
 	}
-	return merged
+	return merged, nil
 }
 
 // Seller API can return the cover last. A public page may expose just the

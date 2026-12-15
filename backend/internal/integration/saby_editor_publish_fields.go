@@ -243,6 +243,12 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	}
 	for field, want := range expected {
 		got, e := card.scalarString(field)
+		if field == "Name" && e == nil {
+			if ce.SabyReadbackName(got) != ce.SabyReadbackName(want) {
+				return fmt.Errorf("СБИС вернул название «%.150s», ожидалось «%.150s». Повторное создание не выполнялось", got, want)
+			}
+			continue
+		}
 		if e != nil || got != want {
 			return fmt.Errorf("СБИС ещё не подтвердил поле %s. Повторное создание не выполнялось", field)
 		}
@@ -250,21 +256,8 @@ func (p *SabyEditorPublisher) verifySabyEditorFields(card *sabyEditorNativeRecor
 	if string(card.value("IsDraft")) != "false" {
 		return errors.New("СБИС ещё не подтвердил окончательное сохранение карточки")
 	}
-	codes, err := parseSabyEditorNativeRecordSet(card.value("CodeList"))
-	if err != nil {
+	if err := verifySabyEditorEAN13(card.value("CodeList"), r.Barcode); err != nil {
 		return err
-	}
-	barcodeFound := false
-	for i := range codes.rows {
-		var code string
-		json.Unmarshal(codes.cell(i, "Code"), &code)
-		typ, e := sabyEditorNativeInt(codes.cell(i, "Type"))
-		if code == r.Barcode && e == nil && typ == 2 {
-			barcodeFound = true
-		}
-	}
-	if !barcodeFound {
-		return errors.New("СБИС не подтвердил штрихкод EAN-13")
 	}
 	if sabyEditorWritesDescription(r, state) {
 		expected, err := sabyEditorDescription(r.Description)
@@ -356,4 +349,24 @@ func sabyEditorJSONEqual(a, b []byte) bool {
 	left, _ := json.Marshal(x)
 	right, _ := json.Marshal(y)
 	return string(left) == string(right)
+}
+
+func verifySabyEditorEAN13(raw json.RawMessage, barcode string) error {
+	codes, err := parseSabyEditorNativeRecordSet(raw)
+	if err != nil {
+		return err
+	}
+	barcodeFound := false
+	for i := range codes.rows {
+		var code string
+		json.Unmarshal(codes.cell(i, "Code"), &code)
+		typ, e := sabyEditorNativeInt(codes.cell(i, "Type"))
+		if code == barcode && e == nil && typ == 2 {
+			barcodeFound = true
+		}
+	}
+	if !barcodeFound {
+		return errors.New("СБИС не подтвердил штрихкод EAN-13")
+	}
+	return nil
 }

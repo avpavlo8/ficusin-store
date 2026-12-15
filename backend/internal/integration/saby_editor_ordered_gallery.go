@@ -158,3 +158,47 @@ func sabyOrderedImageData(raw json.RawMessage, uploads []sabyEditorUploadedImage
 	encoded, err = set.marshal()
 	return encoded, ids, err
 }
+
+// A temporary upload ID may be replaced during processing. A new ID is
+// acceptable only at its own position with the same photo and cover flag.
+// A permutation of known IDs is a real order conflict, even for similar photos.
+func (p *SabyEditorPublisher) sabyConfirmedOrderedPhotos(ctx context.Context, card *sabyEditorNativeRecord, n sabyEditorPublishState, wanted []string) bool {
+	if n.Gallery == nil || n.Gallery.Order == nil || len(*n.Gallery.Order) != len(wanted) || len(n.ImageIDs) != len(wanted) || len(wanted) == 0 {
+		return false
+	}
+	set, e := parseSabyEditorNativeRecordSet(card.value("ImageData"))
+	if e != nil || len(set.rows) != len(wanted) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	matcher := newCatalogPhotoMatcher(p.ImageClient)
+	seen := map[string]bool{}
+	for i := range wanted {
+		var id, url string
+		var master bool
+		if json.Unmarshal(set.cell(i, "id"), &id) != nil || id == "" || seen[id] ||
+			string(set.cell(i, "isMaster")) == "null" || json.Unmarshal(set.cell(i, "isMaster"), &master) != nil || master != (i == 0) {
+			return false
+		}
+		seen[id] = true
+		if id == n.ImageIDs[i] {
+			continue
+		}
+		if slices.Contains(n.ImageIDs, id) || (*n.Gallery.Order)[i] != "" {
+			return false
+		}
+		_ = json.Unmarshal(set.cell(i, "fullUrl"), &url)
+		if !strings.HasPrefix(url, "https://") {
+			_ = json.Unmarshal(set.cell(i, "url"), &url)
+		}
+		if !strings.HasPrefix(url, "https://") {
+			return false
+		}
+		matches, err := matcher.matches(ctx, url, wanted)
+		if err != nil || len(matches) != 1 || matches[0] != i {
+			return false
+		}
+	}
+	return true
+}

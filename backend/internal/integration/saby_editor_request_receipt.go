@@ -28,6 +28,15 @@ func sabyCompatibleReadback(receipt sabyEditorPublishState, current ce.Request) 
 		ch.TNVED = nil
 	}
 	legacy, err := json.Marshal(current)
+	if err == nil && sabyEditorPayloadHash(legacy) == receipt.PreparedRequestHash {
+		return true
+	}
+	// The WB document flag was introduced in #721. Older receipts still
+	// need an exact full preimage; never strip Saby gallery instructions.
+	for _, ch := range []*ce.Channel{&current.Channel, &current.Marketplace.WB, &current.Marketplace.Ozon} {
+		ch.ExcludeDocuments = nil
+	}
+	legacy, err = json.Marshal(current)
 	return err == nil && sabyEditorPayloadHash(legacy) == receipt.PreparedRequestHash
 }
 
