@@ -48,11 +48,11 @@ func TestEditorPriceKeepsWBTupleAndOzonOldPrice(t *testing.T) {
 				case "/api/v2/history/tasks":
 					fmt.Fprint(w, `{"data":{"status":3}}`)
 				case "/api/v2/list/goods/filter":
-					discount := 0
+					base, discount := 1500, 0
 					if readPrice {
-						discount = 25
+						base, discount = 2000, 25
 					}
-					fmt.Fprintf(w, `{"data":{"listGoods":[{"nmID":123,"discount":%d,"sizes":[{"price":2000,"discountedPrice":1500}]}]}}`, discount)
+					fmt.Fprintf(w, `{"data":{"listGoods":[{"nmID":123,"currencyIsoCode4217":"RUB","clubDiscount":0,"discount":%d,"sizes":[{"price":%d,"discountedPrice":1500,"clubDiscountedPrice":1500}]}]}}`, discount, base)
 				case "/v5/product/info/prices":
 					old := 0
 					if readPrice {
@@ -75,8 +75,9 @@ func TestEditorPriceKeepsWBTupleAndOzonOldPrice(t *testing.T) {
 					t.Fatalf("seller and promotional prices: %+v %v", price, err)
 				}
 			}
+			previous := int64(150000)
 			compare := int64(200000)
-			r := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: "123", PriceMinor: 150000, CompareAtMinor: &compare}}
+			r := ce.Request{Action: "price", Price: &ce.PriceRequest{TargetID: "123", Automatic: true, PreviousMinor: &previous, PriceMinor: 150000, CompareAtMinor: &compare}}
 			state := ce.Progress{}
 			for i := 0; i < 2; i++ {
 				res, err := p.Advance(context.Background(), ch, r, state)

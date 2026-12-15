@@ -93,7 +93,11 @@ func (p *EditorPricePublisher) Advance(ctx context.Context, ch string, r ce.Requ
 			base, discount := wbEditorPrice(item)
 			intended = base * (100 - discount)
 		}
-		if got.Minor == intended {
+		var compare int64
+		if r.Price.CompareAtMinor != nil {
+			compare = *r.Price.CompareAtMinor
+		}
+		if got.Minor == intended && !(r.Price.Automatic && r.Price.CompareAtMinor != nil && got.SellerFieldsDiffer(ch, r.Price.PriceMinor, compare)) {
 			s.Stage = "done"
 			return result("synced", "Цена площадки уже совпадает")
 		}
@@ -254,12 +258,12 @@ func (e *MarketplaceExecutor) ozonSellerPriceFields(ctx context.Context, offer s
 			ProductID int64  `json:"product_id"`
 			Offer     string `json:"offer_id"`
 			Price     struct {
-				Price    marketplaceNumber `json:"price"`
-				Promo    marketplaceNumber `json:"marketing_seller_price"`
-				Minimum  marketplaceNumber `json:"min_price"`
-				Enabled  *bool             `json:"min_price_for_auto_actions_enabled"`
-				Currency string            `json:"currency_code"`
-				Old      marketplaceNumber `json:"old_price"`
+				Price    marketplaceNumber  `json:"price"`
+				Promo    marketplaceNumber  `json:"marketing_seller_price"`
+				Minimum  marketplaceNumber  `json:"min_price"`
+				Enabled  *bool              `json:"min_price_for_auto_actions_enabled"`
+				Currency string             `json:"currency_code"`
+				Old      *marketplaceNumber `json:"old_price"`
 			} `json:"price"`
 		} `json:"items"`
 	}
@@ -278,7 +282,16 @@ func (e *MarketplaceExecutor) ozonSellerPriceFields(ctx context.Context, offer s
 			if baseErr != nil || promoErr != nil || minErr != nil || promo < 0 || minimum < 0 {
 				return ce.SellerPrice{}, 0, errors.New("Ozon вернул некорректную цену продавца")
 			}
-			return ce.SellerPrice{Minor: base, PromotionMinor: promo, OzonProductID: item.ProductID, OzonMinimumMinor: minimum, OzonMinimumEnabled: item.Price.Enabled}, float64(item.Price.Old), nil
+			price := ce.SellerPrice{Minor: base, PromotionMinor: promo, OzonProductID: item.ProductID, OzonMinimumMinor: minimum, OzonMinimumEnabled: item.Price.Enabled}
+			if item.Price.Old == nil {
+				return price, 0, nil
+			}
+			old, err := money.Exact(float64(*item.Price.Old))
+			if err != nil || old < 0 {
+				return ce.SellerPrice{}, 0, errors.New("Ozon вернул некорректную цену до скидки")
+			}
+			price.OzonOldMinor = &old
+			return price, float64(*item.Price.Old), nil
 		}
 	}
 	return ce.SellerPrice{}, 0, fmt.Errorf("Не найдена цена существующего артикула Ozon")

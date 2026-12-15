@@ -129,7 +129,7 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 	}
 	observed.Status = "matches"
 	f.compareProtection(remote)
-	if f.NextMinor != f.PreviousMinor || f.SellerProtection {
+	if f.NextMinor != f.PreviousMinor || f.SellerProtection || f.SellerFieldsChanged {
 		err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 			return r.queueEditorPrices(ctx, tx, Actor{Role: "system"}, product, []frozenSellerPrice{f})
 		})

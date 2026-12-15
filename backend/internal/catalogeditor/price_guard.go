@@ -8,6 +8,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// SellerFieldsDiffer checks confirmed reference prices even when the net amount matches.
+func (s SellerPrice) SellerFieldsDiffer(channel string, amount, compare int64) bool {
+	switch channel {
+	case "wb":
+		base, discount := procurement.WildberriesPriceFields(amount, compare)
+		return s.WBDiscount != nil && (s.WBBaseMinor != base*100 || *s.WBDiscount != discount)
+	case "ozon":
+		if compare <= amount {
+			compare = 0
+		}
+		return s.OzonOldMinor != nil && *s.OzonOldMinor != compare
+	}
+	return false
+}
+
 type PriceQuery interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Query(context.Context, string, ...any) (pgx.Rows, error)

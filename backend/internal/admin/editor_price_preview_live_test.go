@@ -220,6 +220,21 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 				t.Fatalf("%s: expected exactly one automatic job, got %d", ch, jobs)
 			}
 		}
+		exec(`UPDATE catalog_editor_price_publications SET status='needs_attention', updated_at=now()-interval '2 hours',
+ message='Площадка продолжает возвращать другую цену или скидку после отправки.',
+ progress='{"stage":"price-verify","checks":90,"ambiguous":true}' WHERE channel='wb' AND variant_id=$1`, v)
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
+		var stuck int
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='needs_attention'`, v).Scan(&stuck))
+		if stuck != 1 {
+			t.Fatal("ambiguous request was retried")
+		}
+		exec(`UPDATE catalog_editor_price_publications SET progress=progress-'ambiguous' WHERE channel='wb' AND variant_id=$1`, v)
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='superseded'`, v).Scan(&stuck))
+		if stuck != 1 {
+			t.Fatal("expired comparison blocked new automatic command")
+		}
 		plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "auto", PriceSyncExcluded: []string{"wb"}}}}
 		exec("INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,$2) ON CONFLICT(product_id) DO UPDATE SET config=excluded.config", product.ID, plan)
 		var pending ce.Request
