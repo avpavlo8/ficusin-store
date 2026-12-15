@@ -16,6 +16,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type confirmedPriceFields struct{ ce.SellerPrice }
+
+func (p confirmedPriceFields) ReadSellerPrice(context.Context, string, string, string) (ce.SellerPrice, error) {
+	return p.SellerPrice, nil
+}
+
 type previewPrices map[string]int64
 
 func (p previewPrices) ReadSellerPrice(ctx context.Context, ch, target, offer string) (ce.SellerPrice, error) {
@@ -235,6 +241,33 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if stuck != 1 {
 			t.Fatal("expired comparison blocked new automatic command")
 		}
+		var current ce.Request
+		must(pool.QueryRow(ctx, `SELECT payload FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='queued'`, v).Scan(&current))
+		base, discount := procurement.WildberriesPriceFields(current.Price.PriceMinor, *current.Price.CompareAtMinor)
+		reader := repo.editorPriceReader
+		defer func() { repo.editorPriceReader = reader }()
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: base * (100 - discount), WBBaseMinor: base * 100, WBDiscount: &discount}}
+		exec(`UPDATE catalog_editor_price_publications SET status='needs_attention', updated_at=now()-interval '2 hours',
+ message='Площадка продолжает возвращать другую цену или скидку после отправки.',
+ progress='{"stage":"price-verify","checks":90}' WHERE channel='wb' AND variant_id=$1 AND status='queued'`, v)
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status<>'superseded'`, v).Scan(&stuck))
+		if stuck != 0 {
+			t.Fatal("obsolete mismatch left active despite confirmed fields")
+		}
+		// A different seller base with the same final price must wake the worker.
+		net := base * (100 - discount)
+		otherDiscount, otherBase := int64(50), net*2
+		if discount == otherDiscount {
+			otherDiscount, otherBase = 0, net
+		}
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: net, WBBaseMinor: otherBase, WBDiscount: &otherDiscount}}
+		var drift MarketplacePriceObservation
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &drift))
+		if drift.Status != "queued" {
+			t.Fatal("reference price drift ignored")
+		}
+		repo.editorPriceReader = prices
 		plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "auto", PriceSyncExcluded: []string{"wb"}}}}
 		exec("INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,$2) ON CONFLICT(product_id) DO UPDATE SET config=excluded.config", product.ID, plan)
 		var pending ce.Request

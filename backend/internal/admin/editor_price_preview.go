@@ -572,17 +572,8 @@ func queueConfirmedMarketplacePrice(ctx context.Context, tx pgx.Tx, actor Actor,
 	if err != nil {
 		return 0, err
 	}
-	// Only an independently recalculated automatic command may replace an
-	// exhausted price comparison. Never replay a lost reply or a promotion operation.
 	if req.Price.Automatic && (channel == "wb" || channel == "ozon") && origin == "formula" {
-		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now(),
- message='После повторного чтения площадки заменено текущим расчётом сайта'
- WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND product_id=$5
- AND price_origin='formula' AND status='needs_attention' AND approved_at IS NOT NULL
- AND updated_at < now()-interval '1 hour' AND progress->>'stage'='price-verify'
- AND COALESCE(progress->>'ambiguous','false')='false' AND (progress->>'checks')::int >= 90
- AND COALESCE(payload#>>'{price,sellerProtection}','false')='false'
- AND message LIKE 'Площадка продолжает возвращать другую цену или скидку после отправки.%'`, mode, channel, target, req.VariantID, req.ProductID); err != nil {
+		if err = retirePriceMismatch(ctx, tx, mode, channel, target, req.VariantID, req.ProductID, "Заменено текущим расчётом сайта после повторного чтения площадки"); err != nil {
 			return 0, err
 		}
 	}

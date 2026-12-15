@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -137,6 +138,37 @@ func (r *PostgresRepository) checkMarketplacePrice(ctx context.Context, id int64
 			return err
 		}
 		observed.Status = "queued"
+	} else if (channel == "wb" && remote.WBDiscount != nil) || (channel == "ozon" && remote.OzonOldMinor != nil) {
+		// The current calculation can match even though an older command did not.
+		// Validate the binding and formula again before retiring that comparison.
+		return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+			var old bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel=$2 AND execution_mode=$3 AND status='needs_attention')`, id, channel, r.editorPublicationMode).Scan(&old); err != nil || !old {
+				return err
+			}
+			req := ce.Request{Action: "price", ProductID: product, VariantID: id, PriceMinor: f.Retail, Price: &ce.PriceRequest{Automatic: true, TargetID: f.Target, PriceMinor: f.Amount, CompareAtMinor: &f.Compare}}
+			reason, err := ce.PriceSnapshotCurrent(ctx, tx, req, channel, r.editorPublicationMode, "formula")
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				return errors.New(reason)
+			}
+			return retirePriceMismatch(ctx, tx, r.editorPublicationMode, channel, f.Target, id, product, "Площадка подтвердила текущую цену и скидку сайта. Предыдущий расчёт устарел.")
+		})
 	}
 	return nil
+}
+
+// Only retire exhausted, unambiguous price comparisons on the same binding.
+// The message distinguishes legacy mismatches from failed reads at check 90.
+func retirePriceMismatch(ctx context.Context, tx pgx.Tx, mode, channel, target string, variant, product int64, message string) error {
+	_, err := tx.Exec(ctx, `UPDATE catalog_editor_price_publications SET status='superseded',updated_at=now(),message=$6
+ WHERE execution_mode=$1 AND channel=$2 AND target_id=$3 AND variant_id=$4 AND product_id=$5
+ AND price_origin='formula' AND status='needs_attention' AND approved_at IS NOT NULL
+ AND updated_at < now()-interval '1 hour' AND progress->>'stage'='price-verify'
+ AND COALESCE(progress->>'ambiguous','false')='false' AND (progress->>'checks')::int >= 90
+ AND COALESCE(payload#>>'{price,sellerProtection}','false')='false'
+ AND message LIKE 'Площадка продолжает возвращать другую цену или скидку после отправки.%'`, mode, channel, target, variant, product, message)
+	return err
 }
