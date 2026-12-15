@@ -22,7 +22,12 @@ func currentGalleryCheck(product, variant int64, ch, status, message, remote, of
 	switch ch {
 	case "wb":
 		h := p.UpdateRequest
-		if h == nil || h.Action != "updating" || h.ExistingID != remote || h.SellerArticle("wb") != offer || h.Price != nil || h.WBInitialPrice != nil || h.PackagingOnly || h.ProcurementMeasurements || p.Ambiguous {
+		if h == nil || h.Action != "updating" || h.ExistingID != remote || h.SellerArticle("wb") != offer || h.Price != nil || h.WBInitialPrice != nil || h.PackagingOnly || h.ProcurementMeasurements {
+			return false
+		}
+		// An uncertain photo write may only be reconciled by reading the
+		// exact linked card again. Never resume the price or upload stage.
+		if p.Ambiguous && !canReadWBPhotoReceipt(r, p) {
 			return false
 		}
 		switch p.Stage {
@@ -72,18 +77,30 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 	}
 	defer tx.Rollback(ctx)
 	var status, message, remote, offer string
-	var raw []byte
+	var raw, flowwowPending []byte
+	var flowwowHash string
 	var p ce.Progress
-	err = tx.QueryRow(ctx, `SELECT j.status,j.message,l.remote_id,l.offer_id,j.payload,j.progress
+	err = tx.QueryRow(ctx, `SELECT j.status,j.message,l.remote_id,l.offer_id,j.payload,j.progress,j.pending_payload,COALESCE(j.pending_fingerprint,'')
  FROM catalog_editor_publications j JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
  JOIN product_variants v ON v.id=j.variant_id WHERE j.variant_id=$1 AND j.channel=$2 AND j.execution_mode=$3
- AND v.product_id=$4 AND v.archived_at IS NULL AND j.pending_payload IS NULL AND j.status IN ('failed','needs_attention')
- FOR UPDATE OF j,v FOR SHARE OF l`, variant, ch, r.editorPublicationMode, product).Scan(&status, &message, &remote, &offer, &raw, &p)
+ AND v.product_id=$4 AND v.archived_at IS NULL AND (j.pending_payload IS NULL OR j.channel='flowwow') AND j.status IN ('failed','needs_attention')
+ FOR UPDATE OF j,v FOR SHARE OF l`, variant, ch, r.editorPublicationMode, product).Scan(&status, &message, &remote, &offer, &raw, &p, &flowwowPending, &flowwowHash)
 	if err != nil {
 		return err
 	}
 	if !currentGalleryCheck(product, variant, ch, status, message, remote, offer, raw, p) {
 		return ErrInvalidInput
+	}
+	if flowwowPending != nil {
+		if ch != "flowwow" || !canCheckPendingFlowwow(product, variant, status, message, remote, offer, raw, flowwowPending, flowwowHash, p) {
+			return ErrInvalidInput
+		}
+		if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications
+ SET payload=pending_payload,fingerprint=pending_fingerprint,pending_payload=NULL,pending_fingerprint=NULL
+ WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2`, variant, r.editorPublicationMode); err != nil {
+			return err
+		}
+		raw, p = flowwowPending, ce.Progress{IDs: p.IDs}
 	}
 	images, cover, err := editorSitePhotosWithCover(ctx, tx, product, variant, r.editorSiteURL, 0)
 	if err != nil {
@@ -105,4 +122,10 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func canReadWBPhotoReceipt(r ce.Request, p ce.Progress) bool {
+	return (p.Stage == ce.WBLinkedGalleryReadback || p.Stage == ce.CurrentGalleryCheck) &&
+		p.PhotoCount != nil && *p.PhotoCount > 0 && strings.TrimSpace(p.IDs.Barcode) != "" && r.Barcode == p.IDs.Barcode &&
+		p.UpdateRequest != nil && p.UpdateRequest.Barcode == r.Barcode
 }

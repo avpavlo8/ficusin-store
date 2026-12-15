@@ -3,6 +3,7 @@ package integration
 import (
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"maps"
 	"math"
 	"reflect"
 	"strings"
@@ -17,7 +18,7 @@ func ozonFieldDifference(want, live ce.Request, attrs, current []map[string]any)
 	if name != n {
 		diff = append(diff, "название")
 	}
-	if strings.ReplaceAll(description, "\r\n", "\n") != strings.ReplaceAll(d, "\r\n", "\n") {
+	if !sameOzonDescription(description, d) {
 		diff = append(diff, "описание")
 	}
 	if live.Channel.Category.ID != want.Channel.Category.ID || live.Channel.Category.TypeID != want.Channel.Category.TypeID {
@@ -41,7 +42,7 @@ func ozonFieldDifference(want, live ce.Request, attrs, current []map[string]any)
 		for _, a := range attrs {
 			k := key(a)
 			v, ok := byKey[k]
-			if !ok || !sameOzonValues(a["values"], v) {
+			if !ok || !sameOzonValues(a["values"], v) && !(k[1] == 4191 && sameOzonAnnotation(a["values"], v)) {
 				diff = append(diff, fmt.Sprintf("характеристика №%d", k[1]))
 				break
 			}
@@ -72,4 +73,22 @@ func sameOzonValues(a, b any) bool {
 		}
 	}
 	return true
+}
+
+// Ozon returns the description twice, including the annotation attribute.
+// Use the same line-ending policy, preserving all other value metadata.
+func sameOzonAnnotation(a, b any) bool {
+	x, ok := a.([]map[string]any)
+	y, ok2 := b.([]map[string]any)
+	if !ok || !ok2 || len(x) != 1 || len(y) != 1 {
+		return false
+	}
+	left, ok := x[0]["value"].(string)
+	right, ok2 := y[0]["value"].(string)
+	if !ok || !ok2 || !sameOzonDescription(left, right) {
+		return false
+	}
+	copy := maps.Clone(x[0])
+	copy["value"] = right
+	return reflect.DeepEqual(copy, y[0])
 }

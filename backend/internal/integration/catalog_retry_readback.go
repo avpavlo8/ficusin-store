@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"slices"
+	"strings"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
 )
@@ -23,6 +25,9 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 	}
 	if ids.ProductID != s.IDs.ProductID || ids.OfferID != s.IDs.OfferID || ids.Gallery == nil || ids.Gallery.Incomplete {
 		return result("needs_attention", "Площадка пока не подтвердила связь и полный список фото.")
+	}
+	if channel == "ozon" && s.Stage == ce.OzonModerationReadback && !ids.OzonModerationClear {
+		return result("needs_attention", "Ozon пока не подтвердил отсутствие ошибок модерации. Проверьте раздел ошибок карточки в кабинете.")
 	}
 	matcher := p.galleryMatcher(channel)
 	var changes catalogGalleryChanges
@@ -65,29 +70,87 @@ func (p *CatalogPublisher) verifyEditorGalleryOnSave(ctx context.Context, channe
 			(s.IDs.Barcode != "" && target.Barcode != s.IDs.Barcode) {
 			return result("needs_attention", "Ozon пока не подтвердил прежнюю связь с карточкой.")
 		}
+		if s.Stage == ce.OzonModerationReadback && !target.OzonModerationClear {
+			return result("needs_attention", "Ozon пока не подтвердил отсутствие ошибок модерации. Проверьте раздел ошибок карточки в кабинете.")
+		}
 		want := *s.UpdateRequest
 		// Only change the comparison copy, never the receipt or the write.
 		// Rebuild every expected attribute including 4191 and check the rest.
 		if s.Stage == ce.OzonImportSkipped && s.CurrentOzonDescription != "" && want.Channel.Description == nil && want.Action == "updating" && want.ExistingID == s.IDs.OfferID {
 			_, description := catalogContent(live)
-			if description == s.CurrentOzonDescription {
+			if description != "" && sameOzonDescription(description, s.CurrentOzonDescription) {
 				want.Description, want.Marketplace.Description = description, description
 			}
 		}
-		wantedAttrs, err := ozonSubmissionAttributes(want)
+		diff, err := ozonUpdateDifference(want, live)
 		if err != nil {
 			return ce.Result{Progress: s}, err
 		}
-		currentAttrs, err := catalogAttributes(channel, live)
-		if err != nil {
-			return ce.Result{Progress: s}, err
-		}
-		if diff := ozonFieldDifference(want, live, wantedAttrs, currentAttrs); diff != "" {
+		if diff != "" {
 			return result("needs_attention", "Ozon не подтвердил изменения ("+diff+"). Повторной отправки не было.")
 		}
 	}
 	s.Ambiguous = false
 	return result("synced", "Площадка подтвердила сохранённые изменения.")
+}
+
+func ozonUpdateDifference(want, live ce.Request) (string, error) {
+	wantedAttrs, err := ozonSubmissionAttributes(want)
+	if err != nil {
+		return "", err
+	}
+	currentAttrs, err := catalogAttributes("ozon", live)
+	if err != nil {
+		return "", err
+	}
+	return ozonFieldDifference(want, live, wantedAttrs, currentAttrs), nil
+}
+
+func sameFullOzonGallery(a, b *ce.RemoteGallery) bool {
+	return a != nil && b != nil && !a.Incomplete && !b.Incomplete && len(a.Photos) >= ozonCatalogPhotoLimit &&
+		a.PrimaryPhoto != "" && a.PrimaryPhoto == a.Photos[0] && b.PrimaryPhoto == a.PrimaryPhoto &&
+		!slices.Contains(a.Photos, "") && slices.Equal(a.Photos, b.Photos)
+}
+
+// At capacity, a site-only photo edit is a no-op. Allow a full import only
+// for an actual content change and only if all existing photos still fit.
+func (p *CatalogPublisher) checkFullOzonGallery(ctx context.Context, r ce.Request, s ce.Progress, live ce.RemoteIDs) (ce.Result, bool, error) {
+	stop := func(msg string) (ce.Result, bool, error) {
+		return ce.Result{Progress: s, Status: "needs_attention", Message: msg}, false, nil
+	}
+	if r.ExistingID != live.OfferID || s.IDs.OfferID != live.OfferID || s.IDs.Barcode != live.Barcode ||
+		live.IsCreated == nil || !*live.IsCreated || s.TaskID != 0 || s.PhotoCount != nil || len(s.PhotoWrite) != 0 {
+		return stop("Не удалось подтвердить карточку Ozon с заполненной галереей. Фото не изменялись.")
+	}
+	current, target, err := p.hydrateCatalogUpdate(ctx, "ozon", ce.Request{ExistingID: live.OfferID})
+	if err != nil {
+		return ce.Result{Progress: s}, false, err
+	}
+	if target.ProductID != live.ProductID || target.OfferID != live.OfferID || target.Barcode != live.Barcode ||
+		!sameFullOzonGallery(live.Gallery, target.Gallery) {
+		return stop("Ozon не подтвердил прежнюю связь, обложку и состав галереи. Фото не изменялись.")
+	}
+	diff, err := ozonUpdateDifference(r, current)
+	if err != nil {
+		return ce.Result{Progress: s}, false, err
+	}
+	if diff == "" {
+		s.IDs = target
+		return ce.Result{Progress: s, Status: "synced", Message: "Данные совпадают. В галерее Ozon нет свободных мест. Все фотографии и обложка сохранены."}, false, nil
+	}
+	if !slices.EqualFunc(r.OzonOriginalGroups, current.OzonOriginalGroups, func(a, b ce.OzonAttributeGroup) bool { return reflect.DeepEqual(a, b) }) ||
+		!slices.EqualFunc(r.OzonUnlistedAttributes, current.OzonUnlistedAttributes, func(a, b map[string]any) bool { return reflect.DeepEqual(a, b) }) {
+		return stop("На Ozon изменились дополнительные характеристики. Проверьте карточку перед обновлением.")
+	}
+	if len(live.Gallery.Photos) > ozonCatalogPhotoLimit {
+		return stop("В Ozon больше 15 фото. Изменения (" + diff + ") не отправлены, чтобы сохранить галерею.")
+	}
+	return ce.Result{}, true, nil
+}
+
+func sameOzonDescription(a, b string) bool {
+	normalize := func(s string) string { return strings.ReplaceAll(strings.TrimSpace(s), "\r\n", "\n") }
+	return normalize(a) == normalize(b)
 }
 
 // Retrying a failed status read is different from resubmitting a positively

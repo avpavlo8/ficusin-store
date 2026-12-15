@@ -157,17 +157,19 @@ const catalogPhotoSampleSize = 24
 
 type catalogPhotoSample struct {
 	square, portrait *catalogPhotoSample
+	readCrop         *image.RGBA
 	width, height    int
 	pixels           *image.RGBA
 }
 type catalogPhotoMatcher struct {
-	readPortrait bool
-	wbStorage    wbPhotoStorage
-	exactURLs    bool
-	flowwow      bool
-	client       *http.Client
-	cache        map[string]catalogPhotoSample
-	wildberries  bool
+	readPortrait   bool
+	readCropSource string
+	wbStorage      wbPhotoStorage
+	exactURLs      bool
+	flowwow        bool
+	client         *http.Client
+	cache          map[string]catalogPhotoSample
+	wildberries    bool
 }
 
 func newCatalogPhotoMatcher(client *http.Client) *catalogPhotoMatcher {
@@ -238,6 +240,15 @@ func (m *catalogPhotoMatcher) sample(ctx context.Context, source string) (catalo
 	}
 	sample := catalogPhotoSample{width: b.Dx(), height: b.Dy(), pixels: image.NewRGBA(image.Rect(0, 0, catalogPhotoSampleSize, catalogPhotoSampleSize))}
 	draw.BiLinear.Scale(sample.pixels, sample.pixels.Bounds(), img, b, draw.Src, nil)
+	if m.readCropSource == source && source != "" && min(b.Dx(), b.Dy()) >= 48 {
+		const side = 192
+		long := max(b.Dx(), b.Dy())
+		w, h := side*b.Dx()/long, side*b.Dy()/long
+		if min(w, h) >= side/2 {
+			sample.readCrop = image.NewRGBA(image.Rect(0, 0, w, h))
+			draw.BiLinear.Scale(sample.readCrop, sample.readCrop.Bounds(), img, b, draw.Src, nil)
+		}
+	}
 	if m.flowwow && b.Dx() != b.Dy() {
 		side := min(b.Dx(), b.Dy())
 		x, y := b.Min.X+(b.Dx()-side)/2, b.Min.Y+(b.Dy()-side)/2

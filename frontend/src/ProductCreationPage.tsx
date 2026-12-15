@@ -3607,6 +3607,7 @@ export function ProductCreationPage({
                                 publicationMode === "live" &&
                                 ((status.canRetryRead &&
                                   (status.channel === "flowwow" ||
+                                    status.channel === "saby" ||
                                     status.channel === "wb" ||
                                     status.channel === "ozon")) ||
                                   (status.channel === "saby" &&

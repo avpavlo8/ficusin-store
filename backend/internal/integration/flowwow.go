@@ -344,7 +344,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 		if err != nil {
 			return ce.Result{Progress: p}, err
 		}
-		if card == nil || card.IsArchived || card.OfferID != offer || fmt.Sprint(card.ProductID) != p.IDs.ProductID || len(card.Images) == 0 || len(card.Images) > ce.FlowwowGalleryLimit {
+		if card == nil || card.IsArchived || card.OfferID != offer || fmt.Sprint(card.ProductID) != p.IDs.ProductID || len(card.Images) == 0 {
 			return result(ce.GalleryConflictStage, "needs_attention", ce.FlowwowUnknownCover), nil
 		}
 		if r.Channel.Name == nil && !r.ApplySiteName {
@@ -530,9 +530,9 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 					}
 				}
 				if r.Channel.Gallery == nil || r.PreserveChannelGallery {
-					if !retryGallery && !coverKnown && r.Action == "update" && r.Price == nil &&
+					if !retryGallery && r.Action == "update" && r.Price == nil &&
 						ce.FlowwowKeepsExistingGallery(r, p.SitePhotos) && gallery != nil &&
-						len(*gallery) > 0 && len(*gallery) <= ce.FlowwowGalleryLimit {
+						len(*gallery) > 0 && (!coverKnown || len(*gallery) > ce.FlowwowGalleryLimit) {
 						// No photo change was requested. The seller's unordered list is
 						// sufficient for comparing the other fields, never for a write.
 						readback := r
@@ -564,7 +564,11 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 					if retryGallery {
 						r.Images = *gallery
 					} else {
-						r.Images = c.defaultUpdateGallery(ctx, r, p.SitePhotos, *gallery)
+						merged, mergeErr := c.defaultUpdateGallery(ctx, r, p.SitePhotos, *gallery)
+						if mergeErr != nil {
+							return ce.Result{Progress: p}, mergeErr
+						}
+						r.Images = merged
 					}
 				} else {
 					matcher := newCatalogPhotoMatcher(c.imageClient)
@@ -585,7 +589,7 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 						if _, ok := ce.FlowwowOrderObservedPhotos(base.Photos, *gallery); !ok {
 							return result(ce.GalleryConflictStage, "needs_attention", conflict), nil
 						}
-						filled, _, fillErr := matcher.appendAvailable(ctx, *gallery, r.Images, ce.FlowwowGalleryLimit)
+						filled, fillErr := matcher.appendFlowwowPhotos(ctx, *gallery, r.Images)
 						if fillErr != nil {
 							return ce.Result{Progress: p}, fillErr
 						}

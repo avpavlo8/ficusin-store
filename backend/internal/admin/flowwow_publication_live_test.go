@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
@@ -68,6 +69,66 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 	if _, e = pool.Exec(ctx, `INSERT INTO product_media(product_id,object_key,is_primary) VALUES($1,'https://images.example.test/flowwow.jpg',1)`, p.ID); e != nil {
 		t.Fatal(e)
 	}
+	t.Run("read latest saved Flowwow content without dispatching pending writes", func(t *testing.T) {
+		const offer = "195"
+		const remote = "77577274"
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'flowwow','mock',$2,$3)`, id, remote, offer)
+		defer exec(`DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='flowwow'`, id)
+		defer exec(`DELETE FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id)
+		old := ce.Request{ProductID: p.ID, VariantID: id, Action: "update", ExistingID: offer, Name: "previous"}
+		prog := ce.Progress{IDs: ce.RemoteIDs{ProductID: remote, OfferID: offer}, Stage: ce.GalleryConflictStage, PhotoWrite: []string{"obsolete"}}
+		exec(`INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,status,message,payload,progress,fingerprint)
+ VALUES($1,'flowwow','mock','needs_attention','Откройте актуальную галерею Flowwow и сохраните новый выбор.',$2,$3,'old')`, id, old, prog)
+		next := old
+		next.Name = "latest"
+		next.Channel.ExistingID = remote
+		for _, invalid := range []string{"target", "price", "packaging", "fingerprint", ""} {
+			candidate := next
+			switch invalid {
+			case "target":
+				candidate.ExistingID = "another"
+			case "price":
+				candidate.Price = &ce.PriceRequest{PriceMinor: 50000}
+			case "packaging":
+				candidate.PackagingOnly = true
+			}
+			raw, err := json.Marshal(candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := editorPublicationFingerprint("flowwow", raw)
+			if invalid == "fingerprint" {
+				hash = "wrong"
+			}
+			exec(`UPDATE catalog_editor_publications SET pending_payload=$2,pending_fingerprint=$3 WHERE variant_id=$1 AND channel='flowwow'`, id, raw, hash)
+			view, err := repo.ReadEditorPlan(ctx, p.ID)
+			if err != nil || len(view.Publications) != 1 || view.Publications[0].CanCheckCurrent != (invalid == "") {
+				t.Fatalf("%s eligibility %v %v", invalid, view.Publications, err)
+			}
+			err = repo.VerifyCurrentGallery(ctx, actor, p.ID, id, "flowwow")
+			if invalid != "" {
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("unsafe %s: %v", invalid, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var valid bool
+			if err = pool.QueryRow(ctx, `SELECT status='queued' AND pending_payload IS NULL AND pending_fingerprint IS NULL AND fingerprint=$2 AND payload->>'name'='latest'
+ AND progress->>'stage'=$3 AND NOT progress ? 'photoWrite' AND jsonb_array_length(progress->'checkSitePhotos')=1
+ FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id, hash, ce.CurrentGalleryCheck).Scan(&valid); err != nil || !valid {
+				t.Fatalf("pending write escaped read-only check: %v %v", valid, err)
+			}
+		}
+	})
 	plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: id, Saby: EditorSaby{Mode: "create", Category: EditorCategory{ID: "local"}, Folder: EditorCategory{ID: "local"}}, Marketplace: EditorMarketplace{Name: "Must not replace site name", Description: "Must not replace site description"}, Flowwow: EditorChannel{Enabled: true, Mode: "create", Category: EditorCategory{ID: "14"}, Attributes: map[string]any{"stock": 3, "height": map[string]any{"val": 30, "measure": 3}}}}}}
 	t.Run("required attributes block plans without publishing or changing the site draft", func(t *testing.T) {
 		tx, err := pool.Begin(ctx)
