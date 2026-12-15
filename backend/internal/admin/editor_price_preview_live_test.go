@@ -267,7 +267,16 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if drift.Status != "queued" {
 			t.Fatal("reference price drift ignored")
 		}
+		exec(`UPDATE catalog_editor_price_publications SET status='failed',progress='{"stage":"price-rejected"}',message='WB отклонил загрузку' WHERE channel='wb' AND variant_id=$1 AND status='queued'`, v)
+		repo.editorPriceReader = confirmedPriceFields{ce.SellerPrice{Minor: net, WBBaseMinor: base * 100, WBDiscount: &discount}}
+		var confirmed MarketplacePriceObservation
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &confirmed))
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND channel='wb' AND status='superseded' AND message='WB отклонил загрузку'`, v).Scan(&stuck))
+		if stuck != 1 || confirmed.Status != "matches" {
+			t.Fatal("confirmed seller price retained active rejection or lost its receipt")
+		}
 		repo.editorPriceReader = prices
+		must(repo.checkMarketplacePrice(ctx, v, "wb", &MarketplacePriceObservation{}))
 		plan := EditorPlan{Variants: []EditorVariantPlan{{VariantID: v, PriceMode: "auto", PriceSyncExcluded: []string{"wb"}}}}
 		exec("INSERT INTO catalog_editor_plans(product_id,config) VALUES($1,$2) ON CONFLICT(product_id) DO UPDATE SET config=excluded.config", product.ID, plan)
 		var pending ce.Request
