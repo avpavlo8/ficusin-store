@@ -86,7 +86,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				reply(native([]string{"Id", "Identifier", "Name", "TypeCategory"}, []any{"Число целое", "UUID", "Строка", "Число целое"}, []any{id, fmt.Sprintf("0f56c2bd-2669-473f-9b94-%012d", int(id.(float64))), "Растение", 0}))
 				return
 			}
-			if req.Params["Id"] != float64(1101) {
+			if req.Params["Id"] != sabyRecordField(f.card, "Id") {
 				t.Error("wrong product")
 			}
 			option, _ := req.Params["Option"].(map[string]any)
@@ -140,7 +140,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			reply(native([]string{"UUID", "UrlRelative", "Url", "Name"}, []any{"UUID", "Строка", "Строка", "Строка"}, []any{fmt.Sprintf("image-%d", f.uploads), fmt.Sprintf("/image-%d", f.uploads), fmt.Sprintf("https://disk.sbis.ru/image-%d", f.uploads), "Фото.png"}))
 		case "Nomenclature.Update":
 			f.updates++
-			if req.Params["Id"] != float64(1101) {
+			if req.Params["Id"] != sabyRecordField(f.card, "Id") {
 				t.Error("wrong update product")
 			}
 			data, _ := req.Params["Data"].(map[string]any)

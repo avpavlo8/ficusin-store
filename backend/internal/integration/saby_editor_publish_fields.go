@@ -59,11 +59,14 @@ func (p *SabyEditorPublisher) buildSabyEditorFields(card *sabyEditorNativeRecord
 		}
 		fields["Description"] = description
 	}
-	codes, err := sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
-	if err != nil {
-		return nil, nil, err
+	var err error
+	if r.VariantID != sabyRetainedVariant {
+		codes, e := sabyEditorAddEAN13(card.value("CodeList"), r.Barcode)
+		if e != nil {
+			return nil, nil, e
+		}
+		fields["CodeList"] = codes
 	}
-	fields["CodeList"] = codes
 	// Existing-card content saves do not approve a price change. Omit the
 	// unmanaged price list so only the explicit price publication can alter it.
 	if state.Created || len(r.SabyBundle) > 0 {
@@ -256,7 +259,7 @@ func (p *SabyEditorPublisher) verifySabyEditorContent(card *sabyEditorNativeReco
 	if string(card.value("IsDraft")) != "false" {
 		return errors.New("СБИС ещё не подтвердил окончательное сохранение карточки")
 	}
-	if err := verifySabyEditorEAN13(card.value("CodeList"), r.Barcode); err != nil {
+	if err := verifySabyEditorEAN13(card.value("CodeList"), sabyConfirmedBarcode(r)); err != nil {
 		return err
 	}
 	if sabyEditorWritesDescription(r, state) {
