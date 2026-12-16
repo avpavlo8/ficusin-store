@@ -1971,6 +1971,9 @@ test('@desktop @phone единая галерея размера собирае�
   await expect(gallery.getByRole('button',{name:/^(Сделать фото \d+ обложкой|Переместить фото \d+ (раньше|позже))$/})).toHaveCount(0);
   const imported=order[1], newCover=order.at(-1)!;
   await flags.nth(1).click();
+  await gallery.getByRole('button',{name:'Обложка Flowwow',exact:true}).click();
+  await expect(gallery.getByRole('button',{name:'Обложка Flowwow: фото 1',exact:true})).toBeDisabled();
+  await gallery.getByRole('button',{name:'Обложка Flowwow: фото 2',exact:true}).click();
   await expect(flags.nth(1)).toHaveAttribute('aria-pressed','false');
   if(desktop){
     await thumbnails.first().dragTo(thumbnails.last());
@@ -2000,7 +2003,8 @@ test('@desktop @phone единая галерея размера собирае�
   expect(visible.photos).toHaveLength(1);
   expect(visible.photos.some((p:any)=>p.externalUrl===imported)).toBe(true);
   const siteCover=photos[0];
-  const flowwowGallery=[siteCover,...final].slice(0,6);
+  expect(variant.photoCovers.flowwow).toBe(imported);
+  const flowwowGallery=[imported];
   for(const ch of channels){
     const channel=ch==='flowwow'?variant.flowwow:variant.marketplace[ch];
     expect(channel.gallery).toEqual(ch==='flowwow'?flowwowGallery:final.filter(url=>url!==siteCover));

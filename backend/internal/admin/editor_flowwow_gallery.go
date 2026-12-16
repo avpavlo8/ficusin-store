@@ -11,7 +11,9 @@ import (
 // The storefront shows the selected size's gallery in sort_order, falling
 // back to the product gallery only when that size has no visible media.
 func editorFlowwowGallery(ctx context.Context, tx pgx.Tx, productID, variantID int64) ([]string, error) {
-	return editorSitePhotos(ctx, tx, productID, variantID, "", ce.FlowwowGalleryLimit)
+	images, cover, err := editorSitePhotosWithCover(ctx, tx, productID, variantID, "", 0)
+	visible := withoutSiteCover(images, cover)
+	return visible[:min(len(visible), ce.FlowwowGalleryLimit)], err
 }
 
 // A size with an explicitly empty gallery has no photos to inherit.

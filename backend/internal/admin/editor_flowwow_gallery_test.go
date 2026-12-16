@@ -78,12 +78,27 @@ func TestEditorFlowwowGalleryLocalDatabase(t *testing.T) {
 			t.Fatalf("gallery %d=%v want %v err %v", id, got, expected, err)
 		}
 	}
-	check(own, append([]string{base + "shared.jpg"}, want[:5]...))
-	check(other, []string{base + "shared.jpg"})
+	check(own, want[:6])
+	check(other, nil)
 	exec("UPDATE product_media SET sort_order=100 WHERE product_id=$1 AND object_key=$2", product, want[6])
-	check(own, append([]string{base + "shared.jpg"}, want[:5]...))
+	check(own, want[:6])
 	exec("DELETE FROM product_media WHERE product_id=$1 AND object_key=$2", product, want[0])
-	check(own, append([]string{base + "shared.jpg"}, want[1:6]...))
+	check(own, append(slices.Clone(want[1:6]), want[7]))
 	exec("UPDATE product_variants SET archived_at=now() WHERE id=$1", other)
 	check(other, nil)
+}
+
+func TestFlowwowVariantCover(t *testing.T) {
+	order := []EditorOrderedPhoto{{URL: "slide", MarketplaceOnly: true}, {URL: "wb"}}
+	for i := 1; i <= 8; i++ {
+		order = append(order, EditorOrderedPhoto{URL: fmt.Sprint(i)})
+	}
+	v := EditorVariantPlan{VariantPhotosOnly: true, PhotoOrder: &order, PhotoCovers: map[string]string{"wb": "wb", "flowwow": "8"}}
+	if got := *v.publicationGallery("flowwow", v.Flowwow); !slices.Equal(got, []string{"8", "1", "2", "3", "4", "5"}) {
+		t.Fatal(got)
+	}
+	v.PhotoCovers["flowwow"] = "slide"
+	if got := *v.publicationGallery("flowwow", v.Flowwow); !slices.Equal(got, []string{"1", "2", "3", "4", "5", "6"}) {
+		t.Fatal(got)
+	}
 }

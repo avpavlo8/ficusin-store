@@ -65,7 +65,6 @@ import { PlantCareEditor } from "./PlantCareEditor";
 
 import { ProductCollectionsEditor } from "./ProductCollectionsEditor";
 import { AttributeFields } from "./AdminCatalogDialogs";
-import { ProductPhotoGallery } from "./ProductPhotoGallery";
 import {
   appendGalleryMedia,
   replaceVariantGallery,
@@ -108,6 +107,9 @@ import {
 import { productToDraft, variantToDraft, seedVariant, attributeDelta } from "./productEditorModel";
 import "./styles/product-creation.css";
 
+const ProductPhotoGallery = lazy(() =>
+  import("./ProductPhotoGallery").then((m) => ({ default: m.ProductPhotoGallery })),
+);
 const ExchangeActions = lazy(() => import("./ExchangeActions"));
 const SabyEditorPrice = lazy(() =>
   import("./SabyEditorPrice").then((m) => ({ default: m.SabyEditorPrice })),
@@ -1252,10 +1254,12 @@ export function ProductCreationPage({
   const displayedCovers = displayedPhotoCovers(variant.photoCovers, order, sources);
   const explicitCoverRefs = coverPhotoRefs(variant.photoCovers, sources);
   const scope = new Set(order.filter((p) => p.marketplaceOnly).map((p) => p.url));
-  function changeUnified(items: DraftMedia[], only = scope) {
+  function changeUnified(items: DraftMedia[], only = scope, covers = displayedCovers) {
     const nextOrder = items
       .filter((p) => p.type.startsWith("image/"))
       .map((p) => ({ url: galleryPhotoRef(p), marketplaceOnly: only.has(galleryPhotoRef(p)) }));
+    const remaining = remainingPhotoCovers(covers, nextOrder);
+    if (remaining?.flowwow && only.has(remaining.flowwow)) delete remaining.flowwow;
     const rows = latest.current.variants || [];
     return editDraft({
       variants: rows.map((row) =>
@@ -1263,7 +1267,7 @@ export function ProductCreationPage({
           ? {
               ...row,
               photoOrder: nextOrder,
-              photoCovers: remainingPhotoCovers(displayedCovers, nextOrder),
+              photoCovers: remaining,
               photoOrderEdited: true,
               photoCoverEdits: undefined,
               hiddenCoverPhotos: undefined,
@@ -2151,13 +2155,17 @@ export function ProductCreationPage({
               const gallery = channelPhotoOrder(
                 row.photoOrder,
                 channel,
-                channel === "flowwow" ? undefined : row.photoCovers?.[channel],
+                row.photoCovers?.[channel],
                 changed || {
                   cards: {},
                   productCover: productCover ? await absolutePhotoURL(productCover) : null,
                 },
               );
-              if (channel !== "flowwow" && gallery.length === 0) {
+              if (gallery.length === 0) {
+                if (channel === "flowwow" && changed)
+                  throw new Error(
+                    "Для Flowwow оставьте хотя бы одно видимое фото варианта без перечёркнутого логотипа.",
+                  );
                 if (changed || (!links[channel] && ch.mode !== "link"))
                   throw new Error(
                     `Добавьте фото для ${photoChannelNames[channel]} помимо обложки сайта.`,
@@ -2826,161 +2834,178 @@ export function ProductCreationPage({
       </section>
       <div className="editor-layout" data-tab={tab}>
         {tab === "product" && (
-          <ProductPhotoGallery
-            key={variant.id}
-            recovery={
-              canConfirmWB ? (
-                <section aria-label="Восстановление галереи Wildberries">
-                  {[
-                    { label: "Сейчас на Wildberries", urls: liveWB.photoSources || liveWB.photos },
-                    { label: "Сохранённые фото для отправки", urls: wbSelection },
-                  ].map(({ label, urls }) => (
-                    <div key={label} role="group" aria-label={label}>
-                      <p>{label}</p>
-                      {urls.map((url, i) => (
-                        <img key={i} src={url} width={56} height={56} alt={`Фото №${i + 1}`} />
-                      ))}
-                    </div>
-                  ))}
-                  {sameGalleryBases({ wb: variant.photoCoverEdits?.wb?.base }, { wb: liveWB }) ? (
-                    <p role="status">Фото Wildberries выбраны. Сохраните товар для отправки.</p>
-                  ) : (
-                    <button
-                      type="button"
-                      className="admin-action"
-                      disabled={
-                        planState !== "ready" ||
-                        !remoteLoaded ||
-                        !!sources.errors?.wb ||
-                        saving ||
-                        mediaBusy
-                      }
-                      onClick={() =>
-                        changeVariant({
-                          photoCoverEdits: {
-                            ...variant.photoCoverEdits,
-                            wb: { gallery: [...wbSelection], base: liveWB },
-                          },
-                        })
-                      }
-                    >
-                      Заменить фото Wildberries сохранённым списком
-                    </button>
-                  )}
-                </section>
-              ) : undefined
-            }
-            items={gallery}
-            cover={productCover}
-            onRemoveCover={() => {
-              if (!productCover) return;
-              const media = latest.current.media.filter(
-                (p) => galleryPhotoRef(p) !== galleryPhotoRef(productCover),
-              );
-              editDraft({ media, cover: media.find((p) => p.type.startsWith("image/")) || null });
-            }}
-            marketplaceOnly={
-              canManage
-                ? new Set(gallery.filter((p) => scope.has(galleryPhotoRef(p))).map((p) => p.id))
-                : undefined
-            }
-            covers={displayedCovers}
-            onChannelCover={
-              canManage
-                ? (channel: CoverChannel, ref: string) => {
-                    if (siteCover.has(ref)) return false;
-                    if (
-                      ref &&
-                      variant.photoOrder &&
-                      !variant.photoOrder.some((p) => p.url === ref)
-                    ) {
-                      setMediaError(
-                        "Сначала примените общий список, чтобы добавить это фото к сохранённым фотографиям размера.",
-                      );
-                      return false;
-                    }
-                    setMediaError("");
-                    const covers = { ...variant.photoCovers };
-                    if (ref) covers[channel] = ref;
-                    else delete covers[channel];
-                    changeVariant({
-                      photoCovers: covers,
-                      hiddenCoverPhotos: [
-                        ...coverPhotoRefs(covers, sources, [
-                          ...(variant.hiddenCoverPhotos || []),
-                          ...explicitCoverRefs,
-                        ]),
-                      ],
-                      photoCoverEdits: {
-                        ...variant.photoCoverEdits,
-                        [channel]: {
-                          gallery: coverEditGallery(variant, channel, order, sources, ref),
-                          base: sources.cards[channel],
-                        },
+          <Suspense fallback={<p role="status">Загружаем галерею…</p>}>
+            <ProductPhotoGallery
+              key={variant.id}
+              recovery={
+                canConfirmWB ? (
+                  <section aria-label="Восстановление галереи Wildberries">
+                    {[
+                      {
+                        label: "Сейчас на Wildberries",
+                        urls: liveWB.photoSources || liveWB.photos,
                       },
-                    });
-                  }
-                : undefined
-            }
-            onScope={(item, flag) => {
-              if (!flag && explicitCoverRefs.has(galleryPhotoRef(item))) return;
-              const next = new Set(scope);
-              if (flag) next.add(galleryPhotoRef(item));
-              else next.delete(galleryPhotoRef(item));
-              changeUnified(gallery, next);
-            }}
-            status={[galleryStatus, countWarning].filter(Boolean).join(" ")}
-            onApply={
-              !staleGallery &&
-              !variant.photoOrderEdited &&
-              !galleryLocked &&
-              needsCommonPhotoOrder(variant, order, sources)
-                ? () => changeUnified(gallery)
-                : undefined
-            }
-            onMerge={
-              staleGallery && !readErrors && !read?.error
-                ? () => {
-                    const merged = unifiedPhotoOrder(
-                      siteGallery,
-                      { ...variant, photoOrderEdited: false },
-                      sources,
-                    );
-                    changeUnified(
-                      [...orderMedia(merged, siteGallery), ...siteVideos],
-                      new Set(merged.filter((p) => p.marketplaceOnly).map((p) => p.url)),
-                    );
-                  }
-                : undefined
-            }
-            onRefresh={
-              read?.error || readErrors || sources.warnings?.length
-                ? () => refreshGallery((n) => n + 1)
-                : undefined
-            }
-            onReset={
-              staleGallery
-                ? () => {
-                    changeVariant({
-                      photoOrderEdited: false,
-                      photoOrder: undefined,
-                      photoBases: undefined,
-                    });
-                    refreshGallery((n) => n + 1);
-                  }
-                : undefined
-            }
-            variantLabel={variant.label || "Диаметр не указан"}
-            inherited={!canManage && !ownGallery && gallery.length > 0}
-            busy={mediaBusy || saving}
-            disabled={galleryLocked || loading || (Boolean(product) && !remoteLoaded)}
-            canRemove={(item) => canManage || !item.serverId}
-            error={mediaError}
-            onChange={changeGallery}
-            onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
-            onRemove={removeMedia}
-            onUpload={(files) => void upload(files)}
-          />
+                      { label: "Сохранённые фото для отправки", urls: wbSelection },
+                    ].map(({ label, urls }) => (
+                      <div key={label} role="group" aria-label={label}>
+                        <p>{label}</p>
+                        {urls.map((url, i) => (
+                          <img key={i} src={url} width={56} height={56} alt={`Фото №${i + 1}`} />
+                        ))}
+                      </div>
+                    ))}
+                    {sameGalleryBases({ wb: variant.photoCoverEdits?.wb?.base }, { wb: liveWB }) ? (
+                      <p role="status">Фото Wildberries выбраны. Сохраните товар для отправки.</p>
+                    ) : (
+                      <button
+                        type="button"
+                        className="admin-action"
+                        disabled={
+                          planState !== "ready" ||
+                          !remoteLoaded ||
+                          !!sources.errors?.wb ||
+                          saving ||
+                          mediaBusy
+                        }
+                        onClick={() =>
+                          changeVariant({
+                            photoCoverEdits: {
+                              ...variant.photoCoverEdits,
+                              wb: { gallery: [...wbSelection], base: liveWB },
+                            },
+                          })
+                        }
+                      >
+                        Заменить фото Wildberries сохранённым списком
+                      </button>
+                    )}
+                  </section>
+                ) : undefined
+              }
+              items={gallery}
+              cover={productCover}
+              onRemoveCover={() => {
+                if (!productCover) return;
+                const media = latest.current.media.filter(
+                  (p) => galleryPhotoRef(p) !== galleryPhotoRef(productCover),
+                );
+                editDraft({ media, cover: media.find((p) => p.type.startsWith("image/")) || null });
+              }}
+              marketplaceOnly={
+                canManage
+                  ? new Set(gallery.filter((p) => scope.has(galleryPhotoRef(p))).map((p) => p.id))
+                  : undefined
+              }
+              covers={displayedCovers}
+              onChannelCover={
+                canManage
+                  ? (channel: CoverChannel, ref: string) => {
+                      if (siteCover.has(ref)) return false;
+                      if (
+                        ref &&
+                        variant.photoOrder &&
+                        !variant.photoOrder.some((p) => p.url === ref)
+                      ) {
+                        setMediaError(
+                          "Сначала примените общий список, чтобы добавить это фото к сохранённым фотографиям размера.",
+                        );
+                        return false;
+                      }
+                      setMediaError("");
+                      const covers = { ...displayedCovers };
+                      if (channel === "flowwow") {
+                        if (ref && scope.has(ref)) return false;
+                        if (ref) covers.flowwow = ref;
+                        else delete covers.flowwow;
+                        return changeUnified(gallery, scope, covers);
+                      }
+                      if (ref && covers.flowwow === ref) {
+                        setMediaError(
+                          "Сначала выберите другую обложку Flowwow. Обложка Ozon или Wildberries будет скрыта на Flowwow.",
+                        );
+                        return false;
+                      }
+                      if (ref) covers[channel] = ref;
+                      else delete covers[channel];
+                      changeVariant({
+                        photoCovers: covers,
+                        hiddenCoverPhotos: [
+                          ...coverPhotoRefs(covers, sources, [
+                            ...(variant.hiddenCoverPhotos || []),
+                            ...explicitCoverRefs,
+                          ]),
+                        ],
+                        photoCoverEdits: {
+                          ...variant.photoCoverEdits,
+                          [channel]: {
+                            gallery: coverEditGallery(variant, channel, order, sources, ref),
+                            base: sources.cards[channel],
+                          },
+                        },
+                      });
+                    }
+                  : undefined
+              }
+              onScope={(item, flag) => {
+                if (!flag && explicitCoverRefs.has(galleryPhotoRef(item))) return;
+                const next = new Set(scope);
+                if (flag) next.add(galleryPhotoRef(item));
+                else next.delete(galleryPhotoRef(item));
+                changeUnified(gallery, next);
+              }}
+              status={[galleryStatus, countWarning].filter(Boolean).join(" ")}
+              onApply={
+                !staleGallery &&
+                !variant.photoOrderEdited &&
+                !galleryLocked &&
+                needsCommonPhotoOrder(variant, order, sources)
+                  ? () => changeUnified(gallery)
+                  : undefined
+              }
+              onMerge={
+                staleGallery && !readErrors && !read?.error
+                  ? () => {
+                      const merged = unifiedPhotoOrder(
+                        siteGallery,
+                        { ...variant, photoOrderEdited: false },
+                        sources,
+                      );
+                      changeUnified(
+                        [...orderMedia(merged, siteGallery), ...siteVideos],
+                        new Set(merged.filter((p) => p.marketplaceOnly).map((p) => p.url)),
+                      );
+                    }
+                  : undefined
+              }
+              onRefresh={
+                read?.error || readErrors || sources.warnings?.length
+                  ? () => refreshGallery((n) => n + 1)
+                  : undefined
+              }
+              onReset={
+                staleGallery
+                  ? () => {
+                      changeVariant({
+                        photoOrderEdited: false,
+                        photoOrder: undefined,
+                        photoBases: undefined,
+                      });
+                      refreshGallery((n) => n + 1);
+                    }
+                  : undefined
+              }
+              variantLabel={variant.label || "Диаметр не указан"}
+              inherited={!canManage && !ownGallery && gallery.length > 0}
+              busy={mediaBusy || saving}
+              disabled={galleryLocked || loading || (Boolean(product) && !remoteLoaded)}
+              canRemove={(item) => canManage || !item.serverId}
+              error={mediaError}
+              onChange={changeGallery}
+              onCover={(item) => editDraft(selectGalleryCover(latest.current, item))}
+              onRemove={removeMedia}
+              onUpload={(files) => void upload(files)}
+            />
+          </Suspense>
         )}
         <div
           className="editor-information"

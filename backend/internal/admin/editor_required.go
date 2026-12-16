@@ -161,7 +161,9 @@ func (r *PostgresRepository) validateFlowwowCreation(ctx context.Context, tx pgx
 	content.Channel = v.Flowwow
 	switch {
 	case v.PhotoOrder != nil:
-		content.Images = editorOrderedURLs(v.PhotoOrder, false)
+		content.Images = *v.publicationGallery("flowwow", v.Flowwow)
+	case v.VariantPhotosOnly:
+		content.Images, err = editorFlowwowGallery(ctx, tx, productID, v.VariantID)
 	case v.Flowwow.Gallery != nil:
 		content.Images = *v.Flowwow.Gallery
 	default:

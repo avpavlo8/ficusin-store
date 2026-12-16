@@ -8741,17 +8741,18 @@ components:
     admin.EditorVariantPlan:
       properties:
         photoCovers:
-          description: Обложки Ozon и Wildberries для этого размера. Значение выбирается из текущего списка фото. Выбранные обложки исключаются из галерей сайта и СБИС. Пустой объект возвращает обе площадки к общему порядку. При отсутствии свойства сохраняется прежняя настройка.
+          description: Обложки Ozon и WB скрыты на сайте, в СБИС и Flowwow. Для Flowwow выбирается видимое фото размера. Пустой объект сбрасывает выбор.
           type: object
           additionalProperties: false
           properties:
             ozon: { type: string, format: uri }
             wb: { type: string, format: uri }
+            flowwow: { type: string, format: uri }
         variantPhotosOnly:
           type: boolean
           description: The photo order contains only variant photos. The site cover belongs to the product.
         photoOrder:
-          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront and Saby. Legacy orders include the site cover as their first storefront-visible photo. Flowwow receives up to six photos including the product cover when present.
+          description: Explicit ordered photo library of this variant. A marketplace-only photo is excluded from the storefront, Saby and Flowwow. Legacy orders include the site cover as their first storefront-visible photo. Flowwow receives up to six photos including the product cover when present.
           type: array
           maxItems: 500
           items:
