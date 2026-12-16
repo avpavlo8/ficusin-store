@@ -78,6 +78,7 @@ func TestCreationRealizationHooksPostgres(t *testing.T) {
  CREATE TABLE warehouses(id BIGINT PRIMARY KEY,name TEXT,is_active INTEGER,saby_id TEXT);INSERT INTO warehouses VALUES(1,'Test',1,'saby-ryazan-main');
  CREATE TABLE products(id BIGINT PRIMARY KEY,name TEXT,status TEXT,saby_fields TEXT[]);INSERT INTO products VALUES(1,'Exact test plant','published',ARRAY['stock']);
  CREATE TABLE product_variants(id BIGINT PRIMARY KEY,product_id BIGINT,saby_id TEXT,sku TEXT,label TEXT,base_price_minor BIGINT,is_active INTEGER,archived_at TIMESTAMPTZ);INSERT INTO product_variants VALUES(1,1,'3980','1','D13',123456,1,NULL);
+ CREATE TABLE variant_bundle_parts(bundle_id BIGINT,component_id BIGINT,quantity INTEGER);
  CREATE TABLE product_external_ids(variant_id BIGINT,provider TEXT,id_type TEXT,status TEXT,external_id TEXT);
  CREATE TABLE saby_nomenclature(saby_id TEXT PRIMARY KEY,missing_since TIMESTAMPTZ);INSERT INTO saby_nomenclature VALUES('3980',NULL);
  CREATE TABLE inventory(id BIGSERIAL PRIMARY KEY,warehouse_id BIGINT,variant_id BIGINT,available_qty INTEGER,reserved_qty INTEGER,synced_at TIMESTAMPTZ);INSERT INTO inventory(warehouse_id,variant_id,available_qty,reserved_qty,synced_at)VALUES(1,1,10,0,now());
