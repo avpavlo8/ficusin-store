@@ -8,14 +8,18 @@ CREATE VIEW physical_stock_layers AS
         h.posted_quantity*p.quantity,h.unpost_credit*p.quantity
  FROM variant_bundle_parts p JOIN order_sale_stock_hold_layers h ON h.variant_id=p.bundle_id;
 
+-- Keep the allocation query out of repeated correlated storefront joins.
+CREATE FUNCTION physical_pending_units(warehouse_arg bigint, variant_arg bigint)
+RETURNS numeric LANGUAGE SQL STABLE AS $$
+ SELECT COALESCE(SUM(pending_quantity),0) FROM physical_stock_layers
+ WHERE variant_id=variant_arg AND warehouse_id=warehouse_arg
+$$;
+
 CREATE VIEW component_inventory AS
  SELECT stock.id,stock.warehouse_id,stock.variant_id,
-  GREATEST(-2147483648,LEAST(2147483647,stock.available_qty::BIGINT-COALESCE(held.quantity,0)))::INTEGER AS available_qty,
+  GREATEST(-2147483648,LEAST(2147483647,stock.available_qty::BIGINT-physical_pending_units(stock.warehouse_id,stock.variant_id)))::INTEGER AS available_qty,
   stock.reserved_qty,stock.synced_at,stock.stock_observed_at
- FROM inventory stock LEFT JOIN LATERAL(
-  SELECT SUM(h.pending_quantity) AS quantity FROM physical_stock_layers h
-  WHERE h.variant_id=stock.variant_id AND h.warehouse_id=stock.warehouse_id
- ) held ON TRUE;
+ FROM inventory stock;
 
 -- Fail closed for missing, inactive, stale or nested parts. Never combine
 -- stock across warehouses or count the imported kit balance a second time.
@@ -34,13 +38,18 @@ CREATE VIEW bundle_component_inventory AS
  LEFT JOIN component_inventory c ON c.variant_id=p.component_id AND c.warehouse_id=b.warehouse_id;
 
 CREATE OR REPLACE VIEW order_sale_inventory AS
- SELECT stock.* FROM component_inventory stock
- JOIN product_variants v ON v.id=stock.variant_id WHERE v.bundle_discount IS NULL
- UNION ALL
- SELECT id,warehouse_id,variant_id,
-        MIN(CASE WHEN usable THEN free/quantity ELSE 0 END)::integer,
-        0::integer,MIN(synced_at),MIN(stock_observed_at)
- FROM bundle_component_inventory GROUP BY id,warehouse_id,variant_id;
+ SELECT s.id,s.warehouse_id,s.variant_id,
+        CASE WHEN v.bundle_discount IS NULL THEN s.available_qty ELSE COALESCE(kit.free,0) END AS available_qty,
+        CASE WHEN v.bundle_discount IS NULL THEN s.reserved_qty ELSE 0 END AS reserved_qty,
+        CASE WHEN v.bundle_discount IS NULL THEN s.synced_at ELSE kit.synced_at END AS synced_at,
+        CASE WHEN v.bundle_discount IS NULL THEN s.stock_observed_at ELSE kit.stock_observed_at END AS stock_observed_at
+ FROM component_inventory s JOIN product_variants v ON v.id=s.variant_id
+ LEFT JOIN LATERAL (
+   SELECT MIN(CASE WHEN usable THEN free/quantity ELSE 0 END)::integer AS free,
+          MIN(synced_at) AS synced_at,MIN(stock_observed_at) AS stock_observed_at
+   FROM bundle_component_inventory b
+   WHERE v.bundle_discount IS NOT NULL AND b.id=s.id
+ ) kit ON TRUE;
 
 -- Allocate pending holds in physical units, retaining the chronological
 -- priority and credit rules of the cashier and online order ledgers.
