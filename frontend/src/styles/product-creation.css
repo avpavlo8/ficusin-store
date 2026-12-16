@@ -1757,15 +1757,15 @@
 }
 
 .editor-small-photo {
-  position:absolute;
-  right:4px;
-  bottom:4px;
-  max-width:calc(100% - 44px);
-  padding:3px 5px;
-  background:#693509;
-  color:white;
-  border-radius:4px;
-  font-size:11px;
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  max-width: calc(100% - 44px);
+  padding: 3px 5px;
+  background: #693509;
+  color: white;
+  border-radius: 4px;
+  font-size: 11px;
   white-space: normal;
-  pointer-events:none;
+  pointer-events: none;
 }
