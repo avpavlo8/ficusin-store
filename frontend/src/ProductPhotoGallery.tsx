@@ -14,6 +14,7 @@ import { type CoverChannel, type PhotoCovers, photoChannelNames } from "./unifie
 import { moveGalleryPhoto } from "./galleryOrder";
 
 export function PhotoPreview({ item }: { item: DraftMedia }) {
+  const [small, setSmall] = useState("");
   const [url, setURL] = useState("");
   const [failed, setFailed] = useState(false);
   const [failedSource, setFailedSource] = useState("");
@@ -51,7 +52,26 @@ export function PhotoPreview({ item }: { item: DraftMedia }) {
         onError={() => setFailedSource(src)}
       />
     ) : (
-      <img src={src} alt={item.name} draggable={false} onError={() => setFailedSource(src)} />
+      <>
+        <img
+          src={src}
+          alt={item.name}
+          draggable={false}
+          onLoad={(event) => {
+            const { naturalWidth: w, naturalHeight: h } = event.currentTarget;
+            setSmall(Math.min(w, h) < 600 ? `${w} × ${h}` : "");
+          }}
+          onError={() => setFailedSource(src)}
+        />
+        {small && (
+          <span
+            className="editor-small-photo"
+            title="Низкое разрешение. Для обложки выберите более крупный файл."
+          >
+            Мало пикселей · {small}
+          </span>
+        )}
+      </>
     )
   ) : (
     <div className="editor-media-placeholder" role="img" aria-label={item.name}>
@@ -133,8 +153,12 @@ export function ProductPhotoGallery({
   const touch = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
   const [choosing, choose] = useState<CoverChannel | null>(null);
   const photos = items;
-  const firstMarketplacePhoto = photos.find((photo) => photo.type.startsWith("image/"));
-  const fixedCovers = new Set(Object.values(covers || {}));
+  const firstMarketplacePhoto = photos.find(
+    (photo) =>
+      photo.type.startsWith("image/") &&
+      (choosing !== "flowwow" || !marketplaceOnly?.has(photo.id)),
+  );
+  const fixedCovers = new Set([covers?.ozon, covers?.wb]);
   const chooseCover = (ref: string) => {
     if (!choosing || locked) return;
     if (onChannelCover?.(choosing, ref) === false) return;
@@ -299,7 +323,7 @@ export function ProductPhotoGallery({
       {onChannelCover && photos.some((item) => item.type.startsWith("image/")) && (
         <div className="editor-channel-covers" role="group" aria-labelledby="gallery-cover-label">
           <span id="gallery-cover-label">Обложки площадок</span>
-          {(["ozon", "wb"] as const).map((channel) => {
+          {(["ozon", "wb", "flowwow"] as const).map((channel) => {
             const index = photos.findIndex((photo) => galleryPhotoRef(photo) === covers?.[channel]);
             const label = "Обложка " + photoChannelNames[channel];
             return (
@@ -323,7 +347,11 @@ export function ProductPhotoGallery({
           })}
           {choosing && (
             <div className="editor-cover-choice">
-              <span>Выберите фото для {photoChannelNames[choosing]}</span>
+              <span>
+                {choosing === "flowwow"
+                  ? "Выберите реальное фото растения без обработки и надписей. Скрытые фото недоступны."
+                  : "Выберите фото для " + photoChannelNames[choosing]}
+              </span>
               <button
                 type="button"
                 className="admin-action"
@@ -335,6 +363,12 @@ export function ProductPhotoGallery({
             </div>
           )}
         </div>
+      )}
+      {marketplaceOnly && (
+        <p className="editor-secondary">
+          Перечёркнутый логотип оставляет фото только на Ozon и WB. На Flowwow идут до шести видимых
+          фото варианта без обложки сайта.
+        </p>
       )}
       {recovery}
       {status && (
@@ -388,7 +422,11 @@ export function ProductPhotoGallery({
                   : undefined
               }
               onClick={() => choosing && chooseCover(galleryPhotoRef(item))}
-              disabled={locked || (!!choosing && !item.type.startsWith("image/"))}
+              disabled={
+                locked ||
+                (!!choosing && !item.type.startsWith("image/")) ||
+                (choosing === "flowwow" && marketplaceOnly?.has(item.id))
+              }
               onDragStart={(event) => start(event, item.id)}
               onDragEnd={cleanup}
               onPointerDown={(event) => !choosing && pointerDown(event, item.id)}
@@ -412,11 +450,14 @@ export function ProductPhotoGallery({
             >
               <PhotoPreview item={item} />
               {covers &&
-                (covers.wb === galleryPhotoRef(item) || covers.ozon === galleryPhotoRef(item)) && (
+                (covers.wb === galleryPhotoRef(item) ||
+                  covers.ozon === galleryPhotoRef(item) ||
+                  covers.flowwow === galleryPhotoRef(item)) && (
                   <span className="editor-cover-badge">
                     {[
                       covers.ozon === galleryPhotoRef(item) && "Ozon",
                       covers.wb === galleryPhotoRef(item) && "WB",
+                      covers.flowwow === galleryPhotoRef(item) && "Flowwow",
                     ]
                       .filter(Boolean)
                       .join(" · ")}
@@ -441,10 +482,10 @@ export function ProductPhotoGallery({
                 aria-pressed={marketplaceOnly.has(item.id)}
                 title={
                   fixedCovers.has(galleryPhotoRef(item))
-                    ? "Обложка площадки видна только на маркетплейсах. Чтобы показать фото на сайте и в СБИС, сначала снимите назначение обложки."
+                    ? "Обложка Ozon или WB. Чтобы показать фото на сайте, в СБИС и Flowwow, снимите назначение обложки."
                     : marketplaceOnly.has(item.id)
-                      ? "Только для МП · показать на сайте"
-                      : "Видно на сайте и МП · скрыть с сайта"
+                      ? "Только Ozon и WB · показать также на сайте, в СБИС и Flowwow"
+                      : "Скрыть с сайта, СБИС и Flowwow · оставить на Ozon и WB"
                 }
                 disabled={locked || !canRemove(item) || fixedCovers.has(galleryPhotoRef(item))}
                 onClick={() => onScope?.(item, !marketplaceOnly.has(item.id))}

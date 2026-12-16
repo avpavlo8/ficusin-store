@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   galleryQuery,
+  channelPhotoOrder,
   coverFirst,
   coverPhotoRefs,
   displayedPhotoCovers,
@@ -142,7 +143,7 @@ test("independent covers promote exactly one photo and follow the common order a
   const cards = {
     wb: { ...card(["slot1", "slot2", "slot3"]), photoSources: ["exclusive", "second"] },
     ozon: card(["second", "exclusive"]),
-    flowwow: card(urls),
+    flowwow: card(["second"]),
   };
   assert.equal(needsCommonPhotoOrder(draft, order, { cards }), false);
 });
@@ -249,5 +250,37 @@ test("reopening an edited draft keeps one tile with both marketplace covers", ()
   assert.deepEqual(displayedPhotoCovers(draft.photoCovers, order, sources), {
     wb: "original",
     ozon: "original",
+  });
+});
+
+test("Flowwow has its own visible cover without the storefront cover or MP slides", async () => {
+  const order = [
+    visible("site"),
+    exclusive("slide"),
+    ...Array.from({ length: 8 }, (_, n) => visible(String(n))),
+  ];
+  const sources = { cards: {}, productCover: "site" };
+  assert.deepEqual(channelPhotoOrder(order, "flowwow", "7", sources), [
+    "7",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+  ]);
+  assert.deepEqual(channelPhotoOrder(order, "flowwow", "slide", sources), [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+  ]);
+  assert.deepEqual(
+    unifiedPhotoOrder([], { ...row, photoOrder: order, photoCovers: { flowwow: "7" } }, sources),
+    order.slice(1),
+  );
+  assert.deepEqual(await resolvePhotoCovers({ flowwow: "7" }, async (item) => item.source), {
+    flowwow: "7",
   });
 });

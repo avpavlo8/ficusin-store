@@ -9,7 +9,7 @@ import type { DraftMedia, DraftVariant } from "./productCreationDraft";
 export const photoChannels = ["ozon", "wb", "flowwow"] as const;
 export type PhotoChannel = (typeof photoChannels)[number];
 export type PhotoOrder = { url: string; marketplaceOnly: boolean }[];
-export type CoverChannel = "ozon" | "wb";
+export type CoverChannel = PhotoChannel;
 export type PhotoCovers = Partial<Record<CoverChannel, string>>;
 export function coverFirst(urls: string[], cover?: string) {
   return cover ? [cover, ...urls.filter((url) => url !== cover)] : urls;
@@ -29,18 +29,13 @@ export function channelPhotoOrder(
   cover?: string,
   sources?: GallerySources,
 ) {
-  if (channel === "flowwow" && sources?.productCover !== undefined) {
-    return coverFirst(
-      order.map((photo) => photo.url),
-      sources.productCover || undefined,
-    ).slice(0, galleryLimits.flowwow);
-  }
   if (channel === "flowwow") {
-    const limit = galleryLimits.flowwow;
-    const siteCover = order.findIndex((photo) => !photo.marketplaceOnly);
-    return (
-      siteCover >= limit ? [...order.slice(0, limit - 1), order[siteCover]] : order.slice(0, limit)
-    ).map((photo) => photo.url);
+    const site = siteCoverRefs(order, sources);
+    const visible = order.filter((p) => !p.marketplaceOnly && !site.has(p.url)).map((p) => p.url);
+    return coverFirst(visible, cover && visible.includes(cover) ? cover : undefined).slice(
+      0,
+      galleryLimits.flowwow,
+    );
   }
   const excluded = siteCoverRefs(order, sources);
   return coverFirst(
@@ -62,7 +57,7 @@ export async function resolvePhotoCovers(
   resolve: (item: DraftMedia) => Promise<string>,
 ): Promise<PhotoCovers> {
   const resolved: PhotoCovers = {};
-  for (const channel of ["ozon", "wb"] as const) {
+  for (const channel of photoChannels) {
     const ref = covers[channel];
     if (ref) resolved[channel] = await resolve(galleryPhoto(ref, 0));
   }
@@ -108,6 +103,7 @@ export function coverEditGallery(
   sources: GallerySources,
   cover?: string,
 ) {
+  if (channel === "flowwow") return channelPhotoOrder(order, channel, cover, sources);
   const base = sources.cards[channel];
   const common = order.map((photo) => photo.url);
   const channelPhotos = base?.photoSources ?? base?.photos ?? row.marketplace[channel]?.gallery;
@@ -185,7 +181,7 @@ export function coverPhotoRefs(
   sources?: GallerySources,
   hidden: string[] = [],
 ) {
-  const refs = new Set([...Object.values(covers || {}), ...hidden]);
+  const refs = new Set([...hidden, ...[covers?.wb, covers?.ozon].filter((v): v is string => !!v)]);
   for (const group of sources?.groups || []) {
     if (group.some((url) => refs.has(url))) group.forEach((url) => refs.add(url));
   }
@@ -198,10 +194,10 @@ export function displayedPhotoCovers(
 ) {
   if (!covers) return undefined;
   const displayed: PhotoCovers = {};
-  for (const channel of ["ozon", "wb"] as const) {
+  for (const channel of photoChannels) {
     const url = covers[channel];
     if (!url) continue;
-    const refs = coverPhotoRefs({ [channel]: url }, sources);
+    const refs = coverPhotoRefs(undefined, sources, [url]);
     displayed[channel] = order.find((p) => refs.has(p.url))?.url || url;
   }
   return displayed;
@@ -259,7 +255,7 @@ export function unifiedPhotoOrder(
   }
   // Legacy cover-only plans can have neither a common photo order nor a live
   // gallery (for example before entering the article of a new card).
-  for (const url of Object.values(row.photoCovers || {})) add(url, true);
+  for (const url of [row.photoCovers?.ozon, row.photoCovers?.wb]) if (url) add(url, true);
   return coverScopedOrder(order, coverRefs);
 }
 
@@ -294,12 +290,7 @@ export function needsCommonPhotoOrder(
     const base = sources.cards[channel];
     if (!base) return false;
     if (!row.photoOrder) return order.length > 0;
-    const target = channelPhotoOrder(
-      order,
-      channel,
-      channel === "flowwow" ? undefined : row.photoCovers?.[channel],
-      sources,
-    );
+    const target = channelPhotoOrder(order, channel, row.photoCovers?.[channel], sources);
     return JSON.stringify(keys(base.photoSources || base.photos)) !== JSON.stringify(keys(target));
   });
 }

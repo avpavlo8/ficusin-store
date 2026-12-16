@@ -1252,10 +1252,12 @@ export function ProductCreationPage({
   const displayedCovers = displayedPhotoCovers(variant.photoCovers, order, sources);
   const explicitCoverRefs = coverPhotoRefs(variant.photoCovers, sources);
   const scope = new Set(order.filter((p) => p.marketplaceOnly).map((p) => p.url));
-  function changeUnified(items: DraftMedia[], only = scope) {
+  function changeUnified(items: DraftMedia[], only = scope, covers = displayedCovers) {
     const nextOrder = items
       .filter((p) => p.type.startsWith("image/"))
       .map((p) => ({ url: galleryPhotoRef(p), marketplaceOnly: only.has(galleryPhotoRef(p)) }));
+    const remaining = remainingPhotoCovers(covers, nextOrder);
+    if (remaining?.flowwow && only.has(remaining.flowwow)) delete remaining.flowwow;
     const rows = latest.current.variants || [];
     return editDraft({
       variants: rows.map((row) =>
@@ -1263,7 +1265,7 @@ export function ProductCreationPage({
           ? {
               ...row,
               photoOrder: nextOrder,
-              photoCovers: remainingPhotoCovers(displayedCovers, nextOrder),
+              photoCovers: remaining,
               photoOrderEdited: true,
               photoCoverEdits: undefined,
               hiddenCoverPhotos: undefined,
@@ -2151,13 +2153,17 @@ export function ProductCreationPage({
               const gallery = channelPhotoOrder(
                 row.photoOrder,
                 channel,
-                channel === "flowwow" ? undefined : row.photoCovers?.[channel],
+                row.photoCovers?.[channel],
                 changed || {
                   cards: {},
                   productCover: productCover ? await absolutePhotoURL(productCover) : null,
                 },
               );
-              if (channel !== "flowwow" && gallery.length === 0) {
+              if (gallery.length === 0) {
+                if (channel === "flowwow" && changed)
+                  throw new Error(
+                    "Для Flowwow оставьте хотя бы одно видимое фото варианта без перечёркнутого логотипа.",
+                  );
                 if (changed || (!links[channel] && ch.mode !== "link"))
                   throw new Error(
                     `Добавьте фото для ${photoChannelNames[channel]} помимо обложки сайта.`,
@@ -2900,7 +2906,19 @@ export function ProductCreationPage({
                       return false;
                     }
                     setMediaError("");
-                    const covers = { ...variant.photoCovers };
+                    const covers = { ...displayedCovers };
+                    if (channel === "flowwow") {
+                      if (ref && scope.has(ref)) return false;
+                      if (ref) covers.flowwow = ref;
+                      else delete covers.flowwow;
+                      return changeUnified(gallery, scope, covers);
+                    }
+                    if (ref && covers.flowwow === ref) {
+                      setMediaError(
+                        "Сначала выберите другую обложку Flowwow. Обложка Ozon или Wildberries будет скрыта на Flowwow.",
+                      );
+                      return false;
+                    }
                     if (ref) covers[channel] = ref;
                     else delete covers[channel];
                     changeVariant({

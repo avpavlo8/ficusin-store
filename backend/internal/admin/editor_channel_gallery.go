@@ -56,8 +56,9 @@ func withoutSiteCover(photos, aliases []string) []string {
 func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) *[]string {
 	gallery := ch.Gallery
 	if v.PhotoOrder != nil {
-		urls := editorOrderedURLs(v.PhotoOrder, channel == "saby")
-		if channel == "saby" {
+		visibleOnly := channel == "saby" || channel == "flowwow" && v.VariantPhotosOnly
+		urls := editorOrderedURLs(v.PhotoOrder, visibleOnly)
+		if visibleOnly {
 			urls = slices.DeleteFunc(urls, v.isMarketplaceCover)
 		}
 		for _, photo := range *v.PhotoOrder {
@@ -76,25 +77,24 @@ func (v EditorVariantPlan) publicationGallery(channel string, ch EditorChannel) 
 			}
 			break
 		}
-		if channel == "flowwow" && len(urls) > ce.FlowwowGalleryLimit {
-			urls = urls[:ce.FlowwowGalleryLimit]
-		}
 		gallery = &urls
 	}
 	if channel == "ozon" && gallery != nil {
 		filtered := ce.OzonPhotos(*gallery)
 		gallery = &filtered
 	}
-	if gallery == nil || v.PhotoCovers[channel] == "" {
-		return gallery
+	if gallery == nil {
+		return nil
 	}
-	index := slices.Index(*gallery, v.PhotoCovers[channel])
-	if index <= 0 {
-		return gallery
+	urls := *gallery
+	if index := slices.Index(urls, v.PhotoCovers[channel]); index > 0 && v.PhotoCovers[channel] != "" {
+		urls = slices.Clone(urls)
+		copy(urls[1:index+1], urls[:index])
+		urls[0] = v.PhotoCovers[channel]
 	}
-	urls := slices.Clone(*gallery)
-	copy(urls[1:index+1], urls[:index])
-	urls[0] = v.PhotoCovers[channel]
+	if channel == "flowwow" && v.PhotoOrder != nil {
+		urls = urls[:min(len(urls), ce.FlowwowGalleryLimit)]
+	}
 	return &urls
 }
 
@@ -131,13 +131,13 @@ func inheritEditorChannelGalleries(next *EditorPlan, saved EditorPlan) {
 		}
 		if v.PhotoCovers == nil && len(old.PhotoCovers) > 0 {
 			for channel, cover := range old.PhotoCovers {
-				if channel != "ozon" && channel != "wb" {
+				if channel != "ozon" && channel != "wb" && !(channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder != nil) {
 					continue
 				}
 				ch := v.galleryChannel(channel)
 				gallery := ch.Gallery
 				if v.PhotoOrder != nil {
-					urls := editorOrderedURLs(v.PhotoOrder, false)
+					urls := editorOrderedURLs(v.PhotoOrder, channel == "flowwow")
 					gallery = &urls
 				}
 				if gallery == nil || !slices.Contains(*gallery, cover) {

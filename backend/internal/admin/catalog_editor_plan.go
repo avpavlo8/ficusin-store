@@ -359,7 +359,7 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			}
 		}
 		for channel, cover := range v.PhotoCovers {
-			if channel != "ozon" && channel != "wb" {
+			if channel != "ozon" && channel != "wb" && !(channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder != nil) {
 				return fmt.Errorf("%w: выбор обложки недоступен для %s", ErrInvalidInput, channel)
 			}
 			gallery := v.publicationGallery(channel, *v.galleryChannel(channel))
@@ -385,7 +385,7 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 				continue
 			}
 			if channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder != nil && ch.Gallery != nil && len(*ch.Gallery) == 0 {
-				// The shared product cover is resolved inside the save transaction.
+				// An existing card can keep its photos when no visible shot remains.
 				continue
 			}
 			if excludesSiteCover(channel) && v.PhotoOrder != nil && len(*v.PhotoOrder) > 0 && ch.Gallery != nil && len(*ch.Gallery) == 0 {
@@ -842,12 +842,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				}
 			} else {
 				ch.Gallery = v.publicationGallery(channel, ch)
-				if channel == "flowwow" && v.VariantPhotosOnly && ch.Gallery != nil && len(siteCover) > 0 {
-					urls := append([]string{siteCover[0]}, withoutSiteCover(*ch.Gallery, siteCover)...)
-					urls = urls[:min(len(urls), catalogeditor.FlowwowGalleryLimit)]
-					ch.Gallery = &urls
+				if channel == "flowwow" && v.VariantPhotosOnly && v.PhotoOrder == nil {
+					// Legacy channel overrides may contain hidden slides and the storefront cover.
+					ch.Gallery, ch.GalleryBase = nil, nil
 				}
-				if excludesSiteCover(channel) {
+				if excludesSiteCover(channel) || channel == "flowwow" && v.VariantPhotosOnly {
 					channelImages = withoutSiteCover(channelImages, siteCover)
 					if channel == "ozon" {
 						channelImages = catalogeditor.OzonPhotos(channelImages)
@@ -878,7 +877,11 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					ch.UpdateLinkedContent = true
 				}
 			} else if channel == "flowwow" {
-				channelImages, err = editorFlowwowGallery(ctx, tx, productID, v.VariantID)
+				if v.VariantPhotosOnly {
+					channelImages, err = editorFlowwowGallery(ctx, tx, productID, v.VariantID)
+				} else {
+					channelImages, err = editorSitePhotos(ctx, tx, productID, v.VariantID, "", catalogeditor.FlowwowGalleryLimit)
+				}
 				if err != nil {
 					return err
 				}

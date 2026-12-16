@@ -131,7 +131,7 @@ func (r *PostgresRepository) VerifyCurrentGallery(ctx context.Context, a Actor, 
 	if err != nil {
 		return err
 	}
-	if excludesSiteCover(ch) {
+	if excludesSiteCover(ch) || ch == "flowwow" {
 		images = withoutSiteCover(images, cover)
 	}
 	if len(images) == 0 {

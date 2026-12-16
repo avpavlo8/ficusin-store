@@ -78,6 +78,8 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		exec(`INSERT INTO product_media(product_id,variant_id,object_key,is_primary) VALUES($1,$2,'https://images.example.test/plant.jpg',0)`, p.ID, id)
+		defer exec(`DELETE FROM product_media WHERE product_id=$1 AND variant_id=$2 AND object_key='https://images.example.test/plant.jpg'`, p.ID, id)
 		exec(`INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'flowwow','mock',$2,$3)`, id, remote, offer)
 		defer exec(`DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND channel='flowwow'`, id)
 		defer exec(`DELETE FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow'`, id)
@@ -258,6 +260,33 @@ func TestFlowwowPublicationLocalDatabase(t *testing.T) {
 			}
 		})
 	}
+	t.Run("visible shots with independent storefront and Flowwow covers", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		const a = "https://images.example.test/plant.jpg"
+		const b = "https://images.example.test/leaf.jpg"
+		if _, err := tx.Exec(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,sort_order) VALUES($1,$2,$3,1),($1,$2,$4,2)`, p.ID, id, a, b); err != nil {
+			t.Fatal(err)
+		}
+		candidate := plan
+		candidate.Variants = slices.Clone(plan.Variants)
+		v := &candidate.Variants[0]
+		v.VariantPhotosOnly = true
+		v.PhotoOrder = &[]EditorOrderedPhoto{{URL: "https://images.example.test/slide.jpg", MarketplaceOnly: true}, {URL: a}, {URL: b}}
+		v.PhotoCovers = map[string]string{"flowwow": b}
+		if err := repo.saveEditorPlanTx(ctx, tx, actor, p.ID, candidate, true, true); err != nil {
+			t.Fatal(err)
+		}
+		for ch, want := range map[string][]string{"flowwow": {b, a}, "saby": {"https://images.example.test/flowwow.jpg", a, b}} {
+			var req ce.Request
+			if err := tx.QueryRow(ctx, `SELECT payload FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2`, id, ch).Scan(&req); err != nil || !slices.Equal(req.Images, want) {
+				t.Fatalf("%s %v %v", ch, req.Images, err)
+			}
+		}
+	})
 	t.Run("variant gallery freezes only the selected destination", func(t *testing.T) {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
