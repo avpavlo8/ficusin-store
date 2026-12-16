@@ -377,6 +377,15 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	for _, item := range items {
 		variantIDs = append(variantIDs, item.VariantID)
 	}
+	parts, err := checkoutParts(ctx, transaction, variantIDs)
+	if err != nil {
+		return Created{}, err
+	}
+	for _, components := range parts {
+		for component := range components {
+			variantIDs = append(variantIDs, component)
+		}
+	}
 	sort.Slice(variantIDs, func(i, j int) bool { return variantIDs[i] < variantIDs[j] })
 	for index, variantID := range variantIDs {
 		if index > 0 && variantID == variantIDs[index-1] {
@@ -387,6 +396,7 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		}
 	}
 	hasPreorder := false
+	used := make(map[int64]int)
 	for index := range items {
 		if items[index].DiscountReturnID != nil {
 			continue
@@ -394,6 +404,12 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		preorder, err := needsPreorder(ctx, transaction, items[index])
 		if err != nil {
 			return Created{}, err
+		}
+		if !preorder && len(parts) > 0 {
+			preorder, err = consumeComponents(ctx, transaction, items[index], parts, used)
+			if err != nil {
+				return Created{}, err
+			}
 		}
 		items[index].Preorder = preorder
 		hasPreorder = hasPreorder || preorder
@@ -546,6 +562,51 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		GuestPaymentToken: guestToken, OrderNumber: orderNumber, PaymentStatus: payment.InitialStatus(paymentMethod),
 		HasPreorder: hasPreorder, DeliveryFeePending: feePending, Total: total,
 	}, nil
+}
+
+type checkoutComposition map[int64]map[int64]int
+
+func checkoutParts(ctx context.Context, tx pgx.Tx, variants []int64) (checkoutComposition, error) {
+	rows, err := tx.Query(ctx, `SELECT bundle_id,component_id,quantity FROM variant_bundle_parts WHERE bundle_id=ANY($1) ORDER BY bundle_id,component_id FOR SHARE`, variants)
+	if err != nil {
+		return nil, fmt.Errorf("read checkout components: %w", err)
+	}
+	defer rows.Close()
+	parts := make(checkoutComposition)
+	for rows.Next() {
+		var bundle, component int64
+		var units int
+		if err := rows.Scan(&bundle, &component, &units); err != nil {
+			return nil, err
+		}
+		if parts[bundle] == nil {
+			parts[bundle] = make(map[int64]int)
+		}
+		parts[bundle][component] = units
+	}
+	return parts, rows.Err()
+}
+
+// Kit and single lines compete for the same plants. Charge the complete line
+// only after all of its components fit, otherwise it remains a preorder.
+func consumeComponents(ctx context.Context, tx pgx.Tx, item purchasableItem, parts checkoutComposition, used map[int64]int) (bool, error) {
+	components := parts[item.VariantID]
+	if components == nil {
+		components = map[int64]int{item.VariantID: 1}
+	}
+	for id, units := range components {
+		if used[id] == 0 {
+			continue
+		}
+		short, err := needsPreorder(ctx, tx, purchasableItem{VariantID: id, Quantity: used[id] + units*item.Quantity})
+		if err != nil || short {
+			return short, err
+		}
+	}
+	for id, units := range components {
+		used[id] += units * item.Quantity
+	}
+	return false, nil
 }
 
 func needsPreorder(ctx context.Context, transaction pgx.Tx, item purchasableItem) (bool, error) {
