@@ -20,7 +20,7 @@ type PlantOfferRequest struct {
 type PlantOfferLine struct {
 	Variant, Retail, Original, Current, Next int64
 	Name, Target, State                      string
-	Stock                                    int64
+	Stock, Saved                             int64
 	Active                                   bool
 	Cost                                     float64
 }
@@ -74,23 +74,28 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
  COALESCE(o.original_minor,(c.observation->>'targetMinor')::bigint,0),
  COALESCE((c.observation->>'sellerMinor')::bigint,0),
  COALESCE(o.target,plant_price_binding(v.id,c.channel),''),
- o.variant_id IS NOT NULL,COALESCE(v.current_unit_cost_rub,0)::float8,
+ COALESCE(o.offer_minor,0),o.variant_id IS NOT NULL,COALESCE(v.current_unit_cost_rub,0)::float8,
  CASE WHEN o.variant_id IS NOT NULL AND (o.retail_minor<>v.base_price_minor OR o.target IS DISTINCT FROM plant_price_binding(v.id,c.channel)) THEN 'Связь или розница изменены'
  WHEN c.observation->>'status'='matches' AND c.last_checked_at>now()-interval '2 hours' AND c.message=''
  AND (c.observation->>'targetMinor')::bigint=(c.observation->>'sellerMinor')::bigint
  AND (o.variant_id IS NULL OR o.offer_minor=(c.observation->>'targetMinor')::bigint)
- THEN 'Подтверждена' ELSE COALESCE(NULLIF(c.message,''),NULLIF(c.observation->>'status',''),'Нет сверки') END
+ THEN 'Подтверждена'
+ WHEN $2::boolean AND o.created_at>now()-interval '2 hours' AND c.message=''
+ AND c.observation->>'status' IN ('matches','queued')
+ AND (c.observation->>'sellerMinor')::bigint IN (o.original_minor,o.offer_minor)
+ AND (c.observation->>'targetMinor')::bigint IN (o.original_minor,o.offer_minor)
+ THEN 'Ожидает публикации' ELSE COALESCE(NULLIF(c.message,''),NULLIF(c.observation->>'status',''),'Нет сверки') END
  FROM marketplace_price_checks c JOIN product_variants v ON v.id=c.variant_id JOIN products p ON p.id=v.product_id
  LEFT JOIN plant_price_offers o ON o.variant_id=v.id AND o.channel=c.channel
  WHERE c.channel=$1 AND p.catalog_section='plants' AND marketplace_price_auto_enabled(v.id,c.channel)
  AND (o.variant_id IS NOT NULL OR c.observation ? 'sellerMinor' OR c.message<>'')
- ORDER BY v.id`, in.Channel)
+ ORDER BY v.id`, in.Channel, in.Stock != nil)
 	if e != nil {
 		return out, e
 	}
 	for rows.Next() {
 		var l PlantOfferLine
-		if e = rows.Scan(&l.Variant, &l.Name, &l.Retail, &l.Original, &l.Current, &l.Target, &l.Active, &l.Cost, &l.State); e != nil {
+		if e = rows.Scan(&l.Variant, &l.Name, &l.Retail, &l.Original, &l.Current, &l.Target, &l.Saved, &l.Active, &l.Cost, &l.State); e != nil {
 			rows.Close()
 			return out, e
 		}
@@ -128,7 +133,7 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 	if in.Stock != nil {
 		for i := range out.Lines {
 			l := &out.Lines[i]
-			if l.State != "Подтверждена" || l.Current <= 0 {
+			if (l.State != "Подтверждена" && l.State != "Ожидает публикации") || l.Current <= 0 {
 				continue
 			}
 			if l.Cost <= 0 {
@@ -141,6 +146,10 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 			}
 			if amount <= 0 {
 				l.State = "Нет тарифа"
+				continue
+			}
+			if l.Saved > 0 && amount >= l.Saved && l.Saved != l.Current {
+				l.State = "Сохранённая цена уже ниже или равна расчёту"
 				continue
 			}
 			l.Next = min(l.Current, amount)

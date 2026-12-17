@@ -132,6 +132,18 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if got != offerRubles(base/100, 10, 0)*100 {
 			t.Fatal(base, got)
 		}
+		pending, e := live.PlantOffers(ctx, actor, PlantOfferRequest{Channel: "wb", Stock: map[string]int64{tag: 31}})
+		must(e)
+		if len(pending.Lines) != 1 || pending.Lines[0].Saved != got || pending.Changed != 0 {
+			t.Fatal("pending price without acquisition cost", pending)
+		}
+		exec("UPDATE product_variants SET current_unit_cost_rub=1 WHERE id=$1", v)
+		pending, e = live.PlantOffers(ctx, actor, PlantOfferRequest{Channel: "wb", Stock: map[string]int64{tag: 31}})
+		must(e)
+		if pending.Changed != 1 || pending.Lines[0].Next >= got {
+			t.Fatal("pending price must decrease", pending)
+		}
+		exec("UPDATE product_variants SET current_unit_cost_rub=NULL WHERE id=$1", v)
 		setPrice(got)
 		in.Confirm = ""
 		plan, e = live.PlantOffers(ctx, actor, in)
