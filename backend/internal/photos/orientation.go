@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image"
+	"image/color"
 )
 
 // Decode applies the EXIF transform before the pixels are resized or re-encoded.
@@ -34,6 +35,9 @@ func Decode(raw []byte) (image.Image, error) {
 		targetBounds = image.Rect(0, 0, h, w)
 	}
 	target := image.NewRGBA(targetBounds)
+	// Camera JPEGs normally decode as YCbCr. Passing every pixel through
+	// color.Color boxes two objects per pixel on the hot rotation path.
+	camera, _ := source.(*image.YCbCr)
 	for y := 0; y < targetBounds.Dy(); y++ {
 		for x := 0; x < targetBounds.Dx(); x++ {
 			sx, sy := x, y
@@ -53,7 +57,13 @@ func Decode(raw []byte) (image.Image, error) {
 			case 8:
 				sx, sy = w-1-y, x
 			}
-			target.Set(x, y, source.At(sx+b.Min.X, sy+b.Min.Y))
+			if camera != nil {
+				pixel := camera.YCbCrAt(sx+b.Min.X, sy+b.Min.Y)
+				r, g, b := color.YCbCrToRGB(pixel.Y, pixel.Cb, pixel.Cr)
+				target.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			} else {
+				target.Set(x, y, source.At(sx+b.Min.X, sy+b.Min.Y))
+			}
 		}
 	}
 	return target, nil

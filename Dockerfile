@@ -46,6 +46,9 @@ COPY --from=backend /out/fonts/DejaVuSans.ttf /app/fonts/DejaVuSans.ttf
 COPY --from=backend /out/fonts/DejaVuSans-Bold.ttf /app/fonts/DejaVuSans-Bold.ttf
 COPY --from=frontend /src/frontend/dist /app/web
 COPY timeweb/migrations /app/migrations
+# The 1 GiB host also runs the staging container and platform services.
+# This is a soft Go runtime target per process, not a container limit.
+ENV GOMEMLIMIT=192MiB
 ENV PORT=3000
 ENV STATIC_DIR=/app/web
 ENV MIGRATIONS_DIR=/app/migrations
