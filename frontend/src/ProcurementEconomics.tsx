@@ -175,8 +175,9 @@ export function ProcurementEconomicsFields({
             <summary>Нормативы логистики Ozon · проверка {unified.verifiedAt}</summary>
             <p>
               Средние расходы из отчётов включают обработку и последнюю милю. Для промежуточного
-              объёма используется следующая группа. Это плановый расход, а не стоимость каждого
-              маршрута. Обычный обмен продажами не обновляет финансовые нормативы.
+              объёма используется следующая группа. Если группа отсутствует или в ней нет продаж,
+              применяется универсальный тариф FBS от 30.10.2026 с приёмкой и выдачей. Обычный обмен
+              продажами не обновляет финансовые нормативы.
             </p>
             <div className="admin-table-wrap">
               <table className="admin-table">
@@ -188,7 +189,7 @@ export function ProcurementEconomicsFields({
                   </tr>
                 </thead>
                 <tbody>
-                  {unified.norms.map((norm, index) => (
+                  {(unified.norms ?? []).map((norm, index) => (
                     <tr key={norm.maxLiters}>
                       <td>{norm.maxLiters}</td>
                       <td>
