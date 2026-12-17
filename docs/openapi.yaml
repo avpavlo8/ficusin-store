@@ -1723,6 +1723,30 @@ paths:
           description: Permission denied
         "404":
           description: Product or collection not found
+  /admin/plant-offers:
+    post:
+      operationId: post_admin_plant_offers
+      tags: [Administration]
+      security: [{ Session: [] }]
+      x-permissions: [products.manage]
+      x-source: backend/internal/httpapi/admin_plant_offers.go#plantOffersHandler
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Channel, Percent]
+              properties:
+                Channel: { type: string, enum: [ozon, wb] }
+                Percent: { type: integer, minimum: 0, maximum: 15 }
+                Limits: { type: object, additionalProperties: { type: integer } }
+                Confirm: { type: string }
+      responses:
+        "200":
+          description: Расчёт или сохранение подтверждённых цен владельцем.
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/bundle-options:
     get:
       operationId: get_admin_bundle_options

@@ -105,6 +105,52 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 	for _, c := range []string{"package_length_cm", "package_width_cm", "package_height_cm", "package_winter_length_cm", "package_winter_width_cm", "package_winter_height_cm"} {
 		exec("INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,id,'20'::jsonb FROM attribute_definitions WHERE code=$2 ON CONFLICT(variant_id,attribute_id) DO UPDATE SET value=EXCLUDED.value", v, c)
 	}
+	t.Run("owner preview and non-compounding auto price", func(t *testing.T) {
+		live := NewPostgresRepository(pool).WithEditorPublicationMode("live")
+		exec("INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id,preserve_price) VALUES($1,'wb','live',$2,$2,TRUE)", v, tag)
+		defer exec("DELETE FROM catalog_editor_remote_links WHERE variant_id=$1 AND execution_mode='live'", v)
+		base, _, ok, e := procurement.EditorRetailMarketplacePrice(ctx, pool, v, "wb", 10000)
+		must(e)
+		if !ok {
+			t.Fatal("no quote")
+		}
+		setPrice := func(n int64) {
+			exec("UPDATE marketplace_price_checks SET last_checked_at=now(),observation=jsonb_build_object('status','matches','targetMinor',$2::bigint,'sellerMinor',$2::bigint) WHERE variant_id=$1 AND channel='wb'", v, n)
+		}
+		setPrice(base)
+		in := PlantOfferRequest{Channel: "wb", Percent: 10}
+		plan, e := live.PlantOffers(ctx, actor, in)
+		must(e)
+		if plan.Changed != 1 {
+			t.Fatalf("expected one test offer: %v", plan.Lines)
+		}
+		in.Confirm = plan.Token
+		_, e = live.PlantOffers(ctx, actor, in)
+		must(e)
+		got, _, _, e := procurement.EditorRetailMarketplacePrice(ctx, pool, v, "wb", 10000)
+		must(e)
+		if got != offerRubles(base/100, 10, 0)*100 {
+			t.Fatal(base, got)
+		}
+		setPrice(got)
+		in.Confirm = ""
+		plan, e = live.PlantOffers(ctx, actor, in)
+		must(e)
+		if plan.Changed != 0 {
+			t.Fatal("compounded")
+		}
+		in.Percent = 0
+		plan, e = live.PlantOffers(ctx, actor, in)
+		must(e)
+		in.Confirm = plan.Token
+		_, e = live.PlantOffers(ctx, actor, in)
+		must(e)
+		got, _, _, e = procurement.EditorRetailMarketplacePrice(ctx, pool, v, "wb", 10000)
+		must(e)
+		if got != base {
+			t.Fatal("failed to restore")
+		}
+	})
 	t.Run("linked auto Ozon variant can save without an open price preview", func(t *testing.T) {
 		tx, err := pool.Begin(ctx)
 		if err != nil {

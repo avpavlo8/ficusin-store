@@ -1,0 +1,148 @@
+package admin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type PlantOfferRequest struct {
+	Channel string
+	Percent int64
+	Limits  map[string]int64 // target identifier -> maximum seller price in whole rubles
+	Confirm string
+}
+type PlantOfferLine struct {
+	Variant, Retail, Original, Current, Next int64
+	Name, Target, State                      string
+	Active                                   bool
+	Cost                                     float64
+}
+type PlantOfferPlan struct {
+	Lines   []PlantOfferLine
+	Token   string
+	Changed int
+}
+
+func offerRubles(base, percent, limit int64) int64 {
+	if base <= 0 || base > 1e12 || percent < 0 || percent > 15 {
+		return 0
+	}
+	if percent == 0 {
+		return base
+	}
+	price := (base*(100-percent) + 99) / 100
+	if limit > 0 && limit < price && limit*100 >= base*85 {
+		price = limit
+	}
+	return price
+}
+
+func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantOfferRequest) (PlantOfferPlan, error) {
+	var out PlantOfferPlan
+	if a.Role != RoleOwner {
+		return out, ErrForbidden
+	}
+	if r.editorPublicationMode != "live" || (in.Channel != "wb" && in.Channel != "ozon") || in.Percent < 0 || in.Percent > 15 || len(in.Limits) > 2000 {
+		return out, ErrInvalidInput
+	}
+	for k, v := range in.Limits {
+		if k == "" || v <= 0 || v > 1e12 {
+			return out, ErrInvalidInput
+		}
+	}
+	tx, e := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if e != nil {
+		return out, e
+	}
+	defer tx.Rollback(ctx)
+	rows, e := tx.Query(ctx, `SELECT v.id,p.name||' '||COALESCE(v.label,''),v.base_price_minor,
+ COALESCE(o.original_minor,(c.observation->>'targetMinor')::bigint,0),
+ COALESCE((c.observation->>'sellerMinor')::bigint,0),
+ COALESCE(o.target,plant_price_binding(v.id,c.channel),''),
+ o.variant_id IS NOT NULL,COALESCE(v.current_unit_cost_rub,0)::float8,
+ CASE WHEN o.variant_id IS NOT NULL AND (o.retail_minor<>v.base_price_minor OR o.target IS DISTINCT FROM plant_price_binding(v.id,c.channel)) THEN 'Связь или розница изменены'
+ WHEN c.observation->>'status'='matches' AND c.last_checked_at>now()-interval '2 hours' AND c.message=''
+ AND (c.observation->>'targetMinor')::bigint=(c.observation->>'sellerMinor')::bigint
+ AND (o.variant_id IS NULL OR o.offer_minor=(c.observation->>'targetMinor')::bigint)
+ THEN 'Подтверждена' ELSE COALESCE(NULLIF(c.message,''),NULLIF(c.observation->>'status',''),'Нет сверки') END
+ FROM marketplace_price_checks c JOIN product_variants v ON v.id=c.variant_id JOIN products p ON p.id=v.product_id
+ LEFT JOIN plant_price_offers o ON o.variant_id=v.id AND o.channel=c.channel
+ WHERE c.channel=$1 AND p.catalog_section='plants' AND marketplace_price_auto_enabled(v.id,c.channel)
+ AND (o.variant_id IS NOT NULL OR c.observation ? 'sellerMinor' OR c.message<>'')
+ ORDER BY v.id`, in.Channel)
+	if e != nil {
+		return out, e
+	}
+	for rows.Next() {
+		var l PlantOfferLine
+		if e = rows.Scan(&l.Variant, &l.Name, &l.Retail, &l.Original, &l.Current, &l.Target, &l.Active, &l.Cost, &l.State); e != nil {
+			rows.Close()
+			return out, e
+		}
+		if l.Target == "" {
+			continue
+		}
+		if l.State == "Подтверждена" && l.Original > 0 && l.Original%100 == 0 {
+			limit := in.Limits[l.Target]
+			l.Next = offerRubles(l.Original/100, in.Percent, limit) * 100
+			// Keep previously approved deeper offers on a repeated bulk run.
+			if in.Percent > 0 && l.Active && l.Next > l.Current {
+				l.Next = l.Current
+			}
+			if l.Next != l.Current && l.Next > 0 {
+				if in.Percent > 0 && !offerCovered(l, in.Channel) {
+					l.State = "Недостаточная маржа"
+					l.Next = 0
+				} else {
+					out.Changed++
+				}
+			}
+		}
+		out.Lines = append(out.Lines, l)
+	}
+	if e = rows.Err(); e != nil {
+		return out, e
+	}
+	payload, _ := json.Marshal([]any{a.CustomerID, in.Channel, in.Percent, out.Lines})
+	out.Token = fmt.Sprintf("%x", sha256.Sum256(payload))
+	if in.Confirm == "" {
+		return out, nil
+	}
+	if in.Confirm != out.Token || out.Changed == 0 {
+		return out, ErrInvalidInput
+	}
+	batch := &pgx.Batch{}
+	for _, l := range out.Lines {
+		if l.Next == 0 || l.Next == l.Current {
+			continue
+		}
+		if in.Percent == 0 {
+			batch.Queue("DELETE FROM plant_price_offers WHERE variant_id=$1 AND channel=$2", l.Variant, in.Channel)
+		} else {
+			batch.Queue(`INSERT INTO plant_price_offers(variant_id,channel,target,retail_minor,original_minor,offer_minor,actor_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(variant_id,channel) DO UPDATE SET offer_minor=excluded.offer_minor,actor_id=excluded.actor_id,created_at=now()`, l.Variant, in.Channel, l.Target, l.Retail, l.Original, l.Next, a.CustomerID)
+		}
+		batch.Queue("UPDATE marketplace_price_checks SET due_at='-infinity' WHERE variant_id=$1 AND channel=$2", l.Variant, in.Channel)
+	}
+	if e = tx.SendBatch(ctx, batch).Close(); e != nil {
+		return out, e
+	}
+	return out, tx.Commit(ctx)
+}
+
+// Conservative contribution check against the store's current pricing policy.
+// An unknown acquisition cost is marked in the preview, never used for a deeper offer.
+func offerCovered(l PlantOfferLine, ch string) bool {
+	if l.Cost <= 0 {
+		return l.Next >= l.Original*9/10
+	}
+	keep := 0.375
+	if ch == "wb" {
+		keep = 0.495
+	}
+	return .89*float64(l.Retail)/100-6-l.Cost-keep*float64(l.Original-l.Next)/100 > 1
+}

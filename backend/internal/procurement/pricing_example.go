@@ -70,6 +70,22 @@ func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variant
 	if quote.PriceRUB == nil || len(quote.Missing) != 0 {
 		return 0, 0, false, nil
 	}
+	// A saved offer is tied to one listing and one unmodified quote. It
+	// cannot compound on the next reconciliation or follow a changed price.
+	var offer int64
+	if err := db.QueryRow(ctx, `SELECT COALESCE((SELECT o.offer_minor FROM plant_price_offers o
+		JOIN product_variants v ON v.id=o.variant_id JOIN products p ON p.id=v.product_id
+		WHERE o.variant_id=$1 AND o.channel=$2 AND o.retail_minor=$3 AND o.original_minor=$4
+		AND p.catalog_section='plants' AND o.target=plant_price_binding(o.variant_id,o.channel)),0)`,
+		variantID, channel, retailMinor, *quote.PriceRUB*100).Scan(&offer); err != nil {
+		return 0, 0, false, err
+	}
+	if offer > 0 {
+		if channel == "wb" {
+			return offer, 0, true, nil
+		}
+		return offer, *quote.PriceRUB * 100, true, nil
+	}
 	// WB accepts whole percentage discounts. A synthetic strike price can
 	// change the seller price displayed by the editor.
 	if channel == "wb" {
