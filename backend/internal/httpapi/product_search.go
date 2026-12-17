@@ -36,7 +36,12 @@ func productSearchMeta(detail catalog.ProductDetail) (string, string) {
 		high = max(high, v.Price)
 	}
 	name := strings.TrimSpace(detail.Name)
-	title := name + " — купить в Рязани"
+	titleName := name
+	size := plantSize(detail)
+	if size != "" {
+		titleName += ", " + size
+	}
+	title := titleName + " — купить в Рязани"
 	intro := name
 	if detail.Latin != "" && !strings.EqualFold(name, detail.Latin) {
 		intro += " (" + detail.Latin + ")"
@@ -60,10 +65,45 @@ func productSearchMeta(detail catalog.ProductDetail) (string, string) {
 			}
 		}
 	} else {
-		title = name + " — цена и наличие в Рязани"
+		if size != "" {
+			intro += " Размер " + size + "."
+		}
+		title = titleName + " — цена и наличие в Рязани"
 		if short := strings.Join(strings.Fields(detail.ShortDescription), " "); short != "" && len([]rune(short)) <= 90 {
 			intro += " " + short
 		}
 	}
 	return title + " | Фикусин", intro + " Самовывоз на Новосёлов, 40А. Доставка по Рязани и России."
+}
+
+// A size link must describe exactly what the storefront selects. Keep the
+// complete detail untouched for React and for the shared product cache.
+func searchSelection(d catalog.ProductDetail, sku string) catalog.ProductDetail {
+	if sku != "" {
+		for _, v := range d.Variants {
+			if v.SKU == sku {
+				d.Variants = []catalog.Variant{v}
+				if len(v.Images) > 0 {
+					d.Images = v.Images
+				}
+				break
+			}
+		}
+	}
+	return d
+}
+
+func plantSize(d catalog.ProductDetail) string {
+	if d.CatalogSection != "plants" || len(d.Variants) != 1 {
+		return ""
+	}
+	v := d.Variants[0]
+	var parts []string
+	if h := v.HeightCM; h != nil && *h > 0 {
+		parts = append(parts, strconv.Itoa(*h)+" см")
+	}
+	if diameter := v.PotDiameterCM; diameter != nil && *diameter > 0 {
+		parts = append(parts, "D"+strconv.Itoa(*diameter))
+	}
+	return strings.Join(parts, ", ")
 }

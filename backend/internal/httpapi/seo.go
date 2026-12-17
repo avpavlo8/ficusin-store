@@ -54,7 +54,7 @@ func knownAppRoute(path string) bool {
 		return true
 	}
 	// Карточка товара и отдельный заказ — адреса с переменной частью.
-	return strings.HasPrefix(path, "/product/") || strings.HasPrefix(path, "/account/orders/") || landingSlug(path, "/catalog/") != "" || landingSlug(path, "/collections/") != ""
+	return productSlug(path) != "" || strings.HasPrefix(path, "/account/orders/") || landingSlug(path, "/catalog/") != "" || landingSlug(path, "/collections/") != ""
 }
 
 func landingSlug(path, prefix string) string {
@@ -101,7 +101,7 @@ func sitemapHandler(logger *slog.Logger, repository sitemapCatalog, collections 
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		base := canonicalBase(configuredBase)
 		set := sitemapSet{Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9"}
-		for _, path := range []string{"/", "/delivery-and-returns", "/contacts", "/offer", "/privacy", "/personal-data-consent", "/requisites", "/care", "/care/mealybug", "/care/spider-mite", "/care/yellow-leaves", "/care/root-problems"} {
+		for _, path := range []string{"/", "/discounts", "/delivery-and-returns", "/contacts", "/offer", "/privacy", "/personal-data-consent", "/requisites", "/care", "/care/mealybug", "/care/spider-mite", "/care/yellow-leaves", "/care/root-problems"} {
 			set.URLs = append(set.URLs, sitemapURL{
 				Location: base + path, Changefreq: "weekly", Priority: "0.8",
 			})
@@ -113,7 +113,7 @@ func sitemapHandler(logger *slog.Logger, repository sitemapCatalog, collections 
 			}
 			for _, product := range products {
 				set.URLs = append(set.URLs, sitemapURL{
-					Location: base + "/product/" + product.ID, Changefreq: "daily", Priority: "0.6",
+					Location: base + "/product/" + url.PathEscape(product.ID), Changefreq: "daily", Priority: "0.6",
 				})
 			}
 			categories, categoryErr := repository.ListCategories(request.Context())
@@ -127,7 +127,7 @@ func sitemapHandler(logger *slog.Logger, repository sitemapCatalog, collections 
 				}
 				for _, product := range products {
 					current := product.CategoryID
-					for current != nil {
+					for current != nil && !visible[*current] {
 						visible[*current] = true
 						current = parents[*current]
 					}
@@ -239,6 +239,13 @@ func withRouteMeta(base, path string, shell []byte) []byte {
 		meta = routeMeta{Title: "Фикусин", Description: "Интернет-магазин комнатных растений «Фикусин».", Index: false}
 	}
 	var structured any
+	if path == "/contacts" || path == "/delivery-and-returns" || path == "/care" {
+		typ := "WebPage"
+		if path == "/contacts" {
+			typ = "ContactPage"
+		}
+		structured = map[string]any{"@context": "https://schema.org", "@type": typ, "url": base + path, "name": meta.Title, "about": map[string]string{"@id": base + "/#organization"}}
+	}
 	if public && strings.HasPrefix(path, "/care/") {
 		structured = map[string]any{
 			"@context": "https://schema.org", "@type": "Article",
@@ -280,6 +287,9 @@ func applyRouteMeta(base, path string, shell []byte, meta routeMeta, structured 
 
 func withLandingMeta(ctx context.Context, logger *slog.Logger, repository sitemapCatalog, collections sitemapCollections, base, path string, shell []byte) ([]byte, int) {
 	var title, description, image string
+	var branch *catalog.Category
+	var categories []catalog.Category
+	collectionSlug := landingSlug(path, "/collections/")
 	if slug := landingSlug(path, "/catalog/"); slug != "" && repository != nil {
 		items, err := repository.ListCategories(ctx)
 		if err != nil {
@@ -288,6 +298,8 @@ func withLandingMeta(ctx context.Context, logger *slog.Logger, repository sitema
 		}
 		for _, item := range items {
 			if item.Slug == slug {
+				branch = &item
+				categories = items
 				title = item.Name
 				description = "Купить " + item.Name + " в магазине «Фикусин»: актуальные цены и наличие, самовывоз в Рязани и доставка по России."
 				break
@@ -316,15 +328,29 @@ func withLandingMeta(ctx context.Context, logger *slog.Logger, repository sitema
 	if title == "" {
 		return shell, http.StatusNotFound
 	}
-	meta := routeMeta{Title: title + " — купить в Рязани с доставкой | Фикусин", Description: description, Index: true}
+	pageTitle := title
+	if collectionSlug != "" {
+		pageTitle = "Подборка «" + title + "»"
+	}
+	meta := routeMeta{Title: pageTitle + " — купить в Рязани с доставкой | Фикусин", Description: description, Index: true}
+	page := map[string]any{"@type": "CollectionPage", "@id": base + path + "#page", "name": title, "description": description, "url": base + path, "inLanguage": "ru-RU"}
 	structured := map[string]any{"@context": "https://schema.org", "@graph": []any{
-		map[string]any{"@type": "CollectionPage", "@id": base + path + "#page", "name": title, "description": description, "url": base + path, "inLanguage": "ru-RU"},
+		page,
 		map[string]any{"@type": "BreadcrumbList", "itemListElement": []any{
 			map[string]any{"@type": "ListItem", "position": 1, "name": "Главная", "item": base + "/"},
 			map[string]any{"@type": "ListItem", "position": 2, "name": "Каталог", "item": base + "/#catalog"},
 			map[string]any{"@type": "ListItem", "position": 3, "name": title, "item": base + path},
 		}},
 	}}
+	if repository != nil {
+		items, err := landingProducts(ctx, repository, branch, categories, collectionSlug)
+		if err != nil {
+			logger.Warn("catalog links unavailable", "path", path, "error", err)
+		} else if len(items) > 0 {
+			shell = withNavigation(shell, title, items)
+			page["mainEntity"] = itemList(base, items)
+		}
+	}
 	return applyRouteMeta(base, path, shell, meta, structured, image), http.StatusOK
 }
 
@@ -422,9 +448,10 @@ func withAnalytics(shell []byte, counter string) []byte {
 	if !metrikaCounterPattern.MatchString(counter) {
 		return shell
 	}
-	snippet := `<script src="/analytics.js" async></script>` + "\n" +
-		`<noscript><div><img src="https://mc.yandex.ru/watch/` + counter + `" style="position:absolute;left:-9999px" alt=""></div></noscript>` + "\n"
-	return bytes.Replace(shell, []byte("</head>"), []byte(snippet+"</head>"), 1)
+	// Only metadata belongs inside head. A div in head/noscript closes
+	// the head for non-script parsers before the verification tags.
+	shell = bytes.Replace(shell, []byte("</head>"), []byte(`<script src="/analytics.js" async></script></head>`), 1)
+	return bytes.Replace(shell, []byte("</body>"), []byte(`<noscript><img src="https://mc.yandex.ru/watch/`+counter+`" width="1" height="1" alt=""></noscript></body>`), 1)
 }
 
 func withSearchVerification(shell []byte, yandex, google string) []byte {
@@ -449,6 +476,7 @@ func withProductMeta(
 	repository productMetaCatalog,
 	base, slug string,
 	shell []byte,
+	requestedSKU ...string,
 ) ([]byte, string, error) {
 	if repository == nil || slug == "" {
 		return shell, "", nil
@@ -470,6 +498,10 @@ func withProductMeta(
 	}
 	canonicalPath := "/product/" + url.PathEscape(canonicalSlug)
 
+	initialDetail := detail
+	if len(requestedSKU) > 0 {
+		detail = searchSelection(detail, requestedSKU[0])
+	}
 	title, description := productSearchMeta(detail)
 	image := productMetaImage(base, detail.Images)
 
@@ -502,6 +534,16 @@ func withProductMeta(
 		"description": productDescription,
 		"offers":      offers,
 		"productID":   detail.ID,
+	}
+	structured["url"] = base + canonicalPath
+	if len(detail.Variants) == 1 && detail.Variants[0].SKU != "" {
+		structured["sku"] = detail.Variants[0].SKU
+		if size := plantSize(detail); size != "" {
+			structured["size"] = size
+		}
+		if len(initialDetail.Variants) > 1 {
+			structured["url"] = offers[0]["url"]
+		}
 	}
 	if detail.Latin != "" {
 		structured["alternateName"] = detail.Latin
@@ -543,7 +585,7 @@ func withProductMeta(
 	}
 	// The public product data is already loaded for the HTML and metadata.
 	// Marshal escapes HTML-sensitive characters inside the inert data block.
-	if initialProduct, err := json.Marshal(detail); err == nil {
+	if initialProduct, err := json.Marshal(initialDetail); err == nil {
 		head.WriteString(`<script id="initial-product" type="application/json">` + string(initialProduct) + "</script>\n")
 	} else {
 		logger.Error("initial product JSON failed", "error", err)
@@ -557,8 +599,17 @@ func withProductMeta(
 	// Serve the same public catalogue text to every visitor, without requiring
 	// JavaScript or a bot-specific response. React replaces this initial body
 	// with the interactive product page using the embedded data.
-	page = bytes.Replace(page, []byte(`<div id="root"></div>`), []byte(`<div id="root">`+productHTML(detail)+`</div>`), 1)
-	return page, canonicalSlug, nil
+	page = bytes.Replace(page, []byte(`<div id="root"></div>`), []byte(`<div id="root">`+productHTML(initialDetail)+`</div>`), 1)
+	if len(initialDetail.Recommendations) == 0 {
+		return page, canonicalSlug, nil
+	}
+	links := []navigationLink{{"/", "Каталог"}, {"/contacts", "Рязань, Новосёлов, 40А"}, {"/delivery-and-returns", "Доставка и самовывоз"}}
+	for _, p := range initialDetail.Recommendations {
+		if p.ID != "" && p.ID != canonicalSlug {
+			links = append(links, productLink(p))
+		}
+	}
+	return withNavigation(page, "Фикусин", links), canonicalSlug, nil
 }
 
 func productHTML(detail catalog.ProductDetail) string {
