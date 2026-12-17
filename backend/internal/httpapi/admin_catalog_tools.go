@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"time"
@@ -103,6 +104,7 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 			photoUploadFailure(adminAPI, response, "queue", productID, started, ctx.Err())
 			return
 		}
+		logPhotoMemory(adminAPI, productID, "receive")
 		request.Body = http.MaxBytesReader(response, request.Body, maxProductPhotoBytes+1<<20)
 		if err := request.ParseMultipartForm(maxProductPhotoBytes); err != nil {
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Файл слишком большой или повреждён"})
@@ -161,6 +163,7 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 			photoUploadFailure(adminAPI, response, "before_resize", productID, started, ctx.Err())
 			return
 		}
+		logPhotoMemory(adminAPI, productID, "resize")
 		resizeStarted := time.Now()
 		cpuStart := photoProcessMillis()
 		card, large, err := photos.ProductCopies(raw)
@@ -179,6 +182,7 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 			writeJSON(response, 400, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
 			return
 		}
+		logPhotoMemory(adminAPI, productID, "card")
 		cardStart := time.Now()
 		err = storage.Put(ctx, cardKey, card, "image/jpeg")
 		cardMS = time.Since(cardStart).Milliseconds()
@@ -186,6 +190,7 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 			photoUploadFailure(adminAPI, response, "card", productID, started, err)
 			return
 		}
+		logPhotoMemory(adminAPI, productID, "large")
 		largeStart := time.Now()
 		err = storage.Put(ctx, largeKey, large, "image/jpeg")
 		largeMS = time.Since(largeStart).Milliseconds()
@@ -211,6 +216,15 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 		}
 		writeJSON(response, http.StatusCreated, map[string]any{"media": item})
 	}
+}
+
+// Emit before each potentially blocking step so that a lost connection
+// or a killed process does not erase the last known memory reading.
+func logPhotoMemory(api adminHandlers, id int64, stage string) {
+	samples := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}, {Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/gomemlimit:bytes"}}
+	metrics.Read(samples)
+	const mib = 1 << 20
+	api.logger.Info(fmt.Sprintf("product photo product=%d stage=%s go_mib=%d heap_mib=%d limit_mib=%d", id, stage, (samples[0].Value.Uint64()-samples[1].Value.Uint64())/mib, samples[2].Value.Uint64()/mib, samples[3].Value.Uint64()/mib))
 }
 
 // The hosting panel shows only the message. Keep URLs, signatures and raw

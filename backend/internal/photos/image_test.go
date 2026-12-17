@@ -176,3 +176,33 @@ func TestDecodeLossyWebPColorRange(t *testing.T) {
 		}
 	}
 }
+
+func TestRotatedProductPhotoAllocationCount(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, solid(1200, 900, color.RGBA{R: 32, G: 137, B: 57, A: 255}), nil); err != nil {
+		t.Fatal(err)
+	}
+	ifd := []byte{'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0}
+	raw := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(ifd) + 8)}, []byte("Exif\x00\x00")...)
+	raw = append(raw, ifd...)
+	raw = append(raw, encoded.Bytes()[2:]...)
+	var card, large []byte
+	var err error
+	allocs := testing.AllocsPerRun(2, func() { card, large, err = ProductCopies(raw) })
+	if err != nil || allocs > 10000 {
+		t.Fatalf("rotated JPEG allocations %.0f: %v", allocs, err)
+	}
+	for maxSide, data := range map[int][]byte{600: card, 1200: large} {
+		img, err := jpeg.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds().Dy() != maxSide || img.Bounds().Dx() != maxSide*3/4 {
+			t.Fatal(img.Bounds())
+		}
+		r, g, b, _ := img.At(40, 40).RGBA()
+		if g <= r || g <= b {
+			t.Fatal("lost green channel")
+		}
+	}
+}

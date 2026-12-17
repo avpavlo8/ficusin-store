@@ -147,7 +147,13 @@ func fitProductPhoto(source image.Image, maxSide int) image.Image {
 		source, bounds = half, half.Bounds()
 	}
 	resized := image.NewRGBA(image.Rect(0, 0, max(1, original.Dx()*maxSide/longest), max(1, original.Dy()*maxSide/longest)))
-	draw.BiLinear.Scale(resized, resized.Bounds(), source, bounds, draw.Src, nil)
+	// Exact 2:1 copies can average four neighbours directly without
+	// allocating the full intermediate floating-point image.
+	if bounds.Dx() == 2*resized.Bounds().Dx() && bounds.Dy() == 2*resized.Bounds().Dy() {
+		draw.ApproxBiLinear.Scale(resized, resized.Bounds(), source, bounds, draw.Src, nil)
+	} else {
+		draw.BiLinear.Scale(resized, resized.Bounds(), source, bounds, draw.Src, nil)
+	}
 	return resized
 }
 
