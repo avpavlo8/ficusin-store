@@ -1740,6 +1740,7 @@ paths:
               properties:
                 Channel: { type: string, enum: [ozon, wb] }
                 Percent: { type: integer, minimum: 0, maximum: 15 }
+                Stock: { type: object, additionalProperties: { type: integer, minimum: 21 } }
                 Limits: { type: object, additionalProperties: { type: integer } }
                 Confirm: { type: string }
       responses:

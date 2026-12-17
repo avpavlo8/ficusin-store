@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/procurement"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -13,11 +14,13 @@ type PlantOfferRequest struct {
 	Channel string
 	Percent int64
 	Limits  map[string]int64 // target identifier -> maximum seller price in whole rubles
+	Stock   map[string]int64
 	Confirm string
 }
 type PlantOfferLine struct {
 	Variant, Retail, Original, Current, Next int64
 	Name, Target, State                      string
+	Stock                                    int64
 	Active                                   bool
 	Cost                                     float64
 }
@@ -54,6 +57,14 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 			return out, ErrInvalidInput
 		}
 	}
+	if in.Stock != nil && (len(in.Stock) == 0 || len(in.Stock) > 500 || len(in.Limits) > 0 || in.Percent != 0) {
+		return out, ErrInvalidInput
+	}
+	for k, n := range in.Stock {
+		if k == "" || n < 21 || n > 1000000 {
+			return out, ErrInvalidInput
+		}
+	}
 	tx, e := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if e != nil {
 		return out, e
@@ -86,6 +97,13 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 		if l.Target == "" {
 			continue
 		}
+		if in.Stock != nil {
+			l.Stock = in.Stock[l.Target]
+			if l.Stock > 20 {
+				out.Lines = append(out.Lines, l)
+			}
+			continue
+		}
 		if l.State == "Подтверждена" && l.Original > 0 && l.Original%100 == 0 {
 			limit := in.Limits[l.Target]
 			l.Next = offerRubles(l.Original/100, in.Percent, limit) * 100
@@ -107,6 +125,30 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 	if e = rows.Err(); e != nil {
 		return out, e
 	}
+	if in.Stock != nil {
+		for i := range out.Lines {
+			l := &out.Lines[i]
+			if l.State != "Подтверждена" || l.Current <= 0 {
+				continue
+			}
+			if l.Cost <= 0 {
+				l.State = "Нет себестоимости"
+				continue
+			}
+			amount, e := procurement.PlantStockPrice(ctx, tx, l.Variant, in.Channel, l.Cost, l.Stock)
+			if e != nil {
+				return out, e
+			}
+			if amount <= 0 {
+				l.State = "Нет тарифа"
+				continue
+			}
+			l.Next = min(l.Current, amount)
+			if l.Next < l.Current {
+				out.Changed++
+			}
+		}
+	}
 	payload, _ := json.Marshal([]any{a.CustomerID, in.Channel, in.Percent, out.Lines})
 	out.Token = fmt.Sprintf("%x", sha256.Sum256(payload))
 	if in.Confirm == "" {
@@ -120,11 +162,11 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 		if l.Next == 0 || l.Next == l.Current {
 			continue
 		}
-		if in.Percent == 0 {
+		if in.Percent == 0 && in.Stock == nil {
 			batch.Queue("DELETE FROM plant_price_offers WHERE variant_id=$1 AND channel=$2", l.Variant, in.Channel)
 		} else {
-			batch.Queue(`INSERT INTO plant_price_offers(variant_id,channel,target,retail_minor,original_minor,offer_minor,actor_id)
- VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(variant_id,channel) DO UPDATE SET offer_minor=excluded.offer_minor,actor_id=excluded.actor_id,created_at=now()`, l.Variant, in.Channel, l.Target, l.Retail, l.Original, l.Next, a.CustomerID)
+			batch.Queue(`INSERT INTO plant_price_offers(variant_id,channel,target,retail_minor,original_minor,offer_minor,actor_id,stock_units,cost_rub)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8::bigint,0),CASE WHEN $8::bigint>0 THEN (SELECT current_unit_cost_rub FROM product_variants WHERE id=$1) END) ON CONFLICT(variant_id,channel) DO UPDATE SET stock_units=excluded.stock_units,cost_rub=excluded.cost_rub,offer_minor=excluded.offer_minor,actor_id=excluded.actor_id,created_at=now()`, l.Variant, in.Channel, l.Target, l.Retail, l.Original, l.Next, a.CustomerID, l.Stock)
 		}
 		batch.Queue("UPDATE marketplace_price_checks SET due_at='-infinity' WHERE variant_id=$1 AND channel=$2", l.Variant, in.Channel)
 	}
