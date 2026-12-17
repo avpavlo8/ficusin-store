@@ -5,6 +5,8 @@ Raw browser events and order attribution are stored in PostgreSQL. Confirmed
 events and unpaid order creation are not revenue. Yandex Metrika remains an
 optional acquisition and session-replay adapter.
 
+The Metrika script stays in the head. Its no-script pixel is served in the body so HTML parsers can read all verification tags in the head.
+
 ## Identity and attribution
 
 - `visitor_id`: random first-party UUID retained by the browser.

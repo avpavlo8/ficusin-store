@@ -542,7 +542,11 @@ func TestLocalSearchMeta(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		title := "Фикус — " + tc.title + " | Фикусин"
+		name := "Фикус"
+		if len(tc.variants) == 1 && tc.variants[0].HeightCM != nil {
+			name += ", 140 см, D27"
+		}
+		title := name + " — " + tc.title + " | Фикусин"
 		for _, want := range []string{"<title>" + title + "</title>", `property="og:title" content="` + title + `"`, `name="description" content="Фикус в Рязани. `, tc.desc, "Новосёлов, 40А", "<h1>Фикус</h1>"} {
 			if !strings.Contains(string(page), want) {
 				t.Errorf("missing %q in %s", want, page)
@@ -550,6 +554,57 @@ func TestLocalSearchMeta(t *testing.T) {
 		}
 		if len(tc.variants) > 0 && tc.variants[0].HasIncomingStock && !strings.Contains(string(page), "schema.org/OutOfStock") {
 			t.Error("incoming item must match storefront status")
+		}
+	}
+}
+
+func TestSearchSelectedOfferPreservesCatalog(t *testing.T) {
+	d := catalog.ProductDetail{ID: "689", Name: "Фикус", Variants: []catalog.Variant{{SKU: "a", Stock: 1, Price: 1350}, {SKU: "b", Stock: 1, Price: 4390}}}
+	for _, sku := range []string{"b", "", "unknown"} {
+		page, _, err := withProductMeta(context.Background(), slog.Default(), productMetaStub{detail: d}, "https://ficusin.ru", "689", []byte(`<head><title>store</title></head><body><div id="root"></div></body>`), sku)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, initial, found := strings.Cut(string(page), `id="initial-product"`)
+		if !found || !strings.Contains(initial, `"sku":"a"`) || !strings.Contains(initial, `"sku":"b"`) || !strings.Contains(head, `rel="canonical" href="https://ficusin.ru/product/689"`) || !strings.Contains(head, `"price":"4390.00"`) || strings.Contains(head, `"price":"1350.00"`) != (sku != "b") {
+			t.Fatalf("wrong offers or initial state for %q", sku)
+		}
+	}
+}
+func TestCatalogNavigation(t *testing.T) {
+	a, b := int64(1), int64(2)
+	cats := []catalog.Category{{ID: a, ParentID: &b}, {ID: b, ParentID: &a}, {ID: 3}}
+	repo := sitemapCatalogStub{products: []catalog.Product{{ID: "x", Name: "<unsafe>", CategoryID: &b, Collections: []string{"easy"}}, {ID: "y", CategoryID: &a}}}
+	for _, tc := range []struct {
+		branch *catalog.Category
+		slug   string
+		count  int
+	}{{&cats[0], "", 2}, {&cats[2], "", 0}, {nil, "easy", 1}} {
+		links, err := landingProducts(context.Background(), repo, tc.branch, cats, tc.slug)
+		if err != nil || len(links) != tc.count {
+			t.Fatal(links, err)
+		}
+		page := string(withNavigation([]byte("<body></body>"), "catalog", links))
+		if tc.count > 0 && !strings.Contains(page, `<a href="/product/x">&lt;unsafe&gt;</a>`) {
+			t.Fatal(page)
+		}
+	}
+}
+func TestSearchPathNormalization(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<head><title>shop</title></head><body></body>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := spaFallback(slog.Default(), http.NotFoundHandler(), dir, nil, nil, nil, sitemapCatalogStub{categories: []catalog.Category{{Slug: "indoor-plants", Name: "Растения"}}}, nil, nil, "https://ficusin.ru")
+	for path, want := range map[string]string{"/product/752/?sku=1": "/product/752?sku=1", "/catalog/other-indoor-plants": "https://ficusin.ru/catalog/indoor-plants", "/product/x/y": ""} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if want == "" {
+			if rec.Code != 404 || !strings.Contains(rec.Body.String(), "noindex") {
+				t.Fatal(path, rec.Code)
+			}
+		} else if rec.Code != 301 || rec.Header().Get("Location") != want {
+			t.Fatal(path, rec.Code, rec.Header())
 		}
 	}
 }

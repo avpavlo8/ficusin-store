@@ -111,10 +111,16 @@ type detailCacheEntry struct {
 }
 
 type cachedCatalogRepository struct {
-	source  catalogRepository
-	mu      sync.RWMutex
-	details map[string]detailCacheEntry
-	loads   singleflight.Group
+	source        catalogRepository
+	mu            sync.RWMutex
+	details       map[string]detailCacheEntry
+	homeLinks     []navigationLink
+	homeExpiry    time.Time
+	navigation    []catalog.Product
+	navExpiry     time.Time
+	navGeneration uint64
+	navLoads      singleflight.Group
+	loads         singleflight.Group
 }
 
 func newCachedCatalogRepository(source catalogRepository) *cachedCatalogRepository {
@@ -165,6 +171,13 @@ func (repository *cachedCatalogRepository) DetailBySlug(ctx context.Context, slu
 func (repository *cachedCatalogRepository) invalidate() {
 	repository.mu.Lock()
 	repository.details = make(map[string]detailCacheEntry)
+	repository.homeLinks = nil
+	repository.homeExpiry = time.Time{}
+	repository.navLoads.Forget("home")
+	repository.navigation = nil
+	repository.navExpiry = time.Time{}
+	repository.navGeneration++
+	repository.navLoads.Forget("products")
 	repository.mu.Unlock()
 }
 

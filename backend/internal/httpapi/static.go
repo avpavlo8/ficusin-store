@@ -63,6 +63,14 @@ func spaFallback(
 			return
 		}
 
+		if path := request.URL.Path; strings.HasSuffix(path, "/") && path != "/" && (request.Method == http.MethodGet || request.Method == http.MethodHead) {
+			clean := strings.TrimSuffix(path, "/")
+			if meta, ok := publicRouteMeta[clean]; (ok && meta.Index) || productSlug(clean) != "" || landingSlug(clean, "/catalog/") != "" || landingSlug(clean, "/collections/") != "" {
+				target := url.URL{Path: clean, RawQuery: request.URL.RawQuery}
+				http.Redirect(response, request, target.String(), http.StatusMovedPermanently)
+				return
+			}
+		}
 		if (request.Method == http.MethodGet || request.Method == http.MethodHead) && (request.URL.Path == "/catalog" || request.URL.Path == "/catalog/") {
 			target := "/"
 			if request.URL.RawQuery != "" {
@@ -145,7 +153,7 @@ func spaFallback(
 			"calamondin": "citrus", "kumquat": "citrus", "limequat": "citrus",
 			"limetta": "citrus", "lemon": "citrus", "lime": "citrus",
 			"lemonella": "citrus", "venus-flytrap": "carnivorous-plants",
-			"nepenthes": "carnivorous-plants", "paml": "soil",
+			"other-indoor-plants": "indoor-plants", "nepenthes": "carnivorous-plants", "paml": "soil",
 		}[landingSlug(request.URL.Path, "/catalog/")]; ok {
 			landingPath = "/catalog/" + replacement
 		}
@@ -166,11 +174,17 @@ func spaFallback(
 			}
 		} else {
 			body = withRouteMeta(base, request.URL.Path, body)
+			if request.URL.Path == "/" {
+				body = homeNavigation(request.Context(), landings, collections, body)
+			}
+			if status == http.StatusNotFound && strings.HasPrefix(request.URL.Path, "/product/") {
+				body = withRouteMeta(base, "/__not_found__", body)
+			}
 		}
 		if slug := productSlug(request.URL.Path); slug != "" {
 			var canonicalSlug string
 			var productErr error
-			body, canonicalSlug, productErr = withProductMeta(request.Context(), logger, products, base, slug, body)
+			body, canonicalSlug, productErr = withProductMeta(request.Context(), logger, products, base, slug, body, request.URL.Query().Get("sku"))
 			if productErr != nil {
 				status = http.StatusServiceUnavailable
 				body = withRouteMeta(base, "/__not_found__", body)
