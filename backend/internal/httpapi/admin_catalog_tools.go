@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
 	"github.com/avpavlo8/ficusin-store/backend/internal/photos"
@@ -61,7 +63,7 @@ func listProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
 	}
 }
 
-var productUploadSlots = make(chan struct{}, 2)
+var productUploadSlots = make(chan struct{}, 1)
 
 const maxProductPhotoBytes = 12 << 20
 
@@ -70,6 +72,12 @@ func uploadProductMediaHandler(adminAPI adminHandlers, storage productPhotoStora
 }
 func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, stage bool) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
+		// Both S3 writes, database calls and slot wait share a budget below the
+		// server's 30s WriteTimeout. Leave time to send the failure response.
+		started := time.Now()
+		ctx, cancel := context.WithTimeout(request.Context(), 22*time.Second)
+		defer cancel()
+		request = request.WithContext(ctx)
 		_, actor, ok := adminAPI.authorize(response, request, admin.PermissionProductsEdit)
 		if !ok {
 			return
@@ -91,7 +99,8 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 		select {
 		case productUploadSlots <- struct{}{}:
 			defer func() { <-productUploadSlots }()
-		case <-request.Context().Done():
+		case <-ctx.Done():
+			photoUploadFailure(adminAPI, response, "queue", productID, started, ctx.Err())
 			return
 		}
 		request.Body = http.MaxBytesReader(response, request.Body, maxProductPhotoBytes+1<<20)
@@ -148,17 +157,40 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 				return
 			}
 		}
+		if ctx.Err() != nil {
+			photoUploadFailure(adminAPI, response, "before_resize", productID, started, ctx.Err())
+			return
+		}
+		resizeStarted := time.Now()
+		cpuStart := photoProcessMillis()
 		card, large, err := photos.ProductCopies(raw)
+		resizeMS := time.Since(resizeStarted).Milliseconds()
+		cpuResize := photoProcessMillis()
+		var cardMS, largeMS int64 = -1, -1
+		defer func() {
+			cpuEnd := photoProcessMillis()
+			resizeCPU, totalCPU := int64(-1), int64(-1)
+			if cpuStart >= 0 && cpuResize >= cpuStart && cpuEnd >= cpuResize {
+				resizeCPU, totalCPU = cpuResize-cpuStart, cpuEnd-cpuStart
+			}
+			adminAPI.logger.Info(fmt.Sprintf("product photo timing product=%d resize_ms=%d card_ms=%d large_ms=%d process_resize_cpu_ms=%d process_cpu_ms=%d elapsed_ms=%d", productID, resizeMS, cardMS, largeMS, resizeCPU, totalCPU, time.Since(started).Milliseconds()), "request_id", response.Header().Get("X-Request-ID"))
+		}()
 		if err != nil {
 			writeJSON(response, 400, errorResponse{Error: "Не удалось прочитать фотографию. Проверьте формат и разрешение до 64 Мп."})
 			return
 		}
-		if err := storage.Put(request.Context(), cardKey, card, "image/jpeg"); err != nil {
-			adminAPI.failed(response, "upload product card image", err)
+		cardStart := time.Now()
+		err = storage.Put(ctx, cardKey, card, "image/jpeg")
+		cardMS = time.Since(cardStart).Milliseconds()
+		if err != nil {
+			photoUploadFailure(adminAPI, response, "card", productID, started, err)
 			return
 		}
-		if err := storage.Put(request.Context(), largeKey, large, "image/jpeg"); err != nil {
-			adminAPI.failed(response, "upload product large image", err)
+		largeStart := time.Now()
+		err = storage.Put(ctx, largeKey, large, "image/jpeg")
+		largeMS = time.Since(largeStart).Milliseconds()
+		if err != nil {
+			photoUploadFailure(adminAPI, response, "large", productID, started, err)
 			return
 		}
 		if stage {
@@ -179,6 +211,27 @@ func productPhotoHandler(adminAPI adminHandlers, storage productPhotoStorage, st
 		}
 		writeJSON(response, http.StatusCreated, map[string]any{"media": item})
 	}
+}
+
+// The hosting panel shows only the message. Keep URLs, signatures and raw
+// storage errors out of it and of the client response.
+func photoUploadFailure(api adminHandlers, w http.ResponseWriter, phase string, id int64, started time.Time, err error) {
+	category := "storage"
+	var dns *net.DNSError
+	var n net.Error
+	var op *net.OpError
+	switch {
+	case errors.As(err, &dns):
+		category = "dns"
+	case errors.Is(err, context.Canceled):
+		category = "canceled"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &n) && n.Timeout()):
+		category = "timeout"
+	case errors.As(err, &op):
+		category = "network"
+	}
+	api.logger.Error(fmt.Sprintf("product photo failed stage=%s cause=%s product=%d elapsed_ms=%d", phase, category, id, time.Since(started).Milliseconds()), "request_id", w.Header().Get("X-Request-ID"))
+	writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "Не удалось загрузить фото. Повторите сохранение позже."})
 }
 
 func deleteProductMediaHandler(adminAPI adminHandlers) http.HandlerFunc {
