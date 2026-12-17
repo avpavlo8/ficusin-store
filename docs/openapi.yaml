@@ -5069,6 +5069,15 @@ paths:
                 properties:
                   token: { type: string }
                   url: { type: string, format: uri }
+        "503":
+          description: Photo storage unavailable or upload budget exhausted. Retry later.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
         default:
           $ref: "#/components/responses/ValidationError"
       requestBody:
