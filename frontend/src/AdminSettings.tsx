@@ -1,3 +1,4 @@
+import { AdminPlantOffers } from "./AdminPlantOffers";
 import "./styles/admin-settings-switches.css";
 import { NumericInput } from "./NumericInput";
 import { useCallback, useEffect, useState } from "react";
@@ -145,6 +146,7 @@ export function Settings({ onError }: { onError: (value: string) => void }) {
         </div>
       </div>
       <div hidden={tab !== "marketplaces"}>
+        <AdminPlantOffers />
         <p>Общие настройки калькулятора цен. Сезон упаковки выбирается во вкладке «Сайт».</p>
         {pricingError && (
           <p role="alert">
