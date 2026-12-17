@@ -345,7 +345,7 @@ func withLandingMeta(ctx context.Context, logger *slog.Logger, repository sitema
 	if repository != nil {
 		items, err := landingProducts(ctx, repository, branch, categories, collectionSlug)
 		if err != nil {
-			logger.Warn("catalog links unavailable", "path", path, "error", err)
+			logger.Warn("catalog links unavailable", "error", err)
 		} else if len(items) > 0 {
 			shell = withNavigation(shell, title, items)
 			page["mainEntity"] = itemList(base, items)
