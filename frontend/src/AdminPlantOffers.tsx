@@ -6,6 +6,7 @@ type Plan = {
   Token: string;
   Lines:
     | {
+        Stock: number;
         Variant: number;
         Name: string;
         Target: string;
@@ -20,6 +21,7 @@ type Plan = {
 };
 export function AdminPlantOffers() {
   const [Channel, channel] = useState("ozon"),
+    [stock, setStock] = useState(false),
     [percent, setPercent] = useState("10"),
     [limits, setLimits] = useState(""),
     [plan, setPlan] = useState<Plan>(),
@@ -41,13 +43,23 @@ export function AdminPlantOffers() {
         .map((x) => x.trim())
         .filter(Boolean)) {
         const match = /^(.+?)\s*=\s*([1-9]\d*)$/.exec(line);
-        if (!match || Limits[match[1]] || percent === "0")
+        if (
+          !match ||
+          Limits[match[1]] ||
+          (!stock && percent === "0") ||
+          (stock && Number(match[2]) < 21)
+        )
           throw Error("Проверьте пороги. Для отмены очистите список.");
         Limits[match[1]] = Number(match[2]);
       }
+      if (stock && !Object.keys(Limits).length) throw Error("Укажите остатки от 21 шт.");
       const result = await api<Plan>("/api/v1/admin/plant-offers", {
         method: "POST",
-        body: JSON.stringify({ Channel, Percent: Number(percent), Limits, Confirm }),
+        body: JSON.stringify(
+          stock
+            ? { Channel, Stock: Limits, Percent: 0, Confirm }
+            : { Channel, Percent: Number(percent), Limits, Confirm },
+        ),
       });
       if (Confirm)
         notify(
@@ -87,23 +99,49 @@ export function AdminPlantOffers() {
           </select>
         </label>{" "}
         <label>
-          Скидка, %{" "}
           <input
-            style={{ width: 60 }}
-            value={percent}
-            inputMode="numeric"
+            type="checkbox"
+            checked={stock}
             onChange={(e) => {
               reset();
-              setPercent(e.target.value);
+              setStock(e.target.checked);
+              setLimits("");
             }}
-          />
+          />{" "}
+          По остатку на площадке
         </label>
+        {stock ? (
+          <p>
+            Только перечисленные позиции. При 21–30 шт. наценка 60%, от 31 шт. — 50% от
+            себестоимости после плановых расходов. Итоговое снижение может превысить 15%. Цена не
+            повышается. Остаток вводится разово.
+          </p>
+        ) : (
+          <label>
+            Скидка, %{" "}
+            <input
+              style={{ width: 60 }}
+              value={percent}
+              inputMode="numeric"
+              onChange={(e) => {
+                reset();
+                setPercent(e.target.value);
+              }}
+            />
+          </label>
+        )}
         <p>
           <label>
-            Пороги акций до 15% общей скидки, по одному на строку
+            {stock
+              ? "Остатки от 21 шт., по одному на строку"
+              : "Пороги акций до 15% общей скидки, по одному на строку"}
             <textarea
               style={{ display: "block", width: "100%" }}
-              placeholder="Артикул Ozon или номер WB = цена в рублях"
+              placeholder={
+                stock
+                  ? "Артикул Ozon или номер WB = остаток"
+                  : "Артикул Ozon или номер WB = цена в рублях"
+              }
               value={limits}
               onChange={(e) => {
                 reset();
@@ -143,7 +181,10 @@ export function AdminPlantOffers() {
                 <tbody>
                   {lines.map((l) => (
                     <tr key={l.Variant}>
-                      <td>{l.Name}</td>
+                      <td>
+                        {l.Name}
+                        {l.Stock > 0 ? " · " + l.Stock + " шт." : ""}
+                      </td>
                       <td>{l.Target}</td>
                       <td>{l.Original / 100}</td>
                       <td>{l.Current / 100 || "—"}</td>

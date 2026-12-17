@@ -53,10 +53,8 @@ func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variant
 	if err != nil {
 		return 0, 0, false, err
 	}
-	var box PricingPackage
-	if err = db.QueryRow(ctx, `WITH active AS (SELECT CASE WHEN (SELECT value FROM settings WHERE key='cdek.packaging_season')='winter' THEN 'package_winter_' ELSE 'package_' END prefix),
- dimensions AS (SELECT suffix,CASE WHEN $2::jsonb ? (prefix||suffix) THEN NULLIF($2::jsonb->>(prefix||suffix),'')::numeric ELSE variant_numeric_attribute($1,prefix||suffix) END val FROM active CROSS JOIN unnest(ARRAY['length_cm','width_cm','height_cm']) suffix)
- SELECT COALESCE(max(val) FILTER(WHERE suffix='length_cm'),0)::float8,COALESCE(max(val) FILTER(WHERE suffix='width_cm'),0)::float8,COALESCE(max(val) FILTER(WHERE suffix='height_cm'),0)::float8 FROM dimensions`, variantID, patch).Scan(&box.LengthCM, &box.WidthCM, &box.HeightCM); err != nil {
+	box, err := editorPricingPackage(ctx, db, variantID, patch)
+	if err != nil {
 		return 0, 0, false, err
 	}
 	if !box.valid() || retailMinor <= 0 {
@@ -76,7 +74,7 @@ func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variant
 	if err := db.QueryRow(ctx, `SELECT COALESCE((SELECT o.offer_minor FROM plant_price_offers o
 		JOIN product_variants v ON v.id=o.variant_id JOIN products p ON p.id=v.product_id
 		WHERE o.variant_id=$1 AND o.channel=$2 AND o.retail_minor=$3 AND o.original_minor=$4
-		AND p.catalog_section='plants' AND o.target=plant_price_binding(o.variant_id,o.channel)),0)`,
+		AND (o.cost_rub IS NULL OR o.cost_rub=v.current_unit_cost_rub) AND p.catalog_section='plants' AND o.target=plant_price_binding(o.variant_id,o.channel)),0)`,
 		variantID, channel, retailMinor, *quote.PriceRUB*100).Scan(&offer); err != nil {
 		return 0, 0, false, err
 	}
@@ -220,4 +218,39 @@ func (store *PostgresStore) PricingExample(ctx context.Context, input PricingSet
 		versions = append(versions, v)
 	}
 	return PricingExample{Before: before.Lines[0], After: after.Lines[0], History: versions}, rows.Err()
+}
+
+func editorPricingPackage(ctx context.Context, db pricingReader, variantID int64, patch map[string]any) (PricingPackage, error) {
+	var box PricingPackage
+	if err := db.QueryRow(ctx, `WITH active AS (SELECT CASE WHEN (SELECT value FROM settings WHERE key='cdek.packaging_season')='winter' THEN 'package_winter_' ELSE 'package_' END prefix),
+ dimensions AS (SELECT suffix,CASE WHEN $2::jsonb ? (prefix||suffix) THEN NULLIF($2::jsonb->>(prefix||suffix),'')::numeric ELSE variant_numeric_attribute($1,prefix||suffix) END val FROM active CROSS JOIN unnest(ARRAY['length_cm','width_cm','height_cm']) suffix)
+ SELECT COALESCE(max(val) FILTER(WHERE suffix='length_cm'),0)::float8,COALESCE(max(val) FILTER(WHERE suffix='width_cm'),0)::float8,COALESCE(max(val) FILTER(WHERE suffix='height_cm'),0)::float8 FROM dimensions`, variantID, patch).Scan(&box.LengthCM, &box.WidthCM, &box.HeightCM); err != nil {
+		return box, err
+	}
+
+	return box, nil
+}
+
+// PlantStockPrice uses the same contribution target and seasonal parcel as the calculator.
+func PlantStockPrice(ctx context.Context, db pricingReader, variantID int64, channel string, cost float64, qty int64) (int64, error) {
+	if cost <= 0 || qty <= 20 {
+		return 0, nil
+	}
+	settings, err := loadPricingSettings(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+	box, err := editorPricingPackage(ctx, db, variantID, nil)
+	if err != nil {
+		return 0, err
+	}
+	markup := 0.6
+	if qty > 30 {
+		markup = 0.5
+	}
+	q := unifiedChannelQuotesTarget(settings, cost, &box, markup)[channel]
+	if q.PriceRUB == nil || len(q.Missing) > 0 {
+		return 0, nil
+	}
+	return *q.PriceRUB * 100, nil
 }
