@@ -74,8 +74,8 @@ func TestUnifiedCannotTreatMissingBoxOrInvalidRatesAsFree(t *testing.T) {
 		t.Fatal("missing package accepted")
 	}
 	huge := &PricingPackage{LengthCM: 100, WidthCM: 100, HeightCM: 100}
-	if UnifiedChannelQuotes(s, 1000, huge)["ozon"].PriceRUB != nil {
-		t.Fatal("unknown large-box tariff invented")
+	if q := UnifiedChannelQuotes(s, 1000, huge)["ozon"]; q.PriceRUB == nil || *q.Costs.LogisticsRUB != 739 {
+		t.Fatal("missing open-ended tariff")
 	}
 	s.Economics.Channels["ozon"] = ChannelCosts{CommissionRate: amount(.91), AcquiringRate: amount(.01), OtherRate: amount(.015), PackagingRUB: amount(0), LogisticsRUB: amount(0), LossRUB: amount(100)}
 	if validateUnified(s.Economics.Unified, s.Economics.Channels, .08) {

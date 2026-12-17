@@ -269,8 +269,8 @@ func TestUnifiedReceivedPublicationPreservesReceiptAndGuardsQueuedPrices(t *test
 	if drafts != 0 {
 		t.Fatal("empty draft was saved")
 	}
-	// Add a real WB link for just one SKU. Its oversized box has no Ozon
-	// tariff, while the independent WB per-litre calculation is valid.
+	// Add a real WB link for just one SKU. The new dimensions must invalidate
+	// the queued quote and allow a fresh tariff-based Ozon price.
 	article := fmt.Sprint(time.Now().UnixNano()%1000000000 + 1000000000)
 	_, err = pool.Exec(ctx, `INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,status,is_primary)
 		VALUES($1,$2,'wildberries','nm_id',$3,'active',TRUE)`, products[1], variants[1], article)
@@ -303,7 +303,7 @@ func TestUnifiedReceivedPublicationPreservesReceiptAndGuardsQueuedPrices(t *test
 	}
 	ozon, err := store.PrepareBatch(ctx, actor, order, "prices", []string{"ozon"})
 	must(err)
-	if len(ozon.Items) != 2 || len(ozon.PriceOmissions) != 1 || ozon.PriceOmissions[0].VariantID != variants[1] || !strings.Contains(ozon.PriceOmissions[0].Reason, "норматива Ozon") {
-		t.Fatalf("linked oversized Ozon SKU blocked valid rows or disappeared without a reason: %+v", ozon)
+	if len(ozon.Items) != 3 || len(ozon.PriceOmissions) != 0 {
+		t.Fatalf("linked Ozon SKU without history should receive a tariff quote: %+v", ozon)
 	}
 }

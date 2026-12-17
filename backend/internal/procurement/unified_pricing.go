@@ -63,7 +63,7 @@ func validateUnified(p *UnifiedPricing, channels map[string]ChannelCosts, tax fl
 			return false
 		}
 	}
-	if p.MarkupRate <= 0 || p.MarkupRate > 10 || len(p.Norms) == 0 || len(p.Norms) > 100 {
+	if p.MarkupRate <= 0 || p.MarkupRate > 10 || len(p.Norms) > 100 {
 		return false
 	}
 	last := 0.
@@ -152,13 +152,15 @@ func unifiedChannelQuotesWithTarget(s PricingSettings, cost float64, box *Pricin
 						break
 					}
 				}
-				if selected == nil {
-					quotes[ch] = ChannelQuote{Model: "unified", TargetRUB: target, Package: box, Missing: []string{"для такого объёма коробки ещё нет норматива Ozon"}}
-					continue
+				if selected == nil || selected.Samples == 0 {
+					forward, note := ozonFBSPlan(liters, costExact, targetExact, s.TaxRate, costs)
+					costs.LogisticsRUB = &forward
+					notes = append(notes, note)
+				} else {
+					forward := selected.OzonRUB
+					costs.LogisticsRUB = &forward
+					notes = append(notes, fmt.Sprintf("Норматив Ozon до %g л, %d продаж в исходной группе. %s", selected.MaxLiters, selected.Samples, selected.Source))
 				}
-				forward := selected.OzonRUB
-				costs.LogisticsRUB = &forward
-				notes = append(notes, fmt.Sprintf("Норматив Ozon до %g л; %d продаж в исходной группе. %s", selected.MaxLiters, selected.Samples, selected.Source))
 			}
 			notes = append(notes, "Упаковка и потери — плановые нормативы. Фактическая доставка отдельного заказа может отличаться.")
 		}
