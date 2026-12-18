@@ -305,6 +305,7 @@ func main() {
 	}
 	if cfg.CatalogPublicationMode == "live" {
 		marketplacePublisher := &integration.CatalogPublisher{Executor: editorReferences, WBPhotoStorage: productPhotoStorage}
+		go adminRepository.RunSeasonReconciliation(ctx, logger, marketplacePublisher.CheckSeasonPackaging)
 		editorPublisher = catalogeditor.ChannelPublishers{
 			"wb": marketplacePublisher, "ozon": marketplacePublisher, "flowwow": flowwowService,
 			"saby": &integration.SabyEditorPublisher{Client: sabyProcurementClient},

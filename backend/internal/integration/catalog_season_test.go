@@ -50,6 +50,19 @@ func TestExistingCardsReceiveOnlySeasonPackaging(t *testing.T) {
 			if e != nil || !catalogPackagingMatches(got.Packaging, desired, ch) {
 				t.Fatal(got.Packaging, e)
 			}
+			match, err := p.CheckSeasonPackaging(t.Context(), ch, existing, desired)
+			if err != nil || !match {
+				t.Fatal(match, err)
+			}
+			same, err := p.Advance(t.Context(), ch, req, ce.Progress{})
+			if err != nil || same.Status != "synced" || same.Progress.UpdateRequest != nil {
+				t.Fatal(same, err)
+			}
+			changed := desired
+			changed.Height++
+			if match, err = p.CheckSeasonPackaging(t.Context(), ch, existing, changed); err != nil || match {
+				t.Fatal(match, err)
+			}
 			before.Packaging = got.Packaging
 			if !reflect.DeepEqual(before, got) {
 				t.Fatalf("non-packaging content changed: before=%+v after=%+v", before, got)

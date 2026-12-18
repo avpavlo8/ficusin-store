@@ -14,6 +14,14 @@ import (
 // Hydrate updates from the existing remote card. Missing creation-form fields
 // must not erase remote characteristics, barcode, category, sizes or documents.
 func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, r ce.Request) (ce.Request, ce.RemoteIDs, error) {
+	card, ids, err := p.readCatalogCard(ctx, ch, r)
+	if err != nil {
+		return r, ids, err
+	}
+	return p.hydrateSnapshot(ctx, ch, r, ids, card)
+}
+
+func (p *CatalogPublisher) readCatalogCard(ctx context.Context, ch string, r ce.Request) (map[string]any, ce.RemoteIDs, error) {
 	if ch == "wb" {
 		id := strings.TrimSpace(r.ExistingID)
 		article := r.SellerArticle(ch)
@@ -22,44 +30,44 @@ func (p *CatalogPublisher) hydrateCatalogUpdate(ctx context.Context, ch string, 
 		if nmID, parseErr := strconv.ParseInt(id, 10, 64); parseErr == nil && nmID > 0 && article != "" && article != id {
 			snapshot, err = p.findLinkedWBCard(ctx, id, article)
 			if err == nil && snapshot != nil && snapshot.ids.ProductID != id {
-				return r, ce.RemoteIDs{}, errors.New("связанный товар Wildberries изменился; проверьте привязку")
+				return nil, ce.RemoteIDs{}, errors.New("связанный товар Wildberries изменился; проверьте привязку")
 			}
 		} else {
 			snapshot, err = p.findWBCard(ctx, id, wbArticleOrID)
 		}
 		if err != nil {
-			return r, ce.RemoteIDs{}, err
+			return nil, ce.RemoteIDs{}, err
 		}
 		if snapshot == nil {
-			return r, ce.RemoteIDs{}, errors.New("связанная карточка Wildberries не найдена")
+			return nil, ce.RemoteIDs{}, errors.New("связанная карточка Wildberries не найдена")
 		}
 		var card map[string]any
 		if err := json.Unmarshal(snapshot.raw, &card); err != nil {
-			return r, snapshot.ids, err
+			return nil, snapshot.ids, err
 		}
-		return p.hydrateSnapshot(ctx, ch, r, snapshot.ids, card)
+		return card, snapshot.ids, nil
 	}
 
 	ids, e := p.lookup(ctx, ch, r.ExistingID, false)
 	if e != nil {
-		return r, ids, e
+		return nil, ids, e
 	}
 	if ids.ProductID == "" || ids.ProductID == "0" {
-		return r, ids, errors.New("связанная карточка не найдена на площадке")
+		return nil, ids, errors.New("связанная карточка не найдена на площадке")
 	}
 	var out struct {
 		Result []map[string]any `json:"result"`
 	}
 	e = p.read(ctx, ch, "/v4/product/info/attributes", map[string]any{"filter": map[string]any{"offer_id": []string{ids.OfferID}, "visibility": "ALL"}, "limit": 100, "last_id": ""}, &out)
 	if e != nil {
-		return r, ids, e
+		return nil, ids, e
 	}
 	for _, item := range out.Result {
 		if item["offer_id"] == ids.OfferID {
-			return p.hydrateSnapshot(ctx, ch, r, ids, item)
+			return item, ids, nil
 		}
 	}
-	return r, ids, errors.New("не удалось получить характеристики связанной карточки")
+	return nil, ids, errors.New("не удалось получить характеристики связанной карточки")
 }
 
 func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.Request, ids ce.RemoteIDs, card map[string]any) (ce.Request, ce.RemoteIDs, error) {
@@ -265,25 +273,8 @@ func (p *CatalogPublisher) hydrateSnapshot(ctx context.Context, ch string, r ce.
 	}
 	pack := r.Packaging
 	if pack.Length <= 0 || pack.Width <= 0 || pack.Height <= 0 || pack.Weight <= 0 {
-		if ch == "wb" {
-			d, _ := card["dimensions"].(map[string]any)
-			pack.Length = number(d["length"])
-			pack.Width = number(d["width"])
-			pack.Height = number(d["height"])
-			pack.Weight = number(d["weightBrutto"]) * 1000
-		} else {
-			scale := .1
-			if card["dimension_unit"] == "cm" {
-				scale = 1
-			}
-			pack.Length = number(card["depth"]) * scale
-			pack.Width = number(card["width"]) * scale
-			pack.Height = number(card["height"]) * scale
-			pack.Weight = number(card["weight"])
-			if card["weight_unit"] == "kg" {
-				pack.Weight *= 1000
-			}
-		}
+		pack = cardPackaging(ch, card)
+		pack.Season = r.Packaging.Season
 		r.Packaging = pack
 	}
 	if (r.Action == "" || r.PackagingOnly) && len(r.Images) == 0 {
@@ -457,4 +448,53 @@ func (e *MarketplaceExecutor) ReadEditorCardByArticle(ctx context.Context, chann
 		return nil, errors.New("Связь карточки изменилась во время поиска")
 	}
 	return &card, nil
+}
+
+func cardPackaging(ch string, card map[string]any) (pack ce.Packaging) {
+	if ch == "wb" {
+		d, _ := card["dimensions"].(map[string]any)
+		pack.Length = number(d["length"])
+		pack.Width = number(d["width"])
+		pack.Height = number(d["height"])
+		pack.Weight = number(d["weightBrutto"]) * 1000
+	} else {
+		scale := .1
+		if card["dimension_unit"] == "cm" {
+			scale = 1
+		}
+		pack.Length = number(card["depth"]) * scale
+		pack.Width = number(card["width"]) * scale
+		pack.Height = number(card["height"]) * scale
+		pack.Weight = number(card["weight"])
+		if card["weight_unit"] == "kg" {
+			pack.Weight *= 1000
+		}
+	}
+
+	return pack
+}
+
+// Check dimensions without loading the category schema, photos or seller prices for publication.
+func (p *CatalogPublisher) CheckSeasonPackaging(ctx context.Context, ch, id string, want ce.Packaging) (bool, error) {
+	card, ids, err := p.readCatalogCard(ctx, ch, ce.Request{ExistingID: id})
+	if err != nil {
+		return false, err
+	}
+	if !seasonCardIdentity(ch, id, ids) {
+		return false, errors.New("карточка не соответствует связи с сайтом")
+	}
+	return catalogPackagingMatches(cardPackaging(ch, card), want, ch), nil
+}
+
+func seasonCardIdentity(ch, id string, ids ce.RemoteIDs) bool {
+	if id == "" || ids.ProductID == "" || ids.ProductID == "0" {
+		return false
+	}
+	if ch == "ozon" {
+		return ids.OfferID == id
+	}
+	if _, err := strconv.ParseInt(id, 10, 64); err == nil {
+		return ids.ProductID == id
+	}
+	return ids.OfferID == id
 }

@@ -171,6 +171,40 @@ func TestEditorSeasonPackagingQueuesLinkedVariants(t *testing.T) {
 		t.Fatalf("published channels %v", sent)
 	}
 
+	// Only a confirmed difference may queue a write, and a concurrent edit wins.
+	if _, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET updated_at=now()-interval '2 hours' WHERE variant_id=$1`, variantID); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	check := func(ctx context.Context, ch, id string, pack ce.Packaging) (bool, error) {
+		checked++
+		if pack.Season != "winter" || pack.Length != 31 || id == "" {
+			t.Fatal(id, pack)
+		}
+		return ch == "ozon", nil
+	}
+	if err = repo.reconcileSeasonSlot(ctx, 0, check); err != nil || checked != 2 {
+		t.Fatal(err, checked)
+	}
+	assertStatus := func(ch, want string) {
+		t.Helper()
+		var status string
+		if err := pool.QueryRow(ctx, `SELECT status FROM catalog_editor_publications WHERE variant_id=$1 AND channel=$2`, variantID, ch).Scan(&status); err != nil || status != want {
+			t.Fatal(ch, status, err)
+		}
+	}
+	assertStatus("wb", "prepared")
+	assertStatus("ozon", "synced")
+	if err = repo.reconcileSeasonCard(ctx, variantID, "ozon", func(ctx context.Context, ch, id string, p ce.Packaging) (bool, error) {
+		_, err := pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention' WHERE variant_id=$1 AND channel=$2`, variantID, ch)
+		return false, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus("ozon", "needs_attention")
+	if _, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='synced' WHERE variant_id=$1`, variantID); err != nil {
+		t.Fatal(err)
+	}
 	// Reproduce a backlog already materialized by the previous deployment.
 	// Older bulk work must not hold up a new card or starve under new edits.
 	if _, err := pool.Exec(ctx, `INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,fingerprint,payload,status,next_attempt_at)
