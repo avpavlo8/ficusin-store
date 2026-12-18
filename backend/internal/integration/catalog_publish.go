@@ -739,8 +739,24 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 		r = *s.UpdateRequest
 	}
 	if r.Action == "update" {
-		if s.UpdateRequest == nil {
-			hydrated, ids, e := p.hydrateCatalogUpdate(ctx, ch, r)
+		// Ozon import replaces content. Refresh it just before sending, even
+		// if the initial read spent a long time in the seasonal queue.
+		refresh := ch == "ozon" && r.PackagingOnly && s.Stage == "update" && s.UpdateRequest != nil
+		if s.UpdateRequest == nil || refresh {
+			card, ids, e := p.readCatalogCard(ctx, ch, r)
+			if e != nil {
+				return ce.Result{}, e
+			}
+			if r.PackagingOnly {
+				if !seasonCardIdentity(ch, r.ExistingID, ids) || s.IDs.ProductID != "" && s.IDs.ProductID != ids.ProductID || s.IDs.OfferID != "" && s.IDs.OfferID != ids.OfferID {
+					return ce.Result{Progress: s, Status: "needs_attention", Message: "Связь с карточкой изменилась. Упаковка не отправлена."}, nil
+				}
+				if catalogPackagingMatches(cardPackaging(ch, card), r.Packaging, ch) {
+					s.IDs = ids
+					return ce.Result{Progress: s, Status: "synced", Message: "Габариты и вес уже совпадают с выбранной упаковкой"}, nil
+				}
+			}
+			hydrated, ids, e := p.hydrateSnapshot(ctx, ch, r, ids, card)
 			if e != nil {
 				return ce.Result{}, e
 			}
@@ -750,6 +766,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			if r.ProcurementMeasurements && !hasProcurementMarketplaceMeasurement(hydrated, ch) {
 				return ce.Result{Progress: s, Status: "needs_attention", Message: "В категории площадки не найдено поле для подтверждённого размера растения. Проверьте карточку."}, nil
 			}
+			if refresh && s.IDs.Barcode != ids.Barcode {
+				return ce.Result{Progress: s, Status: "needs_attention", Message: "Штрихкод Ozon изменился. Упаковка не отправлена."}, nil
+			}
 			s.UpdateRequest = &hydrated
 			if r.Channel.Gallery != nil {
 				s.GalleryBefore = completeEditorGallery(ids.Gallery)
@@ -757,7 +776,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.IDs = ids
 			s.Stage = "update"
 			s.CreateAttempted = true
-			return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Обновляем связанную карточку. Создание новой не требуется."}, nil
+			if !refresh {
+				return ce.Result{Progress: s, Status: "queued", ReadyForNextStep: true, Message: "Обновляем связанную карточку. Создание новой не требуется."}, nil
+			}
 		}
 		r = *s.UpdateRequest
 	}
@@ -920,8 +941,6 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 				if r.PackagingOnly {
 					s.Stage = "packaging-readback"
 					return result("queued", "Проверяем габариты упаковки Wildberries.")
-				} else if r.PackagingOnly {
-					s.Stage = "packaging-readback"
 				} else if r.ProcurementMeasurements {
 					s.Stage = "measurements-readback"
 					return result("queued", "Проверяем размеры растения в карточке Wildberries.")

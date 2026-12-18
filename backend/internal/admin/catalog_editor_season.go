@@ -124,7 +124,7 @@ func (r *PostgresRepository) queueSeasonPackaging(ctx context.Context, tx pgx.Tx
 		ON CONFLICT (variant_id,channel) DO UPDATE
 			SET execution_mode=EXCLUDED.execution_mode,fingerprint=EXCLUDED.fingerprint,payload=EXCLUDED.payload,
 				status='prepared',message=EXCLUDED.message,progress='{}',pending_payload=NULL,pending_fingerprint=NULL,
-				next_attempt_at=NOW(),lease_until=NULL,updated_at=NOW()`, variantID, channel, mode, ref.Fingerprint, raw)
+				attempts=0,next_attempt_at=NOW(),lease_until=NULL,updated_at=NOW()`, variantID, channel, mode, ref.Fingerprint, raw)
 	return ref, err
 }
 
