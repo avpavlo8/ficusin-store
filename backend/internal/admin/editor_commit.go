@@ -374,6 +374,7 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 		remapped[old] = before[i]
 	}
 	keep := map[int64]bool{}
+	copied := map[int64]int64{}
 	order := make([]int64, 0, len(g.Photos))
 	for i, photo := range g.Photos {
 		n := photo.MediaID
@@ -428,24 +429,31 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 				return nil, err
 			}
 			n = sourceID
-			if !slices.Contains(before, n) {
+			// A repeated reference from another gallery must reuse the local copy.
+			if localID, ok := copied[sourceID]; ok {
+				n = localID
+			} else if !slices.Contains(before, n) {
 				err = tx.QueryRow(ctx, `INSERT INTO product_media(product_id,variant_id,object_key,alt_text) SELECT product_id,NULLIF($2::bigint,0),object_key,alt_text FROM product_media WHERE product_id=$1 AND id=$3 RETURNING id`, product, variant, n).Scan(&n)
+				if err == nil {
+					copied[sourceID] = n
+				}
 			}
 		}
 		if err != nil {
 			return nil, err
 		}
-		if keep[n] {
-			return nil, galleryInvalid(variant, i+1, "photo_duplicate", "фотография повторяется, уберите дубликат")
-		}
+		// Resolve every reference before deduplicating. A later occurrence
+		// may carry the cover flag even when the first one did not.
 		if photo.Primary {
-			if cover != 0 {
+			if cover != 0 && cover != n {
 				return nil, galleryInvalid(variant, i+1, "cover_duplicate", "уже выбрана другая обложка, оставьте одну")
 			}
 			cover = n
 		}
-		keep[n] = true
-		order = append(order, n)
+		if !keep[n] {
+			keep[n] = true
+			order = append(order, n)
+		}
 	}
 	if cover == 0 && keep[previousCover] {
 		cover = previousCover

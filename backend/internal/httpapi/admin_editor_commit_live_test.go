@@ -147,7 +147,6 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	// Fail after the product patch was executed; verify the row and its revision were rolled back.
 	for _, tc := range []struct{ body, reason, message string }{
 		{strings.Replace(payload, upload.Token, "missing-upload", 1), "upload_unavailable variant_id=0 photo=3", "фото №3: загрузка недоступна"},
-		{strings.Replace(payload, fmt.Sprintf(`{"mediaId":%d}`, second), fmt.Sprintf(`{"mediaId":%d}`, first), 1), "photo_duplicate variant_id=0 photo=2", "фото №2: фотография повторяется"},
 		{strings.Replace(payload, fmt.Sprintf(`{"mediaId":%d}`, first), fmt.Sprintf(`{"mediaId":%d,"primary":true}`, first), 1), "cover_duplicate variant_id=0 photo=3", "фото №3: уже выбрана другая обложка"},
 	} {
 		logs.Reset()
@@ -165,6 +164,10 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	if err != nil || beforeFailure[0].Description == "Published" || beforeFailure[0].EditorRevision != products[0].EditorRevision {
 		t.Fatal(beforeFailure, err)
 	}
+	// A stale draft can repeat saved photos and staged uploads. Only the
+	// seventh entry selects the cover. Keep the first occurrence in place.
+	payload = strings.Replace(payload, fmt.Sprintf(`{"upload":%q,"primary":true}`, upload.Token),
+		fmt.Sprintf(`{"upload":%q},{"mediaId":%d},{"mediaId":%d},{"mediaId":%d},{"upload":%q,"primary":true}`, upload.Token, second, first, second, upload.Token), 1)
 	var success []byte
 	for range 2 {
 		w := serve("POST", path+"/editor-commit", payload)
@@ -202,7 +205,7 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An obsolete ID can be recovered only from a matching durable URL in this card.
-	recover := fmt.Sprintf(`{"saveId":%q,"baseRevision":%d,"product":{},"galleries":[{"variantId":0,"before":[214748364700,%d,%d],"photos":[{"mediaId":214748364700,"source":"first"},{"mediaId":%d},{"upload":%q,"primary":true}]}]}`, nextID, revision, second, after[2].ID, second, upload.Token)
+	recover := fmt.Sprintf(`{"saveId":%q,"baseRevision":%d,"product":{},"galleries":[{"variantId":0,"before":[214748364700,%d,%d],"photos":[{"mediaId":214748364700,"source":"first"},{"mediaId":%d},{"upload":%q,"primary":true},{"mediaId":%d,"primary":true}]}]}`, nextID, revision, second, after[2].ID, second, upload.Token, after[2].ID)
 	if w := serve("POST", path+"/editor-commit", strings.Replace(recover, `"source":"first"`, `"source":"other product"`, 1)); w.Code != 409 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -212,6 +215,25 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	final, err := repo.ListProductMedia(ctx, product.ID)
 	if err != nil || len(final) != 3 || final[0].ID != first || final[2].ID != after[2].ID || !final[2].Primary {
 		t.Fatal(final, err)
+	}
+
+	// Copying one common image twice must create just one variant row.
+	var variant int64
+	if err = pool.QueryRow(ctx, `SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL ORDER BY id LIMIT 1`, product.ID).Scan(&variant); err != nil {
+		t.Fatal(err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1`, product.ID).Scan(&revision, &nextID); err != nil {
+		t.Fatal(err)
+	}
+	copyPhotos := fmt.Sprintf(`{"saveId":%q,"baseRevision":%d,"product":{},"galleries":[{"variantId":%d,"before":[],"photos":[{"mediaId":%d},{"mediaId":%d},{"mediaId":%d,"primary":true}]}]}`, nextID, revision, variant, first, second, second)
+	if w := serve("POST", path+"/editor-commit", copyPhotos); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var correct bool
+	if err = pool.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER(WHERE object_key='second' AND is_primary=1 AND sort_order=1)=1
+        AND count(*) FILTER(WHERE object_key='first' AND is_primary=0 AND sort_order=0)=1
+        FROM product_media WHERE product_id=$1 AND variant_id=$2`, product.ID, variant).Scan(&correct); err != nil || !correct {
+		t.Fatal("incorrect variant gallery", err)
 	}
 
 	// A tab opened before archiving may still submit the old row and gallery.

@@ -15,7 +15,7 @@ func TestEditorRejectionReason(t *testing.T) {
 	}{
 		{invalidEditorAttribute("PRODUCT", "wintering_type"), "attribute_invalid scope=PRODUCT attribute=wintering_type"},
 		{invalidEditorAttribute("SKU", "private\nkey"), "attribute_invalid scope=SKU"},
-		{galleryInvalid(42, 2, "photo_duplicate", "повтор"), "photo_duplicate variant_id=42 photo=2"},
+		{galleryInvalid(42, 2, "cover_duplicate", "повтор"), "cover_duplicate variant_id=42 photo=2"},
 		{fmt.Errorf("%w: private", ErrInvalidInput), "product_update"},
 	} {
 		err := editorStage("product_update", tc.err)
