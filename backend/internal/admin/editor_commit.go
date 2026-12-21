@@ -97,8 +97,15 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		return result, ErrForbidden
 	}
 	var save pgtype.UUID
-	if in.Base == nil || save.Scan(in.SaveID) != nil || !save.Valid || save.Bytes == [16]byte{} || len(in.Galleries) > 101 || len(in.Remove) > 100 {
-		return result, ErrInvalidInput
+	switch {
+	case in.Base == nil:
+		return result, editorInvalid("base_revision_missing", "Не указана версия карточки. Скопируйте правки и откройте товар заново.")
+	case save.Scan(in.SaveID) != nil || !save.Valid || save.Bytes == [16]byte{}:
+		return result, editorInvalid("save_id_invalid", "Некорректный код сохранения. Скопируйте правки и откройте товар заново.")
+	case len(in.Galleries) > 101:
+		return result, editorInvalid("gallery_limit", "Можно сохранить не более 101 галереи.")
+	case len(in.Remove) > 100:
+		return result, editorInvalid("removal_limit", "За один раз можно удалить не более 100 вариантов.")
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -139,15 +146,15 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		return result, err
 	}
 	if err = ValidateProductUpdate(actor, in.Product); err != nil {
-		return result, err
+		return result, editorStage("product_validation", err)
 	}
 	confirmedPrices, err := r.confirmedEditorPrices(ctx, tx, actor, id, revision, in)
 	if err != nil {
-		return result, err
+		return result, editorStage("price_confirmation", err)
 	}
 	result = EditorCommitResult{SaveID: in.SaveID, VariantIDs: map[int64]int64{}}
 	if err = updateProductTx(ctx, tx, actor, id, in.Product, result.VariantIDs); err != nil {
-		return result, err
+		return result, editorStage("product_update", err)
 	}
 	resolve := func(n int64) int64 {
 		if n < 0 {
@@ -159,8 +166,11 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	var deletes []int64
 	for _, g := range in.Galleries {
 		variant := resolve(g.VariantID)
-		if (g.VariantID != 0 && variant <= 0) || seen[variant] {
-			return result, ErrInvalidInput
+		if g.VariantID != 0 && variant <= 0 {
+			return result, galleryInvalid(g.VariantID, 0, "gallery_unresolved", "не найден вариант для фотографий")
+		}
+		if seen[variant] {
+			return result, galleryInvalid(variant, 0, "gallery_duplicate", "галерея передана дважды")
 		}
 		seen[variant] = true
 		var variantOrder *[]EditorOrderedPhoto
@@ -173,19 +183,19 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 				}
 			}
 		}
-		for _, photo := range g.Photos {
+		for i, photo := range g.Photos {
 			if photo.ExternalURL == "" {
 				continue
 			}
 			sharedCover := variant == 0 && photo.Primary && Can(actor.Role, PermissionProductsManage)
 			variantPhoto := variant != 0 && variantOrder != nil && slices.Contains(*variantOrder, EditorOrderedPhoto{URL: photo.ExternalURL})
 			if photo.MediaID != 0 || photo.Upload != "" || photo.Source != "" || (!sharedCover && !variantPhoto) {
-				return result, fmt.Errorf("%w: подтвердите импорт фотографии на сайт для выбранного размера", ErrInvalidInput)
+				return result, galleryInvalid(variant, i+1, "photo_import", "подтвердите импорт фотографии на сайт для выбранного размера")
 			}
 		}
 		remove, err := applyEditorGallery(ctx, tx, actor, id, variant, g)
 		if err != nil {
-			return result, err
+			return result, editorStage("gallery", err)
 		}
 		deletes = append(deletes, remove...)
 		// An explicitly emptied size must not pick up its common gallery again
@@ -231,12 +241,12 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 			return result, ErrForbidden
 		}
 		if err = saveVariantBundle(ctx, tx, id, resolve(n), in.Bundles[n]); err != nil {
-			return result, err
+			return result, editorStage("bundle", err)
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(in.Collections)) {
 		if err = setMembershipTx(ctx, tx, actor, id, n, in.Collections[n]); err != nil {
-			return result, err
+			return result, editorStage("collection", err)
 		}
 	}
 
@@ -256,7 +266,10 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 			}
 			var sku string
 			if err = tx.QueryRow(ctx, `SELECT sku FROM product_variants WHERE id=$1 AND product_id=$2 AND archived_at IS NULL`, item.VariantID, id).Scan(&sku); err != nil {
-				return result, ErrInvalidInput
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return result, err
+				}
+				return result, editorInvalid(fmt.Sprintf("marketplace_variant_missing variant_id=%d", item.VariantID), fmt.Sprintf("Вариант №%d из настроек площадок недоступен для этого товара.", item.VariantID))
 			}
 			for _, ch := range []*EditorChannel{&item.Marketplace.WB, &item.Marketplace.Ozon} {
 				if ch.Enabled && ch.Mode == "create" && (ch.Article == nil || *ch.Article == "") {
@@ -266,10 +279,10 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 		}
 	}
 	if result.Warnings, err = r.enqueueEditorSaveSync(ctx, tx, actor, id, in.Config); err != nil {
-		return result, err
+		return result, editorStage("marketplace_sync", err)
 	}
 	if err = r.queueEditorPrices(ctx, tx, actor, id, confirmedPrices); err != nil {
-		return result, err
+		return result, editorStage("price_queue", err)
 	}
 	// Recalculate after changes to packaging, marketplace links or automatic mode too.
 	if _, err = tx.Exec(ctx, `UPDATE marketplace_price_checks SET due_at='-infinity' WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL)`, id); err != nil {
@@ -297,7 +310,7 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 
 func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, variant int64, g EditorGallery) ([]int64, error) {
 	if len(g.Photos) > 500 {
-		return nil, ErrInvalidInput
+		return nil, galleryInvalid(variant, 0, "photo_limit", "допускается до 500 фотографий")
 	}
 	if variant != 0 {
 		var owned bool
@@ -305,7 +318,7 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 			return nil, err
 		}
 		if !owned {
-			return nil, ErrInvalidInput
+			return nil, galleryInvalid(variant, 0, "gallery_variant_missing", "вариант не принадлежит этому товару")
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT id,is_primary<>0 FROM product_media WHERE product_id=$1 AND variant_id IS NOT DISTINCT FROM NULLIF($2::bigint,0) ORDER BY sort_order,id FOR UPDATE`, product, variant)
@@ -362,13 +375,13 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 	}
 	keep := map[int64]bool{}
 	order := make([]int64, 0, len(g.Photos))
-	for _, photo := range g.Photos {
+	for i, photo := range g.Photos {
 		n := photo.MediaID
 		if actual, ok := remapped[n]; ok {
 			n = actual
 		}
 		if photo.ExternalURL == "" && ((n > 0) == (photo.Upload != "") || n < 0) {
-			return nil, ErrInvalidInput
+			return nil, galleryInvalid(variant, i+1, "photo_reference", "неверная ссылка на загрузку, добавьте фото заново")
 		}
 		switch {
 		case photo.ExternalURL != "":
@@ -383,7 +396,10 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 		case photo.Upload != "":
 			var card, large string
 			if err = tx.QueryRow(ctx, `UPDATE catalog_editor_uploads SET published=true WHERE product_id=$1 AND actor_id=$2 AND token=$3 AND ready RETURNING card_url,large_url`, product, actor.CustomerID, photo.Upload).Scan(&card, &large); err != nil {
-				return nil, fmt.Errorf("%w: загрузите фото повторно", ErrInvalidInput)
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				}
+				return nil, galleryInvalid(variant, i+1, "upload_unavailable", "загрузка недоступна, загрузите фото повторно")
 			}
 			source := "upload://" + photo.Upload
 			_, err = tx.Exec(ctx, `INSERT INTO media_mirror(source_url,card_url,large_url,attempts,failure,mirrored_at,checked_at) VALUES($1,$2,$3,0,'',NOW(),NOW()) ON CONFLICT(source_url) DO NOTHING`, source, card, large)
@@ -420,11 +436,11 @@ func applyEditorGallery(ctx context.Context, tx pgx.Tx, actor Actor, product, va
 			return nil, err
 		}
 		if keep[n] {
-			return nil, ErrInvalidInput
+			return nil, galleryInvalid(variant, i+1, "photo_duplicate", "фотография повторяется, уберите дубликат")
 		}
 		if photo.Primary {
 			if cover != 0 {
-				return nil, ErrInvalidInput
+				return nil, galleryInvalid(variant, i+1, "cover_duplicate", "уже выбрана другая обложка, оставьте одну")
 			}
 			cover = n
 		}

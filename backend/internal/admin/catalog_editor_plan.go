@@ -328,7 +328,7 @@ func (r *PostgresRepository) ReadEditorPlan(ctx context.Context, productID int64
 }
 func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 	if len(plan.Variants) > 100 {
-		return ErrInvalidInput
+		return editorInvalid("plan_limit", "Допускается до 100 вариантов в настройках площадок.")
 	}
 	seen := map[int64]bool{}
 	for _, v := range plan.Variants {
@@ -338,7 +338,7 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 		seen[v.VariantID] = true
 		for _, channel := range v.PriceSyncExcluded {
 			if channel != "wb" && channel != "ozon" && channel != "flowwow" {
-				return ErrInvalidInput
+				return editorInvalid("price_sync_channel", "Проверьте список площадок, исключённых из синхронизации цен.")
 			}
 		}
 		if v.PhotoOrder != nil {
@@ -350,12 +350,12 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			}
 		}
 		if v.PriceMode != "" && v.PriceMode != "auto" && v.PriceMode != "manual" {
-			return ErrInvalidInput
+			return editorInvalid("price_mode", "Выберите ручной или автоматический режим цены.")
 		}
 		for _, mode := range []string{v.Saby.Mode, v.Marketplace.Ozon.Mode, v.Marketplace.WB.Mode, v.Flowwow.Mode} {
 
 			if mode != "" && mode != "create" && mode != "link" {
-				return ErrInvalidInput
+				return editorInvalid("link_mode", "Выберите создание карточки или привязку существующей.")
 			}
 		}
 		for channel, cover := range v.PhotoCovers {
@@ -369,7 +369,7 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 		}
 		for _, channel := range v.PreserveGalleries {
 			if !excludesSiteCover(channel) {
-				return ErrInvalidInput
+				return editorInvalid("preserve_gallery", "Проверьте список площадок для сохранения текущих фотографий.")
 			}
 		}
 		for channel, ch := range map[string]EditorChannel{"ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
@@ -405,7 +405,7 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 			}
 		}
 		if v.Marketplace.Units < 0 {
-			return ErrInvalidInput
+			return editorInvalid("negative_units", "Количество единиц товара не может быть отрицательным.")
 		}
 		if !submit {
 			continue
@@ -485,7 +485,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		v := &plan.Variants[i]
 		for _, channel := range v.PreserveGalleries {
 			if !excludesSiteCover(channel) {
-				return ErrInvalidInput
+				return editorInvalid("preserve_gallery", "Проверьте список площадок для сохранения текущих фотографий.")
 			}
 			ch := v.galleryChannel(channel)
 			ch.Gallery, ch.GalleryBase = nil, nil
