@@ -14,6 +14,13 @@ import (
 
 type navigationLink struct{ path, name string }
 
+// React replaces the initial public text and links at mount, just as on product pages.
+func withPublicIntro(shell []byte, title, description string) []byte {
+	body := `<div id="root"><main class="document-page customer-information" data-public-html><article><h1>` +
+		html.EscapeString(title) + "</h1><p>" + html.EscapeString(description) + "</p></article></main></div>"
+	return bytes.Replace(shell, []byte(`<div id="root"></div>`), []byte(body), 1)
+}
+
 // Plain navigation is available without scripts. With JS, React keeps its
 // original cards, filters and batch size. No crawler-specific rendering.
 func withNavigation(shell []byte, title string, links []navigationLink) []byte {
@@ -21,12 +28,16 @@ func withNavigation(shell []byte, title string, links []navigationLink) []byte {
 		return shell
 	}
 	var b strings.Builder
-	b.WriteString("<noscript><nav><h2>" + html.EscapeString(title) + "</h2><ul>")
+	b.WriteString("<nav><h2>" + html.EscapeString(title) + "</h2><ul>")
 	for _, l := range links {
 		b.WriteString(`<li><a href="` + html.EscapeString(l.path) + `">` + html.EscapeString(l.name) + "</a></li>")
 	}
-	b.WriteString("</ul></nav></noscript></body>")
-	return bytes.Replace(shell, []byte("</body>"), []byte(b.String()), 1)
+	b.WriteString("</ul></nav>")
+	const end = "</main></div>"
+	if bytes.Contains(shell, []byte(end)) {
+		return bytes.Replace(shell, []byte(end), []byte(b.String()+end), 1)
+	}
+	return bytes.Replace(shell, []byte("</body>"), []byte("<noscript>"+b.String()+"</noscript></body>"), 1)
 }
 
 func homeNavigation(ctx context.Context, repo sitemapCatalog, collections sitemapCollections, shell []byte) []byte {

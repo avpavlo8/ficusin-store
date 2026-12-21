@@ -608,3 +608,24 @@ func TestSearchPathNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicShellBeforeReact(t *testing.T) {
+	shell := []byte(`<head></head><body><div id="root"></div></body>`)
+	for path, meta := range publicRouteMeta {
+		body := string(withRouteMeta("https://ficusin.ru", path, shell))
+		if meta.Index && !strings.Contains(body, "application/ld+json") {
+			t.Errorf("missing structured data for %s", path)
+		}
+		if (meta.Index && strings.Count(body, "<h1>") != 1) || (!meta.Index && strings.Contains(body, "<h1>")) {
+			t.Errorf("unexpected heading for %s", path)
+		}
+		if path == "/care" && strings.Count(body, `href="/care/`) != 4 {
+			t.Error("missing article links")
+		}
+	}
+	repo := sitemapCatalogStub{categories: []catalog.Category{{ID: 1, Name: "<unsafe>", Slug: "plants"}}, products: []catalog.Product{{ID: "42", Name: "A & B", CategoryID: new(int64(1))}}}
+	body, status := withLandingMeta(context.Background(), slog.Default(), repo, nil, "https://ficusin.ru", "/catalog/plants", shell)
+	if status != 200 || !strings.Contains(string(body), "<h1>&lt;unsafe&gt;</h1>") || !strings.Contains(string(body), `<a href="/product/42">A &amp; B</a>`) || strings.Contains(string(body), "<noscript>") {
+		t.Fatal(string(body))
+	}
+}

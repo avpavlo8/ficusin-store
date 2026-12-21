@@ -239,7 +239,7 @@ func withRouteMeta(base, path string, shell []byte) []byte {
 		meta = routeMeta{Title: "Фикусин", Description: "Интернет-магазин комнатных растений «Фикусин».", Index: false}
 	}
 	var structured any
-	if path == "/contacts" || path == "/delivery-and-returns" || path == "/care" {
+	if meta.Index && path != "/" && !strings.HasPrefix(path, "/care/") {
 		typ := "WebPage"
 		if path == "/contacts" {
 			typ = "ContactPage"
@@ -253,6 +253,18 @@ func withRouteMeta(base, path string, shell []byte) []byte {
 			"url": base + path, "mainEntityOfPage": base + path, "inLanguage": "ru-RU",
 			"datePublished": "2026-10-14", "dateModified": "2026-10-14",
 			"author": map[string]any{"@type": "Organization", "name": "Фикусин", "url": base, "logo": base + brandLogoPath},
+		}
+	}
+	if meta.Index {
+		shell = withPublicIntro(shell, strings.TrimSuffix(meta.Title, " — Фикусин"), meta.Description)
+		if path == "/care" {
+			var links []navigationLink
+			for _, article := range []string{"/care/mealybug", "/care/spider-mite", "/care/yellow-leaves", "/care/root-problems"} {
+				links = append(links, navigationLink{article, strings.TrimSuffix(publicRouteMeta[article].Title, " — Фикусин")})
+			}
+			shell = withNavigation(shell, "Статьи об уходе", links)
+		} else if path != "/" {
+			shell = withNavigation(shell, "Фикусин", []navigationLink{{"/", "Каталог растений"}, {"/care", "Уход за растениями"}})
 		}
 	}
 	return applyRouteMeta(base, path, shell, meta, structured, "")
@@ -342,12 +354,13 @@ func withLandingMeta(ctx context.Context, logger *slog.Logger, repository sitema
 			map[string]any{"@type": "ListItem", "position": 3, "name": title, "item": base + path},
 		}},
 	}}
+	shell = withPublicIntro(shell, pageTitle, description)
 	if repository != nil {
 		items, err := landingProducts(ctx, repository, branch, categories, collectionSlug)
 		if err != nil {
 			logger.Warn("catalog links unavailable", "error", err)
 		} else if len(items) > 0 {
-			shell = withNavigation(shell, title, items)
+			shell = withNavigation(shell, "Товары", items)
 			page["mainEntity"] = itemList(base, items)
 		}
 	}
