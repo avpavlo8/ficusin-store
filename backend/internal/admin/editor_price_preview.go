@@ -466,7 +466,7 @@ func (r *PostgresRepository) confirmedEditorPrices(ctx context.Context, tx pgx.T
 			wb := row.Marketplace.WB
 			if wb.StaleLinkID != "" {
 				if wb.PublicationPaused || !wb.ReplaceLink || wb.Article == nil || *wb.Article == "" {
-					return nil, ErrInvalidInput
+					return nil, editorInvalid("wb_recovery", "Для восстановления связи с Wildberries включите публикацию и замену связи и укажите артикул.")
 				}
 				change.WBRecovery = &WBPriceRecovery{PreviousID: wb.StaleLinkID, Article: *wb.Article, TargetID: wb.ExistingID}
 				change.CheckWBPrice = true

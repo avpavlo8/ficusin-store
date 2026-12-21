@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -19,6 +20,12 @@ func editorCommitHandler(h adminHandlers) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		// Timeweb's TXT export retains only the message. Never include request
+		// values or err.Error() here: both may contain sensitive data.
+		logRejection := func(reason string) {
+			rid := w.Header().Get("X-Request-ID")
+			h.logger.WarnContext(r.Context(), fmt.Sprintf("editor commit rejected request_id=%s product_id=%d reason=%s", rid, id, reason), "request_id", rid, "product_id", id, "reason", reason)
+		}
 		var in admin.EditorCommit
 		if err := decodeJSONWithLimit(r, &in, 4<<20); err != nil {
 			if err.Error() == `json: unknown field "baseSaveId"` {
@@ -26,10 +33,12 @@ func editorCommitHandler(h adminHandlers) http.HandlerFunc {
 				writeJSON(w, http.StatusPreconditionFailed, errorResponse{Error: "Редактор обновился. Скопируйте нужные правки, обновите страницу и откройте товар заново."})
 				return
 			}
+			logRejection("invalid_json")
 			writeJSON(w, 400, errorResponse{Error: "Некорректные данные карточки"})
 			return
 		}
 		if !validProductValues(w, in.Product) {
+			logRejection("product_values")
 			return
 		}
 		repo, ok := h.repository.(interface {
@@ -46,6 +55,7 @@ func editorCommitHandler(h adminHandlers) http.HandlerFunc {
 		case errors.Is(err, admin.ErrEditorSaveIDReused):
 			writeJSON(w, 409, errorResponse{Error: "Попытка сохранения уже использована для других изменений"})
 		case errors.Is(err, admin.ErrInvalidInput):
+			logRejection(admin.EditorRejectionReason(err))
 			message := strings.TrimPrefix(err.Error(), admin.ErrInvalidInput.Error()+": ")
 			if message == admin.ErrInvalidInput.Error() {
 				message = "Проверьте данные карточки"

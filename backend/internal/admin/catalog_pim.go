@@ -623,7 +623,7 @@ func saveVariantPIMValues(ctx context.Context, tx pgx.Tx, productID, variantID i
 			return fmt.Errorf("save variant attribute %s: %w", code, err)
 		}
 		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("%w: атрибут %s не разрешён для SKU или имеет неверное значение", ErrInvalidInput, code)
+			return invalidEditorAttribute("SKU", code)
 		}
 	}
 	return nil

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,8 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 	deps := adminDependencies(repo, actor.Role, "test@example.invalid")
 	deps.Auth = adminAuthStub{user: &auth.User{ID: actor.CustomerID, AdminRole: actor.Role, FullName: "Editor"}}
 	deps.ProductPhotos = storage
-	router := NewRouter(discardLogger(), deps)
+	var logs bytes.Buffer
+	router := NewRouter(slog.New(slog.NewJSONHandler(&logs, nil)), deps)
 	path := fmt.Sprintf("/api/v1/admin/products/%d", product.ID)
 	var data bytes.Buffer
 	form := multipart.NewWriter(&data)
@@ -143,9 +145,21 @@ func TestEditorCommitPhotoLiveDatabase(t *testing.T) {
 		return w
 	}
 	// Fail after the product patch was executed; verify the row and its revision were rolled back.
-	broken := strings.Replace(payload, upload.Token, "missing-upload", 1)
-	if w := serve("POST", path+"/editor-commit", broken); w.Code != 400 {
-		t.Fatal(w.Code, w.Body.String())
+	for _, tc := range []struct{ body, reason, message string }{
+		{strings.Replace(payload, upload.Token, "missing-upload", 1), "upload_unavailable variant_id=0 photo=3", "фото №3: загрузка недоступна"},
+		{strings.Replace(payload, fmt.Sprintf(`{"mediaId":%d}`, second), fmt.Sprintf(`{"mediaId":%d}`, first), 1), "photo_duplicate variant_id=0 photo=2", "фото №2: фотография повторяется"},
+		{strings.Replace(payload, fmt.Sprintf(`{"mediaId":%d}`, first), fmt.Sprintf(`{"mediaId":%d,"primary":true}`, first), 1), "cover_duplicate variant_id=0 photo=3", "фото №3: уже выбрана другая обложка"},
+	} {
+		logs.Reset()
+		w := serve("POST", path+"/editor-commit", tc.body)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), tc.message) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		rid := w.Header().Get("X-Request-ID")
+		want := fmt.Sprintf("editor commit rejected request_id=%s product_id=%d reason=%s", rid, product.ID, tc.reason)
+		if rid == "" || !strings.Contains(logs.String(), `"msg":"`+want+`"`) || strings.Contains(logs.String(), upload.Token) || strings.Contains(logs.String(), "missing-upload") {
+			t.Errorf("missing or unsafe rejection log for %s", tc.reason)
+		}
 	}
 	beforeFailure, err := repo.ListEditorProducts(ctx, product.ID)
 	if err != nil || beforeFailure[0].Description == "Published" || beforeFailure[0].EditorRevision != products[0].EditorRevision {

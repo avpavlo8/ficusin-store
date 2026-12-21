@@ -255,7 +255,7 @@ func saveProductAttributes(ctx context.Context, tx pgx.Tx, productID int64, attr
 			return fmt.Errorf("save product attribute %s: %w", code, err)
 		}
 		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("%w: атрибут %s не разрешён для PRODUCT или имеет неверное значение", ErrInvalidInput, code)
+			return invalidEditorAttribute("PRODUCT", code)
 		}
 	}
 	return nil
