@@ -47,9 +47,13 @@ func CarrySitePhotos(channel, status string, previous, next Request, receipt Pro
 		// marketplace ID alongside it so a recycled article cannot inherit it.
 		if channel == "flowwow" && status == "synced" && receipt.IDs.ProductID != "" && receipt.IDs.OfferID == target &&
 			receipt.PhotoCount != nil && *receipt.PhotoCount == len(receipt.PhotoWrite) && next.Channel.Gallery == nil && slices.Equal(previous.Images, next.Images) {
-			if _, valid := FlowwowPhotoKeys(receipt.PhotoWrite); valid {
+			order := receipt.PhotoWrite
+			if len(receipt.FlowwowConfirmedOrder) == len(order) {
+				order = receipt.FlowwowConfirmedOrder
+			}
+			if _, valid := FlowwowPhotoKeys(order); valid {
 				baseline.FlowwowProductID = receipt.IDs.ProductID
-				baseline.FlowwowSellerOrder = slices.Clone(receipt.PhotoWrite)
+				baseline.FlowwowSellerOrder = slices.Clone(order)
 			}
 		}
 		if receipt.SitePhotos != nil {

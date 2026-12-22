@@ -62,7 +62,7 @@ func TestFlowwowSeasonalPackagingPreservesExistingCard(t *testing.T) {
 	mock.cards[original.OfferID] = saved
 	progress = ce.Progress{}
 	advance()
-	if result := advance(); result.Status != "failed" {
+	if result := advance(); result.Status != "synced" || result.Progress.Stage != "done" {
 		t.Fatalf("postal delivery off = %+v", result)
 	}
 }

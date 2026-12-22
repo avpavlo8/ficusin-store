@@ -191,3 +191,23 @@ func publicFlowwowImage(s string) bool {
 	}
 	return true
 }
+
+// A seller read can include the legacy type alongside the full document.
+// Keep the full record (including its link) only when the type is redundant.
+// Inconsistent or malformed records must still fail validation.
+func flowwowDocumentMirror(docs, legacy any) bool {
+	if !flowwowPresent(legacy) {
+		return false
+	}
+	raw, err := json.Marshal(docs)
+	var records []struct {
+		Type any `json:"type"`
+	}
+	return err == nil && json.Unmarshal(raw, &records) == nil && len(records) == 1 && records[0].Type != nil && fmt.Sprint(records[0].Type) == fmt.Sprint(legacy)
+}
+
+func normalizeFlowwowDocuments(item map[string]any) {
+	if flowwowDocumentMirror(item["complianceDocuments"], item["complianceDocumentType"]) {
+		delete(item, "complianceDocumentType")
+	}
+}

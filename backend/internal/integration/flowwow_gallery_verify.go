@@ -16,8 +16,9 @@ import (
 // Seller API confirms which frames arrived. The public product page is the
 // source for their display order; the API can list the public cover last.
 type flowwowGalleryVerification struct {
-	issue        string
-	confirmation string
+	issue          string
+	confirmation   string
+	confirmedOrder []string
 }
 
 const flowwowFramesConfirmed = "Название, описание и все фотографии подтверждены в Flowwow. Порядок на витрине не проверен."
@@ -32,7 +33,11 @@ func (c *FlowwowClient) verifyFlowwowGallery(ctx context.Context, expected []str
 	if err != nil {
 		return flowwowGalleryVerification{issue: err.Error()}
 	}
-	return c.checkFlowwowStorefront(ctx, matcher, ordered, card)
+	v := c.checkFlowwowStorefront(ctx, matcher, ordered, card)
+	if v.issue == "" && v.confirmation != flowwowFramesConfirmed {
+		v.confirmedOrder = ordered
+	}
+	return v
 }
 
 // A content-only update still needs an ordered gallery for products/update.

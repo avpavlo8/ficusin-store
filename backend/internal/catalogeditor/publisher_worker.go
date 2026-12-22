@@ -195,12 +195,12 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 			return tx.Commit(ctx)
 		}
 	}
-	// Waiting for inventory precedes the POST. Promote the newest saved update
-	// only if it still targets this offer and has no separate measurement intent.
-	if channel == "flowwow" && progress.WaitingStock && status == "queued" {
+	// These stages precede a write. Prefer a newer saved card for the same
+	// binding, without carrying an old gallery repair into that revision.
+	if channel == "flowwow" && canReplaceFlowwowPreparation(status, progress) {
 		tag, err := tx.Exec(ctx, `UPDATE catalog_editor_publications pub SET payload=pending_payload,
 			fingerprint=pending_fingerprint, pending_payload=NULL,pending_fingerprint=NULL,
-			status='prepared',progress=progress-'waitingStock'-'stage'-'flowwowSubmittedText'-'photoCount'-'photoWrite'-'flowwowObservedOrder'-'galleryBefore',
+			status='prepared',progress=jsonb_strip_nulls(jsonb_build_object('sitePhotos',progress->'sitePhotos')),
 			next_attempt_at=now(),attempts=0,message='Проверяем последнюю сохранённую версию',updated_at=now()
 			WHERE variant_id=$1 AND channel='flowwow' AND execution_mode=$2 AND pending_fingerprint IS NOT NULL
 			AND pending_payload->>'action'='update' AND pending_payload->>'existingId'=$3
@@ -747,4 +747,16 @@ func publicationPollStage(stage string) bool {
 		return true
 	}
 	return false
+}
+
+func canReplaceFlowwowPreparation(status string, p Progress) bool {
+	if status != "queued" && status != "prepared" || p.Ambiguous || p.PhotoOrderVATRetry {
+		return false
+	}
+	switch p.Stage {
+	case FlowwowRestorePhotoOrder, FlowwowSendPhotoOrder, FlowwowRetrySavedGallery, FlowwowRetryObservedGallery:
+		return true
+	default:
+		return p.WaitingStock && status == "queued"
+	}
 }
