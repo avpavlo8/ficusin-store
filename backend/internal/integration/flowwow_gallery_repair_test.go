@@ -17,7 +17,7 @@ import (
 )
 
 func TestFlowwowExplicitGalleryRepair(t *testing.T) {
-	for _, scenario := range []string{"repair", "already correct", "published cover last", "public unavailable", "wrong public cover", "wrong public detail", "duplicate uploaded frame", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply", "declared positive VAT", "undeclared positive VAT", "changed VAT after write", "changed stock after write", "changed price after write", "resume VAT rejection", "changed item after VAT rejection"} {
+	for _, scenario := range []string{"matching copies", "repair", "already correct", "published cover last", "public unavailable", "wrong public cover", "wrong public detail", "duplicate uploaded frame", "missing", "ambiguous", "wrong text", "wrong target", "changed stock", "rejected", "HTTP rejection", "mistaken receipt", "lost reply", "declared positive VAT", "undeclared positive VAT", "changed VAT after write", "changed stock after write", "changed price after write", "resume VAT rejection", "changed item after VAT rejection"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := NewFlowwowClient("mock-token", "42")
 			wanted := []string{}
@@ -41,6 +41,11 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 			}
 			got := append(slices.Clone(cdn[1:]), cdn[0])
 			if scenario == "already correct" {
+				got = slices.Clone(cdn)
+			}
+			if scenario == "matching copies" {
+				images[cdn[2]] = images[cdn[0]]
+				images[wanted[2]] = images[wanted[0]]
 				got = slices.Clone(cdn)
 			}
 			if scenario == "ambiguous" || scenario == "duplicate uploaded frame" {
@@ -162,6 +167,17 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 				}
 				p = out.Progress
 				return out
+			}
+			if scenario == "matching copies" {
+				p.Stage = "verify"
+				if out := advance(); out.Status != "synced" || writes != 0 || len(out.Progress.FlowwowConfirmedOrder) != 0 {
+					t.Fatal(out)
+				}
+				p.Stage = ce.FlowwowRestorePhotoOrder
+				if out := advance(); out.Status != "needs_attention" || writes != 0 {
+					t.Fatal(out)
+				}
+				return
 			}
 			if scenario == "wrong public cover" || scenario == "wrong public detail" || scenario == "duplicate uploaded frame" {
 				p.Stage = "verify"

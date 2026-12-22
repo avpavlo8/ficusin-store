@@ -478,7 +478,11 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			if len(remote.Images) > ce.FlowwowGalleryLimit || len(remote.Images) == 0 {
 				return result("update", "failed", errFlowwowPostalPackaging.Error()), nil
 			}
-			r.Name, r.Description, r.Images = remote.Name, remote.Description, remote.Images
+			gallery, known := c.editorGallery(ctx, remote)
+			if !known || gallery == nil {
+				return result("update", "needs_attention", "Не удалось подтвердить обложку Flowwow для обновления почтовой упаковки. Фото не изменялись."), nil
+			}
+			r.Name, r.Description, r.Images = remote.Name, remote.Description, *gallery
 			fields := map[string]string{}
 			item, e = c.productPayloadWithMeasurements(ctx, r, offer, remote, fields)
 			if errors.Is(e, errFlowwowPostalPackaging) {
@@ -1226,5 +1230,6 @@ func (c *FlowwowClient) ReadEditorCardByArticle(ctx context.Context, channel, ar
 		return nil, errors.New("Карточка Flowwow найдена, но недоступна для привязки")
 	}
 	gallery, _ := c.editorGallery(ctx, card)
+	normalizeFlowwowDocuments(card.Properties)
 	return &ce.RemoteCard{Gallery: gallery, ExternalIDs: ce.RemoteIDs{OfferID: card.OfferID, ProductID: strconv.FormatInt(card.ProductID, 10)}, Card: ce.Request{Name: card.Name, Description: card.Description, Channel: ce.Channel{Category: ce.Category{ID: strconv.FormatInt(card.SubCategoryID, 10)}, Attributes: card.Properties}}}, nil
 }

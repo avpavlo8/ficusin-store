@@ -158,7 +158,19 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 			if err := json.Unmarshal(payload, &request); err != nil {
 				return err
 			}
-			safe = mode == "live" && !pending && status == "needs_attention" &&
+			// A seasonal packaging job for the same binding is not a newer photo choice.
+			packagingBehind := false
+			if pending {
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM catalog_editor_publications
+              WHERE variant_id=$1 AND channel='flowwow' AND execution_mode='live'
+              AND pending_payload->>'packagingOnly'='true' AND pending_payload->>'action'='update'
+              AND pending_payload->>'existingId'=$2 AND pending_payload->>'variantId'=variant_id::text
+              AND pending_payload->>'productId'=payload->>'productId'
+              AND NOT (pending_payload ?| array['price','procurementMeasurements']))`, variantID, offer).Scan(&packagingBehind); err != nil {
+					return err
+				}
+			}
+			safe = mode == "live" && (!pending || packagingBehind) && status == "needs_attention" &&
 				(message == ce.FlowwowUnknownCover || message == ce.FlowwowObservedGalleryMismatch) &&
 				progress.Stage == ce.GalleryConflictStage && !progress.Ambiguous && !progress.ReapplyPayload &&
 				progress.PhotoCount == nil && len(progress.PhotoWrite) == 0 &&
