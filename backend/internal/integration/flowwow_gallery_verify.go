@@ -86,6 +86,9 @@ func flowwowFieldDifferences(item map[string]any, r ce.Request, card *FlowwowPro
 		}
 	}
 	for key, value := range r.Channel.Attributes {
+		if key == "complianceDocumentType" && flowwowDocumentMirror(item["complianceDocuments"], card.Properties[key]) {
+			continue
+		}
 		if value == nil && item[key] == nil && card.Properties[key] != nil {
 			differences = append(differences, key)
 		}

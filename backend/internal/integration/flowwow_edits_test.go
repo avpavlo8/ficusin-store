@@ -60,3 +60,17 @@ func TestFlowwowUniqueGalleryAssignment(t *testing.T) {
 		t.Fatal(baseline)
 	}
 }
+func TestFlowwowEditorReadsOneDocument(t *testing.T) {
+	c := NewMockFlowwowClient()
+	docs := []any{map[string]any{"type": 4, "link": nil}}
+	props := map[string]any{"complianceDocuments": docs, "complianceDocumentType": 4}
+	c.client.Transport.(*flowwowMockTransport).cards["sku"] = FlowwowProduct{OfferID: "sku", ProductID: 44, Type: 1, SubCategoryID: 101, Properties: props}
+	view, err := c.ReadEditorCardByArticle(t.Context(), "flowwow", "sku")
+	if err != nil || view == nil || view.Card.Channel.Attributes["complianceDocumentType"] != nil || view.Card.Channel.Attributes["complianceDocuments"] == nil {
+		t.Fatal(view, err)
+	}
+	r := ce.Request{Channel: ce.Channel{Attributes: map[string]any{"complianceDocumentType": nil}}}
+	if !flowwowFieldsAlreadyMatch(map[string]any{"complianceDocuments": docs}, r, &FlowwowProduct{Properties: props}) {
+		t.Fatal("readback rejected duplicate type")
+	}
+}

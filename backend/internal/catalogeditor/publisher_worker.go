@@ -218,7 +218,11 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if channel == "flowwow" && (progress.WaitingStock || progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery || progress.Stage == FlowwowRetryObservedGallery) && status != "processing" {
 		var current bool
 		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
-   WHERE pub.variant_id=$1 AND pub.channel='flowwow' AND pub.execution_mode=$2 AND pub.pending_payload IS NULL AND l.remote_id=$3 AND l.offer_id=$4)`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID).Scan(&current); e != nil {
+   WHERE pub.variant_id=$1 AND pub.channel='flowwow' AND pub.execution_mode=$2 AND l.remote_id=$3 AND l.offer_id=$4
+    AND (pub.pending_payload IS NULL OR ($5 AND pub.pending_payload->>'packagingOnly'='true'
+     AND pub.pending_payload->>'action'='update' AND pub.pending_payload->>'existingId'=l.offer_id
+     AND pub.pending_payload->>'variantId'=pub.variant_id::text AND pub.pending_payload->>'productId'=pub.payload->>'productId'
+     AND NOT (pub.pending_payload ?| array['price','procurementMeasurements']))))`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID, progress.WaitingStock && progress.Stage == CurrentGalleryCheck).Scan(&current); e != nil {
 			return e
 		}
 		if !current {
