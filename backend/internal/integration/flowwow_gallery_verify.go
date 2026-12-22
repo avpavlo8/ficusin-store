@@ -34,8 +34,10 @@ func (c *FlowwowClient) verifyFlowwowGallery(ctx context.Context, expected []str
 		// A seller may have repeated frames under different CDN keys. A
 		// complete visual match can verify content, never authorize repairs
 		// or become an identity baseline for a future write.
-		if ordered, ok := matcher.flowwowRepeatedFrames(ctx, expected, card.Images); ok {
-			return c.checkFlowwowStorefront(ctx, matcher, ordered, card)
+		if matcher.flowwowFrameSetConfirmed(ctx, expected, card.Images) {
+			// Compare displayed positions with the actual submitted frames,
+			// never with a permutation selected from ambiguous alternatives.
+			return c.checkFlowwowStorefront(ctx, matcher, expected, card)
 		}
 		return flowwowGalleryVerification{issue: err.Error()}
 	}
@@ -74,7 +76,11 @@ func flowwowFieldDifferences(item map[string]any, r ce.Request, card *FlowwowPro
 	var differences []string
 	actual := map[string]any{"offerId": card.OfferID, "productType": card.Type, "subCategoryId": card.SubCategoryID, "price": card.Price,
 		"discount": card.Discount, "stock": card.Stock, "minOrderCount": card.MinOrder, "vat": card.VAT, "name": card.Name, "description": card.Description, "isPostDelivery": card.IsPostDelivery}
+	sameExemption := flowwowExemption(item) && flowwowExemption(card.Properties)
 	for key, value := range item {
+		if sameExemption && (key == "complianceDocuments" || key == "complianceDocumentType") {
+			continue
+		}
 		if key == "images" {
 			continue
 		}
@@ -92,6 +98,9 @@ func flowwowFieldDifferences(item map[string]any, r ce.Request, card *FlowwowPro
 		}
 	}
 	for key, value := range r.Channel.Attributes {
+		if sameExemption && (key == "complianceDocuments" || key == "complianceDocumentType") {
+			continue
+		}
 		if key == "complianceDocumentType" && flowwowDocumentMirror(item["complianceDocuments"], card.Properties[key]) {
 			continue
 		}
@@ -285,57 +294,40 @@ func (c *FlowwowClient) checkFlowwowStorefront(ctx context.Context, matcher *cat
 	return flowwowGalleryVerification{confirmation: "Название, описание, обложка и порядок фотографий подтверждены на витрине Flowwow."}
 }
 
-// Only accept interchangeable copies: both the saved and live frames in
-// each group must be visually identical, with the same multiplicity.
-func (m *catalogPhotoMatcher) flowwowRepeatedFrames(ctx context.Context, want, live []string) ([]string, bool) {
-	if len(want) != len(live) || len(want) < 2 || len(want) > ce.FlowwowGalleryLimit {
-		return nil, false
+// Read-only evidence. A complete one-to-one matching proves that every
+// expected frame arrived even when a square crop and its original match the
+// same two seller copies. Deliberately return no permutation or photo IDs.
+func (m *catalogPhotoMatcher) flowwowFrameSetConfirmed(ctx context.Context, want, live []string) bool {
+	if len(want) != len(live) || len(want) < 2 || len(want) > ce.FlowwowGalleryLimit || !nativeFlowwowGallery(live) {
+		return false
 	}
-	left, right := make([]catalogPhotoSample, len(want)), make([]catalogPhotoSample, len(live))
-	for i := range want {
-		var err error
-		if left[i], err = m.sample(ctx, want[i]); err != nil {
-			return nil, false
+	options := make([]int, len(want))
+	for i, src := range want {
+		a, err := m.sample(ctx, src)
+		if err != nil {
+			return false
 		}
-		if right[i], err = m.sample(ctx, live[i]); err != nil {
-			return nil, false
-		}
-	}
-	used := make([]bool, len(live))
-	order := make([]string, len(want))
-	repeated := false
-	for i, a := range left {
-		var group []int
-		for j, b := range right {
+		for j, url := range live {
+			b, err := m.sample(ctx, url)
+			if err != nil {
+				return false
+			}
 			if a.equivalent(b, false) || a.square != nil && a.square.equivalent(b, false) {
-				group = append(group, j)
+				options[i] |= 1 << j
 			}
-		}
-		if len(group) > 1 {
-			repeated = true
-			for _, j := range group {
-				for _, k := range group {
-					if !right[j].equivalent(right[k], false) {
-						return nil, false
-					}
-				}
-				for _, other := range left {
-					if (other.equivalent(right[j], false) || other.square != nil && other.square.equivalent(right[j], false)) && !a.equivalent(other, false) {
-						return nil, false
-					}
-				}
-			}
-		}
-		for _, j := range group {
-			if !used[j] {
-				order[i] = live[j]
-				used[j] = true
-				break
-			}
-		}
-		if order[i] == "" {
-			return nil, false
 		}
 	}
-	return order, repeated
+	var complete func(int, int) bool
+	complete = func(i, used int) bool {
+		if i == len(options) {
+			return true
+		}
+		for available := options[i] &^ used; available != 0; available &= available - 1 {
+			if complete(i+1, used|(available&-available)) {
+				return true
+			}
+		}
+		return false
+	}
+	return complete(0, 0)
 }

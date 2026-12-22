@@ -256,3 +256,28 @@ func TestFlowwowExplicitGalleryRepair(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowwowCroppedCopyReadbackDoesNotChooseOrder(t *testing.T) {
+	matcher := newCatalogPhotoMatcher(nil)
+	a := "https://content.flowwow-images.com/data/flowers/524x524/01/a.jpg"
+	b := "https://content.flowwow-images.com/data/flowers/524x524/02/b.jpg"
+	square := catalogPhotoSample{width: 64, height: 64, pixels: image.NewRGBA(image.Rect(0, 0, 8, 8))}
+	portrait := catalogPhotoSample{width: 64, height: 96, pixels: image.NewRGBA(image.Rect(0, 0, 8, 8)), square: &square}
+	matcher.cache[a], matcher.cache[b] = square, square
+	matcher.cache["square"], matcher.cache["portrait"] = square, portrait
+	want, live := []string{"square", "portrait"}, []string{a, b}
+	if !matcher.flowwowFrameSetConfirmed(t.Context(), want, live) {
+		t.Fatal("unconfirmed square copy")
+	}
+	if _, err := matcher.flowwowPhotoPermutation(t.Context(), want, live); err == nil {
+		t.Fatal("ambiguous order used for write")
+	}
+	missing := catalogPhotoSample{width: 64, height: 64, pixels: image.NewRGBA(image.Rect(0, 0, 8, 8))}
+	for i := range missing.pixels.Pix {
+		missing.pixels.Pix[i] = 255
+	}
+	matcher.cache[b] = missing
+	if matcher.flowwowFrameSetConfirmed(t.Context(), want, live) {
+		t.Fatal("one seller image used twice")
+	}
+}
