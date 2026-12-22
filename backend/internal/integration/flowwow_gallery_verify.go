@@ -31,6 +31,12 @@ func (c *FlowwowClient) verifyFlowwowGallery(ctx context.Context, expected []str
 	}
 	ordered, err := matcher.flowwowPhotoPermutation(ctx, expected, card.Images)
 	if err != nil {
+		// A seller may have repeated frames under different CDN keys. A
+		// complete visual match can verify content, never authorize repairs
+		// or become an identity baseline for a future write.
+		if ordered, ok := matcher.flowwowRepeatedFrames(ctx, expected, card.Images); ok {
+			return c.checkFlowwowStorefront(ctx, matcher, ordered, card)
+		}
 		return flowwowGalleryVerification{issue: err.Error()}
 	}
 	v := c.checkFlowwowStorefront(ctx, matcher, ordered, card)
@@ -277,4 +283,59 @@ func (c *FlowwowClient) checkFlowwowStorefront(ctx context.Context, matcher *cat
 		return flowwowGalleryVerification{confirmation: "Название, описание и все фотографии подтверждены в Flowwow. Обложка на витрине совпадает."}
 	}
 	return flowwowGalleryVerification{confirmation: "Название, описание, обложка и порядок фотографий подтверждены на витрине Flowwow."}
+}
+
+// Only accept interchangeable copies: both the saved and live frames in
+// each group must be visually identical, with the same multiplicity.
+func (m *catalogPhotoMatcher) flowwowRepeatedFrames(ctx context.Context, want, live []string) ([]string, bool) {
+	if len(want) != len(live) || len(want) < 2 || len(want) > ce.FlowwowGalleryLimit {
+		return nil, false
+	}
+	left, right := make([]catalogPhotoSample, len(want)), make([]catalogPhotoSample, len(live))
+	for i := range want {
+		var err error
+		if left[i], err = m.sample(ctx, want[i]); err != nil {
+			return nil, false
+		}
+		if right[i], err = m.sample(ctx, live[i]); err != nil {
+			return nil, false
+		}
+	}
+	used := make([]bool, len(live))
+	order := make([]string, len(want))
+	repeated := false
+	for i, a := range left {
+		var group []int
+		for j, b := range right {
+			if a.equivalent(b, false) || a.square != nil && a.square.equivalent(b, false) {
+				group = append(group, j)
+			}
+		}
+		if len(group) > 1 {
+			repeated = true
+			for _, j := range group {
+				for _, k := range group {
+					if !right[j].equivalent(right[k], false) {
+						return nil, false
+					}
+				}
+				for _, other := range left {
+					if (other.equivalent(right[j], false) || other.square != nil && other.square.equivalent(right[j], false)) && !a.equivalent(other, false) {
+						return nil, false
+					}
+				}
+			}
+		}
+		for _, j := range group {
+			if !used[j] {
+				order[i] = live[j]
+				used[j] = true
+				break
+			}
+		}
+		if order[i] == "" {
+			return nil, false
+		}
+	}
+	return order, repeated
 }

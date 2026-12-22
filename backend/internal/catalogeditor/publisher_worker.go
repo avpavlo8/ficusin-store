@@ -222,7 +222,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
     AND (pub.pending_payload IS NULL OR ($5 AND pub.pending_payload->>'packagingOnly'='true'
      AND pub.pending_payload->>'action'='update' AND pub.pending_payload->>'existingId'=l.offer_id
      AND pub.pending_payload->>'variantId'=pub.variant_id::text AND pub.pending_payload->>'productId'=pub.payload->>'productId'
-     AND NOT (pub.pending_payload ?| array['price','procurementMeasurements']))))`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID, progress.WaitingStock && progress.Stage == CurrentGalleryCheck).Scan(&current); e != nil {
+     AND NOT (pub.pending_payload ?| array['price','procurementMeasurements']))))`, variant, mode, progress.IDs.ProductID, progress.IDs.OfferID, progress.WaitingStock && progress.Stage == CurrentGalleryCheck || progress.Stage == FlowwowRetryObservedGallery).Scan(&current); e != nil {
 			return e
 		}
 		if !current {
