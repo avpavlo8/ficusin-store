@@ -211,3 +211,27 @@ func normalizeFlowwowDocuments(item map[string]any) {
 		delete(item, "complianceDocumentType")
 	}
 }
+
+// The no-document choice is returned either as type 4 or as a document
+// with an absent, empty, or null link. Never equate a linked certificate.
+func flowwowExemption(values map[string]any) bool {
+	legacy := values["complianceDocumentType"]
+	if flowwowPresent(legacy) && fmt.Sprint(legacy) != "4" {
+		return false
+	}
+	docs := values["complianceDocuments"]
+	if !flowwowPresent(docs) {
+		return fmt.Sprint(legacy) == "4"
+	}
+	raw, err := json.Marshal(docs)
+	var records []map[string]any
+	if err != nil || json.Unmarshal(raw, &records) != nil || len(records) != 1 || fmt.Sprint(records[0]["type"]) != "4" {
+		return false
+	}
+	for k, v := range records[0] {
+		if k != "type" && (k != "link" || flowwowPresent(v)) {
+			return false
+		}
+	}
+	return true
+}

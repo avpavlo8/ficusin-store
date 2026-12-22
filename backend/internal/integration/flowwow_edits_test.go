@@ -74,3 +74,21 @@ func TestFlowwowEditorReadsOneDocument(t *testing.T) {
 		t.Fatal("readback rejected duplicate type")
 	}
 }
+func TestFlowwowExemptionReadback(t *testing.T) {
+	r := ce.Request{Channel: ce.Channel{Attributes: map[string]any{"complianceDocuments": nil, "complianceDocumentType": 4}}}
+	doc := map[string]any{"type": 4, "link": nil}
+	card := &FlowwowProduct{Properties: map[string]any{"complianceDocuments": []any{doc}}}
+	legacy := map[string]any{"complianceDocumentType": 4}
+	if !flowwowFieldsAlreadyMatch(legacy, r, card) {
+		t.Fatal("seller expanded exemption")
+	}
+	if !flowwowFieldsAlreadyMatch(card.Properties, ce.Request{}, &FlowwowProduct{Properties: legacy}) {
+		t.Fatal("seller legacy exemption")
+	}
+	for _, invalid := range []map[string]any{{"type": 4, "link": "https://example.org/cert"}, {"type": 3}, {"type": 4, "number": "123"}} {
+		card.Properties["complianceDocuments"] = []any{invalid}
+		if flowwowFieldsAlreadyMatch(legacy, r, card) {
+			t.Fatal(invalid)
+		}
+	}
+}
