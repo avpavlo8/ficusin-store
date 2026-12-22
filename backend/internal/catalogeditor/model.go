@@ -455,8 +455,9 @@ type Progress struct {
 	// Current database value used only for a readback after the kit was saved.
 	KitReadbackPrice int64 `json:"-"`
 
-	FlowwowSubmittedText *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
-	FlowwowObservedOrder []string              `json:"flowwowObservedOrder,omitempty"`
+	FlowwowSubmittedText  *FlowwowSubmittedText `json:"flowwowSubmittedText,omitempty"`
+	FlowwowConfirmedOrder []string              `json:"flowwowConfirmedOrder,omitempty"`
+	FlowwowObservedOrder  []string              `json:"flowwowObservedOrder,omitempty"`
 
 	WBPhotoCopies           map[string]string  `json:"wbPhotoCopies,omitempty"`
 	WBSubmittedPhotos       []string           `json:"wbSubmittedPhotos,omitempty"`

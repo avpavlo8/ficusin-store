@@ -472,7 +472,10 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 				item["stock"] = stock
 			}
 		} else if r.PackagingOnly {
-			if remote.IsArchived || !remote.IsPostDelivery || len(remote.Images) > 6 {
+			if !remote.IsPostDelivery {
+				return result("done", "synced", "Почтовая доставка Flowwow отключена. Передача габаритов не требуется."), nil
+			}
+			if len(remote.Images) > ce.FlowwowGalleryLimit || len(remote.Images) == 0 {
 				return result("update", "failed", errFlowwowPostalPackaging.Error()), nil
 			}
 			r.Name, r.Description, r.Images = remote.Name, remote.Description, remote.Images
@@ -716,15 +719,16 @@ func (c *FlowwowClient) advance(ctx context.Context, channel string, r ce.Reques
 			}
 			gallery := c.verifyFlowwowGallery(ctx, expected, remote)
 			issue = gallery.issue
+			p.FlowwowConfirmedOrder = gallery.confirmedOrder
 			if gallery.confirmation != "" {
 				confirmation = gallery.confirmation
 			}
 		}
 		if issue != "" {
 			if p.Checks >= 100 {
-				return result("verify", "needs_attention", issue+". Проверьте карточку в кабинете Flowwow."), nil
+				return result("verify", "needs_attention", strings.TrimSuffix(issue, ".")+". Проверьте карточку в кабинете Flowwow."), nil
 			}
-			return result("verify", "queued", issue+". Проверим снова."), nil
+			return result("verify", "queued", strings.TrimSuffix(issue, ".")+". Проверим снова."), nil
 		}
 		return result("done", "synced", confirmation), nil
 	case "done":
@@ -840,6 +844,7 @@ func (c *FlowwowClient) buildFlowwowPayload(ctx context.Context, r ce.Request, o
 	if remote != nil {
 		item["price"], item["discount"] = remote.Price, remote.Discount
 	}
+	normalizeFlowwowDocuments(item)
 	// A GET compares the saved intent with the returned card. Missing
 	// required fields on both sides only block a future replacement.
 	if readOnly && remote != nil {
@@ -853,6 +858,9 @@ func (c *FlowwowClient) buildFlowwowPayload(ctx context.Context, r ce.Request, o
 			}
 		}
 		for field, value := range r.Channel.Attributes {
+			if field == "complianceDocumentType" && flowwowDocumentMirror(item["complianceDocuments"], value) {
+				continue
+			}
 			if !allowed[field] && field != "stock" && field != "images" {
 				item[field] = value
 			}
@@ -862,6 +870,9 @@ func (c *FlowwowClient) buildFlowwowPayload(ctx context.Context, r ce.Request, o
 	if remote != nil {
 		for field, previous := range remote.Properties {
 			if _, sent := item[field]; sent || !flowwowPresent(previous) || allowed[field] {
+				continue
+			}
+			if field == "complianceDocumentType" && flowwowDocumentMirror(item["complianceDocuments"], previous) {
 				continue
 			}
 			// These are returned product metadata, not writable properties.
@@ -970,6 +981,7 @@ func ValidateFlowwowEditorCreation(fields []FlowwowField, r ce.Request) error {
 	if item["isPostDelivery"] == true {
 		applyFlowwowPostalMeasurements(fields, r.Packaging, item)
 	}
+	normalizeFlowwowDocuments(item)
 	return ValidateFlowwowFields(userFields, item)
 }
 

@@ -152,6 +152,9 @@ func (matcher *catalogPhotoMatcher) flowwowPhotoPermutation(ctx context.Context,
 	if len(actual) != len(expected) || len(actual) > ce.FlowwowGalleryLimit {
 		return nil, errors.New("В Flowwow отличается число фотографий. Проверьте галерею.")
 	}
+	if ordered, ok := ce.FlowwowOrderObservedPhotos(expected, actual); ok {
+		return ordered, nil
+	}
 	remote := make([]catalogPhotoSample, len(actual))
 	for j, link := range actual {
 		if !isFlowwowPhotoURL(link) {
@@ -163,30 +166,52 @@ func (matcher *catalogPhotoMatcher) flowwowPhotoPermutation(ctx context.Context,
 			return nil, fmt.Errorf("Не удалось прочитать фото Flowwow №%d", j+1)
 		}
 	}
-	ordered := make([]string, len(expected))
-	used := map[int]bool{}
+	candidates := make([][]int, len(expected))
 	for i, link := range expected {
 		site, err := matcher.sample(ctx, link)
 		if err != nil {
 			return nil, fmt.Errorf("Не удалось прочитать сохранённое фото сайта №%d", i+1)
 		}
-		found := -1
 		for j, other := range remote {
-			if !site.equivalent(other, false) && (site.square == nil || !site.square.equivalent(other, false)) {
-				continue
+			if site.equivalent(other, false) || site.square != nil && site.square.equivalent(other, false) {
+				candidates[i] = append(candidates[i], j)
 			}
-			if found >= 0 || used[j] {
-				return nil, errors.New("Фотографии невозможно сопоставить однозначно. Проверьте галерею.")
-			}
-			found = j
 		}
-		if found < 0 {
-			return nil, fmt.Errorf("В Flowwow не подтверждено фото сайта №%d. Проверьте галерею.", i+1)
+		if len(candidates[i]) == 0 {
+			return nil, fmt.Errorf("Не удалось однозначно подтвердить фото сайта №%d в Flowwow. Проверьте галерею", i+1)
 		}
-		used[found] = true
-		ordered[i] = actual[found]
 	}
-	return ordered, nil
+	return uniqueFlowwowOrder(candidates, actual)
+}
+
+// At most six frames. A local tie can be resolved by another frame that
+// has just one match. Never choose between two complete permutations.
+func uniqueFlowwowOrder(candidates [][]int, actual []string) ([]string, error) {
+	var result []string
+	count := 0
+	order := make([]string, len(actual))
+	var visit func(int, int)
+	visit = func(i, used int) {
+		if count > 1 {
+			return
+		}
+		if i == len(candidates) {
+			count++
+			result = slices.Clone(order)
+			return
+		}
+		for _, j := range candidates[i] {
+			if used&(1<<j) == 0 {
+				order[i] = actual[j]
+				visit(i+1, used|(1<<j))
+			}
+		}
+	}
+	visit(0, 0)
+	if count != 1 {
+		return nil, errors.New("Фотографии невозможно сопоставить однозначно. Проверьте галерею.")
+	}
+	return result, nil
 }
 
 // products/update is a replacement. Build it from the fresh seller response,
@@ -276,14 +301,8 @@ func flowwowGalleryReplacement(raw map[string]any, card FlowwowProduct, schema [
 			if key == "canAdditional" || key == "flowerSize" || !flowwowPresent(value) {
 				continue
 			}
-			if key == "complianceDocumentType" {
-				docs, ok := card.Properties["complianceDocuments"].([]any)
-				if ok && len(docs) == 1 {
-					doc, _ := docs[0].(map[string]any)
-					if reflect.DeepEqual(doc["type"], value) {
-						continue
-					}
-				}
+			if key == "complianceDocumentType" && flowwowDocumentMirror(card.Properties["complianceDocuments"], value) {
+				continue
 			}
 			return nil, errField(key)
 		}
@@ -311,6 +330,7 @@ func flowwowGalleryReplacement(raw map[string]any, card FlowwowProduct, schema [
 	if n, err := strconv.ParseFloat(card.Price, 64); err != nil || n <= 0 {
 		return nil, errField("price")
 	}
+	normalizeFlowwowDocuments(item)
 	item["images"] = card.Images
 	if err := ValidateFlowwowFields(schema, item); err != nil {
 		return nil, err
