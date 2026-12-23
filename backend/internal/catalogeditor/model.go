@@ -439,6 +439,7 @@ type FlowwowSubmittedText struct {
 	Description string `json:"description"`
 }
 
+const SabyKitRecheck = "kit-recheck"
 const SabyKitPriceReadback = "kit-price-readback"
 
 type Progress struct {

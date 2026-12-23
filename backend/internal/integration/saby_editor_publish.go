@@ -28,6 +28,7 @@ type sabyEditorUploadedImage struct {
 	Result json.RawMessage `json:"result"`
 }
 type sabyEditorPublishState struct {
+	KitRejection        string                    `json:"kitRejection,omitempty"`
 	Gallery             *sabyEditorGalleryDelta   `json:"gallery,omitempty"`
 	BasePriceIncluded   bool                      `json:"basePriceIncluded,omitempty"`
 	Created             bool                      `json:"created"`
@@ -304,6 +305,13 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		if err = sabyContentIdentity(card, r, s.IDs); err != nil {
 			return result("needs_attention", err.Error())
 		}
+		if legacyKitGroup(native) && len(r.SabyBundle) > 0 {
+			// Keep the original optimistic lock even across the recheck/save lease boundary.
+			baseline, e := sabyEditorBaselineHash(card, native.PreparedData)
+			if e != nil || baseline != native.PreparedBaseHash || native.Created && string(card.value("IsDraft")) != "true" {
+				return result("needs_attention", "Карточка СБИС изменилась после проверки комплекта.")
+			}
+		}
 		var fields map[string]json.RawMessage
 		var imageIDs []string
 		if r.ProcurementMeasurements {
@@ -315,6 +323,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 				fields["Modifiers"], err = p.bundleFields(ctx, card, r.SabyBundle, r.Action == "update" && !native.Created)
 				if typ, e := sabyEditorNativeInt(card.value("TypeCategory")); err == nil && e == nil && typ == 0 {
 					fields["Type"], err = json.Marshal(sabyKitType)
+					fields["TypeCategory"] = fields["Type"]
 				}
 			}
 			if err != nil {
@@ -377,6 +386,10 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		// image ID. A crash after POST recovers by readback without repeating it.
 		// UI Update finalizes the draft; no invented IsDraft=false is sent.
 		if err = p.Client.sabyEditorWriteRPCOnce(ctx, "Nomenclature.Update", map[string]any{"Id": id, "Data": native.PreparedData, "Option": sabyRecord(map[string]any{})}, nil); err != nil {
+			if len(r.SabyBundle) > 0 && strings.HasPrefix(err.Error(), "Saby RPC ") {
+				native.KitRejection = safeRemoteMessage(err.Error())
+				saveState()
+			}
 			s.Ambiguous = true
 			return result("queued", "Ответ сохранения СБИС не получен. Проверяем фактические данные без повторного создания.")
 		}
@@ -384,6 +397,26 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			return result("queued", "Проверяем новые размеры в названии карточки СБИС.")
 		}
 		return result("queued", "СБИС принял сохранение. Сверяем отправленные данные с карточкой.")
+	}
+	if s.Stage == ce.SabyKitRecheck {
+		s.Stage = "verify"
+		if len(r.SabyBundle) > 0 && legacyKitGroup(native) && native.BasePriceIncluded &&
+			sabyEditorPreparedProblem(native, r, s.IDs.ProductID, p.Client.priceListID) == "" && s.IDs.UUID != "" && s.IDs.OfferID != "" {
+			card, e := p.readSabyEditorPublishCard(ctx, id, true, true)
+			if e != nil {
+				return ce.Result{Progress: s}, e
+			}
+			if e = sabyContentIdentity(card, r, s.IDs); e != nil {
+				return result("needs_attention", e.Error())
+			}
+			if native.Created && string(card.value("IsDraft")) == "true" || !native.Created && r.Action == "update" && string(card.value("TypeCategory")) == "0" {
+				baseline, e := sabyEditorBaselineHash(card, native.PreparedData)
+				if e == nil && baseline == native.PreparedBaseHash {
+					s.Stage, s.Ambiguous = "save", false
+					return result("queued", "СБИС подтвердил исходную карточку без состава. Готовим исправленную группу для той же карточки.")
+				}
+			}
+		}
 	}
 	if s.Stage == "verify" || s.Stage == "verify-main-price" || s.Stage == ce.SabyKitPriceReadback {
 		// Requalify the handoff on every read. Any failed receipt, identity or
@@ -458,6 +491,9 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			err = p.sabyPhotoPositions(ctx, card, r.Images, native.ImageIDs)
 		}
 		if err != nil {
+			if native.KitRejection != "" && len(r.SabyBundle) > 0 {
+				return result("needs_attention", err.Error()+". Ответ СБИС: "+native.KitRejection)
+			}
 			s.Stage = "verify" // Revoke the price-only exception on content drift.
 			if errors.Is(err, errSabyPhotoOrder) && s.Checks < 3 {
 				s.Checks++

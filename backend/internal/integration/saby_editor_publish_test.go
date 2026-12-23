@@ -82,7 +82,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				return
 			}
 			f.reads++
-			if id := req.Params["Id"]; id == float64(229) || id == float64(91) || id == float64(210) || id == float64(193) || id == float64(204) {
+			if id := req.Params["Id"]; id == float64(187) || id == float64(229) || id == float64(91) || id == float64(210) || id == float64(193) || id == float64(204) {
 				reply(native([]string{"Id", "Identifier", "Name", "TypeCategory"}, []any{"Число целое", "UUID", "Строка", "Число целое"}, []any{id, fmt.Sprintf("0f56c2bd-2669-473f-9b94-%012d", int(id.(float64))), "Растение", 0}))
 				return
 			}
@@ -140,7 +140,30 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			for _, raw := range schema {
 				field, _ := raw.(map[string]any)
 				name, _ := field["n"].(string)
+				if name == "Modifiers" {
+					// Model the write schema separately from Read. The server
+					// derives the owning group and composition flags.
+					set := sabyRecordField(data, name).(map[string]any)
+					for i, row := range set["d"].([]any) {
+						record := map[string]any{"s": set["s"], "d": row}
+						if i == 0 {
+							if sabyRecordField(record, "Nomenclature") != nil || sabyRecordField(record, "IsLinked") != true || sabyRecordField(record, "Group@") != true || sabyRecordField(record, "GroupType") != float64(7) {
+								t.Error("invalid new group or self-reference")
+							}
+							setSabyRecordField(record, "Nomenclature", req.Params["Id"])
+							setSabyRecordField(record, "IsLinked", nil)
+						} else {
+							if sabyRecordField(record, "IsKitComposition") != nil || sabyRecordField(record, "Group") != float64(-1) {
+								t.Error("unexpected computed flag or missing group")
+							}
+							setSabyRecordField(record, "IsKitComposition", true)
+						}
+					}
+				}
 				if name == "Type" && sabyRecordField(data, name) == float64(sabyKitType) {
+					if sabyRecordField(data, "TypeCategory") != float64(9) {
+						t.Error("missing kit category")
+					}
 					setSabyRecordField(f.card, "TypeCategory", float64(sabyKitType))
 				}
 				if name == "Description" {
@@ -693,5 +716,79 @@ func TestSabyEditorKitConversionProtectsExistingModifiers(t *testing.T) {
 	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
 	if result.Status != "needs_attention" || f.updates != 0 || f.creates != 0 || f.uploads != 0 {
 		t.Fatalf("unrelated modifiers: %+v", result)
+	}
+}
+
+func TestSabyEditorKitThreeOfOne(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	r := sabyEditorRequestFixture()
+	r.SabyBundle = []ce.SabyBundlePart{{NomenclatureID: 187, Quantity: 3}}
+	r.PriceMinor = 78000
+	got := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if got.Status != "created" || f.creates != 1 || f.updates != 1 {
+		t.Fatalf("%s %s", got.Status, got.Message)
+	}
+	set := sabyRecordField(f.card, "Modifiers").(map[string]any)
+	rows := set["d"].([]any)
+	if len(rows) != 2 {
+		t.Fatal("expected a group and one component")
+	}
+	part := map[string]any{"s": set["s"], "d": rows[1]}
+	if sabyRecordField(part, "BaseQty") != float64(3) || sabyRecordField(part, "Nomenclature") != float64(187) {
+		t.Fatal("wrong quantity or component")
+	}
+}
+
+func TestSabyKitRepairRequiresUnchangedDraft(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		f := newSabyEditorNativeFixture(t)
+		r := sabyEditorRequestFixture()
+		r.SabyBundle = []ce.SabyBundlePart{{NomenclatureID: 187, Quantity: 3}}
+		pub := f.publisher()
+		var s ce.Progress
+		for i := 0; i < 15 && s.Stage != "send-save"; i++ {
+			if s.Stage == "create" {
+				s.CreateAttempted = true
+			}
+			res, err := pub.Advance(t.Context(), "saby", r, s)
+			if err != nil || res.Status != "queued" {
+				t.Fatal(err, res.Message)
+			}
+			s = res.Progress
+		}
+		var n sabyEditorPublishState
+		if s.Stage != "send-save" || json.Unmarshal(s.Native, &n) != nil {
+			t.Fatal("missing prepared update")
+		}
+		var d map[string]any
+		if json.Unmarshal(n.PreparedData, &d) != nil {
+			t.Fatal("bad update")
+		}
+		m := sabyRecordField(d, "Modifiers").(map[string]any)
+		setSabyRecordField(map[string]any{"s": m["s"], "d": m["d"].([]any)[0]}, "Nomenclature", 1101)
+		n.PreparedData, _ = json.Marshal(d)
+		n.PreparedHash = sabyEditorPayloadHash(n.PreparedData)
+		s.Native, _ = json.Marshal(n)
+		s.Stage, s.Ambiguous = "verify", true
+		if changed {
+			setSabyRecordField(f.card, "Name", "Другое название")
+		}
+		first := driveSabyEditorFixture(t, pub, r, s)
+		if first.Status != "needs_attention" || f.updates != 0 {
+			t.Fatal("automatic replay")
+		}
+		s = first.Progress
+		s.Stage = ce.SabyKitRecheck
+		got := driveSabyEditorFixture(t, pub, r, s)
+		if f.creates != 1 || f.uploads != 2 {
+			t.Fatal("duplicate draft or uploads")
+		}
+		if changed {
+			if got.Status != "needs_attention" || f.updates != 0 {
+				t.Fatal("overwrote changed draft")
+			}
+		} else if got.Status != "created" || f.updates != 1 {
+			t.Fatal(got.Status, got.Message)
+		}
 	}
 }

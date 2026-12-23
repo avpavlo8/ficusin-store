@@ -320,6 +320,17 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	if channel == "saby" && mode == "live" && mode == r.editorPublicationMode && progress.Stage == "verify" {
 		progress.CheckSitePhotos = nil
 		var request ce.Request
+		if !pending && status == "needs_attention" && ce.DecodePublicationRequest("saby", payload, &request) == nil &&
+			request.ProductID == productID && request.VariantID == variantID && len(request.SabyBundle) > 0 {
+			parts, err := snapshotSabyBundle(ctx, tx, variantID, mode)
+			if err != nil {
+				return err
+			}
+			if slices.Equal(parts, request.SabyBundle) {
+				progress.Stage = ce.SabyKitRecheck
+			}
+		}
+		request = ce.Request{}
 		if ce.DecodePublicationRequest("saby", payload, &request) == nil && request.ProductID == productID && request.VariantID == variantID && len(request.Images) > 1 {
 			images, err := editorSitePhotos(ctx, tx, productID, variantID, r.editorSiteURL, 0)
 			if err != nil {
@@ -374,7 +385,7 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 // Caller holds the publication row lock. Preserve native receipts and unknown
 // write boundaries, including a newer payload waiting behind this operation.
 func resumeEditorPublication(ctx context.Context, tx pgx.Tx, variantID int64, channel, status string, progress ce.Progress, payload []byte) error {
-	if channel == "saby" && status == "needs_attention" && (progress.Stage == "send-save" || progress.Stage == "saby-check-media") {
+	if channel == "saby" && status == "needs_attention" && (progress.Stage == "send-save" || progress.Stage == "saby-check-media" || progress.Stage == ce.SabyKitRecheck) {
 		// This step can write to the saved card. A retry must still own that
 		// destination, even when a newer edit is already waiting behind it.
 		var linked bool
