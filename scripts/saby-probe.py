@@ -93,4 +93,8 @@ for pl in read("Marketplace.PriceList",{})[:2]:
     for row in rows:
         m=row.get("Marketplace") or {}
         if "суккулент" not in str(m.get("Code")).lower(): continue
-        print("DETAIL",[(k,str(v)==str(int(v)) if isinstance(v,int) else type(v).__name__) for k,v in row.items() if k in ["Nomenclature","Id"]],m.get("SKU")==m.get("MarketplaceExternalId"),row["PriceListHierarchy"].keys(),[k for k in m.get("CharacteristicMatch",[{}])[0].keys() if k in ("Id","Nomenclature","PartyCode","PricePosition")],row.get("Id")==row.get("Nomenclature"))
+        print("DETAIL",pl["Type"] in (20,24),m["MarketplaceId"]==pl["Type"],str(m["SKU"]) in str(m.get("Url")),list(m.get("CharacteristicMatch",[{}])[0].keys()),[type(v).__name__ for v in row["PriceListHierarchy"]["d"]])
+        call={"jsonrpc":"2.0","protocol":6,"id":1,"method":"NomenclatureMarketplace.Read","params":{"Id":row["Id"]}}
+        res=request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))
+        rs=res.get("result") or {}
+        print("DETAIL",res.get("error",{}).get("code"),[i["n"] for i in rs.get("s",[]) if re.search("Nom|Id|Link|Prod|Пози|Номен",i["n"])])
