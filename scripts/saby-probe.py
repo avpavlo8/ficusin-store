@@ -75,25 +75,15 @@ token = request_json(
 if not token:
     raise SystemExit("СБИС не вернул токен")
 
-def rec(**fields):
-    return {"_type":"record","s":[{"n":k,"t":{int:"Число целое",bool:"Логическое",str:"Строка",list:{"n":"Массив","t":"Число целое"}}[type(v)]} for k,v in fields.items()],"d":list(fields.values())}
-def read(method,fields,extra=[]):
-    params={"Фильтр":rec(**fields),"Сортировка":None,"Навигация":rec(ЕстьЕще=True,Страница=0,РазмерСтраницы=100),"ДопПоля":extra}
-    call={"jsonrpc":"2.0","protocol":6,"id":1,"method":method,"params":params}
-    res=request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))
-    if "error" in res:
-        print("SCHEMA",method,"error",res["error"].get("code"))
-        return []
-    rs=res["result"]
-    fields=[i["n"] for i in rs["s"]]
-    print("SCHEMA",method,len(rs["d"]),fields)
-    if "Marketplace" in fields:
-        print("HIER",[(v.get("f"),[i["n"] for i in v["s"]]) for r in rs["d"] for v in r if isinstance(v,dict) and v.get("s") and any(i["n"]=="NomenclatureId" for i in v["s"])][:1])
-    return [dict(zip(fields,row)) for row in rs["d"]]
-for pl in read("Marketplace.PriceList",{})[:2]:
-    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="растение",GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
-    for row in rows:
-        m=row.get("Marketplace") or {}
-        if m and not m.get("LinkedNomenclature"):
-            print("DETAIL",m.get("LinkedNomenclature") is False,m.get("LinkedNomenclature") is None, bool(m.get("SKU")),row["IsFolder"] is None, bool(row["PriceListHierarchy"]["d"][0]),row.get("CharacteristicPartyCode") is None)
-            break
+def search(term):
+    q=urllib.parse.urlencode(dict(pointId=os.environ["SABY_POINT_ID"],searchString=term,pageSize=100,page=0,withBarcode="true"))
+    rs=request_json(urllib.request.Request("https://api.sbis.ru/retail/v2/nomenclature/list?"+q,headers={"X-SBISAccessToken":token}))
+    print("DETAIL",list(rs.keys()))
+    return rs.get("nomenclatures",rs.get("items",[]))
+rows=search("молочай")
+print("DETAIL",len(rows))
+for item in rows:
+    if "беложил" in item.get("name","").lower() and item.get("code"):
+        a=search(item["code"])
+        print("DETAIL",len(a),len([x for x in a if x.get("id")==item["id"] and x.get("code")==item["code"]]),list(item.keys()))
+        break
