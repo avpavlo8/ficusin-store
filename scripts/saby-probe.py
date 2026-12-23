@@ -91,7 +91,7 @@ def read(method,fields,extra=[]):
         print("HIER",[(v.get("f"),[i["n"] for i in v["s"]]) for r in rs["d"] for v in r if isinstance(v,dict) and v.get("s") and any(i["n"]=="NomenclatureId" for i in v["s"])][:1])
     return [dict(zip(fields,row)) for row in rs["d"]]
 for pl in read("Marketplace.PriceList",{})[:2]:
-    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="а",MarketplaceCardState=4,GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
+    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="растение",GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
     for row in rows:
         m=row.get("Marketplace") or {}
         if m and not m.get("LinkedNomenclature"):
