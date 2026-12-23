@@ -38,3 +38,5 @@ func ValidateSabyMetadata(identity SabyIdentity, metadata SabyMetadata) error {
 	}
 	return nil
 }
+
+var ErrAmbiguousSabyCode = errors.New("найдено несколько товаров с этим кодом СБИС")

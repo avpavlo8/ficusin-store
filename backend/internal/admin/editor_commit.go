@@ -92,6 +92,10 @@ func (r *PostgresRepository) ReadEditorReceipt(ctx context.Context, actor Actor,
 }
 
 func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id int64, in EditorCommit) (EditorCommitResult, error) {
+	return r.commitEditorWithCodes(ctx, actor, id, in, nil)
+}
+
+func (r *PostgresRepository) commitEditorWithCodes(ctx context.Context, actor Actor, id int64, in EditorCommit, hits []editorSabyHit) (EditorCommitResult, error) {
 	var result EditorCommitResult
 	if in.Config != nil && !Can(actor.Role, PermissionProductsManage) {
 		return result, ErrForbidden
@@ -141,12 +145,24 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	if revision != *in.Base {
 		return result, ErrEditorConflict
 	}
+	original := in
 	in, err = workingEditorCommit(ctx, tx, id, in)
 	if err != nil {
 		return result, err
 	}
 	if err = ValidateProductUpdate(actor, in.Product); err != nil {
 		return result, editorStage("product_validation", err)
+	}
+	if hits == nil {
+		fresh, e := r.refreshEditorCodes(ctx, tx, in.Config)
+		if e != nil {
+			return EditorCommitResult{}, e
+		}
+		if len(fresh) > 0 {
+			return r.commitEditorWithCodes(ctx, actor, id, original, fresh)
+		}
+	} else if err = applyEditorCodes(ctx, tx, hits); err != nil {
+		return EditorCommitResult{}, err
 	}
 	confirmedPrices, err := r.confirmedEditorPrices(ctx, tx, actor, id, revision, in)
 	if err != nil {
