@@ -102,7 +102,7 @@ func (c *SabyClient) readSabyEditorNativeCard(ctx context.Context, id int64, kit
 	}
 	fields := sabyEditorCardFields()
 	if len(kit) > 0 && kit[0] {
-		fields = append(fields, "Modifiers", "TypeCategory")
+		fields = append(fields, "Modifiers", "TypeCategory", "Type")
 	}
 	option := sabyRecord(map[string]any{})
 	if c.priceListID > 0 {

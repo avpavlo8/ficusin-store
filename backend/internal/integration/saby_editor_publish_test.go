@@ -82,7 +82,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				return
 			}
 			f.reads++
-			if id := req.Params["Id"]; id == float64(229) || id == float64(91) {
+			if id := req.Params["Id"]; id == float64(229) || id == float64(91) || id == float64(210) || id == float64(193) || id == float64(204) {
 				reply(native([]string{"Id", "Identifier", "Name", "TypeCategory"}, []any{"Число целое", "UUID", "Строка", "Число целое"}, []any{id, fmt.Sprintf("0f56c2bd-2669-473f-9b94-%012d", int(id.(float64))), "Растение", 0}))
 				return
 			}
@@ -115,15 +115,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 				if typ != float64(9) {
 					t.Error("unexpected kit type")
 				}
-				names := []string{"@Modifier", "Group@", "GroupType", "Group", "Type", "Label", "OrdinalNumber", "Nomenclature", "ParentNomenclature", "BaseNomenclature", "BaseNomenclatureUUID", "IsLinked", "BaseQty", "Nom", "ComposionModifier", "IsKitComposition"}
-				types := make([]any, len(names))
-				for i := range types {
-					types[i] = "Строка"
-				}
-				modifiers := native(names, types, []any{})
-				modifiers["_type"] = "recordset"
-				f.card["s"] = append(f.card["s"].([]any), map[string]any{"n": "Modifiers", "t": "Выборка"}, map[string]any{"n": "TypeCategory", "t": "Число целое"})
-				f.card["d"] = append(f.card["d"].([]any), modifiers, typ)
+				addKitSchema(f, typ)
 			}
 			setSabyRecordField(f.card, "Name", sabyRecordField(data, "Name"))
 			setSabyRecordField(f.card, "IsDraft", true)
@@ -148,6 +140,9 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			for _, raw := range schema {
 				field, _ := raw.(map[string]any)
 				name, _ := field["n"].(string)
+				if name == "Type" && sabyRecordField(data, name) == float64(sabyKitType) {
+					setSabyRecordField(f.card, "TypeCategory", float64(sabyKitType))
+				}
 				if name == "Description" {
 					f.wroteDescription = true
 				}
@@ -651,5 +646,52 @@ func TestSabyKitPriceMismatchHandsOffAfterContentAndAcceptsCurrentPrice(t *testi
 	done := driveSabyEditorFixture(t, f.publisher(), r, check)
 	if done.Status != "created" || f.creates != 1 || f.updates != 2 {
 		t.Fatalf("card replay or stale-price check: %+v", done)
+	}
+}
+
+func addKitSchema(f *sabyEditorNativeFixture, typ any) {
+	names := []string{"@Modifier", "Group@", "GroupType", "Group", "Type", "Label", "OrdinalNumber", "Nomenclature", "ParentNomenclature", "BaseNomenclature", "BaseNomenclatureUUID", "IsLinked", "BaseQty", "Nom", "ComposionModifier", "IsKitComposition"}
+	schema := []any{}
+	for _, n := range names {
+		schema = append(schema, map[string]any{"n": n, "t": "Строка"})
+	}
+	modifiers := map[string]any{"s": schema, "d": []any{}}
+	modifiers["_type"] = "recordset"
+	f.card["s"] = append(f.card["s"].([]any), map[string]any{"n": "Modifiers", "t": "Выборка"}, map[string]any{"n": "TypeCategory", "t": "Число целое"})
+	f.card["d"] = append(f.card["d"].([]any), modifiers, typ)
+}
+
+func TestSabyEditorExistingCardBecomesKit(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	r := sabyEditorRequestFixture()
+	addKitSchema(f, float64(0))
+	f.card["s"] = append(f.card["s"].([]any), map[string]any{"n": "Type", "t": "Число целое"})
+	f.card["d"] = append(f.card["d"].([]any), float64(1))
+	r.Action, r.SabyID = "update", "1101"
+	r.PriceMinor = 148500
+	r.SabyBundle = []ce.SabyBundlePart{{NomenclatureID: 210, Quantity: 1}, {NomenclatureID: 193, Quantity: 1}, {NomenclatureID: 204, Quantity: 1}}
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "synced" || f.creates != 0 || f.updates != 1 {
+		t.Fatalf("kit conversion: %+v", result)
+	}
+	rows := sabyRecordField(f.card, "Modifiers").(map[string]any)
+	if len(rows["d"].([]any)) != 4 {
+		t.Fatal("expected one group and three plants")
+	}
+}
+
+func TestSabyEditorKitConversionProtectsExistingModifiers(t *testing.T) {
+	f := newSabyEditorNativeFixture(t)
+	addKitSchema(f, float64(0))
+	f.card["s"] = append(f.card["s"].([]any), map[string]any{"n": "Type", "t": "Число целое"})
+	f.card["d"] = append(f.card["d"].([]any), float64(1))
+	set := sabyRecordField(f.card, "Modifiers").(map[string]any)
+	set["d"] = []any{make([]any, len(set["s"].([]any)))}
+	r := sabyEditorRequestFixture()
+	r.Action, r.SabyID = "update", "1101"
+	r.SabyBundle = []ce.SabyBundlePart{{NomenclatureID: 210, Quantity: 1}}
+	result := driveSabyEditorFixture(t, f.publisher(), r, ce.Progress{})
+	if result.Status != "needs_attention" || f.updates != 0 || f.creates != 0 || f.uploads != 0 {
+		t.Fatalf("unrelated modifiers: %+v", result)
 	}
 }

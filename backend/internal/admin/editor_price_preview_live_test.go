@@ -520,6 +520,56 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		must(repo.checkMarketplacePrice(ctx, v, "ozon", &MarketplacePriceObservation{}))
 		assertOzonJobs(1)
 	})
+	t.Run("convert existing inactive variant into a three plant kit with linked WB", func(t *testing.T) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := repo.CreateProduct(ctx, actor, ProductCreate{Name: "Kit " + tag, PriceMinor: 165000, CatalogSection: "plants"})
+		must(err)
+		items, err := repo.ListProductVariants(ctx, p.ID)
+		must(err)
+		kit := items[0].ID
+		exec("UPDATE product_variants SET is_active=0 WHERE id=$1", kit)
+		exec("INSERT INTO catalog_editor_remote_links(variant_id,channel,execution_mode,remote_id,offer_id) VALUES($1,'wb','mock',$2,$2)", kit, tag)
+		exec("INSERT INTO variant_attribute_values(variant_id,attribute_id,value) SELECT $1,attribute_id,value FROM variant_attribute_values WHERE variant_id=$2 ON CONFLICT DO NOTHING", kit, v)
+		bundle := &VariantBundle{Discount: 10}
+		exec("DELETE FROM inventory WHERE variant_id=$1", kit)
+		exec("INSERT INTO warehouses(saby_id,name,city,address,is_active) VALUES('saby-ryazan-main','Main','Ryazan','Test',1) ON CONFLICT(saby_id) DO UPDATE SET is_active=1")
+		for i, qty := range []int{40, 30, 43} {
+			var sku string
+			var partID int64
+			ref := fmt.Sprint(kit*10 + int64(i))
+			exec("INSERT INTO saby_nomenclature(saby_id,name,balance) VALUES($1,'Plant',$2)", ref, qty)
+			must(pool.QueryRow(ctx, `WITH part AS (INSERT INTO products(name,slug,saby_fields) VALUES('Plant',$1,ARRAY['stock']) RETURNING id)
+				INSERT INTO product_variants(product_id,label,base_price_minor,saby_id) SELECT id,'D10',55000,$2 FROM part RETURNING id,sku`, tag+ref, ref).Scan(&partID, &sku))
+			exec("INSERT INTO inventory(variant_id,warehouse_id,available_qty) SELECT $1,id,$2 FROM warehouses WHERE saby_id='saby-ryazan-main'", partID, qty)
+			bundle.Parts = append(bundle.Parts, BundlePart{SKU: sku, Quantity: 1})
+		}
+		retail := int64(148500)
+		preview, err := repo.PreviewEditorPrices(ctx, actor, p.ID, []RetailPriceChange{{VariantID: kit, SitePriceMinor: retail}})
+		must(err)
+		if len(preview.Prices) != 1 {
+			t.Fatalf("missing linked price: %+v", preview)
+		}
+		var rev int64
+		var saveID string
+		must(pool.QueryRow(ctx, "SELECT editor_revision,gen_random_uuid()::text FROM products WHERE id=$1", p.ID).Scan(&rev, &saveID))
+		result, err := repo.CommitEditor(ctx, actor, p.ID, EditorCommit{Base: &rev, SaveID: saveID, PriceApproval: preview.Fingerprint, Product: ProductUpdate{Variants: []VariantEdit{{ID: kit, PriceMinor: &retail}}}, Bundles: map[int64]*VariantBundle{kit: bundle}})
+		must(err)
+		items, err = repo.ListProductVariants(ctx, p.ID)
+		must(err)
+		if len(items) != 1 || items[0].Stock != 30 || items[0].Active {
+			t.Fatalf("expected 30 kits without enabling sales: %+v", items)
+		}
+		var price, parts, jobs int64
+		must(pool.QueryRow(ctx, `SELECT base_price_minor,(SELECT count(*) FROM variant_bundle_parts WHERE bundle_id=$1),(SELECT count(*) FROM catalog_editor_price_publications WHERE variant_id=$1 AND approved_at IS NOT NULL) FROM product_variants WHERE id=$1`, kit).Scan(&price, &parts, &jobs))
+		if price != retail || parts != 3 || jobs != 0 || !strings.Contains(strings.Join(result.Warnings, " "), "Wildberries") {
+			t.Fatalf("price=%d parts=%d jobs=%d warnings=%v", price, parts, jobs, result.Warnings)
+		}
+	})
 }
 
 func TestOptionalWBChecksShareBudgetAndWarning(t *testing.T) {

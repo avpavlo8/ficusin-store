@@ -281,8 +281,22 @@ func (r *PostgresRepository) CommitEditor(ctx context.Context, actor Actor, id i
 	if result.Warnings, err = r.enqueueEditorSaveSync(ctx, tx, actor, id, in.Config); err != nil {
 		return result, editorStage("marketplace_sync", err)
 	}
-	if err = r.queueEditorPrices(ctx, tx, actor, id, confirmedPrices); err != nil {
-		return result, editorStage("price_queue", err)
+	// Preview precedes the variant and channel edits. Respect the final policy
+	// without rolling back site content or the independent Saby publication.
+	for _, f := range confirmedPrices {
+		if f.Automatic && !f.DeferredRead && !f.UnavailableWB {
+			var enabled bool
+			if err = tx.QueryRow(ctx, "SELECT marketplace_price_auto_enabled($1,$2)", f.VariantID, f.Channel).Scan(&enabled); err != nil {
+				return result, err
+			}
+			if !enabled {
+				result.Warnings = append(result.Warnings, sellerPriceChannelName(f.Channel)+": автообновление цены отключено для варианта. Цена не отправлена.")
+				continue
+			}
+		}
+		if err = r.queueEditorPrices(ctx, tx, actor, id, []frozenSellerPrice{f}); err != nil {
+			return result, editorStage("price_queue", err)
+		}
 	}
 	// Recalculate after changes to packaging, marketplace links or automatic mode too.
 	if _, err = tx.Exec(ctx, `UPDATE marketplace_price_checks SET due_at='-infinity' WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1 AND archived_at IS NULL)`, id); err != nil {

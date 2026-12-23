@@ -154,7 +154,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			return ce.Result{Progress: s}, err
 		}
 		if len(r.SabyBundle) > 0 {
-			if _, e := parseBundle(card); e != nil {
+			if _, e := parseBundle(card, r.Action == "update" && !native.Created); e != nil {
 				return result("needs_attention", e.Error())
 			}
 		}
@@ -312,7 +312,10 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 		} else {
 			fields, imageIDs, err = p.buildSabyEditorFields(card, r, native)
 			if err == nil && len(r.SabyBundle) > 0 {
-				fields["Modifiers"], err = p.bundleFields(ctx, card, r.SabyBundle)
+				fields["Modifiers"], err = p.bundleFields(ctx, card, r.SabyBundle, r.Action == "update" && !native.Created)
+				if typ, e := sabyEditorNativeInt(card.value("TypeCategory")); err == nil && e == nil && typ == 0 {
+					fields["Type"], err = json.Marshal(sabyKitType)
+				}
 			}
 			if err != nil {
 				return ce.Result{Progress: s}, err
@@ -711,7 +714,14 @@ func sabyEditorBaselineHash(card *sabyEditorNativeRecord, prepared json.RawMessa
 		return "", err
 	}
 	semantic := map[string]any{}
-	for _, name := range []string{"Name", "NameBase", "Category", "Folder", "Description"} {
+	if owned.value("Type") != nil {
+		category, e := sabyEditorNativeInt(card.value("TypeCategory"))
+		if e != nil {
+			return "", e
+		}
+		semantic["TypeCategory"] = category
+	}
+	for _, name := range []string{"Name", "NameBase", "Category", "Folder", "Description", "Type"} {
 		if _, ok := owned.fields[name]; !ok {
 			continue
 		}
