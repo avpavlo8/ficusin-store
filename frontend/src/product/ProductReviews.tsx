@@ -1,3 +1,4 @@
+import { track } from "../lib/analytics";
 import { useEffect, useMemo, useState } from "react";
 import type { ProductReview } from "./types";
 import { stars } from "./types";
@@ -47,6 +48,7 @@ export function ReviewComposer({
   );
   useEffect(() => {
     if (!open) return;
+    track("review_open", { productCode: slug });
     const key = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
@@ -56,7 +58,7 @@ export function ReviewComposer({
       document.removeEventListener("keydown", key);
       document.body.classList.remove("modal-open");
     };
-  }, [open, setOpen]);
+  }, [open, setOpen, slug]);
   const addMedia = (files: FileList | null) => {
     const accepted = Array.from(files || []).filter((file) =>
       ["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"].includes(file.type),
@@ -94,6 +96,7 @@ export function ReviewComposer({
       setMedia([]);
       setOpen(false);
       setSubmitted(true);
+      track("review_submit", { productCode: slug });
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Не удалось отправить отзыв");
     } finally {

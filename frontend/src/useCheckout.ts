@@ -400,7 +400,6 @@ export function useCheckout({
             track("payment_redirect", {
               value: subtotal,
               quantity: cartCount,
-              properties: { orderNumber: data.orderNumber },
             });
             window.location.assign(result.confirmationUrl);
             return;
@@ -414,7 +413,6 @@ export function useCheckout({
         value: total,
         quantity: cartCount,
         properties: {
-          message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
           delivery,
           paymentMethod,
         },

@@ -19,6 +19,7 @@ const MaxBatch = 25
 var ErrInvalid = errors.New("invalid analytics event")
 
 var publicEvents = map[string]bool{
+	"review_open": true, "review_submit": true,
 	"page_view": true, "view_item_list": true, "select_item": true,
 	"search": true, "filter": true, "view_item": true,
 	"add_to_cart": true, "remove_from_cart": true, "view_cart": true,

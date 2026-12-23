@@ -282,8 +282,9 @@ func applyRouteMeta(base, path string, shell []byte, meta routeMeta, structured 
 	head.WriteString(`<meta property="og:title" content="` + html.EscapeString(meta.Title) + `">` + "\n")
 	head.WriteString(`<meta property="og:description" content="` + html.EscapeString(meta.Description) + `">` + "\n")
 	head.WriteString(`<meta property="og:url" content="` + html.EscapeString(base+path) + `">` + "\n")
-	writeShareImage(&head, base, image)
+	writeShareImage(&head, base, image, meta.Title)
 	if path == "/" && structured == nil {
+		head.WriteString(`<link rel="preload" as="image" fetchpriority="high" href="/assets/redesign/home-hero-4k.webp">` + "\n")
 		structured = map[string]any{"@context": "https://schema.org", "@graph": []any{
 			map[string]any{"@type": "Store", "@id": base + "/#organization", "name": "Фикусин", "url": base, "telephone": "+79156151100", "logo": base + brandLogoPath, "image": base + "/assets/redesign/home-hero-4k.webp", "address": map[string]any{"@type": "PostalAddress", "streetAddress": "ул. Новосёлов, 40А", "addressLocality": "Рязань", "addressCountry": "RU"}, "openingHoursSpecification": []any{map[string]any{"@type": "OpeningHoursSpecification", "dayOfWeek": []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}, "opens": "08:00", "closes": "20:00"}}, "sameAs": []string{"https://t.me/ficusin62"}},
 			map[string]any{"@type": "WebSite", "@id": base + "/#website", "name": "Фикусин", "url": base, "publisher": map[string]any{"@id": base + "/#organization"}, "inLanguage": "ru-RU"},
@@ -367,12 +368,16 @@ func withLandingMeta(ctx context.Context, logger *slog.Logger, repository sitema
 	return applyRouteMeta(base, path, shell, meta, structured, image), http.StatusOK
 }
 
-func writeShareImage(head *strings.Builder, base, image string) {
+func writeShareImage(head *strings.Builder, base, image, alt string) {
+	head.WriteString(`<meta property="og:locale" content="ru_RU"><meta property="og:site_name" content="Фикусин">` + "\n")
 	fallback := image == ""
 	if fallback {
 		image = base + brandShareImagePath
 	}
 	head.WriteString(`<meta property="og:image" content="` + html.EscapeString(image) + `">` + "\n")
+	if !fallback && alt != "" {
+		head.WriteString(`<meta property="og:image:alt" content="` + html.EscapeString(alt) + `">` + "\n")
+	}
 	if fallback {
 		head.WriteString(`<meta property="og:image:width" content="1200">` + "\n")
 		head.WriteString(`<meta property="og:image:height" content="630">` + "\n")
@@ -481,6 +486,19 @@ func withSearchVerification(shell []byte, yandex, google string) []byte {
 	return bytes.Replace(shell, []byte("</head>"), []byte(head.String()+"</head>"), 1)
 }
 
+// Match the gallery order in ProductPage, including a shared cover before the selected size.
+func firstGalleryPhoto(base string, detail catalog.ProductDetail) string {
+	images := detail.Images
+	if len(detail.Variants) > 0 && len(detail.Variants[0].Images) > 0 {
+		images = detail.Variants[0].Images
+	}
+	photo := productMetaImage(base, append([]string{detail.Cover}, images...))
+	if strings.HasPrefix(photo, "https://") {
+		return photo
+	}
+	return ""
+}
+
 func withProductMeta(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -565,6 +583,21 @@ func withProductMeta(
 	if detail.ReviewsCount > 0 {
 		structured["aggregateRating"] = map[string]any{"@type": "AggregateRating", "ratingValue": detail.Rating, "reviewCount": detail.ReviewsCount, "bestRating": 5, "worstRating": 1}
 	}
+	// Only published reviews from the public product detail may be described here.
+	var reviews []map[string]any
+	for _, r := range detail.Reviews {
+		if r.Rating < 1 || r.Rating > 5 || strings.TrimSpace(r.Author) == "" || strings.TrimSpace(r.Text) == "" {
+			continue
+		}
+		review := map[string]any{"@type": "Review", "author": map[string]any{"@type": "Person", "name": r.Author}, "reviewBody": r.Text, "reviewRating": map[string]any{"@type": "Rating", "ratingValue": r.Rating}}
+		if r.Date != "" {
+			review["datePublished"] = r.Date
+		}
+		reviews = append(reviews, review)
+	}
+	if len(reviews) > 0 {
+		structured["review"] = reviews
+	}
 	if len(detail.Passport.FAQ) > 0 {
 		questions := make([]map[string]any, 0, len(detail.Passport.FAQ))
 		for _, item := range detail.Passport.FAQ {
@@ -590,7 +623,10 @@ func withProductMeta(
 	head.WriteString(`<meta property="og:title" content="` + html.EscapeString(title) + "\">\n")
 	head.WriteString(`<meta property="og:description" content="` + html.EscapeString(description) + "\">\n")
 	head.WriteString(`<meta property="og:url" content="` + html.EscapeString(base+canonicalPath) + "\">\n")
-	writeShareImage(&head, base, image)
+	writeShareImage(&head, base, image, detail.Name)
+	if photo := firstGalleryPhoto(base, detail); photo != "" {
+		head.WriteString(`<link rel="preload" as="image" fetchpriority="high" href="` + html.EscapeString(photo) + `">` + "\n")
+	}
 	if encoded != nil {
 		head.WriteString(`<script type="application/ld+json">` + string(encoded) + "</script>\n")
 	}

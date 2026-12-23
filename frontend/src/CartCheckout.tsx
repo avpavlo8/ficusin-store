@@ -863,10 +863,10 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     setDelivery(item.id);
                     setDeliveryAnimationId((current) => current + 1);
                     if (!selected)
-                      track("add_shipping_info", {
+                      track("checkout_step", {
                         value: total,
                         quantity: cartCount,
-                        properties: { delivery: item.id },
+                        properties: { step: "shipping", delivery: item.id },
                       });
                   };
                   return (
@@ -1122,10 +1122,10 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                           checked={paymentMethod === option.id}
                           onChange={() => {
                             setPaymentMethod(option.id);
-                            track("add_payment_info", {
+                            track("checkout_step", {
                               value: total,
                               quantity: cartCount,
-                              properties: { paymentMethod: option.id },
+                              properties: { step: "payment", paymentMethod: option.id },
                             });
                           }}
                         />

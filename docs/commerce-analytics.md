@@ -5,7 +5,9 @@ Raw browser events and order attribution are stored in PostgreSQL. Confirmed
 events and unpaid order creation are not revenue. Yandex Metrika remains an
 optional acquisition and session-replay adapter.
 
-The Metrika script stays in the head. Its no-script pixel is served in the body so HTML parsers can read all verification tags in the head.
+The storefront loads Metrika only after analytics consent. There is no
+no-script tracking pixel. Early goals after consent wait in memory for both
+the loader and counter configuration. Withdrawal discards pending events.
 
 ## Identity and attribution
 
@@ -70,7 +72,13 @@ Manual exact-match goals cover `view_item_list`, `select_item`, `search`,
 `begin_checkout`, `add_shipping_info`, `add_payment_info`, `checkout_error`,
 and `payment_redirect`. The goal named "Сайт: заказ создан" uses
 `add_shipping_info`: the current checkout emits it only after the server has
-successfully created the order, not when delivery is merely selected.
+successfully created the order. Delivery and payment selection use
+`checkout_step` with `step=shipping` or `step=payment`. Historical data
+before this fix can include selection clicks in the order creation goals.
+
+The internal events `review_open` and `review_submit` record the product
+when the review form opens and when the server accepts a submission.
+They carry no review text, files or rating. Submission does not imply publication.
 
 `paid_order` is a separate browser goal with RUB revenue, sent from the payment
 result page only after its authenticated order response passes the existing

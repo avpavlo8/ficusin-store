@@ -116,7 +116,7 @@ export function ProductGallery({
           src={image}
           alt={index === active ? name : ""}
           aria-hidden={index !== active}
-          fetchPriority={index === 0 ? "high" : "auto"}
+          fetchPriority={index === active ? "high" : "low"}
           decoding="async"
           draggable={false}
         />

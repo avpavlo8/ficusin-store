@@ -306,3 +306,18 @@ test("@desktop @phone оферта и согласие подтверждают�
  await expect(page.getByText("Это согласие не является согласием на рекламную рассылку.",{exact:false})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+test("@desktop выбор доставки не означает создание заказа", async ({ page }) => {
+  await mockApi(page, undefined, { firstCookieVisit: true });
+  await page.addInitScript(() => localStorage.setItem("ficusin-analytics-choice-v1", "yes"));
+  const events: string[] = [];
+  await page.route("**/api/v1/analytics/events", route => {
+    for (const event of route.request().postDataJSON().events) events.push(event.name);
+    return route.fulfill({ json: {} });
+  });
+  await openDeliveryStep(page);
+  await page.locator('.checkout-delivery-section input[value="pickup"]').check();
+  await expect.poll(() => events).toContain("checkout_step");
+  expect(events).not.toContain("add_shipping_info");
+  expect(events).not.toContain("add_payment_info");
+});
