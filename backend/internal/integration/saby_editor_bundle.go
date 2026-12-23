@@ -20,10 +20,11 @@ type sabyBundleRows struct {
 	children map[int64]int
 }
 
-func parseBundle(card *sabyEditorNativeRecord) (sabyBundleRows, error) {
+func parseBundle(card *sabyEditorNativeRecord, allowConversion bool) (sabyBundleRows, error) {
 	out := sabyBundleRows{group: -1, children: map[int64]int{}}
 	typ, err := sabyEditorNativeInt(card.value("TypeCategory"))
-	if err != nil || typ != sabyKitType {
+	convert := allowConversion && typ == 0
+	if err != nil || (typ != sabyKitType && !convert) {
 		return out, errors.New("Связанная номенклатура СБИС должна иметь тип «Комплект»")
 	}
 	out.set, err = parseSabyEditorNativeRecordSet(card.value("Modifiers"))
@@ -31,6 +32,12 @@ func parseBundle(card *sabyEditorNativeRecord) (sabyBundleRows, error) {
 		return out, err
 	}
 	set := out.set
+	if convert {
+		// Never replace an unrelated modifier group or guess a missing native type.
+		if _, e := sabyEditorNativeInt(card.value("Type")); e != nil || len(set.rows) != 0 {
+			return out, errors.New("Проверьте тип и модификаторы товара в СБИС перед переводом в комплект")
+		}
+	}
 	var groupID int64
 	for i := range set.rows {
 		if string(set.cell(i, "Group@")) != "true" {
@@ -64,7 +71,7 @@ func parseBundle(card *sabyEditorNativeRecord) (sabyBundleRows, error) {
 }
 
 func verifyBundle(card *sabyEditorNativeRecord, parts []ce.SabyBundlePart) error {
-	rows, err := parseBundle(card)
+	rows, err := parseBundle(card, false)
 	if err != nil {
 		return err
 	}
@@ -81,8 +88,8 @@ func verifyBundle(card *sabyEditorNativeRecord, parts []ce.SabyBundlePart) error
 	return nil
 }
 
-func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditorNativeRecord, parts []ce.SabyBundlePart) (json.RawMessage, error) {
-	rows, err := parseBundle(card)
+func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditorNativeRecord, parts []ce.SabyBundlePart, allowConversion bool) (json.RawMessage, error) {
+	rows, err := parseBundle(card, allowConversion)
 	if err != nil {
 		return nil, err
 	}

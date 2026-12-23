@@ -62,6 +62,13 @@ func saveVariantBundle(ctx context.Context, tx pgx.Tx, product, variant int64, b
 			return fmt.Errorf("%w: артикул %s недоступен как составляющая комплекта", ErrInvalidInput, p.SKU)
 		}
 	}
+	// A virtual kit may not have a balance of its own yet. Supply the row
+	// used by order_sale_inventory without inventing stock or freshness.
+	if _, err := tx.Exec(ctx, `INSERT INTO inventory(warehouse_id,variant_id,available_qty,reserved_qty,synced_at)
+ SELECT id,$1,0,0,TIMESTAMPTZ '1970-01-01' FROM warehouses WHERE saby_id='saby-ryazan-main' AND is_active=1
+ ON CONFLICT(warehouse_id,variant_id) DO NOTHING`, variant); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `UPDATE product_variants SET bundle_discount=$2,base_price_minor=base_price_minor WHERE id=$1`, variant, bundle.Discount)
 	return err
 }

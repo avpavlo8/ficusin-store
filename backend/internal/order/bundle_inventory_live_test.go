@@ -47,7 +47,8 @@ func TestBundleInventoryLiveDatabase(t *testing.T) {
 		return v
 	}
 	a, b, k := variant("test-part-a", 24), variant("test-part-b", 5), variant("test-kit", 0)
-	exec(`INSERT INTO variant_bundle_parts VALUES($1,$2,3)`, k, a)
+	c := variant("test-part-c", 7)
+	exec(`INSERT INTO variant_bundle_parts VALUES($1,$2,1),($1,$3,1),($1,$4,1)`, k, a, b, c)
 	exec(`UPDATE product_variants SET bundle_discount=10 WHERE id=$1`, k)
 	check := func(v, want int64) {
 		t.Helper()
@@ -55,6 +56,28 @@ func TestBundleInventoryLiveDatabase(t *testing.T) {
 			t.Fatalf("variant %d got %d want %d", v, got, want)
 		}
 	}
+	check(k, 5)
+	exec(`UPDATE inventory SET available_qty=3 WHERE variant_id=$1`, c)
+	check(k, 3)
+	exec(`UPDATE inventory SET available_qty=0 WHERE variant_id=$1`, b)
+	check(k, 0)
+	exec(`UPDATE inventory SET available_qty=5 WHERE variant_id=$1`, b)
+	exec(`UPDATE inventory SET available_qty=7 WHERE variant_id=$1`, c)
+	check(k, 5)
+	order := id(`INSERT INTO orders(order_number,customer_name,phone,email,address,comment,delivery_method,delivery_fee,subtotal,total) VALUES('KIT-STOCK-TEST','Kit','+70000000000','test@example.invalid','','','pickup',0,100,100) RETURNING id`)
+	reservation := id(`INSERT INTO cashier_stock_reservations(order_id,warehouse_id) VALUES($1,$2) RETURNING id`, order, w)
+	exec(`INSERT INTO cashier_stock_layers(reservation_id,variant_id,quantity) VALUES($1,$2,1)`, reservation, k)
+	check(k, 4)
+	check(a, 23)
+	check(b, 4)
+	check(c, 6)
+	exec(`UPDATE cashier_stock_reservations SET cancelled_at=NOW() WHERE id=$1`, reservation)
+	check(k, 5)
+	check(a, 24)
+	check(b, 5)
+	check(c, 7)
+	exec(`DELETE FROM variant_bundle_parts WHERE bundle_id=$1 AND component_id IN ($2,$3)`, k, b, c)
+	exec(`UPDATE variant_bundle_parts SET quantity=3 WHERE bundle_id=$1`, k)
 	check(k, 8)
 	parts, err := checkoutParts(ctx, tx, []int64{k, a})
 	if err != nil {
@@ -67,9 +90,7 @@ func TestBundleInventoryLiveDatabase(t *testing.T) {
 	if short, err := consumeComponents(ctx, tx, purchasableItem{VariantID: a, Quantity: 1}, parts, used); !short || err != nil {
 		t.Fatalf("shared component: %v %v", short, err)
 	}
-	order := id(`INSERT INTO orders(order_number,customer_name,phone,email,address,comment,delivery_method,delivery_fee,subtotal,total) VALUES('KIT-STOCK-TEST','Kit','+70000000000','test@example.invalid','','','pickup',0,100,100) RETURNING id`)
-	reservation := id(`INSERT INTO cashier_stock_reservations(order_id,warehouse_id) VALUES($1,$2) RETURNING id`, order, w)
-	exec(`INSERT INTO cashier_stock_layers(reservation_id,variant_id,quantity) VALUES($1,$2,1)`, reservation, k)
+	exec(`UPDATE cashier_stock_reservations SET cancelled_at=NULL WHERE id=$1`, reservation)
 	check(k, 7)
 	check(a, 21)
 	if got := id(`SELECT order_sale_owned_quantity($1,$2,$3)`, order, w, k); got != 1 {
