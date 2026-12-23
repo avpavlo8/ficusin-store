@@ -446,6 +446,10 @@ func ValidateEditorPlan(plan EditorPlan, submit bool) error {
 	return nil
 }
 func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, productID int64, plan EditorPlan, submit bool) (EditorPlanView, error) {
+	return r.saveEditorPlanWithCodes(ctx, actor, productID, plan, submit, nil)
+}
+
+func (r *PostgresRepository) saveEditorPlanWithCodes(ctx context.Context, actor Actor, productID int64, plan EditorPlan, submit bool, hits []editorSabyHit) (EditorPlanView, error) {
 	if !Can(actor.Role, PermissionProductsManage) {
 		return EditorPlanView{}, ErrForbidden
 	}
@@ -456,6 +460,19 @@ func (r *PostgresRepository) SaveEditorPlan(ctx context.Context, actor Actor, pr
 	defer tx.Rollback(ctx)
 	if err := checkEditorRevision(ctx, tx, actor.EditorRevision, productID, false); err != nil {
 		return EditorPlanView{}, err
+	}
+	if submit {
+		if hits == nil {
+			fresh, e := r.refreshEditorCodes(ctx, tx, &plan)
+			if e != nil {
+				return EditorPlanView{}, e
+			}
+			if len(fresh) > 0 {
+				return r.saveEditorPlanWithCodes(ctx, actor, productID, plan, submit, fresh)
+			}
+		} else if err = applyEditorCodes(ctx, tx, hits); err != nil {
+			return EditorPlanView{}, err
+		}
 	}
 	if err = r.saveEditorPlanTx(ctx, tx, actor, productID, plan, submit, false); err != nil {
 		return EditorPlanView{}, err
