@@ -91,8 +91,9 @@ def read(method,fields,extra=[]):
         print("HIER",[(v.get("f"),[i["n"] for i in v["s"]]) for r in rs["d"] for v in r if isinstance(v,dict) and v.get("s") and any(i["n"]=="NomenclatureId" for i in v["s"])][:1])
     return [dict(zip(fields,row)) for row in rs["d"]]
 for pl in read("Marketplace.PriceList",{})[:2]:
-    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="трио",GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
+    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="а",MarketplaceCardState=4,GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
     for row in rows:
         m=row.get("Marketplace") or {}
-        if m.get("Code") not in ("суккулент трио","фикусы трио"): continue
-        print("DETAIL",row.get("CharacteristicPartyCode") is None, pl["Type"]==(20 if "ozon" in pl["IntegrationName"].lower() else 24),row["PriceListHierarchy"]["d"][3]==pl["Id"],m["SKU"]==m.get("MarketplaceExternalId") or pl["Type"]==20)
+        if m and not m.get("LinkedNomenclature"):
+            print("DETAIL",m.get("LinkedNomenclature") is False,m.get("LinkedNomenclature") is None, bool(m.get("SKU")),row["IsFolder"] is None, bool(row["PriceListHierarchy"]["d"][0]),row.get("CharacteristicPartyCode") is None)
+            break
