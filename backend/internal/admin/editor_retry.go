@@ -320,18 +320,30 @@ func (r *PostgresRepository) retryEditorPublication(ctx context.Context, actor A
 	if channel == "saby" && mode == "live" && mode == r.editorPublicationMode && progress.Stage == "verify" {
 		progress.CheckSitePhotos = nil
 		var request ce.Request
-		if !pending && status == "needs_attention" && ce.DecodePublicationRequest("saby", payload, &request) == nil &&
-			request.ProductID == productID && request.VariantID == variantID && len(request.SabyBundle) > 0 {
+		valid := ce.DecodePublicationRequest("saby", payload, &request) == nil && request.ProductID == productID && request.VariantID == variantID
+		if status == "needs_attention" && valid && len(request.SabyBundle) > 0 {
 			parts, err := snapshotSabyBundle(ctx, tx, variantID, mode)
 			if err != nil {
 				return err
 			}
 			if slices.Equal(parts, request.SabyBundle) {
-				progress.Stage = ce.SabyKitRecheck
+				// A later description or another channel's edits stay queued.
+				// Never reissue stale prices, photos, targets or composition.
+				var compatible bool
+				if err = tx.QueryRow(ctx, `SELECT v.base_price_minor=$2 AND (j.pending_payload IS NULL OR (
+                  (j.payload-ARRAY['actorId','description','marketplace'])=(j.pending_payload-ARRAY['actorId','description','marketplace'])
+                  AND ((j.payload->'marketplace')-ARRAY['ozon','wb','flowwow']) IS NOT DISTINCT FROM
+                      ((j.pending_payload->'marketplace')-ARRAY['ozon','wb','flowwow'])))
+                  FROM catalog_editor_publications j JOIN product_variants v ON v.id=j.variant_id
+                  WHERE j.variant_id=$1 AND j.channel='saby'`, variantID, request.PriceMinor).Scan(&compatible); err != nil {
+					return err
+				}
+				if compatible {
+					progress.Stage = ce.SabyKitRecheck
+				}
 			}
 		}
-		request = ce.Request{}
-		if ce.DecodePublicationRequest("saby", payload, &request) == nil && request.ProductID == productID && request.VariantID == variantID && len(request.Images) > 1 {
+		if valid && len(request.Images) > 1 {
 			images, err := editorSitePhotos(ctx, tx, productID, variantID, r.editorSiteURL, 0)
 			if err != nil {
 				return err

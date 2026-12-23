@@ -83,7 +83,7 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 			}
 			f.reads++
 			if id := req.Params["Id"]; id == float64(187) || id == float64(229) || id == float64(91) || id == float64(210) || id == float64(193) || id == float64(204) {
-				reply(native([]string{"Id", "Identifier", "Name", "TypeCategory"}, []any{"Число целое", "UUID", "Строка", "Число целое"}, []any{id, fmt.Sprintf("0f56c2bd-2669-473f-9b94-%012d", int(id.(float64))), "Растение", 0}))
+				reply(native([]string{"Id", "Identifier", "Name", "TypeCategory", "MeasureUnit"}, []any{"Число целое", "UUID", "Строка", "Число целое", map[string]string{"n": "Массив", "t": "Текст"}}, []any{id, fmt.Sprintf("0f56c2bd-2669-473f-9b94-%012d", int(id.(float64))), "Растение", 0, []string{fmt.Sprintf(`{"base":{"code":"796","name":"unit-%.0f"}}`, id), "secondary"}}))
 				return
 			}
 			if req.Params["Id"] != sabyRecordField(f.card, "Id") {
@@ -156,6 +156,12 @@ func newSabyEditorNativeFixture(t *testing.T) *sabyEditorNativeFixture {
 							if sabyRecordField(record, "IsKitComposition") != nil || sabyRecordField(record, "Group") != float64(-1) {
 								t.Error("unexpected computed flag or missing group")
 							}
+							unit := fmt.Sprintf(`{"base":{"code":"796","name":"unit-%.0f"}}`, sabyRecordField(record, "Nomenclature"))
+							units, _ := sabyRecordField(record, "BaseMeasureUnit").([]any)
+							if sabyRecordField(record, "ЕИУ") != unit || len(units) != 2 || units[0] != unit || units[1] != "secondary" {
+								t.Error("component measure missing or borrowed from another plant")
+							}
+							setSabyRecordField(record, "ЕИУ", unit[:len(unit)-1]+`,"qty":1}`)
 							setSabyRecordField(record, "IsKitComposition", true)
 						}
 					}
@@ -673,7 +679,7 @@ func TestSabyKitPriceMismatchHandsOffAfterContentAndAcceptsCurrentPrice(t *testi
 }
 
 func addKitSchema(f *sabyEditorNativeFixture, typ any) {
-	names := []string{"@Modifier", "Group@", "GroupType", "Group", "Type", "Label", "OrdinalNumber", "Nomenclature", "ParentNomenclature", "BaseNomenclature", "BaseNomenclatureUUID", "IsLinked", "BaseQty", "Nom", "ComposionModifier", "IsKitComposition"}
+	names := []string{"@Modifier", "Group@", "GroupType", "Group", "Type", "Label", "OrdinalNumber", "Nomenclature", "ParentNomenclature", "BaseNomenclature", "BaseNomenclatureUUID", "IsLinked", "BaseQty", "Nom", "ComposionModifier", "IsKitComposition", "ЕИУ", "BaseMeasureUnit"}
 	schema := []any{}
 	for _, n := range names {
 		schema = append(schema, map[string]any{"n": n, "t": "Строка"})
@@ -737,6 +743,12 @@ func TestSabyEditorKitThreeOfOne(t *testing.T) {
 	if sabyRecordField(part, "BaseQty") != float64(3) || sabyRecordField(part, "Nomenclature") != float64(187) {
 		t.Fatal("wrong quantity or component")
 	}
+	setSabyRecordField(part, "ЕИУ", nil)
+	got.Progress.Stage = "verify"
+	checked := driveSabyEditorFixture(t, f.publisher(), r, got.Progress)
+	if checked.Status != "needs_attention" || f.updates != 1 {
+		t.Fatal("missing component unit accepted or update replayed")
+	}
 }
 
 func TestSabyKitRepairRequiresUnchangedDraft(t *testing.T) {
@@ -765,7 +777,14 @@ func TestSabyKitRepairRequiresUnchangedDraft(t *testing.T) {
 			t.Fatal("bad update")
 		}
 		m := sabyRecordField(d, "Modifiers").(map[string]any)
-		setSabyRecordField(map[string]any{"s": m["s"], "d": m["d"].([]any)[0]}, "Nomenclature", 1101)
+		if changed {
+			setSabyRecordField(map[string]any{"s": m["s"], "d": m["d"].([]any)[0]}, "Nomenclature", 1101)
+		} else {
+			child := map[string]any{"s": m["s"], "d": m["d"].([]any)[1]}
+			setSabyRecordField(child, "ЕИУ", nil)
+			setSabyRecordField(child, "BaseMeasureUnit", nil)
+			n.KitRejection = "missing unit"
+		}
 		n.PreparedData, _ = json.Marshal(d)
 		n.PreparedHash = sabyEditorPayloadHash(n.PreparedData)
 		s.Native, _ = json.Marshal(n)

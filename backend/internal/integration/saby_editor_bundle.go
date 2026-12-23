@@ -84,6 +84,10 @@ func verifyBundle(card *sabyEditorNativeRecord, parts []ce.SabyBundlePart) error
 		if !ok || p.Quantity <= 0 || json.Unmarshal(rows.set.cell(row, "BaseQty"), &qty) != nil || qty != float64(p.Quantity) || string(rows.set.cell(row, "IsLinked")) != "true" || string(rows.set.cell(row, "IsKitComposition")) != "true" {
 			return errors.New("СБИС не подтвердил количество или связь составляющей комплекта")
 		}
+		var unit string
+		if json.Unmarshal(rows.set.cell(row, "ЕИУ"), &unit) != nil || !kitUnit(unit) {
+			return errors.New("СБИС не подтвердил единицу измерения составляющей комплекта")
+		}
 	}
 	return nil
 }
@@ -147,7 +151,7 @@ func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditor
 		n, ok := rows.children[part.NomenclatureID]
 		if !ok {
 			n = -1
-			component, e := p.Client.readSabyEditorNativeProjection(ctx, part.NomenclatureID, []string{"Identifier", "Name", "TypeCategory"}, sabyRecord(map[string]any{}))
+			component, e := p.Client.readSabyEditorNativeProjection(ctx, part.NomenclatureID, []string{"Identifier", "Name", "TypeCategory", "MeasureUnit"}, sabyRecord(map[string]any{}))
 			if e != nil {
 				return nil, e
 			}
@@ -162,7 +166,14 @@ func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditor
 			values["Nomenclature"] = part.NomenclatureID
 			values["Nom"] = ref
 			values["Label"] = name
-
+			var units []string
+			if json.Unmarshal(component.value("MeasureUnit"), &units) != nil || len(units) == 0 || !kitUnit(units[0]) {
+				return nil, fmt.Errorf("СБИС не вернул базовую единицу измерения для «%s»", name)
+			}
+			// Native MUP carries a list of serialized packs. Use one base
+			// unit, independently of the component count in BaseQty.
+			values["BaseMeasureUnit"] = units
+			values["ЕИУ"] = units[0]
 		}
 		if err = add(n, values); err != nil {
 			return nil, err
@@ -182,8 +193,17 @@ func validateBundle(parts []ce.SabyBundlePart) error {
 	return nil
 }
 
-// Only the retired writer sent a self-referencing temporary root. A corrected
-// receipt can never qualify again, even if the response to Update is lost.
+func kitUnit(unit string) bool {
+	var pack struct {
+		Base struct {
+			Code json.Number `json:"code"`
+		} `json:"base"`
+	}
+	return json.Unmarshal([]byte(unit), &pack) == nil && pack.Base.Code != ""
+}
+
+// Only repair an old self-referencing root or a unitless temporary row.
+// Corrected writes cannot qualify again after a lost response.
 func legacyKitGroup(native sabyEditorPublishState) bool {
 	if len(native.PreparedData) == 0 {
 		return false
@@ -193,5 +213,16 @@ func legacyKitGroup(native sabyEditorPublishState) bool {
 		return false
 	}
 	set, err := parseSabyEditorNativeRecordSet(data.value("Modifiers"))
-	return err == nil && len(set.rows) > 1 && string(set.cell(0, "@Modifier")) == "-1" && string(set.cell(0, "Group@")) == "true" && string(set.cell(0, "Nomenclature")) == native.PreparedID
+	if err != nil || len(set.rows) < 2 || string(set.cell(0, "@Modifier")) != "-1" || string(set.cell(0, "Group@")) != "true" {
+		return false
+	}
+	if string(set.cell(0, "Nomenclature")) == native.PreparedID {
+		return true
+	}
+	for i := 1; i < len(set.rows); i++ {
+		if string(set.cell(i, "ЕИУ")) == "null" && string(set.cell(i, "BaseMeasureUnit")) == "null" {
+			return true
+		}
+	}
+	return false
 }
