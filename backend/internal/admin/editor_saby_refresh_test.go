@@ -9,6 +9,7 @@ import (
 	"time"
 
 	ce "github.com/avpavlo8/ficusin-store/backend/internal/catalogeditor"
+	"github.com/avpavlo8/ficusin-store/backend/internal/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,6 +44,7 @@ func TestEditorSabyCodeRefresh(t *testing.T) {
 	if db != "ficusin_local_publisher_test" {
 		t.Skip("requires isolated local publisher database")
 	}
+	must(migrate.Apply(ctx, pool, "../../../timeweb/migrations"))
 	tag := fmt.Sprint(time.Now().UnixNano())
 	code := "X" + tag
 	var customer, pid, vid, rev int64
@@ -50,13 +52,21 @@ func TestEditorSabyCodeRefresh(t *testing.T) {
 	must(pool.QueryRow(ctx, "INSERT INTO products(name,slug,status) VALUES('Молочай D7',$1,'draft') RETURNING id,editor_revision", tag).Scan(&pid, &rev))
 	must(pool.QueryRow(ctx, "INSERT INTO product_variants(product_id,label,base_price_minor,saby_id) VALUES($1,'D7',28000,$2) RETURNING id", pid, tag).Scan(&vid))
 	defer func() {
-		for _, table := range []string{"catalog_editor_publications", "catalog_editor_commits", "product_external_ids"} {
-			pool.Exec(ctx, "DELETE FROM "+table+" WHERE product_id=$1", pid)
+		clean := func(query string, arg int64) {
+			if _, e := pool.Exec(ctx, query, arg); e != nil {
+				t.Error(e)
+			}
 		}
-		pool.Exec(ctx, "DELETE FROM admin_audit_log WHERE actor_customer_id=$1", customer)
-		pool.Exec(ctx, "DELETE FROM products WHERE id=$1", pid)
-		pool.Exec(ctx, "DELETE FROM saby_nomenclature WHERE saby_id=$1", tag)
-		pool.Exec(ctx, "DELETE FROM customers WHERE id=$1", customer)
+		clean("DELETE FROM catalog_editor_price_publications WHERE variant_id=$1", vid)
+		clean("DELETE FROM catalog_editor_publications WHERE variant_id=$1", vid)
+		clean("DELETE FROM catalog_editor_commits WHERE product_id=$1", pid)
+		clean("DELETE FROM product_external_ids WHERE product_id=$1", pid)
+		clean("DELETE FROM admin_audit_log WHERE actor_customer_id=$1", customer)
+		clean("DELETE FROM products WHERE id=$1", pid)
+		if _, e := pool.Exec(ctx, "DELETE FROM saby_nomenclature WHERE saby_id=$1", tag); e != nil {
+			t.Error(e)
+		}
+		clean("DELETE FROM customers WHERE id=$1", customer)
 	}()
 	must(pool.QueryRow(ctx, "SELECT editor_revision FROM products WHERE id=$1", pid).Scan(&rev))
 	actor := Actor{CustomerID: customer, Role: RoleOwner}
