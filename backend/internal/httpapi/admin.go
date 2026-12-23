@@ -869,3 +869,34 @@ func (handlers adminHandlers) updateCollection(response http.ResponseWriter, req
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"collections": collections})
 }
+
+type variantDetacher interface {
+	DetachVariant(context.Context, admin.Actor, admin.DetachVariantRequest) (int64, error)
+}
+
+func (handlers adminHandlers) detachVariant(w http.ResponseWriter, req *http.Request) {
+	_, actor, ok := handlers.authorize(w, req, admin.PermissionProductsManage)
+	if !ok {
+		return
+	}
+	var body admin.DetachVariantRequest
+	if decodeJSON(req, &body) != nil {
+		writeJSON(w, 400, errorResponse{Error: "Неверные данные варианта"})
+		return
+	}
+	repo, ok := handlers.repository.(variantDetacher)
+	if !ok {
+		writeJSON(w, 501, errorResponse{Error: "Отделение варианта недоступно"})
+		return
+	}
+	id, err := repo.DetachVariant(req.Context(), actor, body)
+	if errors.Is(err, admin.ErrInvalidInput) {
+		writeJSON(w, 400, errorResponse{Error: strings.TrimPrefix(err.Error(), admin.ErrInvalidInput.Error()+": ")})
+		return
+	}
+	if err != nil {
+		handlers.failed(w, "detach variant", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]int64{"productId": id, "variantId": body.VariantID})
+}

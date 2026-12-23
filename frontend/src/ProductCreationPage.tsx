@@ -46,7 +46,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, money } from "./adminShared";
+import { api, ConfirmDialog, money } from "./adminShared";
 import { useFlowwowRetailQuote } from "./useFlowwowRetailQuote";
 import { useProductMarketplacePricing } from "./useProductMarketplacePricing";
 import { EditorMergeCards } from "./EditorMergeCards";
@@ -175,12 +175,14 @@ export function ProductCreationPage({
   onSaved,
   mergeCandidates,
   onMerged,
+  onDetached,
   canManage,
 }: {
   onClose: () => void;
   product?: Product;
   mergeCandidates?: Product[];
   onMerged?: () => void;
+  onDetached?: (id: number) => void;
   accountId: number;
   onSaved: (product: Product, message: string) => void;
   canManage: boolean;
@@ -306,6 +308,9 @@ export function ProductCreationPage({
     return () => controller.abort();
   }, [productId, tab, publicationMode]);
   const [channelBarcodes, setChannelBarcodes] = useState<Record<string, string>>({});
+  const [detachOpen, setDetachOpen] = useState(false);
+  const [detaching, setDetaching] = useState(false);
+  const [detachError, setDetachError] = useState("");
   const [mergeOpen, setMergeOpen] = useState(false);
   const [priceChecksByVariant, setPriceChecksByVariant] = useState<
     Record<string, Record<string, { sellerMinor?: number; targetMinor?: number; status?: string }>>
@@ -870,6 +875,45 @@ export function ProductCreationPage({
     variants.find((item) => item.id === draft.selectedVariantId && !item.archived) ||
     variants.find((item) => !item.archived) ||
     seedVariant(draft);
+  const detachVariant = async () => {
+    if (!onDetached || !product || !variant.serverId || detaching) return;
+    if (
+      latest.current.hasUserChanges ||
+      pendingRef.current ||
+      writeBlocked.current ||
+      mediaBusy ||
+      saveError
+    ) {
+      setDetachError("Сначала сохраните изменения в карточке.");
+      return;
+    }
+    setDetaching(true);
+    setDetachError("");
+    try {
+      const result = await api<{ productId: number; variantId: number }>(
+        "/api/v1/admin/products/detach-variant",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            productId: product.id,
+            variantId: variant.serverId,
+            revision: product.editorRevision,
+          }),
+        },
+      );
+      if (
+        result.variantId !== variant.serverId ||
+        !Number.isSafeInteger(result.productId) ||
+        result.productId <= 0
+      )
+        throw new Error("Проверьте результат отделения в списке товаров.");
+      writeBlocked.current = true;
+      onDetached(result.productId);
+    } catch (error) {
+      setDetachError((error as Error).message);
+      setDetaching(false);
+    }
+  };
   const jumped = useRef(false);
   useEffect(() => {
     if (
@@ -2527,9 +2571,38 @@ export function ProductCreationPage({
   return (
     <EditorSaveLock
       saving={saving}
-      blocked={saving || mediaBusy || !!saveError || !!pricePreview || mergeOpen}
+      blocked={saving || mediaBusy || !!saveError || !!pricePreview || mergeOpen || detachOpen}
       dialogs={
         <>
+          {detachOpen && product && (
+            <ConfirmDialog
+              title="Отделить вариант?"
+              confirmLabel={detaching ? "Отделяем…" : "Отделить вариант"}
+              busy={detaching}
+              onCancel={() => setDetachOpen(false)}
+              onConfirm={() => void detachVariant()}
+              text={
+                <>
+                  <p>
+                    <strong>
+                      {variant.label} · Артикул {variant.sku}
+                    </strong>
+                  </p>
+                  <p>
+                    Вариант перейдёт из «{product.name}» в отдельную карточку на сайте.{" "}
+                    {product.status === "published"
+                      ? "Новая карточка будет опубликована."
+                      : "Новая карточка останется в черновиках."}
+                  </p>
+                  <p>
+                    Фото, цены, остатки и привязки сохранятся. Новые товары в СБИС и на площадках не
+                    создаются.
+                  </p>
+                  {detachError && <p role="alert">{detachError}</p>}
+                </>
+              }
+            />
+          )}
           {mergeOpen && product && mergeCandidates && onMerged && (
             <EditorMergeCards
               target={product}
@@ -2709,6 +2782,30 @@ export function ProductCreationPage({
             Варианты товара <span>{variants.filter((row) => !row.archived).length}</span>
           </h2>
           <span>Размер, фасовка или исполнение</span>
+          {canManage &&
+            onDetached &&
+            product &&
+            product.status !== "archived" &&
+            variant.serverId &&
+            !variant.removePending &&
+            variants.filter((row) => row.serverId && !row.archived && !row.removePending).length >
+              1 && (
+              <button
+                type="button"
+                className="text-button"
+                disabled={!remoteLoaded || mediaBusy || !!pending || detaching}
+                onClick={() => {
+                  if (latest.current.hasUserChanges || writeBlocked.current || saveError) {
+                    setRemoteError("Сохраните изменения перед отделением варианта.");
+                    return;
+                  }
+                  setDetachError("");
+                  setDetachOpen(true);
+                }}
+              >
+                Отделить вариант
+              </button>
+            )}
         </div>
         <fieldset
           className="editor-protected-fields editor-variant-buttons"

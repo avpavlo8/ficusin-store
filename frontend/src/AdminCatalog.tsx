@@ -867,6 +867,13 @@ export function Products({
           accountId={accountId}
           product={fresh}
           mergeCandidates={can("products.manage") ? activeItems : undefined}
+          onDetached={(id) => {
+            setNotice("Вариант отделён в самостоятельную карточку.");
+            editorDirty.current = false;
+            setSelected([]);
+            open(id);
+            void reload();
+          }}
           onMerged={() => {
             setNotice("Карточки объединены.");
             close();

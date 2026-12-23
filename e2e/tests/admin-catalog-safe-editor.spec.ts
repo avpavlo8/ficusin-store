@@ -2480,3 +2480,32 @@ test('@desktop @phone правка описания не зависит от д�
  expect(commits).toHaveLength(1);
  expect(commits[0].body.config.variants.find((v:any)=>v.variantId===10).preserveGalleries).toContain('wb');
 });
+
+test('@desktop @phone отделение варианта открывает новую карточку после подтверждения',async({page})=>{
+ const f=await fixture(page);
+ const requests:unknown[]=[];
+ await page.route('**/api/v1/admin/products/detach-variant',async route=>{
+   requests.push(route.request().postDataJSON());
+   const [moved]=f.variants.get(1)!.splice(1,1);
+   f.products.push(product(3));
+   f.variants.set(3,[{...moved,productId:3}]);
+   f.products[0].editorRevision++;
+   await route.fulfill({status:201,json:{productId:3,variantId:moved.id}});
+ });
+ await open(page);
+ const e=await edit(page);
+ await e.locator('.editor-variant-card').getByRole('button',{name:/^D17/}).click();
+ const detach=e.getByRole('button',{name:'Отделить вариант',exact:true});
+ await detach.click();
+ const dialog=page.getByRole('alertdialog');
+ await expect(dialog).toContainText('Артикул 11');
+ await dialog.getByRole('button',{name:'Отмена'}).click();
+ expect(requests).toHaveLength(0);
+ await detach.click();
+ await dialog.getByRole('button',{name:'Отделить вариант',exact:true}).click();
+ await expect(page).toHaveURL(/product=3\b/);
+ await expect(e.locator('.editor-variant-card')).toHaveCount(1);
+ await expect(e.locator('.editor-variant-card')).toContainText('D17');
+ await expect(detach).toHaveCount(0);
+ expect(requests).toEqual([{productId:1,variantId:11,revision:0}]);
+});
