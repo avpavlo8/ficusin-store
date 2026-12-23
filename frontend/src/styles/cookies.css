@@ -40,11 +40,17 @@
   background: #304433;
   color: white;
 }
-@media (max-width: 700px) {
+@media (max-width: 850px), (max-height: 500px) and (pointer: coarse) {
   .cookie-choice {
-    bottom: calc(84px + env(safe-area-inset-bottom));
+    bottom: calc(var(--store-tab-height, 76px) + 76px);
+    max-height: 46dvh;
+    overflow-y: auto;
     padding: 12px;
     font-size: 13px;
+  }
+  body:has(.pdp-mobile-purchase) .cookie-choice {
+    bottom: calc(var(--store-tab-height, 76px) + 176px);
+    max-height: max(90px, 100dvh - 270px);
   }
 }
 body:has(.cookie-choice) .install-first-visit {
