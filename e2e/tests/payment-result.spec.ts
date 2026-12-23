@@ -5,6 +5,7 @@ async function captureMetrika(page: import("@playwright/test").Page) {
   await page.route("**/api/v1/analytics/config", route => route.fulfill({ json: { yandexMetrikaId: 111907858 } }));
   await page.route("**/api/v1/analytics/events", route => route.fulfill({ status: 204 }));
   await page.addInitScript(() => {
+    localStorage.setItem("ficusin-analytics-choice-v1", "yes");
     const target = window as unknown as { ym: (...args: unknown[]) => void; goalCalls: unknown[][] };
     target.goalCalls = [];
     target.ym = (...args) => { target.goalCalls.push(args); };

@@ -139,9 +139,13 @@ function cartFromRequest(raw: string | null): Record<string, number> | null {
   }
 }
 
-export async function mockApi(page: Page, session: Session = guest, options: { showInstallOffer?: boolean } = {}) {
+export async function mockApi(page: Page, session: Session = guest, options: { showInstallOffer?: boolean; firstCookieVisit?: boolean } = {}) {
   // Unrelated flows represent a returning visitor; install-first-visit tests opt in.
   if (!options.showInstallOffer) await page.addInitScript(() => localStorage.setItem("ficusin:install-offer-seen:v1", "1"));
+  if (!options.firstCookieVisit) await page.addInitScript(() => {
+    const key = "ficusin-analytics-choice-v1";
+    if (!localStorage.getItem(key)) localStorage.setItem(key, "no");
+  });
   const context = page.context();
   await context.route("**/api/v1/**", (route) => route.fulfill({ json: {} }));
 

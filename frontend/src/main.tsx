@@ -1,9 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { CookieChoice } from "./CookieChoice";
 import Root from "./Root";
 import { PullToRefresh } from "./PullToRefresh";
 import { initializeStoreInstall, registerServiceWorker } from "./lib/pwa";
-import { initAnalytics } from "./lib/analytics";
+import { syncAnalytics } from "./lib/analytics";
 import { initializeAdminApp } from "./lib/adminApp";
 import "./styles.css";
 import "./styles/account-mobile-fix.css";
@@ -18,9 +19,10 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <Root />
+    {!/^\/admin(?:\/|$)/.test(location.pathname) && <CookieChoice />}
     <PullToRefresh />
   </StrictMode>,
 );
 
 registerServiceWorker();
-initAnalytics();
+syncAnalytics();
