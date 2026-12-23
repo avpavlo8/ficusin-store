@@ -10,7 +10,10 @@ export const test = base.extend<VisitorOptions>({
   page: async ({ page, showInstallOffer }, use) => {
     if (!showInstallOffer)
       await page.addInitScript(
-        (key) => localStorage.setItem(key, "1"),
+        (key) => {
+          localStorage.setItem(key, "1");
+          localStorage.setItem("ficusin-analytics-choice-v1", "no");
+        },
         installOfferSeenKey,
       );
     await use(page);

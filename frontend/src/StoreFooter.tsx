@@ -24,6 +24,15 @@ export function StoreFooter({ compact = false }: { compact?: boolean }) {
         <span>© Фикусин, {new Date().getFullYear()}</span>
         <a href="/offer">Оферта</a>
         <a href="/privacy">Политика</a>
+        <a
+          href="#cookies"
+          onClick={(e) => {
+            e.preventDefault();
+            window.dispatchEvent(new Event("cookie-settings"));
+          }}
+        >
+          Настройки cookies
+        </a>
         <a href="/chat">Помощь с заказом</a>
       </footer>
     );
@@ -62,6 +71,15 @@ export function StoreFooter({ compact = false }: { compact?: boolean }) {
         <div className="store-footer-legal">
           <span>© Фикусин, {new Date().getFullYear()}</span>
           <a href="/privacy">Политика</a>
+          <a
+            href="#cookies"
+            onClick={(e) => {
+              e.preventDefault();
+              window.dispatchEvent(new Event("cookie-settings"));
+            }}
+          >
+            Настройки cookies
+          </a>
           <a href="/offer">Оферта</a>
           <div className="store-footer-social-block">
             <span>Мы в соцсетях</span>

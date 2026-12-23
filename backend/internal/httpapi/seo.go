@@ -461,10 +461,8 @@ func withAnalytics(shell []byte, counter string) []byte {
 	if !metrikaCounterPattern.MatchString(counter) {
 		return shell
 	}
-	// Only metadata belongs inside head. A div in head/noscript closes
-	// the head for non-script parsers before the verification tags.
-	shell = bytes.Replace(shell, []byte("</head>"), []byte(`<script src="/analytics.js" async></script></head>`), 1)
-	return bytes.Replace(shell, []byte("</body>"), []byte(`<noscript><img src="https://mc.yandex.ru/watch/`+counter+`" width="1" height="1" alt=""></noscript></body>`), 1)
+	// The storefront loads the script only after opt-in. No noscript pixel.
+	return bytes.Replace(shell, []byte("</head>"), []byte(`<meta name="ficusin-analytics" content="/analytics.js"></head>`), 1)
 }
 
 func withSearchVerification(shell []byte, yandex, google string) []byte {

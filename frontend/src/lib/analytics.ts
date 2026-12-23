@@ -129,6 +129,17 @@ function captureTouch() {
 }
 
 export function getAttribution(): Attribution {
+  if (!mayTrack())
+    return {
+      visitorId: "",
+      sessionId: "",
+      source: "",
+      medium: "",
+      campaign: "",
+      content: "",
+      term: "",
+      referrer: "",
+    };
   captureTouch();
   const first = storageJSON(FIRST_TOUCH_KEY);
   const last = storageJSON(LAST_TOUCH_KEY);
@@ -149,8 +160,7 @@ export function getOrderAttribution(): Attribution & {
   analyticsAllowed: boolean;
   metrikaClientId: string;
 } {
-  const privacy = navigator as Navigator & { globalPrivacyControl?: boolean };
-  const analyticsAllowed = !privacy.globalPrivacyControl && navigator.doNotTrack !== "1";
+  const analyticsAllowed = mayTrack();
   const metrikaClientId = analyticsAllowed
     ? document.cookie.match(/(?:^|;\s*)_ym_uid=(\d{1,20})(?:;|$)/)?.[1] || ""
     : "";
@@ -191,7 +201,7 @@ function yandexEcommerce(name: CommerceEventName, input: EventInput) {
 }
 
 function flush(useBeacon = false) {
-  if (!queue.length) return;
+  if (!mayTrack() || !queue.length) return;
   const events = queue.splice(0, 25);
   const body = JSON.stringify({ events });
   if (useBeacon && navigator.sendBeacon) {
@@ -212,8 +222,7 @@ function flush(useBeacon = false) {
 
 export function track(name: CommerceEventName, input: EventInput = {}) {
   if (isInternalPath()) return;
-  const privacy = navigator as Navigator & { globalPrivacyControl?: boolean };
-  if (privacy.globalPrivacyControl || navigator.doNotTrack === "1") return;
+  if (!mayTrack()) return;
   const attribution = getAttribution();
   queue.push({
     eventId: id(),
@@ -233,8 +242,65 @@ export function track(name: CommerceEventName, input: EventInput = {}) {
   }
 }
 
-export function initAnalytics() {
+export const choiceKey = "ficusin-analytics-choice-v1";
+export function choice() {
+  try {
+    const value = localStorage.getItem(choiceKey);
+    return value === "yes" || value === "no" ? value : null;
+  } catch {
+    return null;
+  }
+}
+export function mayTrack() {
+  return (
+    choice() === "yes" &&
+    !(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl &&
+    navigator.doNotTrack !== "1"
+  );
+}
+
+let active = false;
+export function syncAnalytics() {
   if (isInternalPath()) return;
+  if (!mayTrack()) {
+    queue.length = 0;
+    try {
+      for (const storage of [localStorage, sessionStorage]) {
+        for (const key of Object.keys(storage)) {
+          if (
+            [
+              VISITOR_KEY,
+              SESSION_KEY,
+              SESSION_STARTED_KEY,
+              FIRST_TOUCH_KEY,
+              LAST_TOUCH_KEY,
+            ].includes(key) ||
+            key.startsWith("_ym") ||
+            key.startsWith("ficusin-metrika-paid:")
+          )
+            storage.removeItem(key);
+        }
+      }
+      for (const token of document.cookie.split(";")) {
+        const name = token.trim().split("=")[0];
+        if (name.startsWith("_ym")) {
+          for (const suffix of ["", "; Domain=" + location.hostname])
+            document.cookie = name + "=; Max-Age=0; Path=/" + suffix;
+        }
+      }
+    } catch {
+      /* Storage may be disabled. */
+    }
+    if (active) location.reload();
+    return;
+  }
+  if (active) return;
+  active = true;
+  if (document.querySelector('meta[name="ficusin-analytics"]')) {
+    const script = document.createElement("script");
+    script.src = "/analytics.js";
+    document.head.appendChild(script);
+  }
   captureTouch();
   void fetch("/api/v1/analytics/config", { cache: "no-store" })
     .then((response) => response.json())

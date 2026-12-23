@@ -5,7 +5,13 @@ test.describe("first visit onboarding", () => {
   test.use({ showInstallOffer: true });
 
   test("production first-visit install invitation is shown once and closes normally", async ({ page }) => {
+    const analytics: string[] = [];
+    page.on("request", r => {
+      if (/\/analytics[./]|mc\.yandex/.test(r.url())) analytics.push(r.url());
+    });
     await page.goto("/");
+    const cookies = page.getByRole("complementary", { name: "Настройки cookies" });
+    await cookies.getByRole("button", { name: "Отказаться" }).click();
     const offer = page.getByRole("complementary", { name: "Фикусин на экране Домой", exact: true });
     await expect(offer).toBeVisible();
     await expect(offer).toContainText("Магазин в одно касание");
@@ -18,6 +24,8 @@ test.describe("first visit onboarding", () => {
     // Wait beyond the intentional 700 ms offer delay to check non-reappearance.
     await page.waitForTimeout(1000);
     await expect(offer).toHaveCount(0);
+    await expect(cookies).toHaveCount(0);
+    expect(analytics).toEqual([]);
     await page.getByRole("button", { name: /Фильтры/ }).click();
     await expect(page.getByLabel("Цена: до", { exact: true })).toBeVisible();
   });

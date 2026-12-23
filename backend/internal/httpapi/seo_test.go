@@ -443,7 +443,10 @@ func TestAnalyticsCounterIsInjectedOnlyWhenConfigured(t *testing.T) {
 	}
 
 	page := string(withAnalytics(shell, " 98765432 "))
-	for _, want := range []string{`<script src="/analytics.js" async></script>`, "mc.yandex.ru/watch/98765432", "<noscript>"} {
+	if strings.Contains(page, "mc.yandex.ru") || strings.Contains(page, `src="/analytics.js"`) {
+		t.Fatal("analytics must wait for consent")
+	}
+	for _, want := range []string{`<meta name="ficusin-analytics" content="/analytics.js">`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("на странице нет %q", want)
 		}

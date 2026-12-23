@@ -1,3 +1,4 @@
+import { mayTrack } from "./analytics";
 import { paymentResultState, type PaymentResultOrder } from "./payment-result";
 
 type Metrika = (...args: unknown[]) => void;
@@ -8,6 +9,7 @@ const reported = new Set<string>();
 export async function reportPaidOrder(order: PaymentResultOrder): Promise<void> {
   const privacy = navigator as Navigator & { globalPrivacyControl?: boolean };
   if (
+    !mayTrack() ||
     order.metrikaServer === true ||
     privacy.globalPrivacyControl ||
     navigator.doNotTrack === "1" ||
@@ -35,7 +37,7 @@ export async function reportPaidOrder(order: PaymentResultOrder): Promise<void> 
       await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
       ym = (window as unknown as { ym?: Metrika }).ym;
     }
-    if (!ym) return;
+    if (!ym || !mayTrack()) return;
     // Keep order identifiers and payment credentials out of external analytics.
     // Carrier delivery and accidental overpayments are not shop revenue.
     ym(counter, "reachGoal", "paid_order", {
