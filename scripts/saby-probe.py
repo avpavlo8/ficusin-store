@@ -89,10 +89,12 @@ def read(method,fields,extra=[]):
     print("SCHEMA",method,len(rs["d"]),fields)
     return [dict(zip(fields,row)) for row in rs["d"]]
 for pl in read("Marketplace.PriceList",{})[:2]:
-    print("SCHEMA",[(k,str(pl.get(k)).lower() in ["ozon","wildberries","wb"],type(pl.get(k)).__name__) for k in ("Type","IntegrationName","ConnectionId","ConnectionStatus","Id")])
     rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="трио",GetPath=0,PriceListBasePrice=True),["Name","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
     for row in rows:
-        if row.get("Marketplace"):
-            print("SCHEMA",sorted(row["Marketplace"].keys()) if isinstance(row["Marketplace"],dict) else type(row["Marketplace"]).__name__)
-            print("SCHEMA",[(k,type(v).__name__,[i['n'] for i in v.get('s',[])] if isinstance(v,dict) and isinstance(v.get("s"),list) else None) for k,v in row.items() if v is not None])
-            break
+        m=row.get("Marketplace") or {}
+        if "суккулент" not in str(m.get("Code")).lower(): continue
+        def typ(v):
+            if isinstance(v,dict): return [k for k in v.keys() if k in ['Id','Code','Name','Nomenclature','@Номенклатура','NomenclatureId','id','Article','Barcode']]
+            if isinstance(v,list): return [typ(i) for i in v[:1]]
+            return [type(v).__name__,len(str(v)),str(v).isdigit(),str(v).lower()=="суккулент трио"]
+        print("DETAIL",[(k,typ(m.get(k))) for k in ["Code","CodeRaw","SKU","MarketplaceExternalId","MarketplaceId","Barcode","LinkedNomenclature","CharacteristicMatch"]],[(k,[x for x in ["ozon","wildberries","wb"] if x in str(pl[k]).lower()]) for k in ["Name","IntegrationName","ConnectionName"]],row.get('SearchResultCount')==len(rows))
