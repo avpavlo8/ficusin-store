@@ -119,3 +119,7 @@ for item in products[:3]:
         if not row.get('IsKitComposition'):continue
         units=native(row['Nomenclature']).get('MeasureUnit')
         print('component',bool(units),'same-base',row.get('BaseMeasureUnit')==units,'first',bool(units and units[0]==row.get('ЕИУ')),'type',type(row.get('ЕИУ')).__name__, 'unit-keys',sorted(json.loads(row['ЕИУ']))[:4] if str(row.get('ЕИУ')).startswith('{') else '-')
+        if units:
+            source=json.loads(units[0])
+            dest=json.loads(row['ЕИУ'])
+            print("measure shape", sorted(source.keys()),sorted(source.get('base',{}).keys()),sorted(dest.get('base',{}).keys()),source==dest,source.get('base')==dest.get('base'),dest.get('qty')==1,source.get('qty')==1, "accounting dictionary",record['Accounting'] if type(record['Accounting']) is int else 'missing')
