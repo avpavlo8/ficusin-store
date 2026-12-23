@@ -89,8 +89,10 @@ def read(method,fields,extra=[]):
     print("SCHEMA",method,len(rs["d"]),fields)
     return [dict(zip(fields,row)) for row in rs["d"]]
 for pl in read("Marketplace.PriceList",{})[:2]:
-    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,GetPath=0,PriceListBasePrice=True),["Name","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
+    print("SCHEMA",[(k,str(pl.get(k)).lower() in ["ozon","wildberries","wb"],type(pl.get(k)).__name__) for k in ("Type","IntegrationName","ConnectionId","ConnectionStatus","Id")])
+    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="трио",GetPath=0,PriceListBasePrice=True),["Name","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
     for row in rows:
-        if row.get('LinkedNomenclature'):
+        if row.get("Marketplace"):
+            print("SCHEMA",sorted(row["Marketplace"].keys()) if isinstance(row["Marketplace"],dict) else type(row["Marketplace"]).__name__)
             print("SCHEMA",[(k,type(v).__name__,[i['n'] for i in v.get('s',[])] if isinstance(v,dict) and isinstance(v.get("s"),list) else None) for k,v in row.items() if v is not None])
             break
