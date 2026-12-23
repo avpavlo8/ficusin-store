@@ -279,6 +279,7 @@ func applyRouteMeta(base, path string, shell []byte, meta routeMeta, structured 
 	} else {
 		head.WriteString(`<meta name="robots" content="noindex,nofollow">` + "\n")
 	}
+	head.WriteString(`<meta property="og:type" content="website">` + "\n")
 	head.WriteString(`<meta property="og:title" content="` + html.EscapeString(meta.Title) + `">` + "\n")
 	head.WriteString(`<meta property="og:description" content="` + html.EscapeString(meta.Description) + `">` + "\n")
 	head.WriteString(`<meta property="og:url" content="` + html.EscapeString(base+path) + `">` + "\n")
@@ -286,7 +287,7 @@ func applyRouteMeta(base, path string, shell []byte, meta routeMeta, structured 
 	if path == "/" && structured == nil {
 		head.WriteString(`<link rel="preload" as="image" fetchpriority="high" href="/assets/redesign/home-hero-4k.webp">` + "\n")
 		structured = map[string]any{"@context": "https://schema.org", "@graph": []any{
-			map[string]any{"@type": "Store", "@id": base + "/#organization", "name": "Фикусин", "url": base, "telephone": "+79156151100", "logo": base + brandLogoPath, "image": base + "/assets/redesign/home-hero-4k.webp", "address": map[string]any{"@type": "PostalAddress", "streetAddress": "ул. Новосёлов, 40А", "addressLocality": "Рязань", "addressCountry": "RU"}, "openingHoursSpecification": []any{map[string]any{"@type": "OpeningHoursSpecification", "dayOfWeek": []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}, "opens": "08:00", "closes": "20:00"}}, "sameAs": []string{"https://t.me/ficusin62"}},
+			map[string]any{"@type": "Store", "@id": base + "/#organization", "name": "Фикусин", "url": base, "telephone": "+79156151100", "logo": base + brandLogoPath, "image": base + "/assets/redesign/home-hero-4k.webp", "address": map[string]any{"@type": "PostalAddress", "streetAddress": "ул. Новосёлов, 40А", "addressLocality": "Рязань", "addressCountry": "RU"}, "openingHoursSpecification": []any{map[string]any{"@type": "OpeningHoursSpecification", "dayOfWeek": []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}, "opens": "08:00", "closes": "20:00"}}, "sameAs": []string{"https://t.me/ficusin62", "https://vk.ru/ficusin", "https://www.instagram.com/ficusin_62/", "https://max.ru/channel_ficusin"}},
 			map[string]any{"@type": "WebSite", "@id": base + "/#website", "name": "Фикусин", "url": base, "publisher": map[string]any{"@id": base + "/#organization"}, "inLanguage": "ru-RU"},
 		}}
 	}

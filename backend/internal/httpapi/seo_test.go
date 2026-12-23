@@ -54,7 +54,7 @@ func TestKnownAppRoutes(t *testing.T) {
 func TestRouteMetaIndexesStorefrontAndHidesCheckout(t *testing.T) {
 	shell := []byte(`<html><head><title>shop</title><meta name="description" content="shop"></head></html>`)
 	home := string(withRouteMeta("https://ficusin.ru", "/", shell))
-	for _, want := range []string{`rel="canonical" href="https://ficusin.ru/"`, `rel="preload" as="image" fetchpriority="high" href="/assets/redesign/home-hero-4k.webp"`, `"@type":"Store"`, `"@type":"WebSite"`, `"logo":"https://ficusin.ru/assets/brand/graphite-v1/wordmark-graphite.png"`, `property="og:image" content="https://ficusin.ru/assets/brand/graphite-v1/og.png"`, `property="og:image:width" content="1200"`, `property="og:image:height" content="630"`} {
+	for _, want := range []string{`rel="canonical" href="https://ficusin.ru/"`, `rel="preload" as="image" fetchpriority="high" href="/assets/redesign/home-hero-4k.webp"`, `"@type":"Store"`, `"@type":"WebSite"`, `https://vk.ru/ficusin`, `property="og:type" content="website"`, `"logo":"https://ficusin.ru/assets/brand/graphite-v1/wordmark-graphite.png"`, `property="og:image" content="https://ficusin.ru/assets/brand/graphite-v1/og.png"`, `property="og:image:width" content="1200"`, `property="og:image:height" content="630"`} {
 		if !strings.Contains(home, want) {
 			t.Errorf("home meta does not contain %q", want)
 		}
