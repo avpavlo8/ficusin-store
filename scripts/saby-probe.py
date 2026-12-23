@@ -87,14 +87,12 @@ def read(method,fields,extra=[]):
     rs=res["result"]
     fields=[i["n"] for i in rs["s"]]
     print("SCHEMA",method,len(rs["d"]),fields)
+    if "Marketplace" in fields:
+        print("HIER",[(v.get("f"),[i["n"] for i in v["s"]]) for r in rs["d"] for v in r if isinstance(v,dict) and v.get("s") and any(i["n"]=="NomenclatureId" for i in v["s"])][:1])
     return [dict(zip(fields,row)) for row in rs["d"]]
 for pl in read("Marketplace.PriceList",{})[:2]:
     rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="суккулент трио",GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
     for row in rows:
         m=row.get("Marketplace") or {}
         if "суккулент" not in str(m.get("Code")).lower(): continue
-        print("DETAIL",pl["Type"] in (20,24),m["MarketplaceId"]==pl["Type"],str(m["SKU"]) in str(m.get("Url")),list(m.get("CharacteristicMatch",[{}])[0].keys()),[type(v).__name__ for v in row["PriceListHierarchy"]["d"]])
-        call={"jsonrpc":"2.0","protocol":6,"id":1,"method":"NomenclatureMarketplace.Read","params":{"Id":row["Id"]}}
-        res=request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))
-        rs=res.get("result") or {}
-        print("DETAIL",res.get("error",{}).get("code"),[i["n"] for i in rs.get("s",[]) if re.search("Nom|Id|Link|Prod|Пози|Номен",i["n"])])
+        print("HIER",row["PriceListHierarchy"]["f"],[j for j,v in enumerate(row["PriceListHierarchy"]["d"]) if v==pl["Id"]],row.get('SearchResultCount')==len(rows))
