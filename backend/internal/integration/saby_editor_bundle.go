@@ -117,7 +117,9 @@ func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditor
 			}
 			values["BaseNomenclature"] = owner
 			values["BaseNomenclatureUUID"] = uuid
-			values["ParentNomenclature"] = owner
+			// ParentNomenclature and IsKitComposition are derived on read.
+			// New groups are linked, but never point at the kit as a component.
+			values["IsLinked"] = true
 		}
 		set.rows = append(set.rows, row)
 		for key, val := range values {
@@ -135,7 +137,7 @@ func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditor
 			return nil, err
 		}
 	} else {
-		group = map[string]any{"@Modifier": groupID, "Group@": true, "GroupType": requiredModifierGroup, "Type": 0, "Nomenclature": owner, "Label": "Наименования", "OrdinalNumber": 1}
+		group = map[string]any{"@Modifier": groupID, "Group@": true, "GroupType": requiredModifierGroup, "Type": 0, "Label": "Наименования", "OrdinalNumber": 1}
 	}
 	if err = add(rows.group, group); err != nil {
 		return nil, err
@@ -156,13 +158,11 @@ func (p *SabyEditorPublisher) bundleFields(ctx context.Context, card *sabyEditor
 				return nil, fmt.Errorf("СБИС не подтвердил составляющую %d", part.NomenclatureID)
 			}
 			values["@Modifier"] = -2 - i
-			values["IsLinked"] = true
-			values["IsKitComposition"] = true
 			values["Type"] = 0
 			values["Nomenclature"] = part.NomenclatureID
 			values["Nom"] = ref
 			values["Label"] = name
-			values["ComposionModifier"] = false
+
 		}
 		if err = add(n, values); err != nil {
 			return nil, err
@@ -180,4 +180,18 @@ func validateBundle(parts []ce.SabyBundlePart) error {
 		seen[p.NomenclatureID] = true
 	}
 	return nil
+}
+
+// Only the retired writer sent a self-referencing temporary root. A corrected
+// receipt can never qualify again, even if the response to Update is lost.
+func legacyKitGroup(native sabyEditorPublishState) bool {
+	if len(native.PreparedData) == 0 {
+		return false
+	}
+	data, err := parseSabyEditorNativeRecord(native.PreparedData)
+	if err != nil {
+		return false
+	}
+	set, err := parseSabyEditorNativeRecordSet(data.value("Modifiers"))
+	return err == nil && len(set.rows) > 1 && string(set.cell(0, "@Modifier")) == "-1" && string(set.cell(0, "Group@")) == "true" && string(set.cell(0, "Nomenclature")) == native.PreparedID
 }
