@@ -75,51 +75,22 @@ token = request_json(
 if not token:
     raise SystemExit("СБИС не вернул токен")
 
-query = {
-    "pointId": os.environ["SABY_POINT_ID"],
-    "withBalance": "true",
-    "withBarcode": "true",
-    "pageSize": 50,
-    "page": 0,
-}
-search = os.environ.get("SABY_PROBE_SEARCH", "").strip()
-if search:
-    query["searchString"] = search
-
-result = request_json(
-    urllib.request.Request(
-        "https://api.sbis.ru/retail/v2/nomenclature/list?" + urllib.parse.urlencode(query),
-        headers={"X-SBISAccessToken": token},
-    )
-)
-
-items = result.get("nomenclatures") or result.get("items") or result.get("result") or []
-print("Ответ верхнего уровня, поля:", ", ".join(sorted(result)))
-print("Позиций в ответе:", len(items))
-
-# Поиск возвращает и разделы каталога, причём первым. У раздела нет ни
-# артикула, ни штрихкодов, и если судить по нему — выйдет, что их нет ни у
-# кого. Смотрим только на товары.
-products = [item for item in items if not item.get("isParent")]
-print("Из них товаров (не разделов):", len(products))
-if not products:
-    raise SystemExit("товаров не нашлось — уточните SABY_PROBE_SEARCH")
-
-def native(ident):
-    call = {"jsonrpc":"2.0", "protocol":6,"id":1,"method":"Nomenclature.Read","params":{"Id":int(ident),"AdditionalFields":["MeasureUnit","Modifiers","TypeCategory","Type","Accounting"],"Option":{"_type":"record","s":[],"d":[]}}}
-    card = request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))["result"]
-    return dict(zip((f["n"] for f in card["s"]),card["d"]))
-for item in products[:3]:
-    record=native(item['id'])
-    u=record.get('MeasureUnit')
-    print("unit",type(u).__name__,len(u or []),type(u[0]).__name__ if u else '-', 'piece',bool(u and '796' in str(u[0])), 'kit',record.get('TypeCategory')==9, 'accounting',record.get('Accounting') in (0,1))
-    m=record['Modifiers']
-    for data in m['d'][:4]:
-        row=dict(zip((f['n'] for f in m['s']),data))
-        if not row.get('IsKitComposition'):continue
-        units=native(row['Nomenclature']).get('MeasureUnit')
-        print('component',bool(units),'same-base',row.get('BaseMeasureUnit')==units,'first',bool(units and units[0]==row.get('ЕИУ')),'type',type(row.get('ЕИУ')).__name__, 'unit-keys',sorted(json.loads(row['ЕИУ']))[:4] if str(row.get('ЕИУ')).startswith('{') else '-')
-        if units:
-            source=json.loads(units[0])
-            dest=json.loads(row['ЕИУ'])
-            print("measure shape", sorted(source.keys()),sorted(source.get('base',{}).keys()),sorted(dest.get('base',{}).keys()),source==dest,source.get('base')==dest.get('base'),dest.get('qty')==1,source.get('qty')==1, "accounting dictionary",record['Accounting'] if type(record['Accounting']) is int else 'missing')
+def rec(**fields):
+    return {"_type":"record","s":[{"n":k,"t":{int:"Число целое",bool:"Логическое",str:"Строка",list:{"n":"Массив","t":"Число целое"}}[type(v)]} for k,v in fields.items()],"d":list(fields.values())}
+def read(method,fields,extra=[]):
+    params={"Фильтр":rec(**fields),"Сортировка":None,"Навигация":rec(ЕстьЕще=True,Страница=0,РазмерСтраницы=100),"ДопПоля":extra}
+    call={"jsonrpc":"2.0","protocol":6,"id":1,"method":method,"params":params}
+    res=request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))
+    if "error" in res:
+        print("SCHEMA",method,"error",res["error"].get("code"))
+        return []
+    rs=res["result"]
+    fields=[i["n"] for i in rs["s"]]
+    print("SCHEMA",method,len(rs["d"]),fields)
+    return [dict(zip(fields,row)) for row in rs["d"]]
+for pl in read("Marketplace.PriceList",{})[:2]:
+    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,GetPath=0,PriceListBasePrice=True),["Name","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
+    for row in rows:
+        if row.get('LinkedNomenclature'):
+            print("SCHEMA",[(k,type(v).__name__,[i['n'] for i in v.get('s',[])] if isinstance(v,dict) and isinstance(v.get("s"),list) else None) for k,v in row.items() if v is not None])
+            break
