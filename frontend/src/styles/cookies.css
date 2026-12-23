@@ -47,3 +47,11 @@
     font-size: 13px;
   }
 }
+body:has(.cookie-choice) .install-first-visit {
+  display: none;
+}
+body.menu-open .cookie-choice,
+body.quick-chat-open .cookie-choice,
+body:has(dialog[open]) .cookie-choice {
+  display: none;
+}
