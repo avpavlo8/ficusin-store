@@ -13,7 +13,8 @@ import (
 // silently repeat Create. Readback/reconciliation belongs to the durable worker.
 func (c *SabyClient) sabyEditorWriteRPCOnce(ctx context.Context, method string, params any, target any) error {
 	switch method {
-	case "Nomenclature.Create", "Nomenclature.Update", "NomenclatureImages.UploadTemporary", "Nomenclature.Move":
+	case "Nomenclature.Create", "Nomenclature.Update", "NomenclatureImages.UploadTemporary", "Nomenclature.Move",
+		"ExternalCatalog.ImportNomenclatures", "NomenclatureMarketplace.LinkItem", "Marketplace.ExportStocks":
 	default:
 		return errors.New("Неподдерживаемое изменение карточки СБИС")
 	}

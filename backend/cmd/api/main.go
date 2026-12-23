@@ -304,6 +304,7 @@ func main() {
 		editorReferences = mockPublisher.Executor
 	}
 	if cfg.CatalogPublicationMode == "live" {
+		go sabyProcurementClient.RunMarketLinks(ctx, pool, logger)
 		marketplacePublisher := &integration.CatalogPublisher{Executor: editorReferences, WBPhotoStorage: productPhotoStorage}
 		go adminRepository.RunSeasonReconciliation(ctx, logger, marketplacePublisher.CheckSeasonPackaging)
 		editorPublisher = catalogeditor.ChannelPublishers{
