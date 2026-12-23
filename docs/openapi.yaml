@@ -5162,6 +5162,34 @@ paths:
                         nextMinor: { type: integer }
         default:
           $ref: "#/components/responses/ValidationError"
+  /admin/products/detach-variant:
+    post:
+      operationId: post_admin_products_detach_variant
+      x-source: backend/internal/httpapi/admin.go#detachVariant
+      tags: [Administration]
+      security:
+        - Session: []
+      x-permissions: [products.manage]
+      description: Move one saved variant to a new local product without publishing external cards.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/admin.DetachVariantRequest"
+      responses:
+        "201":
+          description: The new local product ID and the existing variant ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [productId, variantId]
+                properties:
+                  productId: { type: integer, format: int64 }
+                  variantId: { type: integer, format: int64 }
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/products/merge-published:
     post:
       operationId: post_admin_products_merge_published
@@ -9291,6 +9319,14 @@ components:
         to:
           type: string
       type: object
+    admin.DetachVariantRequest:
+      type: object
+      additionalProperties: false
+      required: [productId, variantId, revision]
+      properties:
+        productId: { type: integer, format: int64, minimum: 1 }
+        variantId: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
     admin.PublishedMergeRequest:
       properties:
         mergeCards: { type: boolean, description: Move all active sizes of one source }

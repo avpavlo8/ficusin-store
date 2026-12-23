@@ -319,6 +319,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/products/publish", adminAPI.publishDraftProducts)
 	mux.HandleFunc("POST /api/v1/admin/products", adminAPI.createProduct)
 	mux.HandleFunc("POST /api/v1/admin/products/import", adminAPI.importProducts)
+	mux.HandleFunc("POST /api/v1/admin/products/detach-variant", adminAPI.detachVariant)
 	mux.HandleFunc("POST /api/v1/admin/products/merge", adminAPI.mergeProducts)
 	mux.HandleFunc("POST /api/v1/admin/products/merge-published", adminAPI.mergePublishedProducts)
 	mux.HandleFunc("POST /api/v1/admin/products/merge-published/preview", adminAPI.previewPublishedMerge)
