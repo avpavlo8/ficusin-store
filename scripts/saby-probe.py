@@ -46,7 +46,11 @@ def shape(value):
 
 def request_json(request):
     with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+        raw = response.read()
+        try:
+            return json.loads(raw)
+        except UnicodeDecodeError:
+            return json.loads(raw.decode("cp1251"))
 
 
 required = ("SABY_APP_CLIENT_ID", "SABY_APP_SECRET", "SABY_SECRET_KEY", "SABY_POINT_ID")
@@ -101,41 +105,17 @@ print("Из них товаров (не разделов):", len(products))
 if not products:
     raise SystemExit("товаров не нашлось — уточните SABY_PROBE_SEARCH")
 
-seen = {}
-for item in products:
-    for key, value in item.items():
-        current = shape(value)
-        if key not in seen or seen[key] in ("пусто", "строка, пуста", "список, пуст"):
-            seen[key] = current
-
-print("\nПоля товара (по всем %d найденным):" % len(products))
-for key in sorted(seen):
-    print("  %-22s %s" % (key, seen[key]))
-
-# Отдельно разворачиваем всё, что похоже на идентификатор: именно они решают,
-# можно ли связать товар с карточкой маркетплейса. Берём тот товар, у
-# которого этих сведений больше всего.
-def richness(item):
-    return sum(1 for key in ("barcodes", "attributes", "article", "code") if item.get(key))
-
-
-sample = max(products, key=richness)
-print("\nПодробно по спискам идентификаторов (у самого заполненного товара):")
-for key in ("barcodes", "attributes", "externalIds", "codes", "code", "codeType", "article"):
-    if key not in sample:
-        print("  %s: поля нет" % key)
-        continue
-    value = sample[key]
-    if isinstance(value, list) and value:
-        print("  %s: %d элем." % (key, len(value)))
-        for element in value[:8]:
-            if isinstance(element, dict):
-                print("    объект:", {name: shape(inner) for name, inner in element.items()})
-            else:
-                print("    ", shape(element))
-    elif isinstance(value, dict) and value:
-        print("  %s: объект" % key)
-        for name, inner in list(value.items())[:8]:
-            print("    %-18s %s" % (name, shape(inner)))
-    else:
-        print("  %s: %s" % (key, shape(value)))
+def native(ident):
+    call = {"jsonrpc":"2.0", "protocol":6,"id":1,"method":"Nomenclature.Read","params":{"Id":int(ident),"AdditionalFields":["MeasureUnit","Modifiers","TypeCategory","Type","Accounting"],"Option":{"_type":"record","s":[],"d":[]}}}
+    card = request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))["result"]
+    return dict(zip((f["n"] for f in card["s"]),card["d"]))
+for item in products[:3]:
+    record=native(item['id'])
+    u=record.get('MeasureUnit')
+    print("unit",type(u).__name__,len(u or []),type(u[0]).__name__ if u else '-', 'piece',bool(u and '796' in str(u[0])), 'kit',record.get('TypeCategory')==9, 'accounting',record.get('Accounting') in (0,1))
+    m=record['Modifiers']
+    for data in m['d'][:4]:
+        row=dict(zip((f['n'] for f in m['s']),data))
+        if not row.get('IsKitComposition'):continue
+        units=native(row['Nomenclature']).get('MeasureUnit')
+        print('component',bool(units),'same-base',row.get('BaseMeasureUnit')==units,'first',bool(units and units[0]==row.get('ЕИУ')),'type',type(row.get('ЕИУ')).__name__, 'unit-keys',sorted(json.loads(row['ЕИУ']))[:4] if str(row.get('ЕИУ')).startswith('{') else '-')
