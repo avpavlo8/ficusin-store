@@ -1,4 +1,6 @@
 export type CommerceEventName =
+  | "review_open"
+  | "review_submit"
   | "page_view"
   | "view_item_list"
   | "select_item"
@@ -52,6 +54,8 @@ const SESSION_TTL = 30 * 60 * 1000;
 const queue: QueuedEvent[] = [];
 let flushTimer = 0;
 let yandexCounter = 0;
+const pendingGoals: [CommerceEventName, EventInput][] = [];
+let waitingForCounter = true;
 
 type DataLayerWindow = Window & { dataLayer?: Array<Record<string, unknown>> };
 
@@ -167,9 +171,28 @@ export function getOrderAttribution(): Attribution & {
   return { ...getAttribution(), analyticsAllowed, metrikaClientId };
 }
 
-function yandexGoal(name: CommerceEventName, input: EventInput) {
+function sendPendingGoals() {
   const ym = (window as unknown as { ym?: (...args: unknown[]) => void }).ym;
-  if (yandexCounter && ym) ym(yandexCounter, "reachGoal", name, input);
+  if (!mayTrack()) {
+    pendingGoals.length = 0;
+    return;
+  }
+  if (!yandexCounter || !ym) return;
+  for (const [name, input] of pendingGoals.splice(0)) {
+    try {
+      ym(yandexCounter, "reachGoal", name, input);
+    } catch {
+      // A third-party counter must never interrupt checkout.
+    }
+  }
+}
+
+function yandexGoal(name: CommerceEventName, input: EventInput) {
+  // Review interactions stay in the store's own event journal.
+  if (name === "review_open" || name === "review_submit") return;
+  if (!waitingForCounter && !yandexCounter) return;
+  if (pendingGoals.length < 50) pendingGoals.push([name, input]);
+  sendPendingGoals();
 }
 
 function yandexEcommerce(name: CommerceEventName, input: EventInput) {
@@ -205,19 +228,21 @@ function flush(useBeacon = false) {
   const events = queue.splice(0, 25);
   const body = JSON.stringify({ events });
   if (useBeacon && navigator.sendBeacon) {
-    navigator.sendBeacon(
-      "/api/v1/analytics/events",
-      new Blob([body], { type: "application/json" }),
-    );
-  } else {
-    void fetch("/api/v1/analytics/events", {
-      method: "POST",
-      credentials: "same-origin",
-      keepalive: true,
-      headers: { "Content-Type": "application/json" },
-      body,
-    }).catch(() => undefined);
+    if (
+      navigator.sendBeacon(
+        "/api/v1/analytics/events",
+        new Blob([body], { type: "application/json" }),
+      )
+    )
+      return;
   }
+  void fetch("/api/v1/analytics/events", {
+    method: "POST",
+    credentials: "same-origin",
+    keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body,
+  }).catch(() => undefined);
 }
 
 export function track(name: CommerceEventName, input: EventInput = {}) {
@@ -228,7 +253,7 @@ export function track(name: CommerceEventName, input: EventInput = {}) {
     eventId: id(),
     name,
     occurredAt: new Date().toISOString(),
-    pagePath: location.pathname + location.search,
+    pagePath: location.pathname.replace(/^\/account\/orders\/[^/]+/, "/account/orders"),
     pageTitle: document.title,
     ...attribution,
     ...input,
@@ -264,6 +289,7 @@ export function syncAnalytics() {
   if (isInternalPath()) return;
   if (!mayTrack()) {
     queue.length = 0;
+    pendingGoals.length = 0;
     try {
       for (const storage of [localStorage, sessionStorage]) {
         for (const key of Object.keys(storage)) {
@@ -300,6 +326,8 @@ export function syncAnalytics() {
   if (document.querySelector('meta[name="ficusin-analytics"]')) {
     const script = document.createElement("script");
     script.src = "/analytics.js";
+    // The async loader and the config request can finish in either order.
+    script.addEventListener("load", sendPendingGoals, { once: true });
     document.head.appendChild(script);
   }
   captureTouch();
@@ -308,7 +336,12 @@ export function syncAnalytics() {
     .then((config: { yandexMetrikaId?: number }) => {
       yandexCounter = Number(config.yandexMetrikaId) || 0;
     })
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .finally(() => {
+      waitingForCounter = false;
+      if (yandexCounter) sendPendingGoals();
+      else pendingGoals.length = 0;
+    });
   track("page_view");
   addEventListener("pagehide", () => flush(true));
   document.addEventListener("visibilitychange", () => {

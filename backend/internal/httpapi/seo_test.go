@@ -54,7 +54,7 @@ func TestKnownAppRoutes(t *testing.T) {
 func TestRouteMetaIndexesStorefrontAndHidesCheckout(t *testing.T) {
 	shell := []byte(`<html><head><title>shop</title><meta name="description" content="shop"></head></html>`)
 	home := string(withRouteMeta("https://ficusin.ru", "/", shell))
-	for _, want := range []string{`rel="canonical" href="https://ficusin.ru/"`, `"@type":"Store"`, `"@type":"WebSite"`, `"logo":"https://ficusin.ru/assets/brand/graphite-v1/wordmark-graphite.png"`, `property="og:image" content="https://ficusin.ru/assets/brand/graphite-v1/og.png"`, `property="og:image:width" content="1200"`, `property="og:image:height" content="630"`} {
+	for _, want := range []string{`rel="canonical" href="https://ficusin.ru/"`, `rel="preload" as="image" fetchpriority="high" href="/assets/redesign/home-hero-4k.webp"`, `"@type":"Store"`, `"@type":"WebSite"`, `https://vk.ru/ficusin`, `property="og:type" content="website"`, `"logo":"https://ficusin.ru/assets/brand/graphite-v1/wordmark-graphite.png"`, `property="og:image" content="https://ficusin.ru/assets/brand/graphite-v1/og.png"`, `property="og:image:width" content="1200"`, `property="og:image:height" content="630"`} {
 		if !strings.Contains(home, want) {
 			t.Errorf("home meta does not contain %q", want)
 		}
@@ -199,6 +199,8 @@ func TestProductMetaFillsTitleAndSchema(t *testing.T) {
 			Images:   []string{"/assets/product-photo-pending-graphite-v1.svg", "https://example.test/monstera.jpg"},
 			Variants: []catalog.Variant{{Price: 1290, Stock: 3, Images: []string{"/assets/product-photo-pending-graphite-v1.svg", "/images/monstera-d12.jpg"}}},
 			Rating:   4.8, ReviewsCount: 12,
+			Cover:    "https://example.test/cover.jpg?a=1&b=2",
+			Reviews:  []catalog.Review{{Author: "Анна", Rating: 5, Text: "Отличное растение", Date: "2026-12-01"}, {Rating: 8, Author: "Invalid", Text: "bad"}},
 			Passport: catalog.PlantPassport{FAQ: []catalog.FAQItem{{Question: "Когда пересаживать?", Answer: "Весной."}}},
 		}},
 		"https://ficusin.ru", "monstera", shell,
@@ -221,6 +223,9 @@ func TestProductMetaFillsTitleAndSchema(t *testing.T) {
 		`"image":"https://ficusin.ru/images/monstera-d12.jpg"`,
 		`"@type":"AggregateRating"`,
 		`"reviewCount":12`,
+		`"reviewBody":"Отличное растение"`, `"datePublished":"2026-12-01"`, `"ratingValue":5`,
+		`property="og:image:alt" content="Монстера Делициоза"`,
+		`rel="preload" as="image" fetchpriority="high" href="https://example.test/cover.jpg?a=1&amp;b=2"`,
 		`"@type":"FAQPage"`,
 	} {
 		if !strings.Contains(page, want) {
@@ -245,7 +250,7 @@ func TestProductShareImageFallsBackWithoutPretendingLogoIsProductPhoto(t *testin
 		if !strings.Contains(body, `property="og:image" content="https://ficusin.ru/assets/brand/graphite-v1/og.png"`) {
 			t.Errorf("images %v: product without photo has no share image: %s", images, body)
 		}
-		if strings.Contains(body, `"image":`) {
+		if strings.Contains(body, `rel="preload"`) || strings.Contains(body, `"image":`) {
 			t.Errorf("images %v: placeholder was put into Product or Offer schema as a photo: %s", images, body)
 		}
 	}

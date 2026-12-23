@@ -1024,7 +1024,11 @@ export default function StorefrontPage({ landing }: { landing?: Landing }) {
             </div>
           </div>
           <div className="home-hero-visual">
-            <img src="/assets/redesign/home-hero-4k.webp" alt="Алоказия в керамическом кашпо" />
+            <img
+              fetchPriority="high"
+              src="/assets/redesign/home-hero-4k.webp"
+              alt="Алоказия в керамическом кашпо"
+            />
             <span className="home-stamp" role="img" aria-label="Живые растения для живых людей">
               <svg viewBox="0 0 132 132" aria-hidden="true">
                 <defs>

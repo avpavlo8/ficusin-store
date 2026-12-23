@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -35,9 +36,20 @@ func productSearchMeta(detail catalog.ProductDetail) (string, string) {
 		}
 		high = max(high, v.Price)
 	}
-	name := strings.TrimSpace(detail.Name)
+	name := strings.Join(strings.Fields(detail.Name), " ")
+	size := ""
+	if detail.CatalogSection == "plants" {
+		if len(detail.Variants) == 1 {
+			v := detail.Variants[0]
+			name, size = searchDimensions(name, v)
+		} else if count == 1 {
+			name, _ = searchDimensions(name, single)
+		}
+		if diameterConflict(detail.Name, single.PotDiameterCM) {
+			single.PotDiameterCM = nil
+		}
+	}
 	titleName := name
-	size := plantSize(detail)
 	if size != "" {
 		titleName += ", " + size
 	}
@@ -93,6 +105,37 @@ func searchSelection(d catalog.ProductDetail, sku string) catalog.ProductDetail 
 	return d
 }
 
+var diameterInName = regexp.MustCompile(`(?i)(^|[ ,])d *([0-9]+)($|[ ,(])`)
+
+func diameterConflict(name string, diameter *int) bool {
+	if diameter == nil || *diameter <= 0 {
+		return false
+	}
+	m := diameterInName.FindStringSubmatch(name)
+	return m != nil && m[2] != strconv.Itoa(*diameter)
+}
+
+// Keep the catalogue unchanged. Omit conflicting diameter claims from
+// search snippets and avoid repeating a dimension already in the name.
+func searchDimensions(name string, v catalog.Variant) (string, string) {
+	var parts []string
+	if h := v.HeightCM; h != nil && *h > 0 {
+		height := strconv.Itoa(*h) + " см"
+		if !strings.HasSuffix(strings.ToLower(name), " "+height) {
+			parts = append(parts, height)
+		}
+	}
+	if d := v.PotDiameterCM; d != nil && *d > 0 {
+		switch {
+		case diameterConflict(name, d):
+			name = strings.Trim(strings.Join(strings.Fields(diameterInName.ReplaceAllString(name, " $3")), " "), " ,")
+		case !diameterInName.MatchString(name):
+			parts = append(parts, "D"+strconv.Itoa(*d))
+		}
+	}
+	return name, strings.Join(parts, ", ")
+}
+
 func plantSize(d catalog.ProductDetail) string {
 	if d.CatalogSection != "plants" || len(d.Variants) != 1 {
 		return ""
@@ -103,7 +146,9 @@ func plantSize(d catalog.ProductDetail) string {
 		parts = append(parts, strconv.Itoa(*h)+" см")
 	}
 	if diameter := v.PotDiameterCM; diameter != nil && *diameter > 0 {
-		parts = append(parts, "D"+strconv.Itoa(*diameter))
+		if !diameterConflict(d.Name, diameter) {
+			parts = append(parts, "D"+strconv.Itoa(*diameter))
+		}
 	}
 	return strings.Join(parts, ", ")
 }
