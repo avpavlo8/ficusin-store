@@ -83,7 +83,8 @@ def search(term):
 rows=search("молочай")
 print("DETAIL",len(rows))
 for item in rows:
-    if "беложил" in item.get("name","").lower() and item.get("code"):
-        a=search(item["code"])
-        print("DETAIL",len(a),len([x for x in a if x.get("id")==item["id"] and x.get("code")==item["code"]]),list(item.keys()))
-        break
+    print("DETAIL",list(item.keys()),"беложил" in item.get("name","").lower())
+    code=item.get("nomNumber") or item.get("code")
+    if code:
+        a=search(code)
+        print("DETAIL",len(a),len([x for x in a if x.get("id")==item["id"] and (x.get("nomNumber") or x.get("code"))==code]))
