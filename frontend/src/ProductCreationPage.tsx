@@ -3297,6 +3297,21 @@ export function ProductCreationPage({
               </section>
               <details className="editor-variant-settings">
                 <summary>Настройки варианта</summary>
+                {canManage &&
+                  variant.serverId &&
+                  serverVariants.current.some(
+                    (item) => item.id === variant.serverId && !item.active && !item.archived,
+                  ) && (
+                    <label className="editor-enable-variant">
+                      <input
+                        type="checkbox"
+                        disabled={!remoteLoaded || saving || variant.removePending}
+                        checked={variant.active}
+                        onChange={({ target }) => changeVariant({ active: target.checked })}
+                      />
+                      Активировать вариант при сохранении
+                    </label>
+                  )}
                 <fieldset
                   className="editor-protected-fields editor-fields"
                   disabled={!remoteLoaded}

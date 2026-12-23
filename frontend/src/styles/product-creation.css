@@ -1329,6 +1329,12 @@
 .editor-variant-settings {
   margin: 0 0 22px;
 }
+.editor-variant-settings label.editor-enable-variant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
 .editor-variant-settings > summary {
   cursor: pointer;
   color: #435348;

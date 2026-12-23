@@ -622,6 +622,9 @@ for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${r
  await expect(e.getByLabel('Оптовый минимум, шт.',{exact:true})).toBeEnabled();
  await expect(e.getByRole('button',{name:'Уже создан в СБИС',exact:true})).toBeEnabled();
  await e.getByLabel('Цена на сайте, ₽ *',{exact:true}).fill('1990.50');
+ const enable=e.getByRole('checkbox',{name:'Активировать вариант при сохранении'});
+ await expect(enable).not.toBeChecked();
+ await enable.check();
  await e.getByLabel('Оптовый минимум, шт.',{exact:true}).fill('3');
  await e.getByLabel('Высота',{exact:true}).fill('46');
  await expect(e.getByLabel('Цена Wildberries, ₽',{exact:true})).toHaveValue('2490');
@@ -636,6 +639,7 @@ for(const role of ['administrator','manager'] as const)test(`@desktop @phone ${r
  await e.getByLabel('Диаметр горшка',{exact:true}).fill('24');await sabyFields(e);
  await saveEditor(e);
  const changed=f.updates[0].body.variants.find((v:any)=>v.id===10);
+ expect(changed.active).toBe(true);expect(f.variants.get(1)!.find(v=>v.id===11)?.active).toBe(false);
  expect(changed.priceMinor).toBe(199050);expect(changed.wholesaleMinQty).toBe(3);expect(changed.attributes.height_cm).toBe(46);
  expect(f.updates[0].body.variants.find((v:any)=>v.id<0).label).toBe('D24');
  expect(f.variants.get(1)!.filter(v=>!v.archived)).toHaveLength(3);
