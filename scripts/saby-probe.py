@@ -95,4 +95,4 @@ for pl in read("Marketplace.PriceList",{})[:2]:
     for row in rows:
         m=row.get("Marketplace") or {}
         if m.get("Code") not in ("суккулент трио","фикусы трио"): continue
-        print("DETAIL",pl["Type"] in (20,24),m["MarketplaceId"]==pl["Type"],bool(m["SKU"]),str(m["SKU"]) in str(m.get("Url")),bool(row["PriceListHierarchy"]["d"][0]),m["LinkedNomenclature"],row.get('SearchResultCount')==len(rows),row["IsFolder"] is None,any(i.get("required") and i.get("unlinked") for i in m.get("CharacteristicMatch",[])))
+        print("DETAIL",row.get("CharacteristicPartyCode") is None, pl["Type"]==(20 if "ozon" in pl["IntegrationName"].lower() else 24),row["PriceListHierarchy"]["d"][3]==pl["Id"],m["SKU"]==m.get("MarketplaceExternalId") or pl["Type"]==20)
