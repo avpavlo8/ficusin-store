@@ -309,7 +309,8 @@ export function syncAnalytics() {
       }
       for (const token of document.cookie.split(";")) {
         const name = token.trim().split("=")[0];
-        if (name.startsWith("_ym")) {
+        // Metrika also sets a one-day domain cookie outside its usual prefix.
+        if (name.startsWith("_ym") || name === "mdd") {
           for (const suffix of ["", "; Domain=" + location.hostname])
             document.cookie = name + "=; Max-Age=0; Path=/" + suffix;
         }
