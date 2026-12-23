@@ -83,8 +83,10 @@ def search(term):
 rows=search("молочай")
 print("DETAIL",len(rows))
 for item in rows:
-    print("DETAIL",list(item.keys()),"беложил" in item.get("name","").lower())
-    code=item.get("nomNumber") or item.get("code")
-    if code:
-        a=search(code)
-        print("DETAIL",len(a),len([x for x in a if x.get("id")==item["id"] and (x.get("nomNumber") or x.get("code"))==code]))
+    if "беложил" not in item.get("name","").lower(): continue
+    hits=search(item["nomNumber"])
+    print("CHECK",[(str(r.get("id")).isdigit(),r.get("isParent"),r.get("nomNumber")==item["nomNumber"],r.get("id")==item["id"],r.get("name")==item["name"]) for r in hits])
+    call={"jsonrpc":"2.0","protocol":6,"id":1,"method":"Номенклатура.Прочитать","params":{"ИдО":int(item["id"]),"Расширение":None}}
+    rs=request_json(urllib.request.Request("https://online.sbis.ru/service/?srv=1",data=json.dumps(call).encode(),headers={"X-SBISAccessToken":token,"Content-Type":"application/json-rpc;charset=utf-8"}))["result"]
+    rec=dict(zip([i["n"] for i in rs["s"]],rs["d"]))
+    print("CHECK",str(rec.get("@Номенклатура"))==str(item["id"]),rec.get("НомНомер")==item["nomNumber"],bool(rec.get("Идентификатор")),rec.get("Идентификатор")==item.get("externalId"))
