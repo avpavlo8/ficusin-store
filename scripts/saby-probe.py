@@ -89,12 +89,8 @@ def read(method,fields,extra=[]):
     print("SCHEMA",method,len(rs["d"]),fields)
     return [dict(zip(fields,row)) for row in rs["d"]]
 for pl in read("Marketplace.PriceList",{})[:2]:
-    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="трио",GetPath=0,PriceListBasePrice=True),["Name","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
+    rows=read("NomenclatureMarketplace.List",dict(PriceListHierarchy=[pl["Id"]],ExpandSeveralLevel=True,SearchString="суккулент трио",GetPath=0,PriceListBasePrice=True),["Name","Nomenclature","Price","Marketplace","PriceList","CharacteristicPartyCode","BalanceObjectUI"])
     for row in rows:
         m=row.get("Marketplace") or {}
         if "суккулент" not in str(m.get("Code")).lower(): continue
-        def typ(v):
-            if isinstance(v,dict): return [k for k in v.keys() if k in ['Id','Code','Name','Nomenclature','@Номенклатура','NomenclatureId','id','Article','Barcode']]
-            if isinstance(v,list): return [typ(i) for i in v[:1]]
-            return [type(v).__name__,len(str(v)),str(v).isdigit(),str(v).lower()=="суккулент трио"]
-        print("DETAIL",[(k,typ(m.get(k))) for k in ["Code","CodeRaw","SKU","MarketplaceExternalId","MarketplaceId","Barcode","LinkedNomenclature","CharacteristicMatch"]],[(k,[x for x in ["ozon","wildberries","wb"] if x in str(pl[k]).lower()]) for k in ["Name","IntegrationName","ConnectionName"]],row.get('SearchResultCount')==len(rows))
+        print("DETAIL",[(k,str(v)==str(int(v)) if isinstance(v,int) else type(v).__name__) for k,v in row.items() if k in ["Nomenclature","Id"]],m.get("SKU")==m.get("MarketplaceExternalId"),row["PriceListHierarchy"].keys(),[k for k in m.get("CharacteristicMatch",[{}])[0].keys() if k in ("Id","Nomenclature","PartyCode","PricePosition")],row.get("Id")==row.get("Nomenclature"))
