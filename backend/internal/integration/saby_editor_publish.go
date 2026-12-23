@@ -335,6 +335,7 @@ func (p *SabyEditorPublisher) Advance(ctx context.Context, ch string, r ce.Reque
 			return ce.Result{Progress: s}, err
 		}
 		native.ImageIDs = imageIDs
+		native.KitRejection = ""
 		native.PreparedData = data
 		native.PreparedHash = sabyEditorPayloadHash(data)
 		native.PreparedRequest, err = json.Marshal(r)
