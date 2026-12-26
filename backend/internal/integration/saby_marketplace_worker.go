@@ -22,13 +22,19 @@ const marketReady = `
  WHERE l.channel IN ('ozon','wb') AND l.execution_mode='live'
  AND p.status='published' AND v.is_active=1 AND v.archived_at IS NULL
  AND v.saby_id ~ '^[1-9][0-9]*$' AND (l.saby_match_target IS NULL OR l.saby_match_target=v.saby_id)
- AND l.remote_id<>'' AND l.offer_id<>'' AND (l.channel='wb' OR l.sku NOT IN ('','0'))
- AND pub.status IN ('created','synced','linked') AND pub.pending_payload IS NULL
+ AND l.remote_id<>'' AND l.offer_id<>''
+ AND (pub.status IN ('created','synced','linked') OR
+      (l.channel='ozon' AND pub.status='needs_attention' AND pub.progress->>'stage'='ozon-current-plan-read'
+       AND pub.message LIKE 'Ozon не подтвердил изменения (характеристика №%'
+       AND pub.progress#>>'{ids,sku}'=l.sku))
+ AND pub.pending_payload IS NULL AND (pub.progress->>'ambiguous') IS DISTINCT FROM 'true'
+ AND pub.progress#>>'{ids,productId}'=l.remote_id AND pub.progress#>>'{ids,offerId}'=l.offer_id
+ AND NOT EXISTS (SELECT 1 FROM product_variants sibling WHERE sibling.id<>v.id AND sibling.saby_id=v.saby_id AND sibling.archived_at IS NULL AND sibling.is_active=1)
  AND (s.status IN ('created','synced','linked') AND s.pending_payload IS NULL OR
       s.variant_id IS NULL AND NOT EXISTS(SELECT 1 FROM variant_bundle_parts WHERE bundle_id=v.id))
- AND l.saby_match_state IN ('pending','importing','verify','export')`
+ AND l.saby_match_state IN ('pending','importing','verify','export','legacy','repair')`
 
-func (c *SabyClient) RunMarketLinks(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) {
+func (c *SabyClient) RunMarketLinks(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, seller *MarketplaceExecutor) {
 	if !c.Configured() {
 		return
 	}
@@ -40,7 +46,7 @@ func (c *SabyClient) RunMarketLinks(ctx context.Context, pool *pgxpool.Pool, log
 			return
 		case <-tick.C:
 			op, cancel := context.WithTimeout(ctx, 90*time.Second)
-			err := c.runMarketLink(op, pool, log)
+			err := c.runMarketLink(op, pool, log, seller)
 			cancel()
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
 				log.Warn("Saby marketplace queue failed", "error", err)
@@ -49,11 +55,11 @@ func (c *SabyClient) RunMarketLinks(ctx context.Context, pool *pgxpool.Pool, log
 	}
 }
 
-func (c *SabyClient) runMarketLink(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) error {
+func (c *SabyClient) runMarketLink(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, seller *MarketplaceExecutor) error {
 	var j marketJob
 	err := pool.QueryRow(ctx, `WITH pick AS (
  SELECT l.variant_id,l.channel,v.saby_id `+marketReady+`
- AND l.saby_match_after<=now() ORDER BY l.saby_match_after,l.variant_id,l.channel LIMIT 1 FOR UPDATE OF l SKIP LOCKED)
+ AND l.saby_match_after<=now() ORDER BY (l.saby_match_state='legacy'), l.saby_match_after,l.variant_id,l.channel LIMIT 1 FOR UPDATE OF l SKIP LOCKED)
  UPDATE catalog_editor_remote_links l SET saby_match_target=pick.saby_id,saby_match_after=now()+interval '2 minutes',
  saby_match_attempts=saby_match_attempts+1 FROM pick WHERE l.variant_id=pick.variant_id AND l.channel=pick.channel AND l.execution_mode='live'
  RETURNING l.variant_id,l.channel,l.remote_id,l.offer_id,l.sku,l.saby_match_target,l.saby_match_state,l.saby_match_attempts,
@@ -61,6 +67,24 @@ func (c *SabyClient) runMarketLink(ctx context.Context, pool *pgxpool.Pool, log 
  AND other.saby_match_imported>now()-interval '5 minutes')`).Scan(&j.variant, &j.channel, &j.product, &j.offer, &j.sku, &j.target, &j.state, &j.attempts, &j.canImport)
 	if err != nil {
 		return err
+	}
+	if j.channel == "ozon" && (j.sku == "" || j.sku == "0") {
+		// Ozon can assign the SKU after publication. Only accept the same card.
+		ids, e := seller.LookupEditorCard(ctx, "ozon", "id:"+j.product)
+		if e != nil || ids.ProductID != j.product || ids.OfferID != j.offer || ids.SKU == "" || ids.SKU == "0" {
+			_, err = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET saby_match_after=now()+interval '15 minutes',
+        saby_match_state=CASE WHEN saby_match_attempts>=96 THEN 'attention' ELSE saby_match_state END
+        WHERE channel='ozon' AND execution_mode='live' AND variant_id=$1 AND remote_id=$2 AND offer_id=$3 AND sku=$4 AND saby_match_attempts=$5`,
+				j.variant, j.product, j.offer, j.sku, j.attempts)
+			return err
+		}
+		tag, e := pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET sku=$6
+        WHERE channel='ozon' AND execution_mode='live' AND variant_id=$1 AND remote_id=$2 AND offer_id=$3 AND sku=$4 AND saby_match_attempts=$5`,
+			j.variant, j.product, j.offer, j.sku, j.attempts, ids.SKU)
+		if e != nil || tag.RowsAffected() != 1 {
+			return e
+		}
+		j.sku = ids.SKU
 	}
 	var dbErr error
 	state, opErr := c.advanceMarket(ctx, j, func(method string) bool {
@@ -78,7 +102,7 @@ func (c *SabyClient) runMarketLink(ctx context.Context, pool *pgxpool.Pool, log 
 	if dbErr != nil {
 		return dbErr
 	}
-	if errors.Is(opErr, errMarketConflict) || j.attempts >= 96 && state != "submitted" {
+	if errors.Is(opErr, errMarketConflict) || j.attempts >= 96 && state != "submitted" && state != "matched" {
 		state = "attention"
 	}
 	if opErr != nil || state == "attention" {
@@ -95,7 +119,7 @@ func (c *SabyClient) runMarketLink(ctx context.Context, pool *pgxpool.Pool, log 
 		delay = 1200
 	}
 	_, err = pool.Exec(ctx, `UPDATE catalog_editor_remote_links SET saby_match_state=$4,saby_match_after=now()+make_interval(secs=>$5)
- WHERE variant_id=$1 AND channel=$2 AND execution_mode='live' AND saby_match_attempts=$3 AND remote_id=$6 AND offer_id=$7`,
-		j.variant, j.channel, j.attempts, state, delay, j.product, j.offer)
+ WHERE variant_id=$1 AND channel=$2 AND execution_mode='live' AND saby_match_attempts=$3 AND remote_id=$6 AND offer_id=$7 AND sku=$8 AND saby_match_target=$9`,
+		j.variant, j.channel, j.attempts, state, delay, j.product, j.offer, j.sku, j.target)
 	return err
 }

@@ -69,6 +69,11 @@ func TestSabyMarketReconciliation(t *testing.T) {
 			writes          []string
 			conflict        bool
 		}{
+			{"legacy linked", "legacy", true, false, 45, "matched", nil, false},
+			{"legacy absent", "legacy", false, true, 45, "attention", nil, true},
+			{"legacy lost", "legacy", false, false, 45, "submitted", []string{"link", "Marketplace.ExportStocks"}, false},
+			{"legacy occupied", "legacy", true, false, 91, "legacy", nil, true},
+			{"repair", "repair", true, false, 45, "submitted", []string{"Marketplace.ExportStocks"}, false},
 			{"new", "pending", false, false, 45, "submitted", []string{"link", "Marketplace.ExportStocks"}, false},
 			{"recovered", "verify", true, false, 45, "submitted", []string{"Marketplace.ExportStocks"}, false},
 			{"lost reply", "verify", false, false, 45, "verify", nil, false},

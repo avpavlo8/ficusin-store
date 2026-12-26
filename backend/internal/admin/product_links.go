@@ -10,6 +10,7 @@ import (
 // Linked is derived from identifiers so clients cannot mistake an empty mapping
 // for a configured marketplace connection.
 type ChannelLink struct {
+	StockMatch   string   `json:"stockMatch,omitempty"`
 	Linked       bool     `json:"linked"`
 	ExternalIDs  []string `json:"externalIds"`
 	ListingNames []string `json:"listingNames,omitempty"`
@@ -108,9 +109,12 @@ func (repository *PostgresRepository) ListProductLinks(ctx context.Context) ([]P
 		COALESCE(directory.wb_nm_ids[1],''),COALESCE(directory.wb_articles[1],''),
 		COALESCE(directory.ozon_articles[1],''),COALESCE(ozon_product.article,''),
 		v.base_price_minor::DOUBLE PRECISION/100,n.price_minor::DOUBLE PRECISION/100,
-		wb_product.current_price::DOUBLE PRECISION,ozon_product.current_price::DOUBLE PRECISION
+		wb_product.current_price::DOUBLE PRECISION,ozon_product.current_price::DOUBLE PRECISION,
+        COALESCE(w.saby_match_state,''),COALESCE(o.saby_match_state,'')
 		FROM product_variants v LEFT JOIN canonical_product_directory directory ON directory.variant_id=v.id
-		LEFT JOIN saby_nomenclature n ON n.saby_id=v.saby_id
+		LEFT JOIN catalog_editor_remote_links w ON w.variant_id=v.id AND w.execution_mode='live' AND w.channel='wb'
+        LEFT JOIN catalog_editor_remote_links o ON o.variant_id=v.id AND o.execution_mode='live' AND o.channel='ozon'
+        LEFT JOIN saby_nomenclature n ON n.saby_id=v.saby_id
 		LEFT JOIN procurement_channel_products wb_product ON wb_product.channel='wb' AND wb_product.external_id=directory.wb_nm_ids[1]
 		LEFT JOIN procurement_channel_products ozon_product ON ozon_product.channel='ozon' AND ozon_product.external_id=directory.ozon_articles[1]
 		WHERE v.is_active<>0 AND v.archived_at IS NULL ORDER BY v.product_id,v.id`)
@@ -122,9 +126,10 @@ func (repository *PostgresRepository) ListProductLinks(ctx context.Context) ([]P
 		var variant VariantLinks
 		var productID int64
 		var sabyID, wbID, wbArticle, ozonID, ozonArticle string
+		var wm, om string
 		var sabyPrice, wbPrice, ozonPrice *float64
 		if err := rows.Scan(&variant.ID, &productID, &variant.SKU, &variant.Label, &sabyID, &variant.MarketplaceScope, &wbID, &wbArticle, &ozonID, &ozonArticle,
-			&variant.SitePriceRub, &sabyPrice, &wbPrice, &ozonPrice); err != nil {
+			&variant.SitePriceRub, &sabyPrice, &wbPrice, &ozonPrice, &wm, &om); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -133,6 +138,11 @@ func (repository *PostgresRepository) ListProductLinks(ctx context.Context) ([]P
 			continue
 		}
 		variant.Channels = emptyChannelLinks()
+		for ch, state := range map[string]string{"wb": wm, "ozon": om} {
+			cl := variant.Channels[ch]
+			cl.StockMatch = state
+			variant.Channels[ch] = cl
+		}
 		variant.SabyID = sabyID
 		variant.ChannelPricesRub = map[string]*float64{"saby": sabyPrice, "wb": wbPrice, "ozon": ozonPrice}
 		for _, item := range [][2]string{{"saby", sabyID}, {"wb", wbID}, {"wb", wbArticle}, {"ozon", ozonID}, {"ozon", ozonArticle}} {
