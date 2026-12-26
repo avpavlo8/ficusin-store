@@ -586,6 +586,9 @@ func (p *CatalogPublisher) Advance(ctx context.Context, ch string, r ce.Request,
 			s.SitePhotos = &base
 		}
 	}
+	if ch == "wb" && (s.Stage == ce.WBTitleWrite || s.Stage == ce.WBTitleRead) {
+		return p.wbTitle(ctx, s), nil
+	}
 	if ch == "wb" && s.Stage == ce.CurrentGalleryCheck {
 		return p.checkCurrentWB(ctx, s)
 	}
@@ -1672,34 +1675,13 @@ func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packaging
 		return nil, err
 	}
 	desired := created[0]["variants"].([]any)[0].(map[string]any)
-	update := map[string]any{}
-	for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "kizMarked", "wholesale", "gtin"} {
-		if v, ok := card[key]; ok {
-			update[key] = v
-		}
-	}
 	var selected map[string]any
 	if !packagingOnly {
 		selected, _ = desired["documents"].(map[string]any)
 	}
-	if selected["excludeDocuments"] == true && wbRemoteHasPermit(card["characteristics"]) {
-		return nil, errors.New("В карточке Wildberries заполнены реквизиты разрешительного документа. Снимите отметку «Документы не требуются»")
-	}
-	documents, err := wbDocumentsForUpdate(card["documents"], selected)
+	update, err := wbContentBase(card, selected)
 	if err != nil {
 		return nil, err
-	}
-	if documents != nil {
-		update["documents"] = documents
-	}
-	// The content endpoint also accepts prices inside sizes. Only the approved
-	// price job may write an existing card's price.
-	if sizes, ok := update["sizes"].([]any); ok {
-		for _, row := range sizes {
-			if size, ok := row.(map[string]any); ok {
-				delete(size, "price")
-			}
-		}
 	}
 	if packagingOnly {
 		update["dimensions"] = desired["dimensions"]
@@ -1731,4 +1713,86 @@ func buildWBUpdate(snapshot json.RawMessage, created []map[string]any, packaging
 	update["characteristics"] = merged
 	// Keep existing size IDs and barcodes.
 	return []map[string]any{update}, nil
+}
+
+func wbContentBase(card, selected map[string]any) (map[string]any, error) {
+	update := map[string]any{}
+	for _, key := range []string{"nmID", "vendorCode", "title", "description", "brand", "dimensions", "characteristics", "sizes", "kizMarked", "wholesale", "gtin"} {
+		if v, ok := card[key]; ok {
+			update[key] = v
+		}
+	}
+	if selected["excludeDocuments"] == true && wbRemoteHasPermit(card["characteristics"]) {
+		return nil, errors.New("В карточке Wildberries заполнены реквизиты разрешительного документа. Снимите отметку «Документы не требуются»")
+	}
+	documents, err := wbDocumentsForUpdate(card["documents"], selected)
+	if err != nil {
+		return nil, err
+	}
+	if documents != nil {
+		update["documents"] = documents
+	}
+	// The content endpoint also accepts prices inside sizes. Only the approved
+	// price job may write an existing card's price.
+	if sizes, ok := update["sizes"].([]any); ok {
+		for _, row := range sizes {
+			if size, ok := row.(map[string]any); ok {
+				delete(size, "price")
+			}
+		}
+	}
+
+	return update, nil
+}
+
+func (p *CatalogPublisher) wbTitle(ctx context.Context, s ce.Progress) ce.Result {
+	stop := func() ce.Result {
+		return ce.Result{Progress: s, Status: "needs_attention", Message: ce.WBVideoProtected}
+	}
+	poll := func() ce.Result {
+		s.Stage = ce.WBTitleRead
+		return ce.Result{Progress: s, Status: "queued", Message: "Проверяем название WB"}
+	}
+	if s.WBSiteTitle == "" || s.IDs.ProductID == "" || s.IDs.OfferID == "" {
+		return stop()
+	}
+	card, err := p.findWBCard(ctx, s.IDs.ProductID, wbExactID)
+	if err != nil || card == nil {
+		if s.Stage == ce.WBTitleRead {
+			return poll()
+		}
+		return stop()
+	}
+	if card.ids.OfferID != s.IDs.OfferID || card.ids.Barcode == "" || (s.IDs.Barcode != "" && card.ids.Barcode != s.IDs.Barcode) {
+		return stop()
+	}
+	var live map[string]any
+	if json.Unmarshal(card.raw, &live) != nil {
+		return stop()
+	}
+	if live["title"] == s.WBSiteTitle {
+		s.WBTitleConfirmed = s.WBSiteTitle
+		return stop()
+	}
+	if s.Stage == ce.WBTitleRead {
+		return poll()
+	}
+	for _, field := range []string{"title", "dimensions", "sizes", "characteristics", "brand", "description"} {
+		if live[field] == nil {
+			return stop()
+		}
+	}
+	update, err := wbContentBase(live, nil)
+	if err != nil {
+		return stop()
+	}
+	update["title"] = s.WBSiteTitle
+	var out struct {
+		Error bool `json:"error"`
+	}
+	err = p.write(ctx, "wb", "/content/v2/cards/update", []map[string]any{update}, &out)
+	if out.Error || err != nil && !ambiguousCatalogError(err) {
+		return stop()
+	}
+	return poll()
 }

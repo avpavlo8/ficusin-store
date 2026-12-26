@@ -1109,6 +1109,21 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 				if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET pending_payload=$3,pending_fingerprint=$4,updated_at=NOW() WHERE variant_id=$1 AND channel=$2`, v.VariantID, channel, raw, hash); err != nil {
 					return err
 				}
+				// Keep the blocked gallery receipt and the full pending edit intact.
+				if channel == "wb" && priorStatus == "needs_attention" && priorMessage == catalogeditor.WBVideoProtected && !pendingProtected && mode == "live" {
+					var previous, next catalogeditor.Request
+					if json.Unmarshal(priorPayload, &previous) == nil && json.Unmarshal(raw, &next) == nil && canSendWBTitle(previous, next, priorProgress) {
+						priorProgress.Stage, priorProgress.WBSiteTitle = catalogeditor.WBTitleWrite, next.Name
+						state, err := json.Marshal(priorProgress)
+						if err != nil {
+							return err
+						}
+						if _, err = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status='queued',progress=$2,attempts=0,next_attempt_at=NOW(),message='Проверяем название WB без изменения медиа' WHERE variant_id=$1 AND channel='wb'`, v.VariantID, state); err != nil {
+							return err
+						}
+						continue
+					}
+				}
 				if retry {
 					if err = resumeEditorPublication(ctx, tx, v.VariantID, channel, priorStatus, priorProgress, priorPayload); err != nil {
 						return err
@@ -1251,4 +1266,15 @@ func editorPublicationFingerprint(channel string, raw []byte) string {
 	fingerprintRaw, _ := json.Marshal(fingerprintPayload)
 	sum := sha256.Sum256(fingerprintRaw)
 	return hex.EncodeToString(sum[:])
+}
+
+func canSendWBTitle(old, next catalogeditor.Request, s catalogeditor.Progress) bool {
+	return s.Stage == "media" && !s.Ambiguous && !s.ReapplyPayload &&
+		old.ProductID == next.ProductID && old.VariantID == next.VariantID &&
+		next.Action == "update" && next.ExistingID != "" && next.ExistingID == s.IDs.ProductID &&
+		s.IDs.OfferID != "" && next.SellerArticle("wb") == s.IDs.OfferID &&
+		next.Channel.UpdateLinkedContent && !next.Channel.PublicationPaused && next.Channel.Name == nil &&
+		next.Marketplace.Name == "" && next.Price == nil && !next.PackagingOnly && !next.ProcurementMeasurements &&
+		strings.TrimSpace(next.Name) != "" && len([]rune(next.Name)) <= 60 &&
+		next.Name != s.WBTitleConfirmed && (old.Name != next.Name || s.WBTitleConfirmed != "")
 }

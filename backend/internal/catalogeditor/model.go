@@ -442,7 +442,13 @@ type FlowwowSubmittedText struct {
 const SabyKitRecheck = "kit-recheck"
 const SabyKitPriceReadback = "kit-price-readback"
 
+const WBTitleWrite = "wb-site-title"
+const WBTitleRead = "wb-site-title-read"
+
 type Progress struct {
+	WBSiteTitle      string `json:"wbSiteTitle,omitempty"`
+	WBTitleConfirmed string `json:"wbTitleConfirmed,omitempty"`
+
 	WBPlanStamp            string          `json:"wbPlanStamp,omitempty"`
 	CurrentWBPlan          *Request        `json:"-"`
 	CurrentOzonPlan        *OzonComparison `json:"-"`
