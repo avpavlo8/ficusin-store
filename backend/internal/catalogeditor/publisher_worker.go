@@ -159,8 +159,9 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
              SELECT 1 FROM canonical_product_directory d WHERE d.variant_id=j.variant_id
              AND cardinality(d.wb_nm_ids)=1 AND d.wb_nm_ids[1]::text=$3)))
           AND j.pending_payload->>'existingId'=$3 AND j.pending_payload->>'name'=$5
-          AND COALESCE(v.content_overrides->>'name',p.name)=$5 AND p.id=$6)`,
-			variant, mode, progress.IDs.ProductID, progress.IDs.OfferID, progress.WBSiteTitle, request.ProductID).Scan(&current)
+          AND COALESCE(v.content_overrides->>'name',p.name)=$5 AND p.id=$6
+          AND ($7::int=0 OR variant_numeric_attribute(v.id,'height_cm')=$7))`,
+			variant, mode, progress.IDs.ProductID, progress.IDs.OfferID, progress.WBSiteTitle, request.ProductID, progress.WBSiteHeight).Scan(&current)
 		if e != nil {
 			return e
 		}
@@ -517,7 +518,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 		// Never promote the pending media request or refresh links from a text-only operation.
 		if result.Status != "queued" || attempts >= 5 {
 			result.Status, result.Message = "needs_attention", WBVideoProtected
-			result.Progress.Stage, result.Progress.WBSiteTitle = "media", ""
+			result.Progress.Stage, result.Progress.WBSiteTitle, result.Progress.WBSiteHeight = "media", "", 0
 		}
 		stateRaw, e = json.Marshal(result.Progress)
 		if e != nil {

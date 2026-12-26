@@ -262,3 +262,21 @@ func TestWBTitlePreservesMediaAndReadsBack(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestWBTitleHeight(t *testing.T) {
+	for _, value := range []any{38.0, []any{"38"}} {
+		plant := map[string]any{"id": 5147018.0, "value": value}
+		box := map[string]any{"id": 90846.0, "value": 50.0}
+		card := map[string]any{"characteristics": []any{plant, box}}
+		if changed, ok := wbMatchPlantHeight(card, 30); !changed || !ok || box["value"] != 50.0 {
+			t.Fatal(card)
+		}
+		if changed, ok := wbMatchPlantHeight(card, 30); changed || !ok {
+			t.Fatal(card)
+		}
+		card["characteristics"] = []any{box}
+		if _, ok := wbMatchPlantHeight(card, 30); ok {
+			t.Fatal("missing field")
+		}
+	}
+}
