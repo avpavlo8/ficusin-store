@@ -36,6 +36,28 @@ func TestMarketLegacyQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only a content revision of this very same offer can coexist with stock repair.
+	for _, tc := range []struct {
+		extra string
+		want  bool
+	}{
+		{`{}`, true}, {`{"existingId":"other"}`, false}, {`{"channel":{"replaceLink":true}}`, false},
+		{`{"variantId":2}`, false}, {`{"channel":{"publicationPaused":true}}`, false}, {`{"price":{}}`, false},
+	} {
+		_, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='needs_attention',message='Ozon не подтвердил изменения (характеристика №8475). Повторной отправки не было.',
+  progress='{"stage":"ozon-current-plan-read","ids":{"productId":"909","offerId":"pot","sku":"721"}}',
+  pending_payload='{"action":"update","productId":1,"variantId":1,"existingId":"pot"}'::jsonb||$1::jsonb`, tc.extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 `+marketReady+`)`).Scan(&ok); err != nil || ok != tc.want {
+			t.Fatalf("payload=%s ready=%v err=%v", tc.extra, ok, err)
+		}
+	}
+	if _, err = pool.Exec(ctx, `UPDATE catalog_editor_publications SET status='synced',pending_payload=NULL`); err != nil {
+		t.Fatal(err)
+	}
 	c, writes := marketFixture(t, "ozon", false, 45, false)
 	if err = c.runMarketLink(ctx, pool, slog.Default(), nil); err != nil {
 		t.Fatal(err)

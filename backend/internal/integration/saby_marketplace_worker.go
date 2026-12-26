@@ -27,7 +27,20 @@ const marketReady = `
       (l.channel='ozon' AND pub.status='needs_attention' AND pub.progress->>'stage'='ozon-current-plan-read'
        AND pub.message LIKE 'Ozon не подтвердил изменения (характеристика №%'
        AND pub.progress#>>'{ids,sku}'=l.sku))
- AND pub.pending_payload IS NULL AND (pub.progress->>'ambiguous') IS DISTINCT FROM 'true'
+ AND (pub.pending_payload IS NULL OR (
+      l.channel='ozon' AND pub.status='needs_attention' AND pub.progress->>'stage'='ozon-current-plan-read'
+      AND pub.pending_payload->>'action'='update'
+      AND pub.pending_payload->>'productId'=p.id::text AND pub.pending_payload->>'variantId'=v.id::text
+      AND pub.pending_payload->>'existingId'=l.offer_id
+      AND COALESCE(pub.pending_payload#>>'{channel,article}',l.offer_id)=l.offer_id
+      AND COALESCE(pub.pending_payload#>>'{channel,existingId}','') IN ('',l.offer_id,'id:'||l.remote_id)
+      AND COALESCE(pub.pending_payload#>>'{channel,replaceLink}','false')='false'
+      AND COALESCE(pub.pending_payload#>>'{channel,publicationPaused}','false')='false'
+      AND COALESCE(pub.pending_payload#>>'{channel,staleLinkId}','')=''
+      AND NOT (pub.pending_payload ? 'price')
+      AND COALESCE(pub.pending_payload->>'packagingOnly','false')='false'
+      AND COALESCE(pub.pending_payload->>'procurementMeasurements','false')='false'))
+ AND (pub.progress->>'ambiguous') IS DISTINCT FROM 'true'
  AND pub.progress#>>'{ids,productId}'=l.remote_id AND pub.progress#>>'{ids,offerId}'=l.offer_id
  AND NOT EXISTS (SELECT 1 FROM product_variants sibling WHERE sibling.id<>v.id AND sibling.saby_id=v.saby_id AND sibling.archived_at IS NULL AND sibling.is_active=1)
  AND (s.status IN ('created','synced','linked') AND s.pending_payload IS NULL OR
