@@ -212,3 +212,53 @@ func TestWBPublicationAlreadySetVerifiesWithoutResubmitting(t *testing.T) {
 		})
 	}
 }
+
+func TestWBTitlePreservesMediaAndReadsBack(t *testing.T) {
+	p := NewMockCatalog()
+	writes := 0
+	title := "old"
+	p.Executor.client.Transport = flowwowRoundTrip(func(req *http.Request) (*http.Response, error) {
+		var response string
+		switch req.URL.Path {
+		case "/content/v2/get/cards/list":
+			response = fmt.Sprintf(`{"cards":[{"nmID":123,"vendorCode":"olive","sizes":[{"price":200,"skus":["456"]}],"title":%q,"dimensions":{"width":11},"characteristics":[{"id":123}],"brand":"a","description":"saved","photos":[],"video":"player","imtID":98}]}`, title)
+		case "/content/v2/cards/update":
+			writes++
+			body, _ := io.ReadAll(req.Body)
+			for _, key := range []string{"price", "photos", "video", "imtID"} {
+				if strings.Contains(string(body), key) {
+					t.Fatal(string(body))
+				}
+			}
+			for _, value := range []string{"saved", "456", "width", "new", "olive", "characteristics"} {
+				if !strings.Contains(string(body), value) {
+					t.Fatal(string(body))
+				}
+			}
+			response = `{"error":false}`
+		default:
+			t.Fatal(req.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: http.Header{}}, nil
+	})
+	s := ce.Progress{Stage: ce.WBTitleWrite, WBSiteTitle: "new", IDs: ce.RemoteIDs{ProductID: "123", OfferID: "wrong", Barcode: "456"}}
+	advance := func() ce.Result {
+		result, err := p.Advance(context.Background(), "wb", ce.Request{}, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if advance().Status != "needs_attention" || writes != 0 {
+		t.Fatal("wrong article")
+	}
+	s.IDs.OfferID = "olive"
+	s = advance().Progress
+	if s.Stage != ce.WBTitleRead || advance().Status != "queued" || writes != 1 {
+		t.Fatalf("writes=%d stage=%s", writes, s.Stage)
+	}
+	title = "new"
+	if result := advance(); result.Progress.WBTitleConfirmed != "new" || result.Status != "needs_attention" || writes != 1 {
+		t.Fatal(result)
+	}
+}

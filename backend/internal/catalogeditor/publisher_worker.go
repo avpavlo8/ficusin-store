@@ -148,6 +148,29 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	if e = json.Unmarshal(stateRaw, &progress); e != nil {
 		return e
 	}
+	titleJob := channel == "wb" && (progress.Stage == WBTitleWrite || progress.Stage == WBTitleRead)
+	if titleJob {
+		var current bool
+		e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications j
+          LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
+          JOIN product_variants v ON v.id=j.variant_id JOIN products p ON p.id=v.product_id
+          WHERE j.variant_id=$1 AND j.channel='wb' AND j.execution_mode=$2
+          AND ((l.remote_id=$3 AND l.offer_id=$4) OR (l.variant_id IS NULL AND EXISTS(
+             SELECT 1 FROM canonical_product_directory d WHERE d.variant_id=j.variant_id
+             AND cardinality(d.wb_nm_ids)=1 AND d.wb_nm_ids[1]::text=$3)))
+          AND j.pending_payload->>'existingId'=$3 AND j.pending_payload->>'name'=$5
+          AND COALESCE(v.content_overrides->>'name',p.name)=$5 AND p.id=$6)`,
+			variant, mode, progress.IDs.ProductID, progress.IDs.OfferID, progress.WBSiteTitle, request.ProductID).Scan(&current)
+		if e != nil {
+			return e
+		}
+		if !current {
+			progress.WBSiteTitle = ""
+		}
+		if status == "processing" {
+			progress.Stage = WBTitleRead
+		}
+	}
 	wbPlanRead := channel == "wb" && progress.Stage == CurrentGalleryCheck && progress.WBPlanStamp != ""
 	if wbPlanRead {
 		stamp, current, err := WBPlanSnapshot(ctx, tx, request.ProductID, variant, mode, progress.IDs)
@@ -217,7 +240,7 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if channel == "flowwow" && (progress.WaitingStock || progress.Stage == FlowwowRestorePhotoOrder || progress.Stage == FlowwowSendPhotoOrder || progress.Stage == FlowwowRetrySavedGallery || progress.Stage == FlowwowRetryObservedGallery) && status != "processing" {
 		var current bool
-		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications pub LEFT JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
    WHERE pub.variant_id=$1 AND pub.channel='flowwow' AND pub.execution_mode=$2 AND l.remote_id=$3 AND l.offer_id=$4
     AND (pub.pending_payload IS NULL OR ($5 AND pub.pending_payload->>'packagingOnly'='true'
      AND pub.pending_payload->>'action'='update' AND pub.pending_payload->>'existingId'=l.offer_id
@@ -489,6 +512,25 @@ func publicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Publishe
 	}
 	if currentProduct != product {
 		return errors.New("publication variant changed product during completion")
+	}
+	if titleJob {
+		// Never promote the pending media request or refresh links from a text-only operation.
+		if result.Status != "queued" || attempts >= 5 {
+			result.Status, result.Message = "needs_attention", WBVideoProtected
+			result.Progress.Stage, result.Progress.WBSiteTitle = "media", ""
+		}
+		stateRaw, e = json.Marshal(result.Progress)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(ctx, `UPDATE catalog_editor_publications SET status=$2,message=$3,progress=$4,
+          lease_until=NULL,next_attempt_at=now()+interval '20 seconds',updated_at=now()
+          WHERE variant_id=$1 AND channel='wb' AND status='processing' AND attempts=$5
+          AND progress->>'stage'=$6`, variant, result.Status, result.Message, stateRaw, attempts+1, progress.Stage)
+		if e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
 	}
 	if wbPlanRead {
 		return finishWBPlanCheck(ctx, tx, variant, product, mode, attempts, progress, result)
