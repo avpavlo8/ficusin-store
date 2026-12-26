@@ -1114,6 +1114,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 					var previous, next catalogeditor.Request
 					if json.Unmarshal(priorPayload, &previous) == nil && json.Unmarshal(raw, &next) == nil && canSendWBTitle(previous, next, priorProgress) {
 						priorProgress.Stage, priorProgress.WBSiteTitle = catalogeditor.WBTitleWrite, next.Name
+						priorProgress.WBSiteHeight = wbTitleHeight(next)
 						state, err := json.Marshal(priorProgress)
 						if err != nil {
 							return err
@@ -1276,5 +1277,15 @@ func canSendWBTitle(old, next catalogeditor.Request, s catalogeditor.Progress) b
 		next.Channel.UpdateLinkedContent && !next.Channel.PublicationPaused && next.Channel.Name == nil &&
 		next.Marketplace.Name == "" && next.Price == nil && !next.PackagingOnly && !next.ProcurementMeasurements &&
 		strings.TrimSpace(next.Name) != "" && len([]rune(next.Name)) <= 60 &&
-		next.Name != s.WBTitleConfirmed && (old.Name != next.Name || s.WBTitleConfirmed != "")
+		(next.Name != s.WBTitleConfirmed && (old.Name != next.Name || s.WBTitleConfirmed != "") ||
+			next.Name == s.WBTitleConfirmed && wbTitleHeight(next) > 0 && wbTitleHeight(next) != s.WBHeightConfirmed)
+}
+
+// Only reconcile an explicit plant height in the title with the saved site measurement.
+func wbTitleHeight(r catalogeditor.Request) int {
+	h, err := strconv.Atoi(fmt.Sprint(r.SiteAttributes["height_cm"]))
+	if err != nil || h <= 0 || !strings.HasSuffix(r.Name, fmt.Sprintf(", %d см", h)) {
+		return 0
+	}
+	return h
 }

@@ -446,8 +446,10 @@ const WBTitleWrite = "wb-site-title"
 const WBTitleRead = "wb-site-title-read"
 
 type Progress struct {
-	WBSiteTitle      string `json:"wbSiteTitle,omitempty"`
-	WBTitleConfirmed string `json:"wbTitleConfirmed,omitempty"`
+	WBSiteHeight      int    `json:"wbSiteHeight,omitempty"`
+	WBHeightConfirmed int    `json:"wbHeightConfirmed,omitempty"`
+	WBSiteTitle       string `json:"wbSiteTitle,omitempty"`
+	WBTitleConfirmed  string `json:"wbTitleConfirmed,omitempty"`
 
 	WBPlanStamp            string          `json:"wbPlanStamp,omitempty"`
 	CurrentWBPlan          *Request        `json:"-"`

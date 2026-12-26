@@ -1770,7 +1770,12 @@ func (p *CatalogPublisher) wbTitle(ctx context.Context, s ce.Progress) ce.Result
 	if json.Unmarshal(card.raw, &live) != nil {
 		return stop()
 	}
-	if live["title"] == s.WBSiteTitle {
+	heightChanged, ok := wbMatchPlantHeight(live, s.WBSiteHeight)
+	if !ok {
+		return stop()
+	}
+	if live["title"] == s.WBSiteTitle && !heightChanged {
+		s.WBHeightConfirmed = s.WBSiteHeight
 		s.WBTitleConfirmed = s.WBSiteTitle
 		return stop()
 	}
@@ -1795,4 +1800,46 @@ func (p *CatalogPublisher) wbTitle(ctx context.Context, s ce.Progress) ce.Result
 		return stop()
 	}
 	return poll()
+}
+
+// Modify only the existing numeric plant characteristic, never the shipping box.
+func wbMatchPlantHeight(live map[string]any, height int) (changed, ok bool) {
+	if height == 0 {
+		return false, true
+	}
+	rows, _ := live["characteristics"].([]any)
+	var target map[string]any
+	for _, row := range rows {
+		m, _ := row.(map[string]any)
+		if m["id"] == float64(5147018) || m["id"] == "5147018" {
+			if target != nil {
+				return false, false
+			}
+			target = m
+		}
+	}
+	if target == nil {
+		return false, false
+	}
+	current := target["value"]
+	values, array := current.([]any)
+	if array {
+		if len(values) != 1 {
+			return false, false
+		}
+		current = values[0]
+	}
+	old, err := strconv.ParseFloat(fmt.Sprint(current), 64)
+	if err != nil || old <= 0 {
+		return false, false
+	}
+	if old == float64(height) {
+		return false, true
+	}
+	if array {
+		target["value"] = []any{height}
+	} else {
+		target["value"] = height
+	}
+	return true, true
 }
