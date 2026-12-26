@@ -133,6 +133,15 @@ func (c *SabyClient) advanceMarket(ctx context.Context, j marketJob, valid func(
 		}
 		return c.sabyEditorWriteRPCOnce(ctx, method, args, nil)
 	}
+	// Do not reimport or re-export a whole shop for each historical row.
+	if j.state == "legacy" {
+		if pos.id == 0 {
+			return "attention", errMarketConflict
+		}
+		if pos.linked {
+			return "matched", nil
+		}
+	}
 	if pos.id == 0 {
 		if !j.canImport || j.state == "verify" || j.state == "export" || j.attempts > 18 {
 			return j.state, nil
