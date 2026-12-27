@@ -50,7 +50,7 @@ export function useCheckout({
   cartCount,
   setCart,
   setNotice,
-  discountBps,
+  discountBps: personalBps,
 }: UseCheckoutArgs) {
   const express = useExpress(cartLines);
   const [delivery, setDelivery] = useState("pickup");
@@ -157,9 +157,23 @@ export function useCheckout({
     };
   }, [delivery, cdekCityQuery, cdekCity]);
 
+  const [promoText, setPromoText] = useState("");
+  const [promoPercent, setPromoPercent] = useState(0);
+  const [promoError, setPromoError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const promoCode = promoText.trim().toUpperCase();
+  const promoApplied =
+    promoPercent * 100 > personalBps &&
+    cartLines.some(
+      (item) =>
+        !item.id.startsWith("discount:") &&
+        discountedPrice(item.price, promoPercent * 100) < discountedPrice(item.price, personalBps),
+    );
+  const discountBps = promoApplied ? promoPercent * 100 : personalBps;
   const quoteRequest =
     delivery === "cdek" && cdekCity
       ? JSON.stringify({
+          ...(promoApplied && { promoCode }),
           cityCode: cdekCity.code,
           mode: cdekMode,
           items: cartLines.map(({ id, quantity }) => ({ id, quantity })),
@@ -218,6 +232,47 @@ export function useCheckout({
       ),
     [cdekAvailable, express.enabled],
   );
+  const promo = {
+    text: promoText,
+    applied: promoApplied,
+    checking,
+    error:
+      promoError ||
+      (promoPercent && !promoApplied
+        ? promoPercent * 100 <= personalBps
+          ? "Ваша персональная скидка не меньше. Код не потрачен."
+          : "Промокод не действует на товары в корзине."
+        : ""),
+    change(value: string) {
+      setPromoText(value);
+      setPromoPercent(0);
+      setPromoError("");
+      setNotice("");
+    },
+    async apply() {
+      if (!promoCode || checking) return;
+      setChecking(true);
+      setPromoError("");
+      setNotice("");
+      try {
+        const response = await fetch("/api/v1/promo-codes/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: promoCode }),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.percent) setPromoError(data.error || "Проверьте промокод");
+        else {
+          setPromoText(promoCode);
+          setPromoPercent(data.percent);
+        }
+      } catch {
+        setPromoError("Не удалось проверить код. Попробуйте ещё раз.");
+      } finally {
+        setChecking(false);
+      }
+    },
+  };
   const originalSubtotal = sumMoney(cartLines);
   const subtotal = sumMoney(
     cartLines.map((item) => ({
@@ -285,6 +340,7 @@ export function useCheckout({
   async function submitOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setNotice("");
+    if (checking || (promoCode && !promoApplied)) return;
     setSubmitting(true);
     const form = new FormData(event.currentTarget);
     const phoneInput = event.currentTarget.elements.namedItem("phone") as HTMLInputElement;
@@ -305,6 +361,7 @@ export function useCheckout({
       ? `${address}, ${/^\d/.test(unit) ? "кв. " : ""}${unit}`
       : address;
     const payload = {
+      ...(promoApplied && { promoCode }),
       customer: {
         name: String(form.get("name") ?? ""),
         phone,
@@ -385,6 +442,8 @@ export function useCheckout({
               : null,
       );
       setOrderNumber(data.orderNumber);
+      setPromoText("");
+      setPromoPercent(0);
       setCart({});
       window.scrollTo({ top: 0, behavior: "auto" });
       if (
@@ -437,6 +496,7 @@ export function useCheckout({
   return {
     setCheckoutProfile,
     panelProps: {
+      promo,
       cartLines,
       orderNumber,
       orderConfirmationPending,

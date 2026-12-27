@@ -38,6 +38,7 @@ type Dependencies struct {
 	Auth                authService
 	Orders              orderRepository
 	OrderCreator        orderCreator
+	Promos              promoService
 	CDEK                cdekService
 	CDEKOffice          CDEKOfficeCredentials
 	Admin               adminRepository
@@ -83,6 +84,7 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		cookieSecure: dependencies.CookieSecure,
 	}
 	cdekAPI := cdekHandlers{
+		promos:   dependencies.Promos,
 		auth:     dependencies.Auth,
 		logger:   logger,
 		service:  dependencies.CDEK,
@@ -250,6 +252,12 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/orders/{id}/yandex", express)
 	mux.HandleFunc("GET /api/v1/delivery/cdek", cdekAPI.get)
 	mux.HandleFunc("POST /api/v1/delivery/cdek", cdekAPI.calculate)
+	promos := promoHandlers{adminAPI, dependencies.Promos}
+	mux.HandleFunc("GET /api/v1/admin/promo-codes", promos.list)
+	mux.HandleFunc("POST /api/v1/admin/promo-codes", promos.issue)
+	mux.HandleFunc("POST /api/v1/admin/promo-codes/revoke", promos.revoke)
+	promoLimiter := newRateLimiter(20, time.Minute)
+	mux.HandleFunc("POST /api/v1/promo-codes/check", promoLimiter.guard("Попробуйте через минуту", promos.preview))
 	mux.HandleFunc("POST /api/v1/orders", orderLimiter.guard(
 		"Слишком много заказов подряд. Позвоните нам, если это ошибка",
 		createOrderHandler(

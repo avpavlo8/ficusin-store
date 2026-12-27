@@ -1084,3 +1084,35 @@
     max-width: none;
   }
 }
+.checkout-promo {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0;
+  font-size: 14px;
+}
+.checkout-promo > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.checkout-promo input {
+  min-width: 0;
+  flex: 1;
+}
+.checkout-promo button {
+  background: #244939;
+  color: white;
+  border: 0;
+  border-radius: 10px;
+  padding: 0 12px;
+  min-height: 44px;
+  font: inherit;
+  cursor: pointer;
+}
+.checkout-promo button:disabled {
+  opacity: 0.55;
+}
+.checkout-promo small {
+  line-height: 1.45;
+}

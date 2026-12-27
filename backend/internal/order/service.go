@@ -51,6 +51,7 @@ type Service struct {
 }
 
 type CreateInput struct {
+	PromoCode  string
 	Express    ExpressInput
 	Customer   CustomerInput
 	Delivery   string
@@ -133,6 +134,7 @@ type purchasableItem struct {
 	ProductID        int64
 	VariantID        int64
 	DiscountReturnID *int64
+	OriginalMinor    int64
 	VariantLabel     string
 	HeightCM         *int
 	PotDiameterCM    *int
@@ -358,9 +360,28 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	if err != nil {
 		return Created{}, err
 	}
+	personalBPS := discountBPS
+	if input.PromoCode != "" {
+		discountBPS, err = lockPromo(ctx, transaction, input.PromoCode, personalBPS)
+		if err != nil {
+			return Created{}, err
+		}
+	}
 	items, err = loadCheckoutItems(ctx, transaction, requestedItems, discountBPS)
 	if err != nil {
 		return Created{}, err
+	}
+	if input.PromoCode != "" {
+		eligible := false
+		for _, item := range items {
+			if item.DiscountReturnID == nil && item.PriceMinor > 0 && item.PriceMinor < discountedMinor(item.OriginalMinor, personalBPS) {
+				eligible = true
+				break
+			}
+		}
+		if !eligible {
+			return Created{}, invalid("Промокод не снижает стоимость товаров в корзине. Уберите его для оформления")
+		}
 	}
 	currentBox, currentMeasured := shippingBox(items)
 	if input.Delivery == "cdek" && (currentBox != quotedBox || currentMeasured != quotedMeasured) {
@@ -445,6 +466,11 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	orderNumber, err := newOrderNumber(ctx, transaction, input.CustomerID)
 	if err != nil {
 		return Created{}, err
+	}
+	if input.PromoCode != "" {
+		if _, err = transaction.Exec(ctx, `UPDATE checkout_promo_codes SET used_at=now(),order_number=$2 WHERE code=$1`, normalizePromo(input.PromoCode), orderNumber); err != nil {
+			return Created{}, err
+		}
 	}
 	// The shop collects the delivery charge together with the plants. If the
 	// quote is pending, payment stays unavailable until a manager sets it.
@@ -757,6 +783,7 @@ func loadCheckoutItems(ctx context.Context, reader checkoutItemReader, requested
 		item.PriceMinor = priceMinor
 		if item.DiscountReturnID == nil {
 			item.PriceMinor = discountedMinor(priceMinor, discountBPS)
+			item.OriginalMinor = priceMinor
 		} else if requested.ExpectedUnitPriceMinor != nil && *requested.ExpectedUnitPriceMinor != priceMinor {
 			return nil, invalid("Цена уценённого растения изменилась. Обновите корзину и проверьте новую цену")
 		}

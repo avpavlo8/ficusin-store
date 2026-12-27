@@ -1,0 +1,69 @@
+.admin-promos {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 32px);
+  background: white;
+  border-radius: 16px;
+}
+.admin-promos h2 {
+  font-size: 21px;
+  margin: 0 0 10px;
+}
+.admin-promos p,
+.admin-promos small {
+  color: #53635c;
+  line-height: 1.5;
+}
+.admin-promos form,
+.admin-promos article,
+.admin-promos > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 14px 0;
+}
+.admin-promos form {
+  align-items: end;
+}
+.admin-promos label,
+.admin-promos article > div {
+  display: grid;
+  gap: 6px;
+}
+.admin-promos article {
+  border-top: 1px solid #e1e6e2;
+  padding-top: 14px;
+}
+.admin-promos article > div {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.admin-promos input,
+.admin-promos button {
+  border: 1px solid #ced8d1;
+  background: white;
+  color: #244939;
+  padding: 9px 13px;
+  border-radius: 10px;
+  min-height: 42px;
+  font: inherit;
+  max-width: 100%;
+}
+.admin-promos label input {
+  width: 120px;
+}
+.admin-promos button {
+  cursor: pointer;
+}
+.admin-promos form button,
+.admin-promos button:hover {
+  background: #244939;
+  color: white;
+}
+.admin-promos button:disabled {
+  opacity: 0.6;
+}
+.admin-promos [role="alert"] {
+  color: #972d29;
+}

@@ -18,6 +18,7 @@ export const sections: Array<{
   { id: "flowwow", label: "Flowwow", permission: "integrations.edit" },
   { id: "avito", label: "Авито", permission: "integrations.edit" },
   { id: "customers", label: "Клиенты", permission: "customers.read" },
+  { id: "promos", label: "Промокоды" },
   { id: "analytics", label: "Аналитика", permission: "analytics.read" },
   { id: "instructions", label: "Инструкции" },
   { id: "settings", label: "Настройки", owner: true },

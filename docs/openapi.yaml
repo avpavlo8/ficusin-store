@@ -2245,6 +2245,115 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
         default: { $ref: '#/components/responses/ValidationError' }
+  /admin/promo-codes:
+    get:
+      operationId: listPromoCodes
+      x-source: backend/internal/httpapi/promo.go#list
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [dashboard.read]
+      responses:
+        "200":
+          description: Active codes and the latest 200 issues including status and order number.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  codes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: {type: string}
+                        percent: {type: integer}
+                        issuer: {type: string}
+                        createdAt: {type: string, format: date-time}
+                        orderNumber: {type: string}
+                        revoked: {type: boolean}
+        default:
+          $ref: "#/components/responses/ValidationError"
+    post:
+      operationId: issuePromoCodes
+      x-source: backend/internal/httpapi/promo.go#issue
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [dashboard.read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [percent, count]
+              properties:
+                percent: {type: integer, minimum: 1, maximum: 90}
+                count: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        "200":
+          description: New single-use codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  codes: {type: array, items: {type: string}}
+        default:
+          $ref: "#/components/responses/ValidationError"
+  /admin/promo-codes/revoke:
+    post:
+      operationId: revokePromoCodes
+      x-source: backend/internal/httpapi/promo.go#revoke
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [dashboard.read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        "200":
+          description: Unused code revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          $ref: "#/components/responses/ValidationError"
+  /promo-codes/check:
+    post:
+      operationId: previewPromoCodes
+      x-source: backend/internal/httpapi/promo.go#preview
+      tags: [Commerce]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        "200":
+          description: Discount percent. Does not reserve or consume a code.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  percent: {type: integer}
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/orders:
     get:
       operationId: get_admin_orders
@@ -7020,6 +7129,7 @@ paths:
                 - cityCode
                 - items
               properties:
+                promoCode: {type: string}
                 cityCode:
                   type: integer
                 mode:
@@ -7285,6 +7395,9 @@ paths:
                             type: integer
                             minimum: 0
                             description: Displayed discount specimen price in kopecks. Checkout rejects a changed price.
+                promoCode:
+                  type: string
+                  description: Optional single-use code. Invalid or ineligible codes reject the order.
                 offerAccepted:
                   type: boolean
                   enum:
