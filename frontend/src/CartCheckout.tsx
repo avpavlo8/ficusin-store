@@ -319,6 +319,14 @@ type CheckoutProfile = { name: string; phone: string; email: string; address: st
 type PaymentMethod = { id: string; title: string; note: string };
 type DeliveryOption = { id: string; title: string; detail: string; fee: number | null };
 type CheckoutPanelProps = {
+  promo: {
+    text: string;
+    applied: boolean;
+    checking: boolean;
+    error: string;
+    change: (value: string) => void;
+    apply: () => Promise<void>;
+  };
   orderNumber: string;
   orderConfirmationPending: boolean;
   orderConfirmationReason?: "preorder" | "delivery" | "manager" | null;
@@ -381,6 +389,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     orderConfirmationPending,
     orderConfirmationReason,
     feedbackMessage,
+    promo,
     submitOrder,
     user,
     pricingReady,
@@ -539,29 +548,33 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           : deliveryFee === 0
             ? "Бесплатно"
             : money(deliveryFee);
-  const submitHint = !checkoutProfile.name.trim()
-    ? "Укажите имя"
-    : !normalizeRussianPhone(checkoutProfile.phone)
-      ? "Укажите номер телефона"
-      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(checkoutProfile.email.trim())
-        ? "Укажите корректный email для чека"
-        : deliveryNotChosen
-          ? "Выберите способ получения"
-          : deliveryBlocked
-            ? destinationHint
-            : deliveryCalculating
-              ? "Дождитесь расчёта доставки"
-              : !offerAccepted
-                ? "Примите условия оферты"
-                : !consentGiven
-                  ? "Подтвердите согласие перед оформлением"
-                  : !pricingReady
-                    ? "Проверяем стоимость заказа…"
-                    : pricingError
-                      ? "Не удалось проверить цену. Обновите страницу"
-                      : !hasPreorder && !paymentMethods.length
-                        ? "Способы оплаты ещё не загружены"
-                        : "";
+  const submitHint = promo.checking
+    ? "Проверяем промокод…"
+    : promo.text.trim() && !promo.applied
+      ? "Примените или уберите промокод"
+      : !checkoutProfile.name.trim()
+        ? "Укажите имя"
+        : !normalizeRussianPhone(checkoutProfile.phone)
+          ? "Укажите номер телефона"
+          : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(checkoutProfile.email.trim())
+            ? "Укажите корректный email для чека"
+            : deliveryNotChosen
+              ? "Выберите способ получения"
+              : deliveryBlocked
+                ? destinationHint
+                : deliveryCalculating
+                  ? "Дождитесь расчёта доставки"
+                  : !offerAccepted
+                    ? "Примите условия оферты"
+                    : !consentGiven
+                      ? "Подтвердите согласие перед оформлением"
+                      : !pricingReady
+                        ? "Проверяем стоимость заказа…"
+                        : pricingError
+                          ? "Не удалось проверить цену. Обновите страницу"
+                          : !hasPreorder && !paymentMethods.length
+                            ? "Способы оплаты ещё не загружены"
+                            : "";
   const emailError =
     contactErrors.email ||
     ((touched.email || submitted) &&
@@ -1175,6 +1188,49 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   </li>
                 ))}
               </ul>
+              <div className="checkout-promo">
+                <label htmlFor="promo-code">Промокод</label>
+                <div>
+                  <input
+                    id="promo-code"
+                    value={promo.text}
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    maxLength={32}
+                    placeholder="Введите код"
+                    disabled={promo.checking || submitting}
+                    readOnly={promo.applied}
+                    onChange={(e) => promo.change(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (!promo.applied) void promo.apply();
+                      }
+                    }}
+                  />
+                  {promo.text && !promo.applied && (
+                    <button
+                      type="button"
+                      aria-label="Очистить промокод"
+                      disabled={promo.checking || submitting}
+                      onClick={() => promo.change("")}
+                    >
+                      ×
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!promo.text.trim() || promo.checking || submitting}
+                    onClick={() => (promo.applied ? promo.change("") : void promo.apply())}
+                  >
+                    {promo.applied ? "Убрать" : promo.checking ? "Проверяем…" : "Применить"}
+                  </button>
+                </div>
+                <small role="status">
+                  {promo.error || (promo.applied ? "Промокод применён. " : "")} Скидки не
+                  суммируются. Код не действует на уценку и доставку.
+                </small>
+              </div>
               <div className="checkout-summary-total">
                 <span>
                   {hasPreorder
@@ -1203,11 +1259,14 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 {discountAmount > 0 && (
                   <>
                     <div>
-                      <dt>До персональной скидки</dt>
+                      <dt>До скидки</dt>
                       <dd>{money(originalSubtotal)}</dd>
                     </div>
                     <div>
-                      <dt>Персональная скидка {discountBps / 100}%</dt>
+                      <dt>
+                        {promo.applied ? "По промокоду" : "Персональная скидка"} {discountBps / 100}
+                        %
+                      </dt>
                       <dd>−{money(discountAmount)}</dd>
                     </div>
                   </>

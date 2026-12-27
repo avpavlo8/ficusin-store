@@ -9,6 +9,7 @@ export type ProductMedia = {
 };
 
 export type Section =
+  | "promos"
   | "instructions"
   | "chat"
   | "dashboard"

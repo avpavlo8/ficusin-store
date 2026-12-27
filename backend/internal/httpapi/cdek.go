@@ -29,6 +29,7 @@ type packageRepository interface {
 }
 
 type cdekHandlers struct {
+	promos   promoService
 	auth     authService
 	logger   *slog.Logger
 	service  cdekService
@@ -91,9 +92,10 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 		return
 	}
 	var body struct {
-		CityCode int    `json:"cityCode"`
-		Mode     string `json:"mode"`
-		Items    []struct {
+		PromoCode string `json:"promoCode,omitempty"`
+		CityCode  int    `json:"cityCode"`
+		Mode      string `json:"mode"`
+		Items     []struct {
 			ID       string `json:"id"`
 			Quantity int    `json:"quantity"`
 		} `json:"items"`
@@ -145,6 +147,14 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 			}
 		}
 	}
+	if body.PromoCode != "" && handlers.promos != nil {
+		percent, err := handlers.promos.PreviewPromo(request.Context(), body.PromoCode)
+		if err != nil {
+			writeJSON(response, http.StatusOK, quoteUnavailable)
+			return
+		}
+		discountBPS = max(discountBPS, percent*100)
+	}
 	var declaredMinor int64
 	parcels := make([]integration.Parcel, 0, len(body.Items))
 	for _, item := range body.Items {
@@ -154,6 +164,9 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 			return
 		}
 		unitMinor := (size.PriceMinor*int64(10000-discountBPS) + 5000) / 10000
+		if strings.HasPrefix(strings.TrimSpace(item.ID), "discount:") {
+			unitMinor = size.PriceMinor
+		}
 		lineMinor := unitMinor * int64(max(1, min(20, item.Quantity)))
 		if declaredMinor > money.MaxMinor-lineMinor {
 			writeJSON(response, http.StatusOK, quoteUnavailable)

@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { currentAdminSection, canOpenSection } from "./adminNavigation";
 import { WorkspaceState } from "./WorkspaceUI";
 import { Categories, Collections, Products } from "./AdminCatalog";
+const AdminPromos = lazy(() => import("./AdminPromos"));
 const ProcurementReadOnly = lazy(() => import("./ProcurementReadOnly"));
 const Procurement = lazy(() =>
   import("./AdminProcurement").then((module) => ({ default: module.Procurement })),
@@ -12,7 +13,9 @@ import { Dashboard } from "./AdminDashboard";
 import { WorkspaceMark, WorkspaceSidebar, WorkspaceToolbar } from "./AdminWorkspace";
 import "./styles/admin-workspace.css";
 import "./styles/admin-design.css";
-import { Settings } from "./AdminSettings";
+const Settings = lazy(() =>
+  import("./AdminSettings").then((module) => ({ default: module.Settings })),
+);
 import { api, selectZeroNumberInput } from "./adminShared";
 import type { AdminData, Section } from "./adminTypes";
 const Analytics = lazy(() =>
@@ -134,6 +137,11 @@ export default function AdminPage() {
           )}
           {allowed && (
             <>
+              {section === "promos" && (
+                <Suspense fallback={<WorkspaceState kind="loading" title="Загружаем промокоды…" />}>
+                  <AdminPromos />
+                </Suspense>
+              )}
               {section === "instructions" && (
                 <Suspense
                   fallback={<WorkspaceState kind="loading" title="Загружаем инструкции…" />}
@@ -245,7 +253,11 @@ export default function AdminPage() {
                   registerBeforeLeave={registerBeforeLeave}
                 />
               )}
-              {section === "settings" && data.role === "owner" && <Settings onError={setError} />}
+              {section === "settings" && data.role === "owner" && (
+                <Suspense fallback={<WorkspaceState kind="loading" title="Загружаем настройки…" />}>
+                  <Settings onError={setError} />
+                </Suspense>
+              )}
               {section === "collections" && (
                 <Collections
                   owner={data.role === "owner"}
