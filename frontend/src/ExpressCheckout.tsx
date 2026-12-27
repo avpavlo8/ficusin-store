@@ -1,3 +1,4 @@
+import { formatMoney } from "./lib/money";
 import { CourierAddressField } from "./CourierAddressField";
 import type { useExpress } from "./useExpress";
 const clock = new Intl.DateTimeFormat("ru-RU", {
@@ -54,7 +55,7 @@ export function ExpressCheckout({ express: e }: { express: ReturnType<typeof use
       )}
       {e.quote && (
         <p role="status">
-          <strong>К двери · {e.quote.feeKopecks / 100} ₽</strong>
+          <strong>Автокурьер до двери · {formatMoney(e.quote.feeKopecks / 100)}</strong>
           <br />
           Ожидаемое получение сегодня с {clock.format(new Date(e.quote.from))} до{" "}
           {clock.format(new Date(e.quote.to))}. Расчёт до {clock.format(new Date(e.quote.expires))}.

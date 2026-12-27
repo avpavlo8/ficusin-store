@@ -106,7 +106,11 @@ type expressOffer struct {
 }
 
 func (e *Express) offers(ctx context.Context, address string, box Parcel, due time.Time) (expressOffer, error) {
-	req := fields{"taxi_classes": []string{"express"}, "skip_door_to_door": false}
+	req := fields{
+		"taxi_classes":      []string{"express"},
+		"cargo_options":     []string{"auto_courier"},
+		"skip_door_to_door": false,
+	}
 	if !due.IsZero() {
 		req["due"] = due
 	}
@@ -207,10 +211,15 @@ func (e *Express) Prepare(ctx context.Context, key string, q ExpressQuote, name,
 	item["title"] = "Комнатные растения"
 	item["cost_currency"] = "RUB"
 	item["cost_value"] = fmt.Sprintf("%.2f", subtotal)
-	body := fields{"items": []fields{item}, "offer_payload": o.Payload, "auto_accept": false, "skip_door_to_door": false, "skip_client_notify": false, "client_requirements": fields{"taxi_class": "express"}, "route_points": []fields{
-		{"point_id": 1, "visit_order": 1, "type": "source", "contact": fields{"name": "Фикусин", "phone": "+79156151100"}, "address": fields{"fullname": shopAddress, "comment": "Фикусин. Растения, везти вертикально, беречь от холода."}},
-		{"point_id": 2, "visit_order": 2, "type": "destination", "contact": fields{"name": name, "phone": phone}, "address": fields{"fullname": q.Address, "comment": unit}},
-	}}
+	body := fields{"items": []fields{item}, "offer_payload": o.Payload, "auto_accept": false, "skip_door_to_door": false, "skip_client_notify": false, "client_requirements": fields{
+		"taxi_class":    "express",
+		"cargo_options": []string{"auto_courier"},
+		"assign_robot":  false,
+	},
+		"route_points": []fields{
+			{"point_id": 1, "visit_order": 1, "type": "source", "contact": fields{"name": "Фикусин", "phone": "+79156151100"}, "address": fields{"fullname": shopAddress, "comment": "Фикусин. Растения, везти вертикально, беречь от холода."}},
+			{"point_id": 2, "visit_order": 2, "type": "destination", "contact": fields{"name": name, "phone": phone}, "address": fields{"fullname": q.Address, "comment": unit}},
+		}}
 	if !due.IsZero() {
 		body["due"] = due
 	}

@@ -23,13 +23,25 @@ func TestExpressQuoteAndDispatch(t *testing.T) {
 				t.Error(err)
 			}
 		}
+		checkCar := func(key string) {
+			req, _ := in[key].(map[string]any)
+			options, _ := req["cargo_options"].([]any)
+			if len(options) != 1 || options[0] != "auto_courier" {
+				t.Errorf("car required for %s", key)
+			}
+		}
 		switch r.URL.Path {
 		case "/offers/calculate":
+			checkCar("requirements")
 			if in["requirements"].(map[string]any)["skip_door_to_door"] != false {
 				t.Error("door delivery required")
 			}
 			json.NewEncoder(w).Encode(fields{"offers": []fields{{"taxi_class": "express", "price": fields{"total_price": "100", "total_price_with_vat": "120.50", "currency": "RUB"}, "delivery_interval": fields{"from": slot.Add(time.Hour), "to": slot.Add(90 * time.Minute)}, "payload": "private", "offer_ttl": slot.Add(time.Minute)}}})
 		case "/claims/create":
+			checkCar("client_requirements")
+			if in["skip_door_to_door"] != false {
+				t.Error("door delivery must be preserved")
+			}
 			if in["auto_accept"] != false || in["offer_payload"] != "private" || r.URL.Query().Get("request_id") != "stable" {
 				t.Error("unsafe create")
 			}
