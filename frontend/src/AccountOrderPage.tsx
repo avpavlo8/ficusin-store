@@ -73,6 +73,7 @@ const orderStatusLabels: Record<string, string> = {
 };
 
 const deliveryLabels: Record<string, string> = {
+  yandex: "Яндекс Доставка по Рязани",
   pickup: "Самовывоз в Рязани",
   courier: "Курьер по Рязани",
   cdek: "СДЭК по России",

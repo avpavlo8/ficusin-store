@@ -650,9 +650,11 @@ export function AdminOrderEditor({
       ? "СДЭК"
       : order.deliveryMethod === "pickup"
         ? "Самовывоз"
-        : order.deliveryMethod === "courier"
-          ? "Курьер"
-          : order.deliveryMethod;
+        : order.deliveryMethod === "yandex"
+          ? "Яндекс Доставка"
+          : order.deliveryMethod === "courier"
+            ? "Курьер"
+            : order.deliveryMethod;
   const itemCount = adjustment.items.reduce((sum, line) => sum + line.quantity, 0);
 
   // Просмотр заказа: в центре — состав и три кнопки под ним, справа —

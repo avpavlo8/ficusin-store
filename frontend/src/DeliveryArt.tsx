@@ -1,10 +1,32 @@
 type DeliveryArtProps = {
-  kind: "pickup" | "cdek";
+  kind: "pickup" | "cdek" | "yandex";
   selected: boolean;
   animationId: number;
 };
 
 export function DeliveryArt({ kind, selected, animationId }: DeliveryArtProps) {
+  if (kind === "yandex")
+    return (
+      <span className="checkout-delivery-art" aria-hidden="true">
+        <svg
+          width="86"
+          height="56"
+          viewBox="0 0 100 64"
+          fill="none"
+          stroke="#283e33"
+          strokeWidth="2.5"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        >
+          <path d="M8 48h84" opacity=".3" />
+          <path fill="#ffcf43" d="M14 43v-9l7-3 10-14h30l14 13 12 3 3 11H14z" />
+          <path fill="#fffdf3" d="M26 30l7-10h12v10zm23 0V20h11l11 10z" />
+          <path d="M46 31v12M8 23h10M4 29h9" />
+          <circle cx="30" cy="44" r="7" fill="#fff" />
+          <circle cx="74" cy="44" r="7" fill="#fff" />
+        </svg>
+      </span>
+    );
   const isShop = kind === "pickup";
   const playing = selected && animationId > 0;
   return (

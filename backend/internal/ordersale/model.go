@@ -81,6 +81,9 @@ type PrepareInput struct {
 // The same physical milestones already recognized by order.cdekStatusToOrder.
 // CREATED/ACCEPTED alone do not prove handover and cannot enqueue a realization.
 func HandedOver(delivery, status, carrierStatus string) bool {
+	if delivery == "yandex" {
+		return status == "shipped" || status == "completed"
+	}
 	if delivery == "pickup" {
 		return status == "completed"
 	}

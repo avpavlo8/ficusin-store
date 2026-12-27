@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { AdminExpress } from "./AdminExpress";
 import { AdminOrderEditor, type OrderReviewState, type OrderView } from "./AdminOrderEditor";
 import { orderStatuses, statusLabels } from "./adminShared";
 import type { Order, OrderWorkflow } from "./adminTypes";
@@ -155,7 +156,7 @@ export function AdminOrderWorkspace({
     if (
       status === "cancelled" &&
       !window.confirm(
-        `Отменить заказ ${order.orderNumber}? Покупатель получит уведомление. Если заказ оплачен через ЮKassa, магазин запросит возврат оставшейся суммы.`,
+        `${order.deliveryMethod === "yandex" ? "Вызов курьера отменяется отдельно в Яндексе. " : ""}Отменить заказ ${order.orderNumber}? Покупатель получит уведомление. Если заказ оплачен через ЮKassa, магазин запросит возврат оставшейся суммы.`,
       )
     )
       return;
@@ -255,7 +256,9 @@ export function AdminOrderWorkspace({
         id={`order-status-${order.id}`}
         aria-label={`Статус заказа ${order.orderNumber}`}
         value={currentStatus}
-        disabled={order.deliveryMethod !== "pickup" || closed || changingStatus || dirty}
+        disabled={
+          !["pickup", "yandex"].includes(order.deliveryMethod) || closed || changingStatus || dirty
+        }
         onChange={(event) => void changeStatus(event.target.value)}
       >
         {(workflow
@@ -269,6 +272,15 @@ export function AdminOrderWorkspace({
       </select>
       {order.deliveryMethod === "cdek" && !closed && (
         <small>Переход на сборку и этапы СДЭК обновляются автоматически.</small>
+      )}
+      {order.deliveryMethod === "yandex" && (
+        <AdminExpress
+          key={order.id}
+          id={order.id}
+          ready={
+            currentStatus === "ready" && order.paymentStatus === "paid" && !dirty && !changingStatus
+          }
+        />
       )}
       {changingStatus && <small role="status">Обновляем статус…</small>}
     </section>
@@ -311,7 +323,9 @@ export function AdminOrderWorkspace({
 // Следующий обычный шаг по статусу — одна кнопка вместо поиска нужного
 // пункта в списке статусов.
 function nextStep(order: Order, workflow?: OrderWorkflow) {
-  if (order.deliveryMethod !== "pickup") return null;
+  if (order.deliveryMethod === "yandex" && workflow?.manualStatuses.includes("shipped"))
+    return { status: "shipped", action: "Передан курьеру" };
+  if (!["pickup", "yandex"].includes(order.deliveryMethod)) return null;
   const status = workflow?.status || order.status;
   const allowed =
     workflow?.manualStatuses ||

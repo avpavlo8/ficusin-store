@@ -3,11 +3,13 @@ import { useEffect, useId, useRef, useState } from "react";
 type SuggestionResult = { key: string; suggestions: string[] };
 
 export function CourierAddressField({
+  name = "cdekCourierAddress",
   city,
   value,
   error,
   onChange,
 }: {
+  name?: string;
   city: string;
   value: string;
   error: string;
@@ -62,11 +64,11 @@ export function CourierAddressField({
       }}
     >
       <label htmlFor={inputId}>
-        Адрес доставки
+        {name === "expressAddress" ? "Рязань · улица и дом" : "Адрес доставки"}
         <input
           ref={input}
           id={inputId}
-          name="cdekCourierAddress"
+          name={name}
           autoComplete="address-line1"
           placeholder="Улица и дом"
           required
