@@ -7031,6 +7031,60 @@ paths:
       tags:
         - Storefront
       security: []
+  /delivery/yandex:
+    get:
+      operationId: expressAvailability
+      security: []
+      x-source: backend/internal/httpapi/express.go#expressAPI
+      responses:
+        "200":
+          description: Whether express and online payments are configured
+    post:
+      operationId: expressQuote
+      security: []
+      x-source: backend/internal/httpapi/express.go#expressAPI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address, minutes, items]
+              properties:
+                address: {type: string}
+                minutes: {type: integer, minimum: 40, maximum: 230}
+                items:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/OrderItemInput"
+      responses:
+        "200": {description: Signed quote with feeKopecks and expected delivery interval}
+        default:
+          $ref: "#/components/responses/ValidationError"
+  /admin/orders/{id}/yandex:
+    post:
+      operationId: expressDispatch
+      security: [{Session: []}]
+      x-source: backend/internal/httpapi/express.go#expressAPI
+      x-permissions: [orders.edit]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [info, prepare, accept]}
+                claim: {type: string}
+                version: {type: integer}
+                feeKopecks: {type: integer}
+      responses:
+        "200": {description: Claim status and confirmation price for the selected order}
+        default:
+          $ref: "#/components/responses/ValidationError"
   /delivery/cdek:
     get:
       operationId: cdekLocations
@@ -7323,6 +7377,13 @@ paths:
                   enum:
                     - pickup
                     - cdek
+                    - yandex
+                express:
+                  type: object
+                  required: [quote]
+                  properties:
+                    quote: {type: object, description: Unmodified signed response from the quote endpoint}
+                    unit: {type: string}
                 items:
                   type: array
                   items:

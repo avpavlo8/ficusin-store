@@ -17,6 +17,7 @@ type ResultView =
   | { kind: "order"; order: PaymentResultOrder; autoChecking: boolean; checkError?: string };
 
 const deliveryNames: Record<string, string> = {
+  yandex: "Яндекс Доставка по Рязани",
   pickup: "Самовывоз в Рязани",
   cdek: "СДЭК по России",
   courier: "Курьер по Рязани",

@@ -1,3 +1,5 @@
+import type { useExpress } from "./useExpress";
+import { ExpressCheckout } from "./ExpressCheckout";
 import { CourierAddressField } from "./CourierAddressField";
 import type { CdekCity, CdekMode, CdekOffice, CdekQuote } from "./useCheckout";
 import { GuestLoyaltyNotice } from "./GuestLoyaltyNotice";
@@ -337,6 +339,7 @@ type CheckoutPanelProps = {
   pricingError: boolean;
   checkoutProfile: CheckoutProfile;
   setCheckoutProfile: Dispatch<SetStateAction<CheckoutProfile>>;
+  express: ReturnType<typeof useExpress>;
   availableDelivery: DeliveryOption[];
   delivery: string;
   setDelivery: Dispatch<SetStateAction<string>>;
@@ -396,6 +399,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     pricingError,
     checkoutProfile,
     setCheckoutProfile,
+    express,
     availableDelivery,
     delivery,
     setDelivery,
@@ -498,11 +502,13 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     if (deliveryBlocked) {
       form
         .querySelector<HTMLInputElement>(
-          cdekCity
-            ? isCourier
-              ? 'input[name="cdekCourierAddress"]'
-              : 'input[name="cdekOffice"]'
-            : 'input[name="cdekCity"]',
+          delivery === "yandex"
+            ? 'input[name="expressAddress"]'
+            : cdekCity
+              ? isCourier
+                ? 'input[name="cdekCourierAddress"]'
+                : 'input[name="cdekOffice"]'
+              : 'input[name="cdekCity"]',
         )
         ?.focus();
       return;
@@ -521,12 +527,18 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   const isCourier = cdekMode === "courier";
   const validCourierAddress = Array.from(courierAddress.trim()).length >= 5;
   const destinationReady = !!cdekCity && (isCourier ? validCourierAddress : !!selectedOffice);
-  const deliveryBlocked = delivery === "cdek" && !destinationReady;
-  const destinationHint = !cdekCity
-    ? "Выберите город из списка"
-    : isCourier
-      ? "Укажите улицу и дом"
-      : "Выберите пункт выдачи СДЭК";
+  const deliveryBlocked =
+    delivery === "yandex"
+      ? !express.quote || hasPreorder || !selectedPayment
+      : delivery === "cdek" && !destinationReady;
+  const destinationHint =
+    delivery === "yandex"
+      ? "Рассчитайте доставку по Рязани"
+      : !cdekCity
+        ? "Выберите город из списка"
+        : isCourier
+          ? "Укажите улицу и дом"
+          : "Выберите пункт выдачи СДЭК";
   const deliveryNotChosen = !deliveryChosen;
   const deliveryCalculating = deliveryChosen && delivery === "cdek" && cdekLoading;
   const deliveryNeedsManager =
@@ -536,11 +548,13 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   const deliveryStatus = deliveryNotChosen
     ? "Выберите способ получения"
     : deliveryBlocked
-      ? cdekCity
-        ? isCourier
-          ? "Укажите адрес"
-          : "Выберите пункт выдачи"
-        : "Выберите город"
+      ? delivery === "yandex"
+        ? "Нужен расчёт"
+        : cdekCity
+          ? isCourier
+            ? "Укажите адрес"
+            : "Выберите пункт выдачи"
+          : "Выберите город"
       : deliveryCalculating
         ? "Рассчитываем…"
         : deliveryNeedsManager
@@ -903,7 +917,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                           <small>{item.detail}</small>
                         </span>
                         <DeliveryArt
-                          kind={item.id === "cdek" ? "cdek" : "pickup"}
+                          kind={
+                            item.id === "yandex" ? "yandex" : item.id === "cdek" ? "cdek" : "pickup"
+                          }
                           selected={selected}
                           animationId={deliveryAnimationId}
                         />
@@ -919,7 +935,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 </p>
               )}
               {deliveryChosen &&
-                (delivery === "cdek" ? (
+                (delivery === "yandex" ? (
+                  <ExpressCheckout express={express} />
+                ) : delivery === "cdek" ? (
                   <div className="cdek-picker">
                     {cdekCourierAvailable && (
                       <div

@@ -8,20 +8,21 @@ import (
 
 // OrderLetter is everything the letters need to know about an order.
 type OrderLetter struct {
-	Number        string
-	CustomerName  string // Given name only, sourced from the structured profile; empty means a neutral greeting.
-	Items         []OrderLine
-	Subtotal      float64
-	DeliveryFee   float64
-	FeePending    bool
-	HasPreorder   bool
-	Total         float64
-	Delivery      string
-	Address       string
-	PaymentStatus string
-	PaymentMethod string
-	PayURL        string
-	TrackNumber   string
+	Number          string
+	CustomerName    string // Given name only, sourced from the structured profile; empty means a neutral greeting.
+	Items           []OrderLine
+	Subtotal        float64
+	DeliveryFee     float64
+	FeePending      bool
+	HasPreorder     bool
+	Total           float64
+	Delivery        string
+	Address         string
+	PaymentStatus   string
+	PaymentMethod   string
+	PayURL          string
+	TrackNumber     string
+	ExpressTracking string
 }
 
 type OrderLine struct {
@@ -31,6 +32,7 @@ type OrderLine struct {
 }
 
 var deliveryWording = map[string]string{
+	"yandex":  "Яндекс Доставка по Рязани",
 	"pickup":  "Самовывоз, Рязань, Новосёлов, 40А",
 	"courier": "Курьер по Рязани",
 	"cdek":    "СДЭК до пункта выдачи",
@@ -96,6 +98,9 @@ func StatusChange(order OrderLetter, status string) (Letter, bool) {
 		"completed": "Заказ %s получен. Спасибо, что выбрали нас!",
 		"cancelled": "Заказ %s отменён",
 	}[status]
+	if order.Delivery == "yandex" && status == "ready" {
+		wording = "Заказ %s собран и ждёт курьера"
+	}
 	if wording == "" {
 		return Letter{}, false
 	}
@@ -104,6 +109,9 @@ func StatusChange(order OrderLetter, status string) (Letter, bool) {
 
 	switch status {
 	case "shipped":
+		if order.Delivery == "yandex" && order.ExpressTracking != "" {
+			lines = append(lines, "", "Отследить курьера: "+order.ExpressTracking)
+		}
 		if order.TrackNumber != "" {
 			lines = append(lines,
 				"",

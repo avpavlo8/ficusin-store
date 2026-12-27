@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -41,6 +42,7 @@ type checkoutSettings interface {
 }
 
 type Service struct {
+	express      *integration.Express
 	pool         *pgxpool.Pool
 	cdek         CDEK
 	settings     checkoutSettings
@@ -50,6 +52,7 @@ type Service struct {
 
 type CreateInput struct {
 	PromoCode  string
+	Express    ExpressInput
 	Customer   CustomerInput
 	Delivery   string
 	Items      []ItemInput
@@ -187,6 +190,7 @@ func NewService(
 	logger *slog.Logger,
 ) *Service {
 	return &Service{
+		express:  integration.NewExpress(),
 		pool:     pool,
 		cdek:     cdek,
 		settings: shopSettings,
@@ -236,7 +240,7 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	if !input.OfferAccepted {
 		return Created{}, invalid("Примите условия оферты")
 	}
-	if input.Delivery != "pickup" && input.Delivery != "cdek" {
+	if input.Delivery != "pickup" && input.Delivery != "cdek" && input.Delivery != "yandex" {
 		return Created{}, invalid("Выберите доступный способ получения")
 	}
 
@@ -282,6 +286,14 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	var deliveryMinor int64
 	var selectedQuote *integration.CDEKQuote
 	deliveryAddress := input.Customer.Address
+	if input.Delivery == "yandex" {
+		q := input.Express.Quote
+		if !quotedMeasured || !service.express.Valid(q, quotedBox, time.Now()) || len(input.Express.Unit) > 200 || strings.ContainsFunc(input.Express.Unit, unicode.IsControl) {
+			return Created{}, invalid("Повторите расчёт Яндекс Доставки")
+		}
+		deliveryMinor = q.Fee
+		deliveryAddress = strings.TrimSpace(q.Label() + " " + input.Express.Unit)
+	}
 	var cityCode, tariffCode *int
 	var cityName, officeCode *string
 	// feePending means the price is left for a person to work out. Nothing
@@ -444,6 +456,9 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		input.OnlinePaymentReady,
 		hasPreorder,
 	)
+	if input.Delivery == "yandex" && (hasPreorder || paymentMethod != "online" || !currentMeasured || !service.express.Valid(input.Express.Quote, currentBox, time.Now())) {
+		return Created{}, invalid("Проверьте наличие, оплату онлайн и обновите расчёт Яндекс Доставки")
+	}
 	if !paymentAllowed {
 		return Created{}, invalid("Выберите доступный способ оплаты")
 	}
@@ -504,6 +519,11 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	).Scan(&orderID)
 	if err != nil {
 		return Created{}, fmt.Errorf("insert order: %w", err)
+	}
+	if input.Delivery == "yandex" {
+		if _, err := transaction.Exec(ctx, `INSERT INTO yandex_express(order_id,quote,unit,request_key) VALUES($1,$2,$3,$4)`, orderID, input.Express.Quote, input.Express.Unit, "ficusin-"+orderNumber); err != nil {
+			return Created{}, fmt.Errorf("save express: %w", err)
+		}
 	}
 	for _, item := range items {
 		if _, err := transaction.Exec(ctx, `

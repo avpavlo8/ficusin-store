@@ -17,7 +17,8 @@ type orderCreator interface {
 }
 
 type createOrderBody struct {
-	PromoCode string `json:"promoCode,omitempty"`
+	PromoCode string             `json:"promoCode,omitempty"`
+	Express   order.ExpressInput `json:"express"`
 	Customer  struct {
 		Name    string `json:"name"`
 		Phone   string `json:"phone"`
@@ -122,7 +123,7 @@ func createOrderHandler(
 		case !emailPattern.MatchString(email) || len(email) > 254:
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Проверьте электронную почту"})
 			return
-		case delivery != "pickup" && delivery != "cdek" && address == "":
+		case delivery != "pickup" && delivery != "cdek" && delivery != "yandex" && address == "":
 			writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Укажите адрес или пункт выдачи"})
 			return
 		}
@@ -139,8 +140,8 @@ func createOrderHandler(
 				Name: name, Phone: phone, Email: email, Address: address,
 				Comment: strings.TrimSpace(body.Customer.Comment),
 			},
-			Delivery: delivery,
-			Items:    items,
+			Delivery: delivery, Express: body.Express,
+			Items: items,
 			CDEK: order.CDEKInput{
 				CityCode: body.CDEK.CityCode, CityName: strings.TrimSpace(body.CDEK.CityName),
 				OfficeCode: strings.TrimSpace(body.CDEK.OfficeCode),

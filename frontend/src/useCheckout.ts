@@ -1,3 +1,4 @@
+import { useExpress } from "./useExpress";
 import { sumMoney, addMoney, toKopecks } from "./lib/money";
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { useEffect, useMemo, useState } from "react";
@@ -32,6 +33,7 @@ export type CdekMode = "pvz" | "courier";
 type CdekResult = { key: string; offices: CdekOffice[]; quotes: CdekQuote[]; error: string };
 const baseDeliveryOptions = [
   { id: "pickup", title: "Самовывоз в Рязани", detail: "Бесплатно", fee: 0 },
+  { id: "yandex", title: "Яндекс Доставка по Рязани", detail: "Сегодня до двери", fee: null },
   { id: "cdek", title: "СДЭК по России", detail: "Рассчитаем по адресу", fee: null },
 ] as const;
 
@@ -50,6 +52,7 @@ export function useCheckout({
   setNotice,
   discountBps: personalBps,
 }: UseCheckoutArgs) {
+  const express = useExpress(cartLines);
   const [delivery, setDelivery] = useState("pickup");
   const [submitting, setSubmitting] = useState(false);
   const [orderNumber, setOrderNumber] = useState("");
@@ -94,7 +97,9 @@ export function useCheckout({
       .then((response) => response.json())
       .then((data: { methods?: PaymentMethod[] }) => {
         if (cancelled) return;
-        const methods = data.methods ?? [];
+        const methods = (data.methods ?? []).filter(
+          (m) => delivery !== "yandex" || m.id === "online",
+        );
         setPaymentOptions({ delivery, methods });
         setPaymentMethod((current) =>
           methods.some((item) => item.id === current) ? current : (methods[0]?.id ?? "online"),
@@ -221,8 +226,11 @@ export function useCheckout({
   const cdekOffices = result?.offices ?? [];
   const cdekQuotes = result?.quotes ?? [];
   const deliveryOptions = useMemo(
-    () => baseDeliveryOptions.filter((item) => item.id !== "cdek" || cdekAvailable),
-    [cdekAvailable],
+    () =>
+      baseDeliveryOptions.filter((item) =>
+        item.id === "yandex" ? express.enabled : item.id !== "cdek" || cdekAvailable,
+      ),
+    [cdekAvailable, express.enabled],
   );
   const promo = {
     text: promoText,
@@ -278,18 +286,20 @@ export function useCheckout({
   const hasPreorder = cartLines.some(
     (item) => item.stock !== undefined && item.stock < item.quantity,
   );
-  const availableDelivery = deliveryOptions;
+  const availableDelivery = deliveryOptions.filter((o) => o.id !== "yandex" || !hasPreorder);
   const deliveryOption = deliveryOptions.find((item) => item.id === delivery) ?? deliveryOptions[0];
   const cdekQuote =
     cdekQuotes.find((item) => item.tariffCode === cdekTariffCode) ?? cdekQuotes[0] ?? null;
   const cdekFeePending = delivery === "cdek" && !cdekQuote;
   const deliveryFeePending = cdekFeePending;
   const deliveryFee =
-    delivery === "cdek"
-      ? cdekFeePending
-        ? 0
-        : (cdekQuote?.price ?? 0)
-      : (deliveryOption?.fee ?? 0);
+    delivery === "yandex"
+      ? (express.quote?.feeKopecks ?? 0) / 100
+      : delivery === "cdek"
+        ? cdekFeePending
+          ? 0
+          : (cdekQuote?.price ?? 0)
+        : (deliveryOption?.fee ?? 0);
   const officeSearch = cdekOfficeQuery.trim().toLowerCase();
   const cdekOfficeMatches = (
     officeSearch
@@ -360,6 +370,7 @@ export function useCheckout({
         comment: String(form.get("comment") ?? ""),
       },
       delivery,
+      express: delivery === "yandex" ? { quote: express.quote, unit: express.unit } : undefined,
       cdek:
         delivery === "cdek"
           ? {
@@ -493,6 +504,7 @@ export function useCheckout({
       submitOrder,
       checkoutProfile,
       setCheckoutProfile,
+      express,
       availableDelivery,
       delivery,
       setDelivery,

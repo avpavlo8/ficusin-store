@@ -56,6 +56,9 @@ func Evaluate(f Facts) State {
 		return s
 	case "shipped", "shipping":
 		s.Queue = "in_delivery"
+		if f.Status == "shipped" && f.DeliveryMethod == "yandex" && f.PaymentStatus == "paid" && !f.RevisionPending && !f.PaymentUncertain {
+			s.ManualStatuses = append(s.ManualStatuses, "completed")
+		}
 		return s
 	case "assembling", "ready":
 		s.Queue = "in_progress"
@@ -114,6 +117,17 @@ func Evaluate(f Facts) State {
 		}
 	}
 	s.ReadyForAssembly = len(s.Blockers) == 0
+	if f.DeliveryMethod == "yandex" && !f.PaymentUncertain && !f.RevisionPending && f.PaymentStatus == "paid" {
+		switch f.Status {
+		case "new", "confirmed", "assembling":
+			if s.ReadyForAssembly {
+				s.ManualStatuses = append(s.ManualStatuses, "ready")
+			}
+		case "ready":
+			s.ManualStatuses = append(s.ManualStatuses, "shipped")
+
+		}
+	}
 	if f.DeliveryMethod == "pickup" {
 		cashReady := f.PaymentMethod == "on_delivery" && s.StockConfirmed && len(s.Blockers) == 1 && s.Blockers[0].Code == "payment"
 		if f.Status == "new" || f.Status == "confirmed" {
