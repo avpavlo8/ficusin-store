@@ -67,7 +67,13 @@ function paymentLabel(order: Order) {
 }
 
 const deliveryLabel = (value: string) =>
-  value === "pickup" ? "Самовывоз" : value === "cdek" ? "СДЭК" : value;
+  value === "yandex"
+    ? "Яндекс Доставка"
+    : value === "pickup"
+      ? "Самовывоз"
+      : value === "cdek"
+        ? "СДЭК"
+        : value;
 
 type OrderWarning = NonNullable<Order["workflow"]>["blockers"][number];
 

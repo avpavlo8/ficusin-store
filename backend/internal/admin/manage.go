@@ -1076,7 +1076,7 @@ func (repository *PostgresRepository) SetDeliveryFee(
 		return Order{}, err
 	}
 	var packingActive bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM order_packing_workflows WHERE order_id=$1 AND state NOT IN ('cancelled','stale'))`, id).Scan(&packingActive); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM order_packing_workflows WHERE order_id=$1 AND state NOT IN ('cancelled','stale')) OR EXISTS(SELECT 1 FROM orders WHERE id=$1 AND delivery_method='yandex')`, id).Scan(&packingActive); err != nil {
 		return Order{}, err
 	}
 	if packingActive {
@@ -1137,11 +1137,11 @@ func (repository *PostgresRepository) queueStatusLetter(
 	var email string
 	if err := repository.pool.QueryRow(ctx, `
 		SELECT o.order_number, COALESCE(c.full_name,''), COALESCE(o.email, ''), o.delivery_method,
-			o.address, COALESCE(o.cdek_track_number, '')
+			o.address, COALESCE(o.cdek_track_number, ''),COALESCE((SELECT tracking FROM yandex_express WHERE order_id=o.id),'')
 		FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE o.id = $1
 	`, orderID).Scan(
 		&letter.Number, &letter.CustomerName, &email,
-		&letter.Delivery, &letter.Address, &letter.TrackNumber,
+		&letter.Delivery, &letter.Address, &letter.TrackNumber, &letter.ExpressTracking,
 	); err != nil {
 		return err
 	}

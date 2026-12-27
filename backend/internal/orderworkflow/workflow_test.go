@@ -307,3 +307,19 @@ func TestPendingRevisionBlocksAssemblyAndPickupHandover(t *testing.T) {
 		}
 	}
 }
+
+func TestExpressRequiresPaymentAndPhysicalHandover(t *testing.T) {
+	f := readyFacts()
+	f.DeliveryMethod = "yandex"
+	for _, step := range []struct{ status, next string }{{"new", "ready"}, {"assembling", "ready"}, {"ready", "shipped"}, {"shipped", "completed"}} {
+		f.Status = step.status
+		if got := flow.Evaluate(f).ManualStatuses; !slices.Equal(got, []string{step.next}) {
+			t.Errorf("%s: %v", step.status, got)
+		}
+		unpaid := f
+		unpaid.PaymentStatus = "pending"
+		if len(flow.Evaluate(unpaid).ManualStatuses) > 0 {
+			t.Errorf("unpaid %s advanced", step.status)
+		}
+	}
+}

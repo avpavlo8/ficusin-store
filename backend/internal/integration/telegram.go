@@ -88,6 +88,7 @@ func (client *TelegramClient) SendOrder(ctx context.Context, order TelegramOrder
 // goes to a foreign service, and the panel is where personal data stays.
 func orderMessage(order TelegramOrder) string {
 	deliveryLabels := map[string]string{
+		"yandex":  "Яндекс Доставка по Рязани",
 		"pickup":  "Самовывоз в Рязани",
 		"courier": "Курьер по Рязани",
 		"cdek":    "СДЭК по России",

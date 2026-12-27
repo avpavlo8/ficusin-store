@@ -244,6 +244,10 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		"POST /api/v1/payments/yookassa/webhook",
 		yooKassaWebhookHandler(logger, dependencies.Payments),
 	)
+	express := expressAPI(dependencies, adminAPI)
+	mux.HandleFunc("GET /api/v1/delivery/yandex", express)
+	mux.HandleFunc("POST /api/v1/delivery/yandex", newRateLimiter(24, time.Minute).guard("Повторите расчёт через минуту", express))
+	mux.HandleFunc("POST /api/v1/admin/orders/{id}/yandex", express)
 	mux.HandleFunc("GET /api/v1/delivery/cdek", cdekAPI.get)
 	mux.HandleFunc("POST /api/v1/delivery/cdek", cdekAPI.calculate)
 	mux.HandleFunc("POST /api/v1/orders", orderLimiter.guard(

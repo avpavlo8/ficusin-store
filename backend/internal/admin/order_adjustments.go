@@ -186,6 +186,9 @@ func (repository *PostgresRepository) EditOrder(ctx context.Context, actor Actor
 	if err := filterUnchangedOrderEditFields(ctx, tx, id, &edit); err != nil {
 		return Order{}, err
 	}
+	if deliveryMethod == "yandex" && (edit.Items != nil || edit.DeliveryFee != nil) {
+		return Order{}, fmt.Errorf("%w: состав и доставка зафиксированы расчётом Яндекса", ErrInvalidInput)
+	}
 	if edit.RecheckAvailability {
 		rows, err := tx.Query(ctx, `SELECT id,variant_id,quantity,discount_return_id IS NOT NULL FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE`, id)
 		if err != nil {

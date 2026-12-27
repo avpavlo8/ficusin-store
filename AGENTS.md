@@ -77,6 +77,7 @@ Timeweb Cloud App Platform, приложение `229223`. **Мерж в `main`
 | `SMSRU_API_KEY` | включается dev-заглушка, подтверждающая звонок; в production ключ обязателен |
 | `TELEGRAM_ALERT_CHAT_ID` | канал «Фикусин — сбои» для технических алертов. Приложение использует ID канала по умолчанию, внешний монитор читает одноимённую переменную GitHub Actions |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ORDER_CHAT_ID` | в production обязательны при старте; development/staging используют отключённый адаптер |
+| `YANDEX_DELIVERY_TOKEN` | Экспресс-доставка по Рязани скрыта. Серверный токен из кабинета Яндекс Доставки, только для production. Проверка цены через offers/calculate не вызывает курьера. |
 | `YANDEX_SUGGEST_API_KEY` | поле адреса работает как обычный ввод |
 | `CDEK_CLIENT_ID`, `CDEK_CLIENT_SECRET` | доставка СДЭК скрыта из оформления |
 | `YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY` | оплата картой скрыта из оформления |
