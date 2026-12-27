@@ -1259,7 +1259,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 {discountAmount > 0 && (
                   <>
                     <div>
-                      <dt>До скидки</dt>
+                      <dt>{promo.applied ? "До скидки по промокоду" : "До персональной скидки"}</dt>
                       <dd>{money(originalSubtotal)}</dd>
                     </div>
                     <div>
