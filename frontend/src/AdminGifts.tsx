@@ -1,0 +1,455 @@
+import { useEffect, useState } from "react";
+import { api } from "./adminShared";
+import { formatMoney, toKopecks } from "./lib/money";
+import GiftArtwork from "./GiftArtwork";
+import "./styles/gifts.css";
+
+const labels: Record<string, string> = {
+  issue: "Выпуск",
+  hold: "Резерв на сайте",
+  claim: "Расчёт на кассе",
+  release: "Резерв снят",
+  cancel: "Заказ отменён",
+  spend: "Списание",
+  restore: "Возврат на сертификат",
+  refund: "Возврат остатка",
+  block: "Блокировка",
+  unblock: "Разблокировка",
+  repin: "Замена PIN",
+};
+type EventRow = {
+  kind: string;
+  amount: number;
+  order: string;
+  actor: string;
+  receipt: string;
+  at: string;
+};
+type Card = {
+  code: string;
+  pin?: string;
+  saby?: string;
+  face: number;
+  balance: number;
+  held: number;
+  claimed: boolean;
+  mine: boolean;
+  order: string;
+  version: number;
+  blocked: boolean;
+  recipient: string;
+  sender: string;
+  greeting: string;
+  events: EventRow[];
+};
+const path = "/api/v1/admin/gifts";
+const rub = (v: number) => formatMoney(v / 100);
+const cents = (s: string) =>
+  /^\d{1,7}([.,]\d{1,2})?$/.test(s) ? toKopecks(Number(s.replace(",", "."))) : 0;
+const status = (c: Card) =>
+  c.claimed
+    ? "На кассе"
+    : c.held
+      ? "В резерве"
+      : !c.balance
+        ? "Исчерпан"
+        : c.blocked
+          ? "Заблокирован"
+          : "Активен";
+export default function AdminGifts({ role }: { role: string }) {
+  const owner = role === "owner";
+  const [items, setItems] = useState<Card[]>([]),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [query, setQuery] = useState(new URLSearchParams(location.search).get("giftOrder") || "");
+  const [selected, select] = useState<Card>(),
+    [issue, setIssue] = useState(false);
+  const [amount, setAmount] = useState(""),
+    [receipt, setReceipt] = useState(""),
+    [pin, setPin] = useState(""),
+    [saby, setSaby] = useState("");
+  const [recipient, setRecipient] = useState(""),
+    [sender, setSender] = useState(""),
+    [greeting, setGreeting] = useState("");
+  const [restore, setRestore] = useState("");
+  const [ack, setAck] = useState(false);
+  const list = async (q: string) => api<{ items: Card[] }>(path + "?q=" + encodeURIComponent(q));
+  useEffect(() => {
+    let active = true;
+    list(new URLSearchParams(location.search).get("giftOrder") || "")
+      .then((r) => {
+        if (active) setItems(r.items);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  function reset() {
+    setError("");
+    select(undefined);
+    setIssue(false);
+    setAmount("");
+    setReceipt("");
+    setPin("");
+    setSaby("");
+    setRecipient("");
+    setSender("");
+    setGreeting("");
+    setRestore("");
+    setAck(false);
+  }
+  async function run(kind: string, g = selected) {
+    if (busy) return;
+    if (
+      ["release", "repin", "block", "unblock", "restore", "refund", "spend", "issue"].includes(
+        kind,
+      ) &&
+      !window.confirm(
+        kind === "release"
+          ? "Точно не было списания в Saby? Резерв будет снят."
+          : kind === "repin"
+            ? "Старый PIN перестанет действовать. Передайте новый файл владельцу."
+            : kind === "issue"
+              ? "Продажа уже проведена в Saby на " + rub(cents(amount)) + "?"
+              : kind === "spend"
+                ? "Подтвердить списание " + rub(g!.held) + " по чеку " + receipt + "?"
+                : labels[kind] + " — подтвердить операцию?",
+      )
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      if (kind === "search" || kind === "list") {
+        const result = await list(query.trim());
+        setItems(result.items);
+        if (
+          kind === "search" &&
+          result.items.length === 1 &&
+          result.items[0].code === query.trim()
+        ) {
+          select(
+            await api<Card>(path, {
+              method: "POST",
+              body: JSON.stringify({ kind: "view", code: result.items[0].code }),
+            }),
+          );
+        }
+        return;
+      }
+      const result = await api<Card>(path, {
+        method: "POST",
+        body: JSON.stringify({
+          kind,
+          code: g?.code,
+          version: g?.version,
+          amount:
+            kind === "refund"
+              ? g?.balance
+              : kind === "restore"
+                ? cents(restore)
+                : kind === "claim" && g?.held
+                  ? g.held
+                  : cents(amount),
+          pin,
+          saby: saby.trim(),
+          receipt: receipt.trim(),
+          recipient,
+          sender,
+          greeting,
+        }),
+      });
+      reset();
+      select(result);
+      setItems((prev) =>
+        [result, ...prev.filter((i) => i.code !== result.code)].map(({ ...c }) => {
+          delete c.pin;
+          delete c.saby;
+          return c;
+        }),
+      );
+    } catch (e) {
+      window.scrollTo({ top: 0 });
+      setError(e instanceof Error ? e.message : "Не удалось выполнить операцию");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const c = selected;
+  const receiptField = (
+    <>
+      <label>
+        ФН/ФД из чека Saby
+        <input
+          placeholder="16 цифр ФН / номер ФД"
+          value={receipt}
+          onChange={(e) => setReceipt(e.target.value.replace(/\s/g, ""))}
+        />
+      </label>
+      <label className="gift-check">
+        <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> Сверил
+        сумму, номер сертификата и чек в Saby
+      </label>
+    </>
+  );
+  const payReady = ack && /^\d{16}\/[1-9]\d{0,9}$/.test(receipt);
+  const amountField = (
+    <label>
+      {issue ? "Номинал" : "Списать"} в рублях
+      <input
+        type="number"
+        step=".01"
+        min={issue ? 1 : 0.01}
+        max={issue ? 1000000 : (c?.balance ?? 0) / 100}
+        value={amount}
+        onChange={(e) => setAmount(e.target.value)}
+      />
+    </label>
+  );
+  return (
+    <section className="gift-admin">
+      <fieldset disabled={busy}>
+        <div className="gift-tools">
+          <h2>Сертификаты</h2>
+          {issue || c ? (
+            <button
+              onClick={() => {
+                reset();
+                void run("list");
+              }}
+            >
+              К журналу
+            </button>
+          ) : (
+            role !== "manager" && (
+              <button
+                onClick={() => {
+                  reset();
+                  setIssue(true);
+                  setAmount("3000");
+                }}
+              >
+                Выпустить сертификат
+              </button>
+            )
+          )}
+        </div>
+        {error && <p role="alert">{error}</p>}
+        {issue ? (
+          <div className="gift-layout">
+            <div className="gift-stack">
+              <p>
+                Проведите в Saby отдельную продажу нового многоразового сертификата на предъявителя.
+                Один сертификат на чек. На сайте внесите данные после оплаты. Повторно деньги не
+                принимайте.
+              </p>
+              {amountField}
+              <label>
+                Номер проданного сертификата Saby
+                <input value={saby} onChange={(e) => setSaby(e.target.value)} autoComplete="off" />
+              </label>
+              <label>
+                Кому
+                <input
+                  maxLength={40}
+                  value={recipient}
+                  onChange={(e) => setRecipient(e.target.value)}
+                />
+              </label>
+              <label>
+                От кого
+                <input maxLength={40} value={sender} onChange={(e) => setSender(e.target.value)} />
+              </label>
+              <label>
+                Поздравление
+                <textarea
+                  maxLength={160}
+                  value={greeting}
+                  onChange={(e) => setGreeting(e.target.value)}
+                />
+              </label>
+              {receiptField}
+              <button
+                disabled={
+                  !payReady || !saby.trim() || cents(amount) < 100 || cents(amount) > 100000000
+                }
+                onClick={() => run("issue")}
+              >
+                Выпустить на {rub(cents(amount))}
+              </button>
+            </div>
+            <GiftArtwork
+              face={cents(amount)}
+              recipient={recipient}
+              sender={sender}
+              greeting={greeting}
+            />
+          </div>
+        ) : c ? (
+          <div className="gift-layout">
+            <div className="gift-stack">
+              <h3>
+                № {c.code} · {status(c)}
+              </h3>
+              <strong>
+                {rub(c.balance)} из {rub(c.face)}
+              </strong>
+              {c.recipient && <span>{c.recipient}</span>}
+              {c.pin && (
+                <p>
+                  PIN {c.pin} · Скачайте файл сейчас. После закрытия для повторной печати владельцу
+                  потребуется заменить PIN.
+                </p>
+              )}
+              {c.held > 0 && (
+                <p>
+                  Резерв {rub(c.held)} {c.order && "· Заказ " + c.order}
+                </p>
+              )}
+              {!c.claimed && !c.blocked && c.balance > 0 && (
+                <>
+                  {c.held === 0 && amountField}
+                  <label>
+                    PIN с сертификата
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={pin}
+                      onChange={(e) => setPin(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    disabled={pin.length !== 8 || (!c.held && !(Number(amount) > 0))}
+                    onClick={() => run("claim")}
+                  >
+                    Начать расчёт на кассе
+                  </button>
+                </>
+              )}
+              {c.claimed && !c.mine && (
+                <p>Операцию начал другой сотрудник. Сверьте чек до снятия резерва.</p>
+              )}
+              {c.mine && (
+                <>
+                  <strong>Номер в Saby · {c.saby}</strong>
+                  <p>
+                    В окне оплаты Saby выберите «Сертификат», введите этот номер и сверьте остаток.
+                    Спишите ровно {rub(c.held)}, примите доплату и пробейте чек. При расхождении
+                    остановите расчёт и проверьте историю.
+                  </p>
+                  {receiptField}
+                  <button disabled={!payReady} onClick={() => run("spend")}>
+                    Чек выдан · списать {rub(c.held)}
+                  </button>
+                </>
+              )}
+              {c.held > 0 && (c.mine || owner) && (
+                <button onClick={() => run("release")}>Снять резерв без списания</button>
+              )}
+              {!c.held && (
+                <div className="gift-tools">
+                  {(!c.blocked || owner) && c.balance > 0 && (
+                    <button onClick={() => run(c.blocked ? "unblock" : "block")}>
+                      {c.blocked ? "Разблокировать" : "Заблокировать"} на сайте
+                    </button>
+                  )}
+                  {owner && !c.blocked && c.balance > 0 && (
+                    <button onClick={() => run("repin")}>Новый PIN и файл</button>
+                  )}
+                </div>
+              )}
+              {owner && !c.held && (
+                <details>
+                  <summary>Возвраты после операции в Saby</summary>
+                  <div className="gift-stack">
+                    {receiptField}
+                    {c.balance > 0 && (
+                      <button disabled={!payReady} onClick={() => run("refund")}>
+                        Остаток {rub(c.balance)} возвращён деньгами
+                      </button>
+                    )}
+                    {c.face > c.balance && (
+                      <>
+                        <label>
+                          Возвращено на сертификат, ₽
+                          <input
+                            type="number"
+                            step=".01"
+                            value={restore}
+                            onChange={(e) => setRestore(e.target.value)}
+                          />
+                        </label>
+                        <button
+                          disabled={!payReady || !(Number(restore) > 0)}
+                          onClick={() => run("restore")}
+                        >
+                          Восстановить по чеку
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </details>
+              )}
+            </div>
+            <div className="gift-stack">
+              {c.pin && <GiftArtwork {...c} />}
+              <h3>Операции</h3>
+              {c.events?.map((e, i) => (
+                <div className="gift-row" key={i}>
+                  <b>
+                    {labels[e.kind]} {e.amount ? rub(e.amount) : ""}
+                  </b>
+                  <span>
+                    {e.order} {e.receipt}
+                  </span>
+                  <small>
+                    {new Date(e.at).toLocaleString("ru-RU")} · {e.actor}
+                  </small>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            <p>
+              Отсканируйте QR-код в поле поиска или введите номер. При выдаче интернет-заказа
+              найдите его резерв. Окончательный баланс и чек проверяйте в Saby.
+            </p>
+            <form
+              className="gift-tools"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void run("search");
+              }}
+            >
+              <input
+                aria-label="Поиск сертификата"
+                placeholder="Номер, заказ или имя"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <button>Найти</button>
+            </form>
+            {items.length === 0 && <p>Сертификатов не найдено</p>}
+            {items.map((i) => (
+              <button className="gift-row" key={i.code} onClick={() => run("view", i)}>
+                <b>
+                  {i.code} · {i.recipient}
+                </b>
+                <span>
+                  {status(i)} {i.order} {i.held ? rub(i.held) : ""}
+                </span>
+                <strong>{rub(i.balance)}</strong>
+              </button>
+            ))}
+          </>
+        )}
+      </fieldset>
+    </section>
+  );
+}

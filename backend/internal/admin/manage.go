@@ -455,6 +455,16 @@ func (repository *PostgresRepository) updateStatus(ctx context.Context, actor Ac
 			return Order{}, fmt.Errorf("%w: нельзя подготовить заказ без подтверждённого остатка СБИС за последние 2 часа", ErrInvalidInput)
 		}
 	}
+	if pickupAtHandover && (status == "completed" || status == "cancelled") {
+		var pending bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM gift_holds WHERE order_id=$1 AND ($2='completed' OR cashier IS NOT NULL)) OR ($2='cancelled' AND EXISTS(SELECT FROM gift_actions WHERE order_id=$1 AND kind='spend'))`, id, status).Scan(&pending)
+		if err != nil {
+			return Order{}, err
+		}
+		if pending {
+			return Order{}, fmt.Errorf("%w: проверьте чек и завершите расчёт в разделе «Сертификаты». При списании оформите выдачу, затем возврат", ErrInvalidInput)
+		}
+	}
 	if status == "completed" {
 		// Stock can already be zero after shipment or pickup. Reaching ready
 		// requires the fresh Saby check above; shipped orders pass that point

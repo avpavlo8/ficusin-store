@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { currentAdminSection, canOpenSection } from "./adminNavigation";
 import { WorkspaceState } from "./WorkspaceUI";
 import { Categories, Collections, Products } from "./AdminCatalog";
+const AdminGifts = lazy(() => import("./AdminGifts"));
 const AdminPromos = lazy(() => import("./AdminPromos"));
 const ProcurementReadOnly = lazy(() => import("./ProcurementReadOnly"));
 const Procurement = lazy(() =>
@@ -137,6 +138,13 @@ export default function AdminPage() {
           )}
           {allowed && (
             <>
+              {section === "gifts" && (
+                <Suspense
+                  fallback={<WorkspaceState kind="loading" title="Загружаем сертификаты…" />}
+                >
+                  <AdminGifts role={data.role} />
+                </Suspense>
+              )}
               {section === "promos" && (
                 <Suspense fallback={<WorkspaceState kind="loading" title="Загружаем промокоды…" />}>
                   <AdminPromos />

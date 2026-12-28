@@ -2245,6 +2245,74 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
         default: { $ref: '#/components/responses/ValidationError' }
+  /admin/gifts:
+    get:
+      operationId: listGiftCards
+      x-source: backend/internal/httpapi/gifts.go#list
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [orders.edit]
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+      responses:
+        "200": {description: Up to 100 cards without PIN or Saby number. Holds first.}
+    post:
+      operationId: manageGiftCard
+      x-source: backend/internal/httpapi/gifts.go#action
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [orders.edit]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind: {type: string, enum: [issue, view, claim, release, spend, block, unblock, restore, refund, repin]}
+                code: {type: string}
+                pin: {type: string, writeOnly: true}
+                version: {type: integer}
+                saby: {type: string}
+                receipt: {type: string, description: Unique FN/FD from the Saby receipt}
+                amount: {type: integer, description: Kopecks}
+                recipient: {type: string, maxLength: 40}
+                sender: {type: string, maxLength: 40}
+                greeting: {type: string, maxLength: 160}
+      responses:
+        "200": {description: Card and history in kopecks. PIN only on issue or repin. Saby number only for active cashier.}
+        "400": {description: Invalid action or stale version}
+        "403": {description: Insufficient permissions}
+  /gifts/check:
+    post:
+      operationId: previewGiftBalance
+      x-source: backend/internal/httpapi/gifts.go#check
+      tags: [Commerce]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, pin]
+              properties:
+                code: {type: string, pattern: "^[0-9]{12}$"}
+                pin: {type: string, pattern: "^[0-9]{8}$", writeOnly: true}
+      responses:
+        "200":
+          description: Available website balance in kopecks before reservation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  balance: {type: integer}
+        "400": {description: Unavailable certificate}
+        "429": {description: Rate limit exceeded}
   /admin/promo-codes:
     get:
       operationId: listPromoCodes
@@ -7395,6 +7463,15 @@ paths:
                             type: integer
                             minimum: 0
                             description: Displayed discount specimen price in kopecks. Checkout rejects a changed price.
+                gift:
+                  type: object
+                  description: Exclusive pickup hold for on_delivery. Settlement occurs at the register.
+                  additionalProperties: false
+                  required: [code, pin, expectedMinor]
+                  properties:
+                    code: {type: string, pattern: "^[0-9]{12}$"}
+                    pin: {type: string, pattern: "^[0-9]{8}$", writeOnly: true}
+                    expectedMinor: {type: integer, minimum: 1}
                 promoCode:
                   type: string
                   pattern: "^[0-9]{5}$"

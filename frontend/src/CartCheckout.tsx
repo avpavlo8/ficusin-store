@@ -1,3 +1,4 @@
+import GiftCheckout, { type GiftChoice } from "./GiftCheckout";
 import type { useExpress } from "./useExpress";
 import { ExpressCheckout } from "./ExpressCheckout";
 import { CourierAddressField } from "./CourierAddressField";
@@ -321,6 +322,8 @@ type CheckoutProfile = { name: string; phone: string; email: string; address: st
 type PaymentMethod = { id: string; title: string; note: string };
 type DeliveryOption = { id: string; title: string; detail: string; fee: number | null };
 type CheckoutPanelProps = {
+  gift: GiftChoice;
+  setGift: (value: GiftChoice) => void;
   promo: {
     text: string;
     applied: boolean;
@@ -392,6 +395,8 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     orderConfirmationPending,
     orderConfirmationReason,
     feedbackMessage,
+    gift,
+    setGift,
     promo,
     submitOrder,
     user,
@@ -523,7 +528,15 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
     submitOrder(event);
   };
   const selectedDelivery = availableDelivery.find((item) => item.id === delivery);
-  const selectedPayment = paymentMethods.find((item) => item.id === paymentMethod);
+  const payingGift = delivery === "pickup" && paymentMethod === "gift";
+  const options =
+    delivery === "pickup" && paymentMethods.some((m) => m.id === "on_delivery")
+      ? [
+          ...paymentMethods,
+          { id: "gift", title: "Подарочным сертификатом", note: "При самовывозе в магазине" },
+        ]
+      : paymentMethods;
+  const selectedPayment = options.find((item) => item.id === paymentMethod);
   const isCourier = cdekMode === "courier";
   const validCourierAddress = Array.from(courierAddress.trim()).length >= 5;
   const destinationReady = !!cdekCity && (isCourier ? validCourierAddress : !!selectedOffice);
@@ -562,33 +575,36 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           : deliveryFee === 0
             ? "Бесплатно"
             : money(deliveryFee);
-  const submitHint = promo.checking
-    ? "Проверяем промокод…"
-    : promo.text && !promo.applied
-      ? "Примените или уберите промокод"
-      : !checkoutProfile.name.trim()
-        ? "Укажите имя"
-        : !normalizeRussianPhone(checkoutProfile.phone)
-          ? "Укажите номер телефона"
-          : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(checkoutProfile.email.trim())
-            ? "Укажите корректный email для чека"
-            : deliveryNotChosen
-              ? "Выберите способ получения"
-              : deliveryBlocked
-                ? destinationHint
-                : deliveryCalculating
-                  ? "Дождитесь расчёта доставки"
-                  : !offerAccepted
-                    ? "Примите условия оферты"
-                    : !consentGiven
-                      ? "Подтвердите согласие перед оформлением"
-                      : !pricingReady
-                        ? "Проверяем стоимость заказа…"
-                        : pricingError
-                          ? "Не удалось проверить цену. Обновите страницу"
-                          : !hasPreorder && !paymentMethods.length
-                            ? "Способы оплаты ещё не загружены"
-                            : "";
+  const submitHint =
+    payingGift && !gift.balance
+      ? "Проверьте сертификат"
+      : promo.checking
+        ? "Проверяем промокод…"
+        : promo.text && !promo.applied
+          ? "Примените или уберите промокод"
+          : !checkoutProfile.name.trim()
+            ? "Укажите имя"
+            : !normalizeRussianPhone(checkoutProfile.phone)
+              ? "Укажите номер телефона"
+              : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(checkoutProfile.email.trim())
+                ? "Укажите корректный email для чека"
+                : deliveryNotChosen
+                  ? "Выберите способ получения"
+                  : deliveryBlocked
+                    ? destinationHint
+                    : deliveryCalculating
+                      ? "Дождитесь расчёта доставки"
+                      : !offerAccepted
+                        ? "Примите условия оферты"
+                        : !consentGiven
+                          ? "Подтвердите согласие перед оформлением"
+                          : !pricingReady
+                            ? "Проверяем стоимость заказа…"
+                            : pricingError
+                              ? "Не удалось проверить цену. Обновите страницу"
+                              : !hasPreorder && !paymentMethods.length
+                                ? "Способы оплаты ещё не загружены"
+                                : "";
   const emailError =
     contactErrors.email ||
     ((touched.email || submitted) &&
@@ -665,7 +681,11 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
               {confirmationPending ? "Заказ отправлен менеджеру" : "Заказ принят"}
             </h2>
             <p className="success-lead">
-              {confirmationPending ? confirmationLead : "Спасибо! Мы приняли ваш заказ."}
+              {confirmationPending
+                ? confirmationLead
+                : payingGift
+                  ? "Сумма зарезервирована. Покажите сертификат при выдаче заказа."
+                  : "Спасибо! Мы приняли ваш заказ."}
             </p>
             {feedbackMessage && (
               <p className="success-lead" role="status">
@@ -684,11 +704,13 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 </p>
                 <p>
                   <i aria-hidden="true">▱</i>
-                  {cashOnPickup
-                    ? "Наличными при получении"
-                    : confirmationPending
-                      ? "Оплата после проверки менеджером"
-                      : selectedPayment?.title || "Способ оплаты выбран"}
+                  {payingGift
+                    ? "Сертификатом при выдаче"
+                    : cashOnPickup
+                      ? "Наличными при получении"
+                      : confirmationPending
+                        ? "Оплата после проверки менеджером"
+                        : selectedPayment?.title || "Способ оплаты выбран"}
                 </p>
                 <a
                   className="primary-button"
@@ -721,9 +743,11 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     <li>
                       <b>3</b>
                       <span>
-                        {cashOnPickup
-                          ? "Оплатите растения наличными при получении в магазине"
-                          : "После подтверждения сможете перейти к оплате"}
+                        {payingGift
+                          ? "Сумма зарезервирована. Покажите сертификат при выдаче заказа."
+                          : cashOnPickup
+                            ? "Оплатите растения наличными при получении в магазине"
+                            : "После подтверждения сможете перейти к оплате"}
                       </span>
                     </li>
                   </ol>
@@ -1141,7 +1165,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 <fieldset className="checkout-form-section checkout-payment-section">
                   <legend>Способ оплаты заказа</legend>
                   <div className="delivery-options">
-                    {paymentMethods.map((option) => (
+                    {options.map((option) => (
                       <label
                         key={option.id}
                         className={paymentMethod === option.id ? "active" : ""}
@@ -1174,6 +1198,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                       </label>
                     ))}
                   </div>
+                  {payingGift && <GiftCheckout gift={gift} change={setGift} total={total} />}
                 </fieldset>
               ) : (
                 !hasPreorder && (

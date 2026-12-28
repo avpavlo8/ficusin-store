@@ -51,6 +51,7 @@ type Service struct {
 }
 
 type CreateInput struct {
+	Gift       *GiftReservation
 	PromoCode  string
 	Express    ExpressInput
 	Customer   CustomerInput
@@ -496,6 +497,12 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		sum := sha256.Sum256([]byte(guestToken))
 		guestTokenHash = hex.EncodeToString(sum[:])
 	}
+	if input.Gift != nil {
+		if paymentMethod != payment.MethodOnDelivery || input.Delivery != "pickup" {
+			return Created{}, invalid("Сертификат доступен при самовывозе с оплатой при выдаче")
+		}
+		input.Customer.Comment = strings.TrimSpace("Сертификат при выдаче. Покажите его кассиру. " + input.Customer.Comment)
+	}
 	var orderID int64
 	err = transaction.QueryRow(ctx, `
 		INSERT INTO orders (
@@ -519,6 +526,11 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 	).Scan(&orderID)
 	if err != nil {
 		return Created{}, fmt.Errorf("insert order: %w", err)
+	}
+	if input.Gift != nil {
+		if _, err = reserveGift(ctx, transaction, *input.Gift, subtotalMinor+deliveryMinor, orderID); err != nil {
+			return Created{}, err
+		}
 	}
 	if input.Delivery == "yandex" {
 		if _, err := transaction.Exec(ctx, `INSERT INTO yandex_express(order_id,quote,unit,request_key) VALUES($1,$2,$3,$4)`, orderID, input.Express.Quote, input.Express.Unit, "ficusin-"+orderNumber); err != nil {

@@ -157,6 +157,8 @@ export function useCheckout({
     };
   }, [delivery, cdekCityQuery, cdekCity]);
 
+  const [gift, setGift] = useState({ code: "", pin: "", balance: 0 });
+  const usingGift = delivery === "pickup" && paymentMethod === "gift";
   const [promoCode, setPromoCode] = useState("");
   const [promoPercent, setPromoPercent] = useState(0);
   const [promoError, setPromoError] = useState("");
@@ -339,6 +341,7 @@ export function useCheckout({
   async function submitOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setNotice("");
+    if (usingGift && !gift.balance) return;
     if (checking || (promoCode && !promoApplied)) return;
     setSubmitting(true);
     const form = new FormData(event.currentTarget);
@@ -360,6 +363,13 @@ export function useCheckout({
       ? `${address}, ${/^\d/.test(unit) ? "кв. " : ""}${unit}`
       : address;
     const payload = {
+      ...(usingGift && {
+        gift: {
+          code: gift.code,
+          pin: gift.pin,
+          expectedMinor: Math.min(toKopecks(total), gift.balance),
+        },
+      }),
       ...(promoApplied && { promoCode }),
       customer: {
         name: String(form.get("name") ?? ""),
@@ -389,8 +399,9 @@ export function useCheckout({
       })),
       consent: form.get("consent") === "on",
       offerAccepted: form.get("offerAccepted") === "on",
-      paymentMethod:
-        hasPreorder && delivery !== "pickup"
+      paymentMethod: usingGift
+        ? "on_delivery"
+        : hasPreorder && delivery !== "pickup"
           ? ""
           : paymentMethods.some((option) => option.id === paymentMethod)
             ? paymentMethod
@@ -441,6 +452,7 @@ export function useCheckout({
               : null,
       );
       setOrderNumber(data.orderNumber);
+      setGift({ code: "", pin: "", balance: 0 });
       setPromoCode("");
       setPromoPercent(0);
       setCart({});
@@ -495,6 +507,8 @@ export function useCheckout({
   return {
     setCheckoutProfile,
     panelProps: {
+      gift,
+      setGift,
       promo,
       cartLines,
       orderNumber,

@@ -76,7 +76,7 @@ func (repository *PostgresRepository) DetailForCustomer(
 	var orderID int64
 	err := repository.pool.QueryRow(ctx, `
 		SELECT
-			o.id, o.order_number, o.delivery_method, o.delivery_payee, o.address, o.comment,o.cancellation_reason,
+			o.id, o.order_number, o.delivery_method, o.delivery_payee, o.address, o.comment,o.cancellation_reason,COALESCE((SELECT amount FROM gift_holds WHERE order_id=o.id),0),
 			o.customer_name, o.phone, o.email, o.status, o.payment_method, o.payment_status,
 			CASE WHEN EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status='pending')
 				THEN 'pending' ELSE COALESCE((SELECT p.status FROM payments p WHERE p.order_id=o.id ORDER BY p.id DESC LIMIT 1),'') END,
@@ -105,6 +105,7 @@ func (repository *PostgresRepository) DetailForCustomer(
 		&detail.Address,
 		&detail.Comment,
 		&detail.CancellationReason,
+		&detail.GiftHeldMinor,
 		&detail.CustomerName,
 		&detail.Phone,
 		&detail.Email,

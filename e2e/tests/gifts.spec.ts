@@ -1,0 +1,119 @@
+import { expect, test } from "@playwright/test";
+import { horizontalOverflow, mockApi, owner } from "./helpers";
+
+test("@desktop @phone сертификат резервируется только при самовывозе", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/v1/gifts/check", (r) =>
+    r.fulfill(
+      r.request().postDataJSON().code === "123456789012"
+        ? { json: { balance: 100000 } }
+        : { status: 400, json: { error: "Неверный код" } },
+    ),
+  );
+  await page.route("**/api/v1/orders", (r) =>
+    r.fulfill({ json: { orderNumber: "WEB-1001" } }),
+  );
+  await page.goto("/");
+  const card = page.locator(".storefront-card", { hasText: "Аглаонема Мария" });
+  await card.getByRole("button", { name: "В корзину" }).click();
+  await card.getByRole("button", { name: /Перейти в корзину/ }).click();
+  await page
+    .locator(".cart-page-panel")
+    .getByRole("button", { name: "Оформить заказ" })
+    .click();
+  const panel = page.locator(".checkout-page-panel");
+  await panel.getByLabel("Имя").fill("Анна");
+  await panel.getByLabel("Телефон").fill("9151234567");
+  await panel.getByLabel("Email для чека").fill("buyer@example.com");
+  for (const name of ["delivery", "consent", "offerAccepted"])
+    await panel
+      .locator(
+        'input[name="' +
+          name +
+          '"]' +
+          (name === "delivery" ? '[value="pickup"]' : ""),
+      )
+      .check();
+  await panel.locator("[name=paymentMethod][value=gift]").check();
+  const submit = panel.getByRole("button", { name: /Оформить заказ/ });
+  await expect(submit).toBeDisabled();
+  await panel.getByLabel("Номер сертификата").fill("123456789012");
+  await panel.getByLabel("PIN", { exact: true }).fill("87654321");
+  await panel.getByRole("button", { name: "Проверить и применить" }).click();
+  await expect(panel.locator(".gift-checkout")).toContainText(
+    /К доплате при выдаче · 490/,
+  );
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+  const order = page.waitForRequest("**/api/v1/orders");
+  await submit.click();
+  expect((await order).postDataJSON()).toMatchObject({
+    paymentMethod: "on_delivery",
+    gift: { code: "123456789012", pin: "87654321", expectedMinor: 100000 },
+  });
+  await expect(panel.getByText(/Сумма зарезервирована/)).toBeVisible();
+});
+test("@desktop @phone выдача сертификата и скачивание макета", async ({
+  page,
+}, testInfo) => {
+  await mockApi(page, owner);
+  await page.route("**/api/v1/admin/dashboard", (r) =>
+    r.fulfill({
+      json: {
+        user: { fullName: "Анна" },
+        role: "owner",
+        permissions: ["orders.edit"],
+        dashboard: {},
+      },
+    }),
+  );
+  await page.route("**/api/v1/admin/gifts*", (r) => {
+    if (r.request().method() === "GET")
+      return r.fulfill({ json: { items: [] } });
+    const data = r.request().postDataJSON();
+    expect(data).toMatchObject({
+      kind: "issue",
+      saby: "1234567",
+      receipt: "1234567890123456/123",
+      amount: 300000,
+    });
+    return r.fulfill({
+      json: {
+        ...data,
+        code: "123456789012",
+        pin: "87654321",
+        face: data.amount,
+        balance: data.amount,
+        events: [],
+      },
+    });
+  });
+  await page.goto("/admin?section=gifts");
+  await page.getByText("Выпустить сертификат", { exact: true }).click();
+  await page.getByLabel("Номер проданного").fill("1234567");
+  await page.getByLabel("Кому", { exact: true }).fill("Екатерине");
+  await page.getByLabel("От кого").fill("Александра");
+  await page
+    .getByLabel("Поздравление")
+    .fill("Пусть дома станет ещё больше зелени!");
+  await page.getByLabel("ФН/ФД").fill("1234567890123456/123");
+  await page.getByLabel("Сверил сумму").check();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: /Выпустить на/ }).click();
+  await expect(page.getByText(/PIN 87654321/)).toBeVisible();
+  await expect(page.getByText(/Скачать PDF/)).toBeVisible();
+  if (testInfo.project.name === "desktop") {
+    for (const ext of ["PNG", "PDF"]) {
+      const [file] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByText("Скачать " + ext).click(),
+      ]);
+      expect(file.suggestedFilename()).toBe(
+        "ficusin-123456789012." + ext.toLowerCase(),
+      );
+      await file.saveAs(testInfo.outputPath("gift." + ext.toLowerCase()));
+    }
+  }
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+});

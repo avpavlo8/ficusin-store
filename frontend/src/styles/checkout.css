@@ -2023,3 +2023,42 @@
   max-width: 65%;
   overflow-wrap: normal;
 }
+.gift-checkout {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  background: #f1f5ee;
+  border-radius: 14px;
+  margin-top: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.gift-checkout p {
+  margin: 0;
+}
+.gift-checkout label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.gift-checkout input,
+.gift-checkout button {
+  border: 1px solid #bac8b8;
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+  background: white;
+  font-size: 16px;
+}
+.gift-checkout button {
+  background: #254936;
+  color: white;
+  cursor: pointer;
+}
+.gift-checkout button:disabled {
+  opacity: 0.5;
+}
+.gift-checkout [role="alert"] {
+  color: #8f3323;
+}
