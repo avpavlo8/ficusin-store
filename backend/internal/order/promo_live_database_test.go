@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,33 @@ func TestPromoCheckoutLiveDatabase(t *testing.T) {
 		pool.Exec(ctx, `DELETE FROM customers WHERE id=$1`, staff)
 	}()
 	svc := NewService(pool, nil, nil, quietLogger())
+	for _, bad := range []string{"ABCD23456789", "1234", "123456", "12a45"} {
+		if _, e := svc.PreviewPromo(ctx, bad); e == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	type batch struct {
+		codes []string
+		err   error
+	}
+	batches := make(chan batch, 2)
+	for range 2 {
+		go func() { codes, e := svc.IssuePromos(ctx, staff, 10, 100); batches <- batch{codes, e} }()
+	}
+	seen := map[string]bool{}
+	digits := regexp.MustCompile("^[0-9]{5}$")
+	for range 2 {
+		b := <-batches
+		if b.err != nil || len(b.codes) != 100 {
+			t.Errorf("issued %d codes: %v", len(b.codes), b.err)
+		}
+		for _, code := range b.codes {
+			if seen[code] || !digits.MatchString(code) {
+				t.Errorf("invalid or duplicate code %q", code)
+			}
+			seen[code] = true
+		}
+	}
 	codes, err := svc.IssuePromos(ctx, staff, 10, 2)
 	if err != nil || len(codes) != 2 || codes[0] == codes[1] {
 		t.Fatal(codes, err)
@@ -74,7 +102,7 @@ func TestPromoCheckoutLiveDatabase(t *testing.T) {
 	if _, err = svc.PreviewPromo(ctx, codes[1]); err == nil {
 		t.Fatal("revoked code accepted")
 	}
-	input := CreateInput{Customer: CustomerInput{Name: "Анна", Phone: "+79991234567", Email: email}, Delivery: "pickup", PaymentMethod: payment.MethodOnDelivery, Consent: true, OfferAccepted: true, Items: []ItemInput{{ID: sku, Quantity: 2}}, PromoCode: strings.ToLower(codes[0])}
+	input := CreateInput{Customer: CustomerInput{Name: "Анна", Phone: "+79991234567", Email: email}, Delivery: "pickup", PaymentMethod: payment.MethodOnDelivery, Consent: true, OfferAccepted: true, Items: []ItemInput{{ID: sku, Quantity: 2}}, PromoCode: codes[0]}
 	less, err := svc.IssuePromos(ctx, staff, 5, 1)
 	if err != nil {
 		t.Fatal(err)

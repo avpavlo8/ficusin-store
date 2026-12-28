@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"strings"
+	"fmt"
+	"math/big"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,20 +25,70 @@ func (s *Service) IssuePromos(ctx context.Context, staff int64, percent, count i
 	if percent < 1 || percent > 90 || count < 1 || count > 100 {
 		return nil, invalid("Укажите скидку от 1 до 90% и количество от 1 до 100")
 	}
-	codes := make([]string, count)
-	for i := range codes {
-		const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-		var b [12]byte
-		if _, err := rand.Read(b[:]); err != nil {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize issuance only. Read after acquiring the lock so concurrent batches
+	// see committed codes, including those already redeemed or revoked.
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('checkout-promo-issue',0))`); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT code::integer FROM checkout_promo_codes WHERE code ~ '^[0-9]{5}$'`)
+	if err != nil {
+		return nil, err
+	}
+	var taken [100000]bool
+	defer rows.Close()
+	for rows.Next() {
+		var n int
+		if err = rows.Scan(&n); err != nil {
 			return nil, err
 		}
-		for j, v := range b {
-			b[j] = alphabet[v%32]
-		}
-		codes[i] = string(b[:])
+		taken[n] = true
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO checkout_promo_codes(code,percent,created_by) SELECT unnest($1::text[]),$2,$3`, codes, percent, staff)
-	return codes, err
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	available := make([]int, 0, len(taken))
+	for n, used := range taken {
+		if !used {
+			available = append(available, n)
+		}
+	}
+	codes, err := samplePromoCodes(available, count)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO checkout_promo_codes(code,percent,created_by) SELECT unnest($1::text[]),$2,$3`, codes, percent, staff)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return codes, nil
+}
+
+// Sample without replacement even when only a few codes remain.
+func samplePromoCodes(available []int, count int) ([]string, error) {
+	if count > len(available) {
+		return nil, invalid(fmt.Sprintf("Недостаточно свободных пятизначных кодов. Осталось %d", len(available)))
+	}
+	codes := make([]string, count)
+	for i := range codes {
+		idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
+		if err != nil {
+			return nil, err
+		}
+		j := int(idx.Int64())
+		codes[i] = fmt.Sprintf("%05d", available[j])
+		last := len(available) - 1
+		available[j] = available[last]
+		available = available[:last]
+	}
+	return codes, nil
 }
 
 func (s *Service) ListPromos(ctx context.Context) ([]Promo, error) {
@@ -60,11 +112,14 @@ func (s *Service) RevokePromo(ctx context.Context, staff int64, code string) err
 	return err
 }
 
-func normalizePromo(code string) string { return strings.ToUpper(strings.TrimSpace(code)) }
+var promoFormat = regexp.MustCompile(`^[0-9]{5}$`)
 
 func (s *Service) PreviewPromo(ctx context.Context, code string) (int, error) {
+	if !promoFormat.MatchString(code) {
+		return 0, invalid("Введите 5 цифр промокода")
+	}
 	var percent int
-	err := s.pool.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL`, normalizePromo(code)).Scan(&percent)
+	err := s.pool.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL`, code).Scan(&percent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, invalid(promoUnavailable)
 	}
@@ -73,8 +128,11 @@ func (s *Service) PreviewPromo(ctx context.Context, code string) (int, error) {
 
 // PostgreSQL rechecks the predicate after waiting for a competing checkout or revocation.
 func lockPromo(ctx context.Context, tx pgx.Tx, code string, personal int) (int, error) {
+	if !promoFormat.MatchString(code) {
+		return 0, invalid("Введите 5 цифр промокода")
+	}
 	var percent int
-	err := tx.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL FOR UPDATE`, normalizePromo(code)).Scan(&percent)
+	err := tx.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL FOR UPDATE`, code).Scan(&percent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, invalid(promoUnavailable)
 	}

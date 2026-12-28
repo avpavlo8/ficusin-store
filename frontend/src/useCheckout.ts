@@ -157,11 +157,10 @@ export function useCheckout({
     };
   }, [delivery, cdekCityQuery, cdekCity]);
 
-  const [promoText, setPromoText] = useState("");
+  const [promoCode, setPromoCode] = useState("");
   const [promoPercent, setPromoPercent] = useState(0);
   const [promoError, setPromoError] = useState("");
   const [checking, setChecking] = useState(false);
-  const promoCode = promoText.trim().toUpperCase();
   const promoApplied =
     promoPercent * 100 > personalBps &&
     cartLines.some(
@@ -233,7 +232,7 @@ export function useCheckout({
     [cdekAvailable, express.enabled],
   );
   const promo = {
-    text: promoText,
+    text: promoCode,
     applied: promoApplied,
     checking,
     error:
@@ -244,13 +243,14 @@ export function useCheckout({
           : "Промокод не действует на товары в корзине."
         : ""),
     change(value: string) {
-      setPromoText(value);
+      if (!/^[0-9]{0,5}$/.test(value)) return;
+      setPromoCode(value);
       setPromoPercent(0);
       setPromoError("");
       setNotice("");
     },
     async apply() {
-      if (!promoCode || checking) return;
+      if (promoCode.length !== 5 || checking) return;
       setChecking(true);
       setPromoError("");
       setNotice("");
@@ -263,7 +263,6 @@ export function useCheckout({
         const data = await response.json();
         if (!response.ok || !data.percent) setPromoError(data.error || "Проверьте промокод");
         else {
-          setPromoText(promoCode);
           setPromoPercent(data.percent);
         }
       } catch {
@@ -442,7 +441,7 @@ export function useCheckout({
               : null,
       );
       setOrderNumber(data.orderNumber);
-      setPromoText("");
+      setPromoCode("");
       setPromoPercent(0);
       setCart({});
       window.scrollTo({ top: 0, behavior: "auto" });

@@ -468,7 +468,7 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Created,
 		return Created{}, err
 	}
 	if input.PromoCode != "" {
-		if _, err = transaction.Exec(ctx, `UPDATE checkout_promo_codes SET used_at=now(),order_number=$2 WHERE code=$1`, normalizePromo(input.PromoCode), orderNumber); err != nil {
+		if _, err = transaction.Exec(ctx, `UPDATE checkout_promo_codes SET used_at=now(),order_number=$2 WHERE code=$1`, input.PromoCode, orderNumber); err != nil {
 			return Created{}, err
 		}
 	}
