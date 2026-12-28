@@ -2342,7 +2342,7 @@ paths:
               additionalProperties: false
               required: [code]
               properties:
-                code: {type: string}
+                code: {type: string, pattern: "^[0-9]{5}$"}
       responses:
         "200":
           description: Discount percent. Does not reserve or consume a code.
@@ -7129,7 +7129,7 @@ paths:
                 - cityCode
                 - items
               properties:
-                promoCode: {type: string}
+                promoCode: {type: string, pattern: "^[0-9]{5}$"}
                 cityCode:
                   type: integer
                 mode:
@@ -7397,6 +7397,7 @@ paths:
                             description: Displayed discount specimen price in kopecks. Checkout rejects a changed price.
                 promoCode:
                   type: string
+                  pattern: "^[0-9]{5}$"
                   description: Optional single-use code. Invalid or ineligible codes reject the order.
                 offerAccepted:
                   type: boolean

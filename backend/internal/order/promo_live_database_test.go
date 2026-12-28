@@ -65,12 +65,10 @@ func TestPromoCheckoutLiveDatabase(t *testing.T) {
 		pool.Exec(ctx, `DELETE FROM customers WHERE id=$1`, staff)
 	}()
 	svc := NewService(pool, nil, nil, quietLogger())
-	legacy := fmt.Sprintf("OLD%09d", staff)
-	if _, err = pool.Exec(ctx, `INSERT INTO checkout_promo_codes(code,percent,created_by) VALUES($1,10,$2)`, legacy, staff); err != nil {
-		t.Fatal(err)
-	}
-	if pct, e := svc.PreviewPromo(ctx, strings.ToLower(legacy)); e != nil || pct != 10 {
-		t.Fatal(pct, e)
+	for _, bad := range []string{"ABCD23456789", "1234", "123456", "12a45"} {
+		if _, e := svc.PreviewPromo(ctx, bad); e == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 	type batch struct {
 		codes []string
@@ -104,7 +102,7 @@ func TestPromoCheckoutLiveDatabase(t *testing.T) {
 	if _, err = svc.PreviewPromo(ctx, codes[1]); err == nil {
 		t.Fatal("revoked code accepted")
 	}
-	input := CreateInput{Customer: CustomerInput{Name: "Анна", Phone: "+79991234567", Email: email}, Delivery: "pickup", PaymentMethod: payment.MethodOnDelivery, Consent: true, OfferAccepted: true, Items: []ItemInput{{ID: sku, Quantity: 2}}, PromoCode: strings.ToLower(codes[0])}
+	input := CreateInput{Customer: CustomerInput{Name: "Анна", Phone: "+79991234567", Email: email}, Delivery: "pickup", PaymentMethod: payment.MethodOnDelivery, Consent: true, OfferAccepted: true, Items: []ItemInput{{ID: sku, Quantity: 2}}, PromoCode: codes[0]}
 	less, err := svc.IssuePromos(ctx, staff, 5, 1)
 	if err != nil {
 		t.Fatal(err)

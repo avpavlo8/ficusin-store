@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -112,11 +112,14 @@ func (s *Service) RevokePromo(ctx context.Context, staff int64, code string) err
 	return err
 }
 
-func normalizePromo(code string) string { return strings.ToUpper(strings.TrimSpace(code)) }
+var promoFormat = regexp.MustCompile(`^[0-9]{5}$`)
 
 func (s *Service) PreviewPromo(ctx context.Context, code string) (int, error) {
+	if !promoFormat.MatchString(code) {
+		return 0, invalid("Введите 5 цифр промокода")
+	}
 	var percent int
-	err := s.pool.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL`, normalizePromo(code)).Scan(&percent)
+	err := s.pool.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL`, code).Scan(&percent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, invalid(promoUnavailable)
 	}
@@ -125,8 +128,11 @@ func (s *Service) PreviewPromo(ctx context.Context, code string) (int, error) {
 
 // PostgreSQL rechecks the predicate after waiting for a competing checkout or revocation.
 func lockPromo(ctx context.Context, tx pgx.Tx, code string, personal int) (int, error) {
+	if !promoFormat.MatchString(code) {
+		return 0, invalid("Введите 5 цифр промокода")
+	}
 	var percent int
-	err := tx.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL FOR UPDATE`, normalizePromo(code)).Scan(&percent)
+	err := tx.QueryRow(ctx, `SELECT percent FROM checkout_promo_codes WHERE code=$1 AND used_at IS NULL AND revoked_at IS NULL FOR UPDATE`, code).Scan(&percent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, invalid(promoUnavailable)
 	}

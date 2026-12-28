@@ -564,7 +564,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             : money(deliveryFee);
   const submitHint = promo.checking
     ? "Проверяем промокод…"
-    : promo.text.trim() && !promo.applied
+    : promo.text && !promo.applied
       ? "Примените или уберите промокод"
       : !checkoutProfile.name.trim()
         ? "Укажите имя"
@@ -1214,9 +1214,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     inputMode="numeric"
                     value={promo.text}
                     autoComplete="off"
-                    autoCapitalize="characters"
-                    maxLength={32}
-                    placeholder="Введите код"
+                    maxLength={5}
+                    pattern="[0-9]{5}"
+                    placeholder="5 цифр"
                     disabled={promo.checking || submitting}
                     readOnly={promo.applied}
                     onChange={(e) => promo.change(e.target.value)}
@@ -1239,7 +1239,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   )}
                   <button
                     type="button"
-                    disabled={!promo.text.trim() || promo.checking || submitting}
+                    disabled={promo.text.length !== 5 || promo.checking || submitting}
                     onClick={() => (promo.applied ? promo.change("") : void promo.apply())}
                   >
                     {promo.applied ? "Убрать" : promo.checking ? "Проверяем…" : "Применить"}
