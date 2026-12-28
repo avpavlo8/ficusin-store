@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+type expressCarrier interface {
+	Enabled() bool
+	Quote(context.Context, string, integration.Parcel, int) (integration.ExpressQuote, error)
+	Valid(integration.ExpressQuote, integration.Parcel, time.Time) bool
+	Prepare(context.Context, string, integration.ExpressQuote, string, string, string, float64) (integration.ExpressClaim, error)
+	Claim(context.Context, string) (integration.ExpressClaim, error)
+	Accept(context.Context, integration.ExpressClaim) error
+	Tracking(context.Context, string) string
+}
 type ExpressInput struct {
 	Quote integration.ExpressQuote `json:"quote"`
 	Unit  string                   `json:"unit"`
@@ -49,26 +58,37 @@ type DispatchInput struct {
 	Claim   string `json:"claim"`
 }
 type DispatchState struct {
-	Paid    int64     `json:"paidFee"`
-	Claim   string    `json:"claim"`
-	Status  string    `json:"status"`
-	Price   int64     `json:"feeKopecks"`
-	Version int       `json:"version"`
-	Due     time.Time `json:"due"`
+	Tracking string    `json:"tracking,omitempty"`
+	Note     string    `json:"note"`
+	Paid     int64     `json:"paidFee"`
+	Claim    string    `json:"claim"`
+	Status   string    `json:"status"`
+	Price    int64     `json:"feeKopecks"`
+	Version  int       `json:"version"`
+	Due      time.Time `json:"due"`
 }
 
 func (s *Service) Dispatch(ctx context.Context, id int64, in DispatchInput) (DispatchState, error) {
+	return s.dispatch(ctx, id, in, false)
+}
+func (s *Service) dispatch(ctx context.Context, id int64, in DispatchInput, automatic bool) (DispatchState, error) {
 	var state DispatchState
 	var q integration.ExpressQuote
 	var key, name, phone, unit, address, status, pay string
 	var subtotal float64
 	var accepted bool
-	err := s.pool.QueryRow(ctx, `SELECT y.quote,y.unit,y.request_key,COALESCE(y.claim_id,''),y.accepted,o.customer_name,o.phone,o.subtotal,o.address,o.status,o.payment_status FROM yandex_express y JOIN orders o ON o.id=y.order_id WHERE o.id=$1 AND o.delivery_method='yandex'`, id).Scan(&q, &unit, &key, &state.Claim, &accepted, &name, &phone, &subtotal, &address, &status, &pay)
+	err := s.pool.QueryRow(ctx, `SELECT y.tracking,y.dispatch_note,y.quote,y.unit,y.request_key,COALESCE(y.claim_id,''),y.accepted,o.customer_name,o.phone,o.subtotal,o.address,o.status,o.payment_status FROM yandex_express y JOIN orders o ON o.id=y.order_id WHERE o.id=$1 AND o.delivery_method='yandex'`, id).Scan(&state.Tracking, &state.Note, &q, &unit, &key, &state.Claim, &accepted, &name, &phone, &subtotal, &address, &status, &pay)
 	if err != nil {
 		return state, invalid("Заявка не найдена")
 	}
 	state.Due = q.Due
 	state.Paid = q.Fee
+	if automatic && accepted {
+		in.Action = "info"
+	}
+	if automatic && !accepted && q.Immediate {
+		q.Due = time.Time{}
+	}
 	if in.Action != "info" && (status != "ready" || pay != "paid" || accepted || address != strings.TrimSpace(q.Label()+" "+unit) || time.Now().After(q.To)) {
 		return state, invalid("Проверьте оплату, готовность, время и адрес заказа")
 	}
@@ -98,26 +118,39 @@ func (s *Service) Dispatch(ctx context.Context, id int64, in DispatchInput) (Dis
 	state.Status = c.Status
 	state.Price = c.Price()
 	state.Version = c.Version
+	if automatic && !accepted && c.Status == "ready_for_approval" && withinExpressLimit(state.Paid, state.Price) {
+		in = DispatchInput{Action: "accept", Price: state.Price, Version: c.Version, Claim: c.ID}
+	}
 	if in.Action == "accept" {
 		if in.Price != state.Price || in.Version != c.Version || in.Claim != c.ID || c.Status != "ready_for_approval" || state.Price == 0 {
 			return state, invalid("Условия изменились. Обновите заявку")
 		}
 		// Reserve before the paid operation. A timeout requires reconciliation, never blind retry.
-		tag, err := s.pool.Exec(ctx, `UPDATE yandex_express y SET accepted=true FROM orders o WHERE y.order_id=o.id AND o.id=$1 AND y.claim_id=$2 AND NOT y.accepted AND o.status='ready' AND o.payment_status='paid' AND o.address=$3`, id, c.ID, address)
+		tag, err := s.pool.Exec(ctx, `
+  WITH eligible AS (SELECT id FROM orders WHERE id=$1 AND status='ready' AND payment_status='paid'
+    AND address=$3 AND delivery_method='yandex' AND delivery_payee='shop' AND delivery_fee*100=$4::bigint
+    AND phone=$6 AND customer_name=$7 AND has_preorder=0 FOR UPDATE)
+  UPDATE yandex_express y SET accepted=true,accepted_fee=$5,dispatch_note='checking',next_check=now()+interval '30 seconds'
+  FROM eligible o WHERE y.order_id=o.id AND y.claim_id=$2 AND NOT y.accepted
+    AND (y.quote->>'to')::timestamptz>now()
+    AND (NOT $8::boolean OR ($5::bigint BETWEEN 1 AND $4::bigint+10000 AND y.next_check IS NOT NULL))`, id, c.ID, address, q.Fee, state.Price, phone, name, automatic)
 		if err != nil || tag.RowsAffected() != 1 {
 			return state, invalid("Проверьте заказ и статус вызова")
 		}
 		if err = s.express.Accept(ctx, c); err != nil {
 			return state, errors.New("Результат не подтверждён. Проверьте заявку в кабинете Яндекса до любых повторных действий")
 		}
+		_, _ = s.pool.Exec(ctx, `UPDATE yandex_express SET dispatch_note='' WHERE order_id=$1 AND dispatch_note='checking'`, id)
+		state.Note = ""
 		state.Status = "accepted"
 		state.Price = 0
 	} else if accepted && state.Status == "ready_for_approval" {
 		state.Status = "checking"
 		state.Price = 0
 	}
-	if accepted || state.Status == "accepted" {
+	if (accepted || state.Status == "accepted") && state.Tracking == "" {
 		if link := s.express.Tracking(ctx, c.ID); link != "" {
+			state.Tracking = link
 			_, _ = s.pool.Exec(ctx, `UPDATE yandex_express SET tracking=$2 WHERE order_id=$1`, id, link)
 		}
 	}

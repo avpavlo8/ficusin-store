@@ -66,7 +66,7 @@ func TestExpressQuoteAndDispatch(t *testing.T) {
 	box := Parcel{LengthCM: 40, WidthCM: 20, HeightCM: 20, WeightGrams: 1500}
 	ctx := context.Background()
 	q, err := e.quoteAt(ctx, "Ленина, 21", box, 40, slot)
-	if err != nil || q.Fee != 12050 || !e.Valid(q, box, slot) || e.Valid(q, box, q.Expires) {
+	if err != nil || !q.Immediate || q.Fee != 12050 || !e.Valid(q, box, slot) || e.Valid(q, box, q.Expires) {
 		t.Fatalf("quote %v %v", q, err)
 	}
 	tampered := q

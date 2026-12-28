@@ -17,9 +17,9 @@ declare global {
 const number = "TEST-STATUS-51";
 const refusal = "Не удалось изменить статус тестового заказа.";
 
-async function mockPickup(page: Page) {
+async function mockOrder(page: Page, express = false) {
   await page.addInitScript(
-    ({ user, number, refusal }) => {
+    ({ user, number, refusal, express }) => {
       const originalFetch = window.fetch.bind(window);
       const state = (window.__statusSyncFixture = {
         documentId: crypto.randomUUID(),
@@ -60,14 +60,14 @@ async function mockPickup(page: Page) {
         email: "status@example.test",
         address: "",
         comment: "",
-        deliveryMethod: "pickup",
+        deliveryMethod: express ? "yandex" : "pickup",
         deliveryFee: 0,
         deliveryPayee: "shop",
         deliveryFeePending: false,
         repackRequested: false,
         hasPreorder: false,
-        paymentMethod: "on_delivery",
-        paymentStatus: "on_delivery",
+        paymentMethod: express ? "online" : "on_delivery",
+        paymentStatus: express ? "paid" : "on_delivery",
         status: "new" as MockStatus,
         subtotal: 1490,
         total: 1490,
@@ -117,6 +117,24 @@ async function mockPickup(page: Page) {
           order.workflow = workflow(change.status);
           return json({ order });
         }
+        if (
+          express &&
+          path === "/api/v1/admin/orders/51/yandex" &&
+          method === "POST"
+        ) {
+          const action = JSON.parse(String(init?.body)).action;
+          if (action !== "info")
+            return json({ error: "Unexpected dispatch" }, 409);
+          return json({
+            note: "over_limit",
+            status: "ready_for_approval",
+            claim: "test",
+            due: new Date().toISOString(),
+            feeKopecks: 45051,
+            paidFee: 35050,
+            version: 1,
+          });
+        }
         // No other mutation, including a navigation side effect, can reach a server.
         if (path.startsWith("/api/v1/") && !["GET", "HEAD"].includes(method))
           return json(
@@ -158,7 +176,7 @@ async function mockPickup(page: Page) {
               due: 1490,
               overpaid: 0,
               ready: true,
-              paymentStatus: "on_delivery",
+              paymentStatus: express ? "paid" : "on_delivery",
               issues: [],
             },
           });
@@ -179,7 +197,7 @@ async function mockPickup(page: Page) {
         return originalFetch(input, init);
       };
     },
-    { user: owner.user, number, refusal },
+    { user: owner.user, number, refusal, express },
   );
 }
 
@@ -213,7 +231,7 @@ async function openOrder(page: Page) {
 test("@desktop @phone pickup status, next action and queues update without reload", async ({
   page,
 }) => {
-  await mockPickup(page);
+  await mockOrder(page);
   await page.goto("/admin?section=orders");
   const documentId = await page.evaluate(
     () => window.__statusSyncFixture.documentId,
@@ -286,7 +304,7 @@ test("@desktop @phone pickup status, next action and queues update without reloa
 test("@desktop @phone a rejected status PATCH preserves the current status and queues", async ({
   page,
 }) => {
-  await mockPickup(page);
+  await mockOrder(page);
   await page.goto("/admin?section=orders");
   const documentId = await page.evaluate(
     () => window.__statusSyncFixture.documentId,
@@ -331,4 +349,26 @@ test("@desktop @phone a rejected status PATCH preserves the current status and q
   expect(await page.evaluate(() => window.__statusSyncFixture.writes)).toEqual([
     { status: "assembling", accepted: false },
   ]);
+});
+
+test("@desktop @phone Yandex surcharge requires staff approval above 100 rubles", async ({
+  page,
+}) => {
+  await mockOrder(page, true);
+  await page.goto("/admin?section=orders");
+  await openOrder(page);
+  await statusControl(page).selectOption("assembling");
+  await workspace(page)
+    .getByRole("button", { name: /Готов · автовызов/ })
+    .click();
+  await expect(statusControl(page)).toHaveValue("ready");
+  await expect(workspace(page).getByText(/Автовызов остановлен/)).toBeVisible();
+  await expect(
+    workspace(page)
+      .getByRole("alert")
+      .filter({ hasText: /100,01/ }),
+  ).toBeVisible();
+  await expect(
+    workspace(page).getByRole("button", { name: /Вызвать курьера за 450,51/ }),
+  ).toBeVisible();
 });

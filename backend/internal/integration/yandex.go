@@ -72,6 +72,7 @@ type ExpressQuote struct {
 	Expires   time.Time `json:"expires"`
 	Fee       int64     `json:"feeKopecks"`
 	Signature string    `json:"signature"`
+	Immediate bool      `json:"immediate,omitempty"`
 }
 
 func (q ExpressQuote) Label() string {
@@ -166,7 +167,7 @@ func (e *Express) quoteAt(ctx context.Context, street string, box Parcel, minute
 		return q, err
 	}
 	fee, _ := money.Parse(o.Price.Gross)
-	q = ExpressQuote{addr, box, due, o.Interval.From, o.Interval.To, o.TTL, fee, ""}
+	q = ExpressQuote{addr, box, due, o.Interval.From, o.Interval.To, o.TTL, fee, "", minutes == 40}
 	if limit := now.Add(5 * time.Minute).Truncate(time.Second); q.Expires.After(limit) {
 		q.Expires = limit
 	}

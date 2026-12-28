@@ -359,6 +359,20 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 	if !Can(actor.Role, PermissionOrdersEdit) {
 		return Order{}, ErrForbidden
 	}
+	return repository.updateStatus(ctx, actor, id, status, paymentStatus, "")
+}
+
+// ApplyExpressMilestone uses the normal sale, audit and notification path.
+// A carrier event may only advance its own accepted shipment one step.
+func (repository *PostgresRepository) ApplyExpressMilestone(ctx context.Context, id int64, claim, status string) error {
+	if claim == "" || (status != "shipped" && status != "completed") {
+		return ErrInvalidInput
+	}
+	_, err := repository.updateStatus(ctx, Actor{Role: "yandex_delivery"}, id, status, "", claim)
+	return err
+}
+
+func (repository *PostgresRepository) updateStatus(ctx context.Context, actor Actor, id int64, status, paymentStatus, claim string) (Order, error) {
 	tx, err := repository.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, fmt.Errorf("begin order update: %w", err)
@@ -372,6 +386,15 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 		FROM orders WHERE id = $1 FOR UPDATE
 	`, id).Scan(&before, &currentStatus, &currentPaymentStatus, &paymentMethod, &deliveryMethod); err != nil {
 		return Order{}, err
+	}
+	if claim != "" {
+		var matches bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM yandex_express WHERE order_id=$1 AND accepted AND claim_id=$2)`, id, claim).Scan(&matches); err != nil {
+			return Order{}, err
+		}
+		if !matches || deliveryMethod != "yandex" || currentPaymentStatus != "paid" || !(currentStatus == "ready" && status == "shipped" || currentStatus == "shipped" && status == "completed") {
+			return Order{}, ErrInvalidInput
+		}
 	}
 	if currentStatus == "cancelled" || currentStatus == "completed" {
 		return Order{}, fmt.Errorf("%w: закрытый заказ доступен только для просмотра", ErrInvalidInput)
@@ -460,6 +483,11 @@ func (repository *PostgresRepository) UpdateOrderStatus(
 		WHERE id = $1
 	`, id, status, paymentStatus); err != nil {
 		return Order{}, fmt.Errorf("update order status: %w", err)
+	}
+	if status == "ready" && currentStatus != "ready" && deliveryMethod == "yandex" {
+		if err := order.QueueExpress(ctx, tx, id); err != nil {
+			return Order{}, err
+		}
 	}
 	if status != "" && status != currentStatus && (status == "shipped" || status == "completed") {
 		if _, err := ordersale.Enqueue(ctx, tx, id, 0, "automatic"); err != nil {
