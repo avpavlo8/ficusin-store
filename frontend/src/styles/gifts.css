@@ -1,0 +1,136 @@
+.gift-admin {
+  background: var(--surface, #fff);
+  padding: clamp(14px, 2.4vw, 36px);
+  border: 1px solid #e3e7df;
+  border-radius: 20px;
+  color: #243d31;
+  overflow-wrap: anywhere;
+}
+.gift-admin fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: none;
+}
+.gift-admin h2,
+.gift-admin h3,
+.gift-admin p {
+  margin: 0;
+}
+.gift-admin p,
+.gift-admin small {
+  line-height: 1.55;
+  color: #57635b;
+}
+.gift-admin p[role="alert"] {
+  padding: 14px;
+  background: #fff0eb;
+  color: #913213;
+}
+.gift-tools,
+.gift-layout,
+.gift-stack,
+.gift-admin fieldset {
+  display: flex;
+  gap: 14px;
+  flex-direction: column;
+}
+.gift-tools {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.gift-tools h2 {
+  margin-right: auto;
+}
+.gift-admin button,
+.gift-admin input,
+.gift-admin textarea {
+  border: 1px solid #cbd6cc;
+  font: inherit;
+  min-width: 0;
+  padding: 11px 14px;
+  border-radius: 10px;
+  max-width: 100%;
+  background: white;
+  color: inherit;
+}
+.gift-admin button,
+.gift-admin summary {
+  cursor: pointer;
+}
+.gift-admin button {
+  background: #224937;
+  color: white;
+  border: 0;
+}
+.gift-admin button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.gift-admin button:hover:not(:disabled) {
+  background: #345e49;
+  color: white;
+}
+.gift-admin label {
+  display: grid;
+  gap: 7px;
+  line-height: 1.4;
+  font-size: 14px;
+}
+.gift-admin .gift-check {
+  display: flex;
+  align-items: center;
+}
+.gift-admin .gift-check input {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+}
+.gift-stack,
+.gift-art {
+  min-width: 0;
+}
+.gift-art canvas {
+  width: 100%;
+  height: auto;
+  margin-bottom: 12px;
+  border-radius: 9px;
+}
+.gift-admin .gift-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: inherit;
+  background: #f4f6f1;
+  padding: 14px;
+  border-radius: 12px;
+}
+.gift-admin .gift-row small {
+  width: 100%;
+}
+@media (min-width: 1050px) {
+  .gift-layout {
+    display: grid;
+    grid-template-columns: minmax(290px, 2fr) minmax(0, 3fr);
+    gap: 30px;
+    align-items: start;
+  }
+}
+.gift-print {
+  display: none;
+}
+@media print {
+  body:has(> .gift-print) > :not(.gift-print) {
+    display: none !important;
+  }
+  body > .gift-print:last-child {
+    display: block;
+    width: 100%;
+    max-width: 148mm;
+    height: auto;
+  }
+}

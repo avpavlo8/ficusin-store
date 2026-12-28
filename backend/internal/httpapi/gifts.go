@@ -1,0 +1,68 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/avpavlo8/ficusin-store/backend/internal/admin"
+	"github.com/avpavlo8/ficusin-store/backend/internal/order"
+)
+
+type giftService interface {
+	Gifts(context.Context, int64, string) ([]order.Gift, error)
+	GiftAction(context.Context, int64, bool, order.GiftRequest) (order.Gift, error)
+	CheckGift(context.Context, order.GiftKey) (int64, error)
+}
+type giftHandlers struct {
+	adminHandlers
+	service giftService
+}
+
+func (h giftHandlers) result(w http.ResponseWriter, data any, err error) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	var v *order.ValidationError
+	if errors.As(err, &v) {
+		writeJSON(w, 400, errorResponse{Error: v.Message})
+		return
+	}
+	if err != nil {
+		h.failed(w, "gift card", err)
+		return
+	}
+	writeJSON(w, 200, data)
+}
+func (h giftHandlers) list(w http.ResponseWriter, r *http.Request) {
+	_, a, ok := h.authorize(w, r, admin.PermissionOrdersEdit)
+	if !ok {
+		return
+	}
+	list, e := h.service.Gifts(r.Context(), a.CustomerID, r.URL.Query().Get("q"))
+	h.result(w, map[string]any{"items": list}, e)
+}
+func (h giftHandlers) action(w http.ResponseWriter, r *http.Request) {
+	_, a, ok := h.authorize(w, r, admin.PermissionOrdersEdit)
+	if !ok {
+		return
+	}
+	var body order.GiftRequest
+	if decodeJSON(r, &body) != nil {
+		writeJSON(w, 400, errorResponse{Error: "Проверьте данные"})
+		return
+	}
+	if body.Kind == "issue" && a.Role != admin.RoleOwner && a.Role != admin.RoleAdministrator {
+		writeJSON(w, 403, errorResponse{Error: "Выпуск доступен администратору и владельцу"})
+		return
+	}
+	g, e := h.service.GiftAction(r.Context(), a.CustomerID, a.Role == admin.RoleOwner, body)
+	h.result(w, g, e)
+}
+func (h giftHandlers) check(w http.ResponseWriter, r *http.Request) {
+	var body order.GiftKey
+	if decodeJSON(r, &body) != nil {
+		writeJSON(w, 400, errorResponse{Error: "Проверьте данные"})
+		return
+	}
+	n, e := h.service.CheckGift(r.Context(), body)
+	h.result(w, map[string]int64{"balance": n}, e)
+}

@@ -30,6 +30,7 @@ type CustomerOrderPage struct {
 // everything the customer needs to check what they ordered and where it is
 // going.
 type Detail struct {
+	GiftHeldMinor        int64           `json:"giftHeldMinor,omitempty"`
 	OrderNumber          string          `json:"orderNumber"`
 	DeliveryMethod       string          `json:"deliveryMethod"`
 	DeliveryPayee        string          `json:"deliveryPayee"`

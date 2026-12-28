@@ -361,6 +361,7 @@ func main() {
 		Auth:                authService,
 		Orders:              orderRepository,
 		OrderCreator:        orderService,
+		Gifts:               orderService,
 		Promos:              orderService,
 		CDEK:                cdekClient,
 		CDEKOffice:          httpapi.CDEKOfficeCredentials{Login: cfg.CDEKOfficeLogin, Password: cfg.CDEKOfficePassword},

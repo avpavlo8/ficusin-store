@@ -38,6 +38,7 @@ type Dependencies struct {
 	Auth                authService
 	Orders              orderRepository
 	OrderCreator        orderCreator
+	Gifts               giftService
 	Promos              promoService
 	CDEK                cdekService
 	CDEKOffice          CDEKOfficeCredentials
@@ -254,6 +255,10 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/orders/{id}/yandex", express)
 	mux.HandleFunc("GET /api/v1/delivery/cdek", cdekAPI.get)
 	mux.HandleFunc("POST /api/v1/delivery/cdek", cdekAPI.calculate)
+	gifts := giftHandlers{adminAPI, dependencies.Gifts}
+	mux.HandleFunc("GET /api/v1/admin/gifts", gifts.list)
+	mux.HandleFunc("POST /api/v1/admin/gifts", newRateLimiter(120, time.Minute).guard("Повторите через минуту", gifts.action))
+	mux.HandleFunc("POST /api/v1/gifts/check", newRateLimiter(12, 10*time.Minute).guard("Повторите через 10 минут", gifts.check))
 	promos := promoHandlers{adminAPI, dependencies.Promos}
 	mux.HandleFunc("GET /api/v1/admin/promo-codes", promos.list)
 	mux.HandleFunc("POST /api/v1/admin/promo-codes", promos.issue)

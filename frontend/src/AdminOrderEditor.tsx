@@ -864,6 +864,12 @@ export function AdminOrderEditor({
                 </>
               )
             )}
+            {order.paymentMethod === "on_delivery" &&
+              order.comment?.includes("Сертификат при выдаче.") && (
+                <a href={"/admin?section=gifts&giftOrder=" + encodeURIComponent(order.orderNumber)}>
+                  Проверить резерв сертификата
+                </a>
+              )}
             {order.comment && (
               <>
                 <span className="order-contacts-label">Комментарий</span>

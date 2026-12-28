@@ -17,8 +17,9 @@ type orderCreator interface {
 }
 
 type createOrderBody struct {
-	PromoCode string             `json:"promoCode,omitempty"`
-	Express   order.ExpressInput `json:"express"`
+	Gift      *order.GiftReservation `json:"gift,omitempty"`
+	PromoCode string                 `json:"promoCode,omitempty"`
+	Express   order.ExpressInput     `json:"express"`
 	Customer  struct {
 		Name    string `json:"name"`
 		Phone   string `json:"phone"`
@@ -135,6 +136,7 @@ func createOrderHandler(
 			})
 		}
 		created, err := creator.Create(request.Context(), order.CreateInput{
+			Gift:      body.Gift,
 			PromoCode: body.PromoCode,
 			Customer: order.CustomerInput{
 				Name: name, Phone: phone, Email: email, Address: address,

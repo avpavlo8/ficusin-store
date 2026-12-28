@@ -16,6 +16,7 @@ export type OrderDetail = {
   deliveryMethod: string;
   address: string;
   comment: string;
+  giftHeldMinor?: number;
   cancellationReason?: string;
   customerName: string;
   phone: string;
@@ -670,7 +671,11 @@ export default function AccountOrderPage({ orderNumber }: { orderNumber: string 
                         : order.amountDue === 0 && order.paymentStatus === "paid"
                           ? "Заказ полностью оплачен"
                           : cashOnPickup
-                            ? "Наличными при получении"
+                            ? order.giftHeldMinor
+                              ? "Резерв по сертификату " +
+                                money.format(order.giftHeldMinor / 100) +
+                                " · покажите на кассе"
+                              : "Наличными при получении"
                             : (paymentLabels[order.paymentStatus] ?? order.paymentStatus)}
                     </span>
                     {needsConfirmation && (
