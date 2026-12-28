@@ -5,6 +5,8 @@ import { readGallerySources } from "./readGallerySources";
 import {
   photoChannels,
   channelPhotoOrder,
+  sharedOrderEdited,
+  preserveLinkedPhotos,
   siteCoverRefs,
   coverPhotoRefs,
   displayedPhotoCovers,
@@ -1225,7 +1227,7 @@ export function ProductCreationPage({
   const staleGallery =
     !!variant.photoOrderEdited &&
     !!read?.data &&
-    !sameGalleryBases(variant.photoBases || {}, sources.cards);
+    !sameGalleryBases(variant.photoBases || {}, sources.cards, { row: variant, links });
   const galleryStatus =
     read?.error ||
     readErrors ||
@@ -1286,7 +1288,7 @@ export function ProductCreationPage({
     .map((channel) =>
       links[channel] &&
       links[channel] !== "!ambiguous" &&
-      !variant.photoOrderEdited &&
+      !sharedOrderEdited(variant) &&
       !variant.photoCoverEdits?.[channel] &&
       !variant.marketplace[channel].replaceLink &&
       !variant.marketplace[channel].staleLinkId &&
@@ -1298,7 +1300,12 @@ export function ProductCreationPage({
   const displayedCovers = displayedPhotoCovers(variant.photoCovers, order, sources);
   const explicitCoverRefs = coverPhotoRefs(variant.photoCovers, sources);
   const scope = new Set(order.filter((p) => p.marketplaceOnly).map((p) => p.url));
-  function changeUnified(items: DraftMedia[], only = scope, covers = displayedCovers) {
+  function changeUnified(
+    items: DraftMedia[],
+    only = scope,
+    covers = displayedCovers,
+    scopeOnly = false,
+  ) {
     const nextOrder = items
       .filter((p) => p.type.startsWith("image/"))
       .map((p) => ({ url: galleryPhotoRef(p), marketplaceOnly: only.has(galleryPhotoRef(p)) }));
@@ -1313,7 +1320,8 @@ export function ProductCreationPage({
               photoOrder: nextOrder,
               photoCovers: remaining,
               photoOrderEdited: true,
-              photoCoverEdits: undefined,
+              flowwowScopeOnly: scopeOnly && !sharedOrderEdited(row),
+              photoCoverEdits: scopeOnly ? row.photoCoverEdits : undefined,
               hiddenCoverPhotos: undefined,
               photoBases: sources.cards,
               media: [
@@ -2004,11 +2012,11 @@ export function ProductCreationPage({
           const live = await readGallerySources(
             targetProduct.id,
             row.serverId,
-            galleryQuery(row, links),
+            galleryQuery(row, links, true),
             AbortSignal.timeout(60000),
             !!compared,
           );
-          if (compared && sameGalleryBases(compared.cards, live.cards))
+          if (compared && sameGalleryBases(compared.cards, live.cards, { row, links }))
             live.groups = compared.groups;
           live.productCover = sources.productCover;
           const failure = Object.values(live.errors || {})
@@ -2023,7 +2031,10 @@ export function ProductCreationPage({
                   row.label +
                   " проверьте актуальные фото Wildberries и примените общий список.",
             );
-          if (row.photoOrderEdited && !sameGalleryBases(row.photoBases || {}, live.cards)) {
+          if (
+            row.photoOrderEdited &&
+            !sameGalleryBases(row.photoBases || {}, live.cards, { row, links })
+          ) {
             refreshGallery((n) => n + 1);
             throw new Error(
               "Фотографии площадки изменились. Откройте галерею размера " +
@@ -2175,12 +2186,7 @@ export function ProductCreationPage({
             const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
             if (
               channel !== "flowwow" &&
-              links[channel] &&
-              links[channel] !== "!ambiguous" &&
-              !ch.replaceLink &&
-              !draftRow.marketplace[channel].staleLinkId &&
-              !draftRow.photoOrderEdited &&
-              !draftRow.photoCoverEdits?.[channel] &&
+              preserveLinkedPhotos(draftRow, links, channel) &&
               (row.photoOrder ||
                 (ch.gallery && (!ch.gallery.length || ch.gallery.length > galleryLimits[channel])))
             ) {
@@ -3014,7 +3020,7 @@ export function ProductCreationPage({
                         if (ref && scope.has(ref)) return false;
                         if (ref) covers.flowwow = ref;
                         else delete covers.flowwow;
-                        return changeUnified(gallery, scope, covers);
+                        return changeUnified(gallery, scope, covers, true);
                       }
                       if (ref && covers.flowwow === ref) {
                         setMediaError(
@@ -3048,7 +3054,7 @@ export function ProductCreationPage({
                 const next = new Set(scope);
                 if (flag) next.add(galleryPhotoRef(item));
                 else next.delete(galleryPhotoRef(item));
-                changeUnified(gallery, next);
+                changeUnified(gallery, next, displayedCovers, true);
               }}
               status={[galleryStatus, countWarning].filter(Boolean).join(" ")}
               onApply={

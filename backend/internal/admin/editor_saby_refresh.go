@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,56 @@ type editorSabyHit struct {
 	name string
 }
 
+// A retired size can retain its original Saby ID and code after disappearing
+// from the mirror. Preserve the binding without publishing to that identity.
+// New codes, active matches and ambiguous bindings still take the normal path.
+func preserveRetiredSabyLinks(ctx context.Context, tx pgx.Tx, productID int64, plan *EditorPlan) (*EditorPlan, error) {
+	if plan == nil || !slices.ContainsFunc(plan.Variants, func(v EditorVariantPlan) bool {
+		return !v.Flowwow.PublicationPaused && (v.Flowwow.Enabled || v.Flowwow.Mode == "link" || v.Flowwow.Article != nil && *v.Flowwow.Article != "")
+	}) {
+		return plan, nil
+	}
+	var ids []int64
+	var codes []string
+	for _, v := range plan.Variants {
+		code := strings.TrimSpace(v.Saby.ExistingCode)
+		if v.VariantID > 0 && v.Saby.Mode == "link" && code != "" && len([]rune(code)) <= 100 {
+			ids = append(ids, v.VariantID)
+			codes = append(codes, code)
+		}
+	}
+	if len(ids) == 0 {
+		return plan, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT v.id,c.code FROM unnest($2::bigint[],$3::text[]) c(id,code)
+ JOIN product_variants v ON v.id=c.id AND v.product_id=$1
+ WHERE v.archived_at IS NULL AND coalesce(v.saby_id,'')<>''
+ AND (SELECT count(*)=1 AND bool_and(lower(e.external_id)=lower(c.code))
+      FROM product_external_ids e WHERE e.product_id=$1 AND e.variant_id=v.id
+      AND e.provider='saby' AND e.status='active' AND e.id_type='code')
+ AND NOT EXISTS(SELECT 1 FROM saby_nomenclature n WHERE n.missing_since IS NULL
+      AND (n.saby_id=v.saby_id OR lower(n.code)=lower(c.code) OR v.saby_id=ANY(n.external_ids)))`, productID, ids, codes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	next := *plan
+	next.Variants = slices.Clone(plan.Variants)
+	for rows.Next() {
+		var id int64
+		var code string
+		if err := rows.Scan(&id, &code); err != nil {
+			return nil, err
+		}
+		for i, v := range next.Variants {
+			if v.VariantID == id && v.Saby.Mode == "link" && strings.TrimSpace(v.Saby.ExistingCode) == code {
+				next.Variants[i].retiredSabyLink = true
+			}
+		}
+	}
+	return &next, rows.Err()
+}
+
 // Run only after replay, authorization and revision checks. Release the product
 // lock before using the network, then re-enter those checks with the same save ID.
 func (r *PostgresRepository) refreshEditorCodes(ctx context.Context, tx pgx.Tx, plan *EditorPlan) ([]editorSabyHit, error) {
@@ -29,7 +80,7 @@ func (r *PostgresRepository) refreshEditorCodes(ctx context.Context, tx pgx.Tx, 
 	var codes []string
 	for _, v := range plan.Variants {
 		code := strings.TrimSpace(v.Saby.ExistingCode)
-		if v.Saby.Mode == "link" && code != "" && len([]rune(code)) <= 100 {
+		if !v.retiredSabyLink && v.Saby.Mode == "link" && code != "" && len([]rune(code)) <= 100 {
 			codes = append(codes, code)
 		}
 	}
