@@ -1211,6 +1211,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 <div>
                   <input
                     id="promo-code"
+                    inputMode="numeric"
                     value={promo.text}
                     autoComplete="off"
                     autoCapitalize="characters"

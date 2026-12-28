@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,35 @@ func TestPromoCheckoutLiveDatabase(t *testing.T) {
 		pool.Exec(ctx, `DELETE FROM customers WHERE id=$1`, staff)
 	}()
 	svc := NewService(pool, nil, nil, quietLogger())
+	legacy := fmt.Sprintf("OLD%09d", staff)
+	if _, err = pool.Exec(ctx, `INSERT INTO checkout_promo_codes(code,percent,created_by) VALUES($1,10,$2)`, legacy, staff); err != nil {
+		t.Fatal(err)
+	}
+	if pct, e := svc.PreviewPromo(ctx, strings.ToLower(legacy)); e != nil || pct != 10 {
+		t.Fatal(pct, e)
+	}
+	type batch struct {
+		codes []string
+		err   error
+	}
+	batches := make(chan batch, 2)
+	for range 2 {
+		go func() { codes, e := svc.IssuePromos(ctx, staff, 10, 100); batches <- batch{codes, e} }()
+	}
+	seen := map[string]bool{}
+	digits := regexp.MustCompile("^[0-9]{5}$")
+	for range 2 {
+		b := <-batches
+		if b.err != nil || len(b.codes) != 100 {
+			t.Errorf("issued %d codes: %v", len(b.codes), b.err)
+		}
+		for _, code := range b.codes {
+			if seen[code] || !digits.MatchString(code) {
+				t.Errorf("invalid or duplicate code %q", code)
+			}
+			seen[code] = true
+		}
+	}
 	codes, err := svc.IssuePromos(ctx, staff, 10, 2)
 	if err != nil || len(codes) != 2 || codes[0] == codes[1] {
 		t.Fatal(codes, err)

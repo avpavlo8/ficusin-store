@@ -2292,13 +2292,13 @@ paths:
                 count: {type: integer, minimum: 1, maximum: 100}
       responses:
         "200":
-          description: New single-use codes.
+          description: Five-digit single-use codes, including leading zeros.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  codes: {type: array, items: {type: string}}
+                  codes: {type: array, items: {type: string, pattern: "^[0-9]{5}$"}}
         default:
           $ref: "#/components/responses/ValidationError"
   /admin/promo-codes/revoke:

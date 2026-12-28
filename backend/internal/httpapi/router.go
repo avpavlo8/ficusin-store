@@ -83,13 +83,15 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 		service:      dependencies.Auth,
 		cookieSecure: dependencies.CookieSecure,
 	}
+	promoLimiter := newRateLimiter(10, 10*time.Minute)
 	cdekAPI := cdekHandlers{
-		promos:   dependencies.Promos,
-		auth:     dependencies.Auth,
-		logger:   logger,
-		service:  dependencies.CDEK,
-		packages: dependencies.Packages,
-		settings: dependencies.Settings,
+		promoLimiter: promoLimiter,
+		promos:       dependencies.Promos,
+		auth:         dependencies.Auth,
+		logger:       logger,
+		service:      dependencies.CDEK,
+		packages:     dependencies.Packages,
+		settings:     dependencies.Settings,
 	}
 	adminAPI := newAdminHandlers(
 		logger,
@@ -256,8 +258,8 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/v1/admin/promo-codes", promos.list)
 	mux.HandleFunc("POST /api/v1/admin/promo-codes", promos.issue)
 	mux.HandleFunc("POST /api/v1/admin/promo-codes/revoke", promos.revoke)
-	promoLimiter := newRateLimiter(20, time.Minute)
-	mux.HandleFunc("POST /api/v1/promo-codes/check", promoLimiter.guard("Попробуйте через минуту", promos.preview))
+
+	mux.HandleFunc("POST /api/v1/promo-codes/check", promoLimiter.guard("Слишком много проверок. Попробуйте через 10 минут", promos.preview))
 	mux.HandleFunc("POST /api/v1/orders", orderLimiter.guard(
 		"Слишком много заказов подряд. Позвоните нам, если это ошибка",
 		createOrderHandler(

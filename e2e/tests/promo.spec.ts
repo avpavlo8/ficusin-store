@@ -7,7 +7,7 @@ test("@desktop @phone промокод меняет итог и передаёт
   await mockApi(page);
   await page.route("**/api/v1/promo-codes/check", (r) =>
     r.fulfill(
-      r.request().postDataJSON().code === "ABCD23456789"
+      ["ABCD23456789", "04217"].includes(r.request().postDataJSON().code)
         ? { json: { percent: 10 } }
         : { status: 400, json: { error: "Неверный код" } },
     ),
@@ -37,7 +37,8 @@ test("@desktop @phone промокод меняет итог и передаёт
       )
       .check();
   const field = panel.locator("#promo-code");
-  await field.fill("oops");
+  await expect(field).toHaveAttribute("inputmode", "numeric");
+  await field.fill("99999");
   await field.press("Enter");
   await expect(panel.getByText(/Неверный код/)).toBeVisible();
   const submit = panel.getByRole("button", { name: /Оформить заказ/ });
@@ -52,11 +53,11 @@ test("@desktop @phone промокод меняет итог и передаёт
   await expect(panel.locator(".checkout-summary-total")).toContainText(
     /1\s?490/,
   );
-  await field.fill("abcd23456789");
+  await field.fill("04217");
   await field.press("Enter");
   const order = page.waitForRequest("**/api/v1/orders");
   await submit.click();
-  expect((await order).postDataJSON().promoCode).toBe("ABCD23456789");
+  expect((await order).postDataJSON().promoCode).toBe("04217");
 });
 
 test("@desktop @phone менеджер выпускает промокод", async ({ page }) => {
@@ -71,7 +72,7 @@ test("@desktop @phone менеджер выпускает промокод", asy
       },
     }),
   );
-  const code = "ABCD23456789";
+  const code = "04217";
   let issued = false;
   await page.route("**/api/v1/admin/promo-codes", (r) => {
     if (r.request().method() === "POST") {

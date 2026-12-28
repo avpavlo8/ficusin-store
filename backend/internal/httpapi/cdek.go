@@ -29,12 +29,13 @@ type packageRepository interface {
 }
 
 type cdekHandlers struct {
-	promos   promoService
-	auth     authService
-	logger   *slog.Logger
-	service  cdekService
-	packages packageRepository
-	settings settingsService
+	promoLimiter *rateLimiter
+	promos       promoService
+	auth         authService
+	logger       *slog.Logger
+	service      cdekService
+	packages     packageRepository
+	settings     settingsService
 }
 
 func (handlers cdekHandlers) get(response http.ResponseWriter, request *http.Request) {
@@ -148,6 +149,10 @@ func (handlers cdekHandlers) calculate(response http.ResponseWriter, request *ht
 		}
 	}
 	if body.PromoCode != "" && handlers.promos != nil {
+		if !handlers.promoLimiter.allow(rateLimitIP(clientIP(request))) {
+			writeJSON(response, http.StatusTooManyRequests, errorResponse{Error: "Слишком много проверок. Попробуйте через 10 минут"})
+			return
+		}
 		percent, err := handlers.promos.PreviewPromo(request.Context(), body.PromoCode)
 		if err != nil {
 			writeJSON(response, http.StatusOK, quoteUnavailable)
