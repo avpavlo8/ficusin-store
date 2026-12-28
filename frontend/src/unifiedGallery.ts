@@ -131,13 +131,38 @@ export type GallerySources = {
 export const noGallerySources: GallerySources = { cards: {} };
 export const photoChannelNames = { ozon: "Ozon", wb: "Wildberries", flowwow: "Flowwow" };
 
-export function galleryQuery(row: DraftVariant, links: GalleryLinks) {
+// Visibility and the Flowwow cover do not change the order sent to Ozon or WB.
+export function sharedOrderEdited(row: DraftVariant) {
+  return !!row.photoOrderEdited && !row.flowwowScopeOnly;
+}
+
+export function preserveLinkedPhotos(
+  row: DraftVariant,
+  links: GalleryLinks,
+  channel: "wb" | "ozon",
+) {
+  const ch = row.marketplace[channel];
+  return (
+    !!links[channel] &&
+    links[channel] !== "!ambiguous" &&
+    !ch.replaceLink &&
+    !ch.staleLinkId &&
+    !sharedOrderEdited(row) &&
+    !row.photoCoverEdits?.[channel]
+  );
+}
+
+export function galleryQuery(row: DraftVariant, links: GalleryLinks, saving = false) {
   const params = new URLSearchParams();
   let needed = false;
   for (const channel of photoChannels) {
     const ch = channel === "flowwow" ? row.flowwow : row.marketplace[channel];
     const linked = links[channel] && links[channel] !== "!ambiguous";
     if (
+      (saving &&
+        row.flowwowScopeOnly &&
+        channel !== "flowwow" &&
+        preserveLinkedPhotos(row, links, channel)) ||
       ch?.publicationPaused ||
       ch?.articleCheck === "absent" ||
       (ch?.replaceLink && ch.articleCheck !== "found") ||
@@ -265,8 +290,18 @@ export function orderMedia(order: PhotoOrder, site: DraftMedia[]) {
   );
 }
 
-export function sameGalleryBases(a: GallerySources["cards"], b: GallerySources["cards"]) {
+export function sameGalleryBases(
+  a: GallerySources["cards"],
+  b: GallerySources["cards"],
+  scope?: { row: DraftVariant; links: GalleryLinks },
+) {
   return photoChannels.every((channel) => {
+    if (
+      scope?.row.flowwowScopeOnly &&
+      channel !== "flowwow" &&
+      preserveLinkedPhotos(scope.row, scope.links, channel)
+    )
+      return true;
     const x = a[channel],
       y = b[channel];
     return (

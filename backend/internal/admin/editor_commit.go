@@ -153,6 +153,10 @@ func (r *PostgresRepository) commitEditorWithCodes(ctx context.Context, actor Ac
 	if err = ValidateProductUpdate(actor, in.Product); err != nil {
 		return result, editorStage("product_validation", err)
 	}
+	in.Config, err = preserveRetiredSabyLinks(ctx, tx, id, in.Config)
+	if err != nil {
+		return result, err
+	}
 	if hits == nil {
 		fresh, e := r.refreshEditorCodes(ctx, tx, in.Config)
 		if e != nil {

@@ -98,4 +98,30 @@ func TestEditorSabyCodeRefresh(t *testing.T) {
 	if !ok || calls != 2 {
 		t.Fatalf("saved=%v reads=%d", ok, calls)
 	}
+
+	// An old sibling retains a local code but no active mirror record.
+	var retired int64
+	must(pool.QueryRow(ctx, "INSERT INTO product_variants(product_id,label,base_price_minor,saby_id) VALUES($1,'D8',28000,$2) RETURNING id", pid, "old"+tag).Scan(&retired))
+	_, err = pool.Exec(ctx, "INSERT INTO product_external_ids(product_id,variant_id,provider,id_type,external_id,source) VALUES($1,$2,'saby','code',$3,'manual')", pid, retired, "OLD"+tag)
+	must(err)
+	must(pool.QueryRow(ctx, "SELECT editor_revision FROM products WHERE id=$1", pid).Scan(&rev))
+	cmd.SaveID = fmt.Sprintf("00000000-0000-4000-8002-%012d", pid)
+	cmd.Config.Variants[0].Flowwow = EditorChannel{Enabled: true, Mode: "link", ExistingID: tag, Article: &tag}
+	cmd.Config.Variants = append(cmd.Config.Variants, EditorVariantPlan{VariantID: retired, Saby: EditorSaby{Mode: "link", ExistingCode: "OLD" + tag}})
+	_, err = repo.CommitEditor(ctx, actor, pid, cmd)
+	must(err)
+	must(pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_editor_publications WHERE variant_id=$1 AND channel='flowwow')
+ AND NOT EXISTS(SELECT 1 FROM catalog_editor_publications WHERE variant_id=$2 AND channel='saby')
+ AND EXISTS(SELECT 1 FROM product_variants WHERE id=$2 AND saby_id=$3)`, vid, retired, "old"+tag).Scan(&ok))
+	if !ok || calls != 2 {
+		t.Fatalf("independent publication=%v reads=%d", ok, calls)
+	}
+	must(pool.QueryRow(ctx, "SELECT editor_revision FROM products WHERE id=$1", pid).Scan(&rev))
+	cmd.SaveID = fmt.Sprintf("00000000-0000-4000-8003-%012d", pid)
+	cmd.Config.Variants[1].Saby.ExistingCode = "NEW" + tag
+	reader.lookup = func(context.Context, string) (ce.SabyMetadata, string, error) { return ce.SabyMetadata{}, "", nil }
+	repo.WithEditorSabyMetadata(reader, "production", 1)
+	if _, err = repo.CommitEditor(ctx, actor, pid, cmd); EditorRejectionReason(err) != "saby_code_missing" {
+		t.Fatal(err)
+	}
 }

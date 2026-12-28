@@ -54,10 +54,11 @@ func (photo *EditorOrderedPhoto) UnmarshalJSON(data []byte) error {
 }
 
 type EditorVariantPlan struct {
-	VariantPhotosOnly  bool                          `json:"variantPhotosOnly,omitempty"`
-	PhotoCovers        map[string]string             `json:"photoCovers,omitempty"`
-	PhotoOrder         *[]EditorOrderedPhoto         `json:"photoOrder,omitempty"`
-	PreserveGalleries  []string                      `json:"preserveGalleries,omitempty"`
+	VariantPhotosOnly  bool                  `json:"variantPhotosOnly,omitempty"`
+	PhotoCovers        map[string]string     `json:"photoCovers,omitempty"`
+	PhotoOrder         *[]EditorOrderedPhoto `json:"photoOrder,omitempty"`
+	PreserveGalleries  []string              `json:"preserveGalleries,omitempty"`
+	retiredSabyLink    bool
 	verifySabyLinkOnly bool                          // A procurement draft may claim an existing accounting identity without editing its content.
 	wbInitialPrice     *catalogeditor.WBInitialPrice // Set only by the server after checking the price approval.
 	ArticleSelections  map[string]string             `json:"articleSelections,omitempty"`
@@ -658,7 +659,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			continue
 		}
 
-		if v.Saby.Mode == "link" {
+		if !v.retiredSabyLink && v.Saby.Mode == "link" {
 			code := strings.TrimSpace(v.Saby.ExistingCode)
 			if code == "" {
 				return fmt.Errorf("%w: укажите код существующего товара СБИС", ErrInvalidInput)
@@ -727,7 +728,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 			return fmt.Errorf("%w: выберите категорию и раздел СБИС", ErrInvalidInput)
 		}
 		var sabyUUID string
-		if sabyID != "" {
+		if !v.retiredSabyLink && sabyID != "" {
 			var uuids []string
 			if err = tx.QueryRow(ctx, `SELECT ARRAY(SELECT DISTINCT alias FROM (
 			 SELECT external_id alias FROM product_external_ids WHERE product_id=$1 AND variant_id=$2 AND provider='saby' AND id_type='alias' AND status='active'
@@ -775,7 +776,7 @@ func (r *PostgresRepository) saveEditorPlanTx(ctx context.Context, tx pgx.Tx, ac
 		}
 		name := editorSabyName(productName, attrs)
 		for channel, ch := range map[string]EditorChannel{"saby": {Enabled: sabySelected}, "ozon": v.Marketplace.Ozon, "wb": v.Marketplace.WB, "flowwow": v.Flowwow} {
-			if catalogeditor.SabyArchivePaused(channel, v.VariantID) {
+			if channel == "saby" && v.retiredSabyLink || catalogeditor.SabyArchivePaused(channel, v.VariantID) {
 				continue
 			}
 			newFromConflict := linked[channel] == "!ambiguous" && v.selectsNewArticle(channel, ch)

@@ -30,6 +30,7 @@ export type DraftVariant = {
     Record<CoverChannel, { gallery: string[]; base?: import("./marketplaceGallery").GalleryBase }>
   >;
   photoOrderEdited?: boolean;
+  flowwowScopeOnly?: boolean;
   photoBases?: GallerySources["cards"];
   contentOverrides?: VariantContent;
   flowwow?: FlowwowChannel;
