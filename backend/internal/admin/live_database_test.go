@@ -438,6 +438,44 @@ func TestCatalogueAndOrderEditingOnLiveDatabase(t *testing.T) {
 		}
 	})
 
+	t.Run("Яндекс ставит вызов в очередь при готовности и сверяет передачу", func(t *testing.T) {
+		var id int64
+		key := fmt.Sprintf("CI-AUTO-%d", unique)
+		if err := pool.QueryRow(ctx, `INSERT INTO orders(order_number,customer_name,phone,email,delivery_method,
+  delivery_fee,subtotal,total,payment_method,payment_status,status)
+  VALUES($1,'Экспресс','+70000000000','express@example.invalid','yandex',350,2490,2840,
+  'online','paid','new') RETURNING id`, key).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = pool.Exec(ctx, `DELETE FROM orders WHERE id=$1`, id) }()
+		if _, err := pool.Exec(ctx, `INSERT INTO order_items(order_id,product_id,variant_id,sku,product_name,variant_label,
+    unit_price,quantity) VALUES($1,$2,$3,$4,$5,'D25',2490,1)`, id, productID, largeVariant, largeSKU, productName); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO yandex_express(order_id,quote,request_key) VALUES($1,'{}',$2)`, id, key); err != nil {
+			t.Fatal(err)
+		}
+		repo := NewPostgresRepository(pool)
+		if _, err := repo.UpdateOrderStatus(ctx, Actor{CustomerID: staffID, Role: RoleOwner}, id, "ready", ""); err != nil {
+			t.Fatal(err)
+		}
+		var scheduled bool
+		if err := pool.QueryRow(ctx, `SELECT next_check IS NOT NULL AND dispatch_note='queued' FROM yandex_express WHERE order_id=$1`, id).Scan(&scheduled); err != nil || !scheduled {
+			t.Fatal("missing scheduled job", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE yandex_express SET accepted=true,claim_id=$2 WHERE order_id=$1`, id, key); err != nil {
+			t.Fatal(err)
+		}
+		if repo.ApplyExpressMilestone(ctx, id, "wrong", "shipped") == nil || repo.ApplyExpressMilestone(ctx, id, key, "completed") == nil {
+			t.Fatal("invalid transition")
+		}
+		for _, stage := range []string{"shipped", "completed"} {
+			if err := repo.ApplyExpressMilestone(ctx, id, key, stage); err != nil {
+				t.Fatalf("%s: %v", stage, err)
+			}
+		}
+	})
+
 	t.Run("самовывоз подтверждает оплату только при выдаче", func(t *testing.T) {
 		if err := pool.QueryRow(ctx, `INSERT INTO orders(order_number,customer_name,phone,email,delivery_method,
 			delivery_fee,subtotal,total,payment_method,payment_status,status)

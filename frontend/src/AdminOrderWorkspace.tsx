@@ -337,7 +337,11 @@ function nextStep(order: Order, workflow?: OrderWorkflow) {
           ? ["completed"]
           : []);
   if (allowed.includes("assembling")) return { status: "assembling", action: "Начать сборку" };
-  if (allowed.includes("ready")) return { status: "ready", action: "Заказ собран" };
+  if (allowed.includes("ready"))
+    return {
+      status: "ready",
+      action: order.deliveryMethod === "yandex" ? "Готов · автовызов до +100 ₽" : "Заказ собран",
+    };
   if (allowed.includes("completed")) return { status: "completed", action: "Заказ выдан" };
   return null;
 }

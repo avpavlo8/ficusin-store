@@ -42,7 +42,7 @@ type checkoutSettings interface {
 }
 
 type Service struct {
-	express      *integration.Express
+	express      expressCarrier
 	pool         *pgxpool.Pool
 	cdek         CDEK
 	settings     checkoutSettings

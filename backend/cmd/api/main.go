@@ -414,6 +414,9 @@ func main() {
 	go order.NewExpiryWorker(pool, shopSettings, paymentService, logger).Run(ctx)
 	go order.NewLoyaltyWorker(pool, logger).Run(ctx)
 	go shippingWorker.Run(ctx)
+	if cfg.Environment == "production" && orderService.ExpressEnabled() {
+		go orderService.RunExpress(ctx, adminRepository.ApplyExpressMilestone)
+	}
 	go orderworkflow.Run(ctx, pool, logger)
 	go order.NewPackingPushWorker(pool, pushService, logger).Run(ctx)
 	go order.NewPackingWorker(pool, paymentService, cfg.SiteURL, logger).WithPaymentsEnabled(func() bool { return shopSettings.Enabled(settings.PaymentsEnabled) }).Run(ctx)
