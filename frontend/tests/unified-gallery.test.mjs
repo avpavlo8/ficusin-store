@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   galleryQuery,
+  sharedOrderEdited,
   channelPhotoOrder,
   coverFirst,
   coverPhotoRefs,
@@ -283,4 +284,31 @@ test("Flowwow has its own visible cover without the storefront cover or MP slide
   assert.deepEqual(await resolvePhotoCovers({ flowwow: "7" }, async (item) => item.source), {
     flowwow: "7",
   });
+});
+
+test("Flowwow cover and scope preserve a linked 15-photo Ozon gallery even with 19 shared photos", () => {
+  const order = [
+    visible("site"),
+    visible("plant"),
+    visible("pot"),
+    ...Array.from({ length: 17 }, (_, i) => exclusive("slide" + i)),
+  ];
+  const draft = { ...row, photoOrder: order, photoOrderEdited: true, flowwowScopeOnly: true };
+  assert.equal(channelPhotoOrder(order, "ozon").length, 19);
+  assert.deepEqual(channelPhotoOrder(order, "flowwow", "pot"), ["pot", "plant"]);
+  assert.equal(sharedOrderEdited(draft), false);
+  const links = { ozon: "oz", wb: "wb", flowwow: "fw" };
+  const cards = { ozon: card(["a"]), flowwow: card(["x"]) };
+  assert.equal(galleryQuery(draft, links, true), "ozonArticle=&wbArticle=");
+  assert.ok(sameGalleryBases(cards, { flowwow: cards.flowwow }, { row: draft, links }));
+  assert.ok(!sameGalleryBases(cards, { flowwow: card(["y"]) }, { row: draft, links }));
+  assert.ok(
+    !sameGalleryBases(
+      cards,
+      { flowwow: cards.flowwow },
+      { row: { ...draft, photoCoverEdits: { ozon: { gallery: ["new"] } } }, links },
+    ),
+  );
+  assert.equal(sharedOrderEdited({ ...draft, flowwowScopeOnly: false }), true);
+  assert.equal(sharedOrderEdited({ ...draft, flowwowScopeOnly: undefined }), true);
 });
