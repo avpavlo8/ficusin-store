@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probe Saby nomenclature
+      - name: Check retail gift field availability
         if: inputs.receipt_id == ''
         env:
           SABY_APP_CLIENT_ID: ${{ secrets.SABY_APP_CLIENT_ID }}
@@ -28,7 +28,7 @@ jobs:
           SABY_SECRET_KEY: ${{ secrets.SABY_SECRET_KEY }}
           SABY_POINT_ID: ${{ vars.SABY_POINT_ID }}
           SABY_PROBE_SEARCH: ${{ inputs.search }}
-        run: python3 scripts/saby-probe.py
+        run: python3 scripts/saby-gift-fields.py
       - name: Probe existing receipt response schema without values
         if: inputs.receipt_id != ''
         env:
