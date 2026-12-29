@@ -52,6 +52,19 @@ def summarize(rows):
         return isinstance(v,str) and v in serials
     print("Usable numeric serial included in issued positions:",bool(serials))
     print("Issued serial found as a complete field in redeemed sale:", matches(paid))
+    names="Payments Checks SalePayments Payment SaleNomenclatures Positions SerialNumbers SerialNumber FullNumber Number Name NomenclatureName CheckPrice CheckSum TotalPrice Quantity SalePrice Sum Total Summa Price Nominal ItemName NomenclatureNumber FiscalNumber CheckNumber KKTFiscalNumber KKTNumber Deleted Refused Nonfiscal Return IsReturn ClosedWTZ CarriedWTZ PayCertificate CertificateSum".split()
+    def shape(obj,path,depth):
+        if depth>6:return
+        if isinstance(obj,dict):
+            for k,v in obj.items():
+                key=k if k in names else "_"
+                at=path+"."+key
+                if k in names and v is not None:
+                    print("Schema",at,type(v).__name__, "serial" if isinstance(v,str) and v in serials else "")
+                if isinstance(v,(list,dict)):shape(v,at,depth+1)
+        if isinstance(obj,list) and obj:shape(obj[0],path+"[]",depth+1)
+    if issued:shape(issued[0],"Issue",0)
+    if paid:shape(paid[0],"Payment",0)
     print("Sales data available:",bool(rows))
     for label,subset in [('Issue',issued),('Redemption',paid)]:
         keys={k for k,v in fields(subset) if v not in (None, '',[],{})}
