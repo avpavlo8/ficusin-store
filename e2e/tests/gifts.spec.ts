@@ -318,3 +318,119 @@ test("@desktop @phone владелец сверяет заблокированн
   ).toBeVisible();
   await expect(page.getByText(/Сверка № 00072/)).toBeVisible();
 });
+
+test("@desktop @phone покупатель выбирает подарок и проверяет черновик до отправки", async ({
+  page,
+}, info) => {
+  await mockApi(page, owner);
+  let enabled = false;
+  await page.route("**/api/v1/gifts/widget", (r) =>
+    r.fulfill({ json: { enabled } }),
+  );
+  await page.goto("/certificates");
+  await expect(
+    page.getByRole("heading", { name: "Подарочный сертификат", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Купить через СБИС", { exact: false }),
+  ).toHaveCount(0);
+  await page.getByLabel("Своя сумма, ₽").fill("2500");
+  await page.getByLabel("Кому", { exact: true }).fill("Ире");
+  await page.getByRole("button", { name: /Для печати/ }).click();
+  await page.getByLabel("Поздравление", { exact: true }).fill("С праздником!");
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+  await page.screenshot({
+    fullPage: true,
+    scale: "css",
+    path: info.outputPath("certificate.png"),
+  });
+  await page.getByRole("button", { name: /Заказать в чате/ }).click();
+  await expect(page.locator("#quick-chat textarea")).toHaveValue(
+    /2.500.*\n.*PDF.*\n.*Ире.*\n.*С праздником!/,
+  );
+  expect(page.url()).not.toContain("2500");
+  enabled = true;
+  await page.reload();
+  await expect(
+    page.getByRole("link", { name: /Купить через СБИС/ }),
+  ).toHaveAttribute("href", /^https:\/\/site\.saby\.ru\/booking\//);
+});
+
+test("@desktop @phone кассир выбирает чек на сумму резерва без ручного ввода", async ({
+  page,
+}) => {
+  await mockApi(page, owner);
+  await page.route("**/api/v1/admin/dashboard", (r) =>
+    r.fulfill({
+      json: {
+        user: { fullName: "Анна" },
+        role: "manager",
+        permissions: ["orders.edit"],
+        dashboard: {},
+      },
+    }),
+  );
+  const card = {
+    code: "123456789012",
+    saby: "0072",
+    face: 5000,
+    balance: 5000,
+    held: 3000,
+    mine: true,
+    claimed: true,
+    version: 3,
+    recipient: "Тест",
+    events: [],
+  };
+  const receipt = "1234567890123456/55";
+  await page.route("**/api/v1/admin/gifts?*", (r) =>
+    r.fulfill({ json: { items: [card] } }),
+  );
+  await page.route("**/api/v1/admin/gifts/payments", (r) =>
+    r.fulfill({
+      json: {
+        items: [
+          {
+            paymentOrder: "222",
+            receipt,
+            time: "12:07",
+            amount: 3000,
+            mixed: true,
+          },
+          {
+            paymentOrder: "223",
+            receipt: "1234567890123456/56",
+            time: "12:08",
+            amount: 5000,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/admin/gifts", (r) => {
+    const body = r.request().postDataJSON();
+    if (body.kind === "view") return r.fulfill({ json: card });
+    expect(body).toMatchObject({
+      kind: "receiptSpend",
+      code: card.code,
+      version: 3,
+      receipt,
+    });
+    return r.fulfill({
+      json: {
+        ...card,
+        mine: false,
+        claimed: false,
+        balance: 2000,
+        held: 0,
+        version: 4,
+      },
+    });
+  });
+  await page.goto("/admin?section=gifts");
+  await page.getByRole("button", { name: /№ 0072/ }).click();
+  await page.getByRole("button", { name: /Продажа № 222/ }).click();
+  await expect(page.getByText(/Продажа № 223/)).toHaveCount(0);
+  await page.getByRole("button", { name: /Сверил в СБИС/ }).click();
+  await expect(page.getByText("20 ₽ из 50 ₽", { exact: true })).toBeVisible();
+});

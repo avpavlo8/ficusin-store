@@ -183,7 +183,7 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 	in.Saby = strings.ToUpper(strings.TrimSpace(in.Saby))
 	var receipt, previous any
 	switch in.Kind {
-	case "issue", "reconcile", "spend", "restore", "refund":
+	case "issue", "receiptSpend", "reconcile", "spend", "restore", "refund":
 		if !fiscalID.MatchString(in.Receipt) {
 			return empty, invalid("Введите ФН (16 цифр) и ФД через / из чека Saby")
 		}
@@ -305,11 +305,24 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 			} else {
 				_, err = tx.Exec(ctx, "INSERT INTO gift_holds(code,amount,cashier) VALUES($1,$2,$3)", g.Code, amount, staff)
 			}
-		case "release", "spend":
+		case "release", "spend", "receiptSpend":
 			if g.Held == 0 || g.Claimed && !g.Mine && !owner || in.Kind == "release" && !g.Claimed && !owner {
 				return empty, invalid("Нет доступного резерва")
 			}
 			amount = g.Held
+			if in.Kind == "receiptSpend" {
+				ok := false
+				for _, p := range in.Evidence {
+					if p.PaymentOrder != "" && p.Receipt == in.Receipt && p.Amount == amount && g.Mine {
+						ok = true
+						break
+					}
+				}
+				if !ok {
+					return empty, invalid("Чек не соответствует резерву. Обновите список и проверьте продажу в Saby")
+				}
+				in.Kind = "spend"
+			}
 			if in.Kind == "spend" {
 				if !g.Claimed || g.Blocked || g.Balance < amount || (orderID != nil && (status != "ready" || total < amount)) {
 					return empty, invalid("Сначала начните расчёт")
@@ -432,9 +445,52 @@ func verifiedSettlement(in GiftRequest, original string) bool {
 		if s.Receipt == original && s.Number == in.Saby && s.PaymentOrder == "" {
 			issue = s
 		}
-		if s.Receipt == in.Receipt && s.PaymentOrder != "" {
+		if s.Receipt == in.Receipt && s.PaymentOrder != "" && !s.Mixed {
 			payment = s
 		}
 	}
 	return original != in.Receipt && issue.Time != "" && payment.Time > issue.Time && fiscalID.MatchString(original) && fiscalID.MatchString(in.Receipt)
+}
+
+// A fixed widget URL is shipped with the storefront. Only its visibility is configurable.
+func (s *Service) GiftWidget(ctx context.Context, enabled *bool) (bool, error) {
+	var on bool
+	if enabled == nil {
+		err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE key='gifts.widget' AND value='true')`).Scan(&on)
+		return on, err
+	}
+	err := s.pool.QueryRow(ctx, `INSERT INTO settings(key,value) VALUES ('gifts.widget',($1::boolean)::text) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now() RETURNING value='true'`, *enabled).Scan(&on)
+	return on, err
+}
+
+func (s *Service) UnlinkedPayments(ctx context.Context, sales []integration.GiftSale) ([]integration.GiftSale, error) {
+	out := []integration.GiftSale{}
+	receipts := []string{}
+	for _, sale := range sales {
+		if sale.PaymentOrder != "" {
+			receipts = append(receipts, sale.Receipt)
+		}
+	}
+	if len(receipts) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT receipt FROM gift_actions WHERE receipt=ANY($1::text[])`, receipts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var key string
+		if e := rows.Scan(&key); e != nil {
+			return nil, e
+		}
+		seen[key] = true
+	}
+	for _, sale := range sales {
+		if sale.PaymentOrder != "" && !seen[sale.Receipt] {
+			out = append(out, sale)
+		}
+	}
+	return out, rows.Err()
 }

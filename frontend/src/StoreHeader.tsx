@@ -366,6 +366,7 @@ function MobileMenu({
             <button type="button" onClick={() => onView("catalog")}>
               Каталог <span aria-hidden="true">→</span>
             </button>
+            <a href="/certificates">Подарочные сертификаты</a>
             <a href="/discounts">Растения со скидкой</a>
             <a href="/favorites">
               Избранное <small>{favorites}</small>
@@ -669,6 +670,9 @@ export function StoreHeader({
                 {resolvedCatalogMenuItems.map((item) => (
                   <HeaderMenuBranch item={item} onPick={categoryPick} key={item.id} />
                 ))}
+                <a href="/certificates">
+                  Подарочные сертификаты<span>→</span>
+                </a>
                 <a href="/discounts">
                   Растения со скидкой<span>→</span>
                 </a>

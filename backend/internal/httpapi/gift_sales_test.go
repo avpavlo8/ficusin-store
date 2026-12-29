@@ -16,3 +16,14 @@ func TestGiftSalesRole(t *testing.T) {
 		}
 	}
 }
+
+func TestGiftWidgetAccess(t *testing.T) {
+	for role, want := range map[string]int{admin.RoleAdministrator: 403, admin.RoleManager: 403, admin.RoleOwner: 400, "": 403} {
+		request := adminRequest("PUT", "/api/v1/admin/gifts/widget", "{}")
+		response := httptest.NewRecorder()
+		NewRouter(discardLogger(), adminDependencies(&adminRepositoryStub{}, role, "qa@example.invalid")).ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatal(role, response.Code, response.Body.String())
+		}
+	}
+}

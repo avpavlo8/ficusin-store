@@ -36,6 +36,7 @@ export default function ChatLauncher() {
   const [context, setContext] = useState<ChatContext | undefined>(() =>
     direct ? contextOf(new URL(window.location.href)) : undefined,
   );
+  const [draft, setDraft] = useState<{ text: string }>();
   const unread = useChatUnread();
   const trigger = useRef<HTMLElement | null>(null);
   const close = () => {
@@ -48,6 +49,21 @@ export default function ChatLauncher() {
     });
   };
   useEffect(() => {
+    const gift = (event: Event) => {
+      if (
+        !(event instanceof CustomEvent) ||
+        typeof event.detail !== "string" ||
+        !event.detail.trim()
+      )
+        return;
+      trigger.current = event.target instanceof HTMLElement ? event.target : null;
+      setDraft({ text: event.detail });
+      setContext(undefined);
+      setStarted(true);
+      setOpen(true);
+      event.preventDefault();
+    };
+    document.addEventListener("ficusin:gift-request", gift);
     const click = (event: MouseEvent) => {
       if (
         event.button !== 0 ||
@@ -88,6 +104,7 @@ export default function ChatLauncher() {
     window.addEventListener("resize", resize);
     return () => {
       document.removeEventListener("click", click);
+      document.removeEventListener("ficusin:gift-request", gift);
       window.visualViewport?.removeEventListener("resize", resize);
       window.visualViewport?.removeEventListener("scroll", resize);
       window.removeEventListener("resize", resize);
@@ -137,7 +154,7 @@ export default function ChatLauncher() {
             ) : null
           }
         >
-          <QuickChat open={open} context={context} onClose={close} />
+          <QuickChat draft={draft} open={open} context={context} onClose={close} />
         </Suspense>
       )}
     </>

@@ -17,6 +17,7 @@ import (
 // GiftSale is a suggestion for the operator. A sale is not evidence that the
 // certificate still has its original balance. Never include buyer data here.
 type GiftSale struct {
+	Mixed        bool   `json:"mixed,omitempty"`
 	PaymentOrder string `json:"paymentOrder,omitempty"`
 	Number       string `json:"number"`
 	Amount       int64  `json:"amount"`
@@ -114,7 +115,7 @@ func giftPaymentFromOrder(o map[string]any, day string) (GiftSale, bool) {
 	total, e := money.Parse(sabyValue(o["TotalPrice"]))
 	paid, e1 := money.Parse(sabyValue(p["PayCertificate"]))
 	sum, e2 := money.Parse(sabyValue(p["CertificateSum"]))
-	if e != nil || e1 != nil || e2 != nil || total < 100 || total != paid || total != sum {
+	if e != nil || e1 != nil || e2 != nil || paid <= 0 || total < paid || paid != sum {
 		return empty, false
 	}
 	receipt := sabyValue(p["KKTFiscalNumber"]) + "/" + sabyValue(p["FiscalNumber"])
@@ -127,5 +128,5 @@ func giftPaymentFromOrder(o map[string]any, day string) (GiftSale, bool) {
 	if e != nil {
 		return empty, false
 	}
-	return GiftSale{PaymentOrder: number, Amount: total, Receipt: receipt, Time: t.Format("15:04")}, true
+	return GiftSale{PaymentOrder: number, Mixed: total != paid, Amount: paid, Receipt: receipt, Time: t.Format("15:04")}, true
 }

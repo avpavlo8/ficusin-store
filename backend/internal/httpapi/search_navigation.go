@@ -82,7 +82,7 @@ func buildHomeLinks(ctx context.Context, repo sitemapCatalog, collections sitema
 			}
 		}
 	}
-	links = append(links, navigationLink{"/discounts", "Растения со скидкой"}, navigationLink{"/care", "Уход за растениями"}, navigationLink{"/contacts", "Контакты"}, navigationLink{"/delivery-and-returns", "Доставка и оплата"})
+	links = append(links, navigationLink{"/certificates", "Подарочные сертификаты"}, navigationLink{"/discounts", "Растения со скидкой"}, navigationLink{"/care", "Уход за растениями"}, navigationLink{"/contacts", "Контакты"}, navigationLink{"/delivery-and-returns", "Доставка и оплата"})
 	return links
 }
 

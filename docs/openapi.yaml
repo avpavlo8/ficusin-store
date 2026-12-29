@@ -2245,6 +2245,64 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
         default: { $ref: '#/components/responses/ValidationError' }
+  /gifts/widget:
+    get:
+      operationId: giftWidgetStatus
+      x-source: backend/internal/httpapi/gifts.go#widget
+      tags: [Commerce]
+      security: []
+      responses:
+        "200": {description: Public enabled flag for the fixed Saby checkout URL}
+  /admin/gifts/widget:
+    put:
+      operationId: configureGiftWidget
+      x-source: backend/internal/httpapi/gifts.go#configureWidget
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [orders.edit]
+      description: Owner only. Publish the checkout link after verification in Saby.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        "200": {description: Updated enabled flag}
+        "400": {description: Missing flag}
+        "403": {description: Owner required}
+  /admin/gifts/payments:
+    get:
+      operationId: giftPaymentsToday
+      x-source: backend/internal/httpapi/gifts.go#payments
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [orders.edit]
+      description: Unlinked settlement receipts today. No certificate identifiers. Verify the sale before using receiptSpend.
+      responses:
+        "200":
+          description: Amount covers only the part paid by certificate.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        paymentOrder: {type: string}
+                        time: {type: string}
+                        amount: {type: integer}
+                        mixed: {type: boolean}
+                        receipt: {type: string}
+        "403": {description: Insufficient permissions}
+        "429": {description: Rate limit}
+        "503": {description: Saby not available}
   /admin/gifts/sales:
     get:
       operationId: readGiftSales
@@ -2310,7 +2368,7 @@ paths:
               additionalProperties: false
               required: [kind]
               properties:
-                kind: {type: string, enum: [issue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin, reconcile]}
+                kind: {type: string, enum: [issue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin, reconcile, receiptSpend]}
                 code: {type: string}
                 pin: {type: string, writeOnly: true}
                 version: {type: integer}

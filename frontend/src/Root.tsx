@@ -4,6 +4,7 @@ import ProductPage from "./ProductPage";
 import NotFoundPage from "./NotFoundPage";
 import { StoreFooter } from "./StoreFooter";
 
+const CertificatesPage = lazy(() => import("./CertificatesPage"));
 const DiscountPlantsPage = lazy(() => import("./DiscountPlantsPage"));
 const CareArticlePage = lazy(() => import("./care/CareArticlePage"));
 const ChatLauncher = lazy(() => import("./ChatLauncher"));
@@ -74,6 +75,7 @@ export default function Root() {
   const query = new URLSearchParams(window.location.search);
   const paymentReturn = path === "/" ? query.get("paid")?.trim() : null;
   if (paymentReturn) return withFooter(<PaymentResultPage orderNumber={paymentReturn} />);
+  if (path === "/certificates") return withFooter(<CertificatesPage />);
   if (path === "/discounts") return withFooter(<DiscountPlantsPage />);
   if (path === "/care") return withFooter(<CareArticlePage />);
   if (path.startsWith("/care/"))

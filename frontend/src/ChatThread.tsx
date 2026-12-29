@@ -83,11 +83,13 @@ const day = (date: string) =>
 export default function ChatThread({
   threadId,
   context,
+  draft,
   onUpdate,
   visible = true,
 }: {
   threadId?: number;
   context?: ChatContext;
+  draft?: { text: string };
   onUpdate?: () => void;
   visible?: boolean;
 }) {
@@ -101,6 +103,20 @@ export default function ChatThread({
   const [preparing, setPreparing] = useState(false);
   const [older, setOlder] = useState(false);
   const [text, setText] = useState("");
+  const lastGift = useRef("");
+  useEffect(() => {
+    if (!draft) return;
+    const timer = window.setTimeout(() => {
+      const before = lastGift.current;
+      setText((current) =>
+        current && current !== before && current !== draft.text
+          ? current + "\n" + draft.text
+          : draft.text,
+      );
+      lastGift.current = draft.text;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [draft]);
   const [attachment, setAttachment] = useState<PreparedAttachment | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);

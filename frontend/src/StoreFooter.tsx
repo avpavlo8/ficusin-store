@@ -124,6 +124,7 @@ export function StoreFooter({ compact = false }: { compact?: boolean }) {
           </div>
         </div>
         <address className="store-footer-address">
+          <a href="/certificates">Подарочные сертификаты</a>
           <a href="mailto:info@ficusin.ru">info@ficusin.ru</a>
           <a href="/contacts">Рязань, Новосёлов, 40А</a>
         </address>
