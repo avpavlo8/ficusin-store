@@ -3,7 +3,7 @@ import { api } from "./adminShared";
 import { formatMoney, toKopecks } from "./lib/money";
 import GiftArtwork from "./GiftArtwork";
 import "./styles/gifts.css";
-import { GiftReceipts, GiftWidgetSettings } from "./GiftDesk";
+import { GiftReceipts, GiftWidgetSettings, type GiftSale as Sale } from "./GiftDesk";
 
 const labels: Record<string, string> = {
   issue: "Выпуск",
@@ -44,7 +44,7 @@ type Card = {
   greeting: string;
   events: EventRow[];
 };
-type Sale = { number: string; time: string; amount: number; receipt: string };
+
 type Sales = {
   payments?: (Sale & { paymentOrder: string })[];
   items: Sale[];
@@ -83,6 +83,7 @@ export default function AdminGifts({ role }: { role: string }) {
     [greeting, setGreeting] = useState("");
   const [restore, setRestore] = useState("");
   const [sales, setSales] = useState<Sales>();
+  const [fromSaby, setFromSaby] = useState(false);
   const [matched, setMatched] = useState("");
   const [verified, setVerified] = useState(false);
   const [ack, setAck] = useState(false);
@@ -100,7 +101,18 @@ export default function AdminGifts({ role }: { role: string }) {
       active = false;
     };
   }, []);
+  function fromSale(sale: Sale) {
+    setAmount(String(sale.amount / 100));
+    setSaby(sale.number);
+    setReceipt(sale.receipt);
+    setAck(false);
+    setSales(undefined);
+    setError("");
+    setFromSaby(true);
+    setIssue(true);
+  }
   function reset() {
+    setFromSaby(false);
     setError("");
     select(undefined);
     setIssue(false);
@@ -169,7 +181,7 @@ export default function AdminGifts({ role }: { role: string }) {
       const result = await api<Card>(path, {
         method: "POST",
         body: JSON.stringify({
-          kind,
+          kind: kind === "issue" && fromSaby ? "sabyIssue" : kind,
           code: g?.code,
           version: g?.version,
           amount: settlement
@@ -223,6 +235,7 @@ export default function AdminGifts({ role }: { role: string }) {
         ФН/ФД из чека Saby
         <input
           placeholder="16 цифр ФН / номер ФД"
+          readOnly={fromSaby}
           value={receipt}
           onChange={(e) => {
             setAck(false);
@@ -249,6 +262,7 @@ export default function AdminGifts({ role }: { role: string }) {
         step=".01"
         min={issue ? 1 : 0.01}
         max={issue ? 1000000 : (c?.balance ?? 0) / 100}
+        readOnly={fromSaby}
         value={amount}
         onChange={(e) => {
           setAck(false);
@@ -288,11 +302,18 @@ export default function AdminGifts({ role }: { role: string }) {
         {issue ? (
           <div className="gift-layout">
             <div className="gift-stack">
-              <p>
-                Проведите в Saby отдельную продажу нового многоразового сертификата на предъявителя.
-                Один сертификат на чек. На сайте внесите данные после оплаты. Повторно деньги не
-                принимайте.
-              </p>
+              {fromSaby ? (
+                <p>
+                  Сертификат № {saby} уже продан. Сверьте в СБИС, что остаток равен номиналу. Не
+                  принимайте оплату повторно.
+                </p>
+              ) : (
+                <p>
+                  Проведите в Saby отдельную продажу нового многоразового сертификата на
+                  предъявителя. Один сертификат на чек. На сайте внесите данные после оплаты.
+                  Повторно деньги не принимайте.
+                </p>
+              )}
               <button onClick={() => run("sales")}>
                 {sales ? "Обновить продажи Saby" : "Выбрать продажу из Saby за сегодня"}
               </button>
@@ -308,14 +329,7 @@ export default function AdminGifts({ role }: { role: string }) {
                         key={sale.receipt}
                         className="gift-row"
                         disabled={!!linked}
-                        onClick={() => {
-                          setAmount(String(sale.amount / 100));
-                          setSaby(sale.number);
-                          setReceipt(sale.receipt);
-                          setAck(false);
-                          setSales(undefined);
-                          setError("");
-                        }}
+                        onClick={() => fromSale(sale)}
                       >
                         <b>
                           {sale.time} · № {sale.number} · {rub(sale.amount)}
@@ -342,6 +356,7 @@ export default function AdminGifts({ role }: { role: string }) {
                 <input
                   maxLength={64}
                   placeholder="Как в Saby, с нулями в начале"
+                  readOnly={fromSaby}
                   value={saby}
                   onChange={(e) => {
                     setAck(false);
@@ -620,9 +635,9 @@ export default function AdminGifts({ role }: { role: string }) {
               />
               <button>Найти</button>
             </form>
-            <GiftReceipts />
+            <GiftReceipts onIssue={role === "manager" ? undefined : fromSale} />
             {owner && <GiftWidgetSettings />}
-            {items.length === 0 && <p>Сертификатов не найдено</p>}
+            {items.length === 0 && <p>На сайте нет подходящих бланков</p>}
             {items.map((i) => (
               <button className="gift-row" key={i.code} onClick={() => run("view", i)}>
                 <b>

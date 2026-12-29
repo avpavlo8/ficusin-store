@@ -2281,7 +2281,7 @@ paths:
       tags: [Administration]
       security: [{Session: []}]
       x-permissions: [orders.edit]
-      description: Unlinked settlement receipts today. No certificate identifiers. Verify the sale before using receiptSpend.
+      description: Unlinked settlement receipts today without redeemed numbers. Owners and administrators also receive same-day issue receipts and links. Verify the sale before using receiptSpend.
       responses:
         "200":
           description: Amount covers only the part paid by certificate.
@@ -2290,6 +2290,19 @@ paths:
               schema:
                 type: object
                 properties:
+                  issues:
+                    type: array
+                    description: Original sales, not balances. sabyIssue rechecks number, amount and receipt against current Saby sales.
+                    items:
+                      type: object
+                      properties:
+                        number: {type: string}
+                        amount: {type: integer}
+                        time: {type: string}
+                        receipt: {type: string}
+                  links:
+                    type: object
+                    additionalProperties: {type: string}
                   items:
                     type: array
                     items:
@@ -2368,7 +2381,7 @@ paths:
               additionalProperties: false
               required: [kind]
               properties:
-                kind: {type: string, enum: [issue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin, reconcile, receiptSpend]}
+                kind: {type: string, enum: [issue, sabyIssue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin, reconcile, receiptSpend]}
                 code: {type: string}
                 pin: {type: string, writeOnly: true}
                 version: {type: integer}
@@ -2381,6 +2394,8 @@ paths:
       responses:
         "200": {description: Card and history in kopecks. The printed number is saby. The code is the internal key and legacy alias. PIN returned on issue or repin or verified reprint.}
         "400": {description: Invalid action or stale version}
+        "409": {description: Saby sale no longer matches the selected issue receipt}
+        "503": {description: Saby unavailable for receipt verification}
         "403": {description: Insufficient permissions}
   /gifts/check:
     post:

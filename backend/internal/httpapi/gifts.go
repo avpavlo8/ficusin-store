@@ -56,11 +56,11 @@ func (h giftHandlers) action(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, errorResponse{Error: "Проверьте данные"})
 		return
 	}
-	if body.Kind == "issue" && a.Role != admin.RoleOwner && a.Role != admin.RoleAdministrator {
+	if (body.Kind == "issue" || body.Kind == "sabyIssue") && a.Role != admin.RoleOwner && a.Role != admin.RoleAdministrator {
 		writeJSON(w, 403, errorResponse{Error: "Выпуск доступен администратору и владельцу"})
 		return
 	}
-	if body.Kind == "reconcile" || body.Kind == "receiptSpend" {
+	if body.Kind == "reconcile" || body.Kind == "receiptSpend" || body.Kind == "sabyIssue" {
 		if (body.Kind == "reconcile" && a.Role != admin.RoleOwner) || h.reader == nil {
 			writeJSON(w, 403, errorResponse{Error: "Сверка доступна владельцу при подключённом Saby"})
 			return
@@ -71,6 +71,13 @@ func (h giftHandlers) action(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSON(w, 503, errorResponse{Error: "Не удалось проверить чеки Saby"})
 			return
+		}
+		if body.Kind == "sabyIssue" {
+			if !matchesGiftIssue(body, evidence) {
+				writeJSON(w, 409, errorResponse{Error: "Продажа не подтверждена СБИС. Обновите журнал и сверьте чек."})
+				return
+			}
+			body.Kind = "issue"
 		}
 		body.Evidence = evidence
 	}
@@ -154,9 +161,19 @@ func (h giftHandlers) configureWidget(w http.ResponseWriter, r *http.Request) {
 	h.result(w, map[string]bool{"enabled": enabled}, err)
 }
 
+func matchesGiftIssue(body order.GiftRequest, sales []integration.GiftSale) bool {
+	for _, sale := range sales {
+		if sale.PaymentOrder == "" && sale.Number != "" && sale.Number == body.Saby && sale.Receipt == body.Receipt && sale.Amount == body.Amount {
+			return true
+		}
+	}
+	return false
+}
+
 func (h giftHandlers) payments(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if _, _, ok := h.authorize(w, r, admin.PermissionOrdersEdit); !ok {
+	_, actor, ok := h.authorize(w, r, admin.PermissionOrdersEdit)
+	if !ok {
 		return
 	}
 	if h.reader != nil {
@@ -165,7 +182,23 @@ func (h giftHandlers) payments(w http.ResponseWriter, r *http.Request) {
 		sales, err := h.reader.GiftSales(ctx, time.Now())
 		if err == nil {
 			items, e := h.service.UnlinkedPayments(ctx, sales)
-			h.result(w, map[string]any{"items": items}, e)
+			out := map[string]any{"items": items}
+			if e == nil && (actor.Role == admin.RoleOwner || actor.Role == admin.RoleAdministrator) {
+				issues := []integration.GiftSale{}
+				for _, sale := range sales {
+					if sale.PaymentOrder == "" {
+						issues = append(issues, sale)
+					}
+				}
+				links, err := h.service.GiftSaleLinks(ctx, issues)
+				if err != nil {
+					h.result(w, nil, err)
+					return
+				}
+				out["issues"] = issues
+				out["links"] = links
+			}
+			h.result(w, out, e)
 			return
 		}
 	}

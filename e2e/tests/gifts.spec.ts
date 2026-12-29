@@ -195,6 +195,55 @@ test("@desktop @phone выбор продажи Saby сохраняет нули
   await page.route("**/api/v1/admin/gifts?*", (r) =>
     r.fulfill({ json: { items: [] } }),
   );
+  await page.route("**/api/v1/admin/gifts/payments", (r) =>
+    r.fulfill({
+      json: {
+        items: [],
+        issues: [
+          {
+            number: "001",
+            amount: 4000,
+            receipt: "1234567890123456/123",
+            time: "13:12",
+          },
+          {
+            number: "002",
+            amount: 40050,
+            receipt: "1234567890123456/124",
+            time: "13:20",
+          },
+        ],
+        links: { "1234567890123456/123": "001" },
+      },
+    }),
+  );
+  await page.goto("/admin?section=gifts");
+  await expect(
+    page.getByRole("button", { name: /Бланк уже создан/ }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: /Оформить по чеку СБИС/ }).click();
+  await expect(page.getByLabel("Номер проданного")).toHaveValue("002");
+  await expect(page.getByLabel("Номер проданного")).not.toBeEditable();
+  await expect(page.getByLabel("Номинал в рублях")).not.toBeEditable();
+  await expect(page.getByLabel("ФН/ФД из чека")).not.toBeEditable();
+  await page.getByLabel("Сверил сумму").check();
+  page.once("dialog", (dialog) => dialog.accept());
+  let sent;
+  await page.route("**/api/v1/admin/gifts", (r) => {
+    sent = r.request().postDataJSON();
+    return r.fulfill({
+      status: 409,
+      json: { error: "Продажа не подтверждена СБИС" },
+    });
+  });
+  await page.getByRole("button", { name: /Выпустить на/ }).click();
+  await expect(page.getByText("Продажа не подтверждена СБИС")).toBeVisible();
+  expect(sent).toMatchObject({
+    kind: "sabyIssue",
+    saby: "002",
+    amount: 40050,
+    receipt: "1234567890123456/124",
+  });
   await page.route("**/api/v1/admin/gifts/sales", (r) =>
     r.fulfill({
       json: {
