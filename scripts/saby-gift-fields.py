@@ -64,7 +64,9 @@ def summarize(rows):
                 if isinstance(v,(list,dict)):shape(v,at,depth+1)
         if isinstance(obj,list) and obj:shape(obj[0],path+"[]",depth+1)
     if issued:shape(issued[0],"Issue",0)
-    if paid:shape(paid[0],"Payment",0)
+    for o in paid:
+        p=o['Payments'][0]
+        print("Redemption mapping",len(o["Payments"])==1,nonzero(p.get("FiscalNumber")),o["TotalPrice"]==p.get("CertificateSum"),o["TotalPrice"]==p.get("PayCertificate"),nonzero(o.get("Number")),str(p["CarriedWTZ"])[:10]==str(o["ClosedWTZ"])[:10],p.get("Nonfiscal")==False,o.get("Return")==False)
     for sale in issued[:1]:
         pay=sale['Payments'][0]
         line=sale['SaleNomenclatures'][0]
