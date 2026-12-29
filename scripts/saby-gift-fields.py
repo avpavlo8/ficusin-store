@@ -65,6 +65,14 @@ def summarize(rows):
         if isinstance(obj,list) and obj:shape(obj[0],path+"[]",depth+1)
     if issued:shape(issued[0],"Issue",0)
     if paid:shape(paid[0],"Payment",0)
+    for sale in issued[:1]:
+        pay=sale['Payments'][0]
+        line=sale['SaleNomenclatures'][0]
+        print("Mapping", "single",len(sale['Payments'])==len(sale['SaleNomenclatures'])==1,
+              "serial format",line["SerialNumber"].isdigit() and line["SerialNumber"].startswith("0"),
+              "price",sale.get("TotalPrice")==line.get("TotalPrice") and line.get("Quantity")==1,
+              "timestamp",str(pay["CarriedWTZ"])[:10]==str(sale["ClosedWTZ"])[:10],
+              "fiscal storage candidate",[key for key in ["KKTNumber","KKTFiscalNumber"] if len(pay[key])==16 and pay[key].isdigit() and not pay[key].startswith("00")])
     print("Sales data available:",bool(rows))
     for label,subset in [('Issue',issued),('Redemption',paid)]:
         keys={k for k,v in fields(subset) if v not in (None, '',[],{})}
