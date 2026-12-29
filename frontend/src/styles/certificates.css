@@ -158,3 +158,11 @@
     font-size: 14px;
   }
 }
+
+/* The order button opens the same chat. Keep the floating control off the form. */
+body:has(.certificate-page) .chat-launcher {
+  display: none;
+}
+.certificate-page form :is(button, input, textarea) {
+  scroll-margin-block: 100px;
+}

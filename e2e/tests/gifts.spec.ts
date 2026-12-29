@@ -339,6 +339,7 @@ test("@desktop @phone покупатель выбирает подарок и п
   await page.getByRole("button", { name: /Для печати/ }).click();
   await page.getByLabel("Поздравление", { exact: true }).fill("С праздником!");
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".chat-launcher")).toBeHidden();
   await page.screenshot({
     fullPage: true,
     scale: "css",
