@@ -35,10 +35,31 @@ def summarize(rows):
             paid.append(row)
         if any(isinstance(v,str) and 'подарочный сертификат' in v.lower() for _,v in pairs):
             issued.append(row)
+    serials=set()
+    def collect_serials(v):
+        if isinstance(v,list):
+            for item in v: collect_serials(item)
+        elif isinstance(v,dict):
+            for k,item in v.items():
+                if k.lower() in ('number','fullnumber','serialnumber','serialnumbers'):collect_serials(item)
+        elif isinstance(v,str) and v.isdigit() and 1<=len(v)<=20:
+            serials.add(v)
+    for k,v in fields(issued):
+        if k in ('serialnumber','serialnumbers','fullnumber'): collect_serials(v)
+    def matches(v):
+        if isinstance(v,list):return any(matches(x) for x in v)
+        if isinstance(v,dict):return any(matches(x) for x in v.values())
+        return isinstance(v,str) and v in serials
+    print("Usable numeric serial included in issued positions:",bool(serials))
+    print("Issued serial found as a complete field in redeemed sale:", matches(paid))
     print("Sales data available:",bool(rows))
     for label,subset in [('Issue',issued),('Redemption',paid)]:
         keys={k for k,v in fields(subset) if v not in (None, '',[],{})}
         print(label,"found:",bool(subset))
+        for field in ("CheckNumber","FiscalNumber","KKTFiscalNumber","KKTNumber"):
+            vals=[str(v) for k,v in fields(subset) if k==field.lower() and v]
+            print(label,field,"format candidates",{"storage":any(v.isdigit() and len(v)==16 for v in vals),"document":any(v.isdigit() and len(v)<=10 for v in vals)})
+        print(label,"additional receipt identifiers:",[field for field in ("DriveNumber","FP","DocumentNumber","StorageNumber","KKTSerialNumber","FNSerialNumber","FiscalMemoryNumber","FiscalDocument","FiscalDrive","CashboxNumber","DocumentFiscalNumber") if field.lower() in keys])
         print(label,"present:",[k for k in allowed if k.lower() in keys])
         print(label,"other certificate fields:",any(('certif' in k or 'gift' in k or 'сертификат' in k) and k not in {f.lower() for f in allowed} for k in keys))
         print(label,"other serial fields:",any('serial' in k and k not in {f.lower() for f in allowed} for k in keys))
