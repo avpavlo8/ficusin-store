@@ -82,6 +82,28 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 			t.Fatal("unexpected success", in.Kind)
 		}
 	}
+	t.Run("blocked card recovery", func(t *testing.T) {
+		orig := req
+		orig.Saby = "00072"
+		orig.Receipt = receipt + "81"
+		test := action(orig)
+		defer pool.Exec(ctx, "DELETE FROM gift_cards WHERE code=$1", test.Code)
+		defer pool.Exec(ctx, "DELETE FROM gift_actions WHERE code=$1", test.Code)
+		fix := GiftRequest{Kind: "reconcile", GiftKey: GiftKey{Code: test.Code}, Version: test.Version, Saby: "0072", Receipt: receipt + "82", Amount: orig.Amount}
+		reject(fix)
+		locked := action(GiftRequest{Kind: "block", GiftKey: fix.GiftKey, Version: test.Version})
+		fix.Version = locked.Version
+		reject(fix)
+		fix.Evidence = []integration.GiftSale{{Number: fix.Saby, Time: "10:01", Receipt: orig.Receipt, Amount: orig.Amount}, {PaymentOrder: "test", Time: "10:02", Receipt: fix.Receipt, Amount: orig.Amount}}
+		if _, e := svc.GiftAction(ctx, staff, false, fix); e == nil {
+			t.Fatal("owner required")
+		}
+		fixed := action(fix)
+		if !fixed.Blocked || fixed.Balance != 0 || fixed.Saby != fix.Saby || fixed.Events[0].Previous != orig.Saby || fixed.Events[0].Kind != "spend" {
+			t.Fatal("reconciliation mismatch")
+		}
+		reject(fix)
+	})
 	gift := action(req)
 	issuedCode = gift.Code
 	links, e := svc.GiftSaleLinks(ctx, []integration.GiftSale{{Number: "0001", Receipt: req.Receipt}, {Number: number, Receipt: receipt + "2"}})

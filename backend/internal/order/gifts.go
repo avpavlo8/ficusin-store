@@ -33,6 +33,7 @@ type GiftMessage struct {
 	Greeting  string `json:"greeting"`
 }
 type GiftRequest struct {
+	Evidence []integration.GiftSale `json:"-"`
 	GiftKey
 	GiftMessage
 	Kind    string `json:"kind"`
@@ -57,12 +58,13 @@ type Gift struct {
 	Events  []GiftEvent `json:"events,omitempty"`
 }
 type GiftEvent struct {
-	Kind    string    `json:"kind"`
-	Amount  int64     `json:"amount"`
-	Receipt string    `json:"receipt"`
-	Actor   string    `json:"actor"`
-	Order   string    `json:"order"`
-	At      time.Time `json:"at"`
+	Previous string    `json:"previous,omitempty"`
+	Kind     string    `json:"kind"`
+	Amount   int64     `json:"amount"`
+	Receipt  string    `json:"receipt"`
+	Actor    string    `json:"actor"`
+	Order    string    `json:"order"`
+	At       time.Time `json:"at"`
 }
 
 var giftNumber = regexp.MustCompile("^[0-9]{12}$")
@@ -179,9 +181,9 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 	}
 	defer tx.Rollback(ctx)
 	in.Saby = strings.ToUpper(strings.TrimSpace(in.Saby))
-	var receipt any
+	var receipt, previous any
 	switch in.Kind {
-	case "issue", "spend", "restore", "refund":
+	case "issue", "reconcile", "spend", "restore", "refund":
 		if !fiscalID.MatchString(in.Receipt) {
 			return empty, invalid("Введите ФН (16 цифр) и ФД через / из чека Saby")
 		}
@@ -255,6 +257,31 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 		}
 		amount = 0
 		switch in.Kind {
+		case "reconcile":
+			if !owner || !g.Blocked || g.Held != 0 || g.Balance != g.Face || in.Amount != g.Face || !sabyNumber.MatchString(in.Saby) || g.Saby == in.Saby || strings.TrimLeft(in.Saby, "0") != strings.TrimLeft(g.Saby, "0") {
+				return empty, invalid("Проверьте блокировку, номер, сумму и отсутствие резервов")
+			}
+			var original string
+			if err = tx.QueryRow(ctx, `SELECT receipt FROM gift_actions WHERE code=$1 AND kind='issue' AND amount=$2`, g.Code, g.Face).Scan(&original); err != nil {
+				return empty, err
+			}
+			if !verifiedSettlement(in, original) {
+				return empty, invalid("Не удалось сверить оба чека Saby. Обновите данные")
+			}
+			if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(720013,1)"); err != nil {
+				return empty, err
+			}
+			tag, e := tx.Exec(ctx, `UPDATE gift_cards SET saby_number=$2 WHERE code=$1 AND NOT EXISTS (SELECT 1 FROM gift_cards WHERE code=$2 OR saby_number=$2) AND NOT EXISTS (SELECT 1 FROM gift_actions WHERE code=$1 AND kind NOT IN ('issue','block'))`, g.Code, in.Saby)
+			if e != nil {
+				return empty, e
+			}
+			if tag.RowsAffected() != 1 {
+				return empty, invalid("Номер занят или есть другие операции")
+			}
+			previous = g.Saby
+			amount = g.Balance
+			g.Balance = 0
+			in.Kind = "spend"
 		case "reprint":
 			if g.Blocked || g.Balance == 0 || g.Claimed || !giftPin.MatchString(in.Pin) || subtle.ConstantTimeCompare(oldHash, giftDigest(in.GiftKey)) != 1 {
 				return empty, invalid("Проверьте PIN и статус сертификата")
@@ -341,7 +368,7 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 		}
 	}
 	if in.Kind != "view" {
-		tag, e := tx.Exec(ctx, `INSERT INTO gift_actions(code,kind,amount,actor,receipt,order_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(receipt) DO NOTHING`, in.Code, in.Kind, amount, staff, receipt, orderID)
+		tag, e := tx.Exec(ctx, `INSERT INTO gift_actions(code,kind,amount,actor,receipt,order_id,previous_saby_number) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(receipt) DO NOTHING`, in.Code, in.Kind, amount, staff, receipt, orderID, previous)
 		if e != nil {
 			return empty, e
 		}
@@ -357,7 +384,7 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 		return empty, e
 	}
 	g.Pin = pin
-	rows, e := tx.Query(ctx, `SELECT a.kind,a.amount,coalesce(a.receipt,''),coalesce(c.full_name,'Сайт'),coalesce(o.order_number,''),a.created_at FROM gift_actions a LEFT JOIN customers c ON c.id=a.actor LEFT JOIN orders o ON o.id=a.order_id WHERE a.code=$1 ORDER BY a.id DESC LIMIT 100`, g.Code)
+	rows, e := tx.Query(ctx, `SELECT coalesce(a.previous_saby_number,''),a.kind,a.amount,coalesce(a.receipt,''),coalesce(c.full_name,'Сайт'),coalesce(o.order_number,''),a.created_at FROM gift_actions a LEFT JOIN customers c ON c.id=a.actor LEFT JOIN orders o ON o.id=a.order_id WHERE a.code=$1 ORDER BY a.id DESC LIMIT 100`, g.Code)
 	if e != nil {
 		return empty, e
 	}
@@ -392,4 +419,22 @@ func (s *Service) GiftSaleLinks(ctx context.Context, sales []integration.GiftSal
 		links[receipt] = number
 	}
 	return links, rows.Err()
+}
+
+// Evidence is injected by the server, never decoded from the request.
+// Receipt identity and chronology are required in addition to owner review.
+func verifiedSettlement(in GiftRequest, original string) bool {
+	var issue, payment integration.GiftSale
+	for _, s := range in.Evidence {
+		if s.Amount != in.Amount {
+			continue
+		}
+		if s.Receipt == original && s.Number == in.Saby && s.PaymentOrder == "" {
+			issue = s
+		}
+		if s.Receipt == in.Receipt && s.PaymentOrder != "" {
+			payment = s
+		}
+	}
+	return original != in.Receipt && issue.Time != "" && payment.Time > issue.Time && fiscalID.MatchString(original) && fiscalID.MatchString(in.Receipt)
 }

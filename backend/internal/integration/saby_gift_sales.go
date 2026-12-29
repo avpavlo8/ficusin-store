@@ -17,10 +17,11 @@ import (
 // GiftSale is a suggestion for the operator. A sale is not evidence that the
 // certificate still has its original balance. Never include buyer data here.
 type GiftSale struct {
-	Number  string `json:"number"`
-	Amount  int64  `json:"amount"`
-	Time    string `json:"time"`
-	Receipt string `json:"receipt"`
+	PaymentOrder string `json:"paymentOrder,omitempty"`
+	Number       string `json:"number"`
+	Amount       int64  `json:"amount"`
+	Time         string `json:"time"`
+	Receipt      string `json:"receipt"`
 }
 
 var giftSaleSerial = regexp.MustCompile(`^([0-9]{1,3}|[A-Z0-9_-]{4,64})$`)
@@ -41,7 +42,11 @@ func (client *SabyClient) GiftSales(ctx context.Context, now time.Time) ([]GiftS
 		}
 		orders := sabyObjectList(sabyFirst(response, "orders", "sales", "result", "data"))
 		for _, o := range orders {
-			if sale, ok := giftSaleFromOrder(o, day); ok && !seen[sale.Receipt] {
+			sale, ok := giftSaleFromOrder(o, day)
+			if !ok {
+				sale, ok = giftPaymentFromOrder(o, day)
+			}
+			if ok && !seen[sale.Receipt] {
 				data = append(data, sale)
 				seen[sale.Receipt] = true
 			}
@@ -92,4 +97,35 @@ func giftSaleFromOrder(o map[string]any, day string) (GiftSale, bool) {
 		return empty, false
 	}
 	return GiftSale{Number: number, Time: when.Format("15:04"), Amount: amount, Receipt: receipt}, true
+}
+
+// No certificate identifier is supplied on a redemption. The owner must
+// independently identify the sale from the card history in Saby.
+func giftPaymentFromOrder(o map[string]any, day string) (GiftSale, bool) {
+	var empty GiftSale
+	payments := sabyObjectList(o["Payments"])
+	if len(payments) != 1 || sabyTrue(o, "Deleted", "Return", "IsReturn") || o["Return"] != false {
+		return empty, false
+	}
+	p := payments[0]
+	if p["Nonfiscal"] != false || sabyTrue(p, "Return", "IsReturn") {
+		return empty, false
+	}
+	total, e := money.Parse(sabyValue(o["TotalPrice"]))
+	paid, e1 := money.Parse(sabyValue(p["PayCertificate"]))
+	sum, e2 := money.Parse(sabyValue(p["CertificateSum"]))
+	if e != nil || e1 != nil || e2 != nil || total < 100 || total != paid || total != sum {
+		return empty, false
+	}
+	receipt := sabyValue(p["KKTFiscalNumber"]) + "/" + sabyValue(p["FiscalNumber"])
+	stamp := sabyValue(o["ClosedWTZ"])
+	number := sabyValue(o["Number"])
+	if !giftSaleFiscal.MatchString(receipt) || len(stamp) < 16 || !strings.HasPrefix(stamp, day) || !strings.HasPrefix(sabyValue(p["CarriedWTZ"]), day) || number == "" {
+		return empty, false
+	}
+	t, e := time.Parse("2006-01-02 15:04", strings.Replace(stamp[:16], "T", " ", 1))
+	if e != nil {
+		return empty, false
+	}
+	return GiftSale{PaymentOrder: number, Amount: total, Receipt: receipt, Time: t.Format("15:04")}, true
 }

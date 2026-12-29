@@ -2261,6 +2261,16 @@ paths:
               schema:
                 type: object
                 properties:
+                  payments:
+                    type: array
+                    description: Owner only. Fully certificate-paid receipts without a certificate identifier. Verify paymentOrder in Saby history before reconcile.
+                    items:
+                      type: object
+                      properties:
+                        paymentOrder: {type: string}
+                        time: {type: string}
+                        amount: {type: integer}
+                        receipt: {type: string}
                   links: {type: object, additionalProperties: {type: string}}
                   items:
                     type: array
@@ -2300,12 +2310,12 @@ paths:
               additionalProperties: false
               required: [kind]
               properties:
-                kind: {type: string, enum: [issue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin]}
+                kind: {type: string, enum: [issue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin, reconcile]}
                 code: {type: string}
                 pin: {type: string, writeOnly: true}
                 version: {type: integer}
                 saby: {type: string, description: "Saby certificate identifier as printed, including leading zeroes such as 001."}
-                receipt: {type: string, description: Unique FN/FD from the Saby receipt}
+                receipt: {type: string, description: Unique FN/FD from the Saby receipt. For owner reconcile use the verified full payment receipt for a blocked untouched card with a leading zero mismatch.}
                 amount: {type: integer, description: Kopecks}
                 recipient: {type: string, maxLength: 40}
                 sender: {type: string, maxLength: 40}

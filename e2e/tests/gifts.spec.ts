@@ -233,3 +233,88 @@ test("@desktop @phone выбор продажи Saby сохраняет нули
   ).toBeDisabled();
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
 });
+
+test("@desktop @phone владелец сверяет заблокированный сертификат по двум чекам", async ({
+  page,
+}) => {
+  await mockApi(page, owner);
+  await page.route("**/api/v1/admin/dashboard", (r) =>
+    r.fulfill({
+      json: {
+        user: { fullName: "Анна" },
+        role: "owner",
+        permissions: ["orders.edit"],
+        dashboard: {},
+      },
+    }),
+  );
+  const receipt = "1234567890123456/55",
+    paid = "1234567890123456/56";
+  const card = {
+    code: "123456789012",
+    saby: "00072",
+    face: 5000,
+    balance: 5000,
+    blocked: true,
+    held: 0,
+    version: 2,
+    recipient: "Тест",
+    events: [
+      { kind: "issue", receipt, amount: 5000, at: "2026-01-02T09:00:00Z" },
+    ],
+  };
+  await page.route("**/api/v1/admin/gifts?*", (r) =>
+    r.fulfill({ json: { items: [card] } }),
+  );
+  await page.route("**/api/v1/admin/gifts/sales", (r) =>
+    r.fulfill({
+      json: {
+        items: [{ number: "0072", receipt, time: "12:00", amount: 5000 }],
+        payments: [
+          { paymentOrder: "222", receipt: paid, time: "12:07", amount: 5000 },
+        ],
+        links: { [receipt]: card.saby },
+      },
+    }),
+  );
+  await page.route("**/api/v1/admin/gifts", (r) => {
+    const body = r.request().postDataJSON();
+    if (body.kind === "view") return r.fulfill({ json: card });
+    expect(body).toMatchObject({
+      kind: "reconcile",
+      saby: "0072",
+      amount: 5000,
+      version: 2,
+      receipt: paid,
+    });
+    return r.fulfill({
+      json: {
+        ...card,
+        saby: "0072",
+        balance: 0,
+        version: 3,
+        events: [
+          {
+            ...card.events[0],
+            kind: "spend",
+            receipt: paid,
+            previous: card.saby,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/admin?section=gifts");
+  await page.getByRole("button", { name: /№ 00072/ }).click();
+  await page.getByText(/Сверить ошибку/).click();
+  await page.getByText("Сверить чеки за сегодня").click();
+  await page.getByRole("radio", { name: /Продажа № 222/ }).check();
+  const submit = page.getByRole("button", { name: /Исправить номер/ });
+  await expect(submit).toBeDisabled();
+  await page.getByRole("checkbox", { name: /В истории № 0072/ }).check();
+  await submit.click();
+  await expect(
+    page.getByRole("heading", { name: /0072 · Исчерпан · Заблокирован/ }),
+  ).toBeVisible();
+  await expect(page.getByText(/Сверка № 00072/)).toBeVisible();
+});

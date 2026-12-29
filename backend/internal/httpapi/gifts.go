@@ -20,6 +20,7 @@ type giftService interface {
 type giftHandlers struct {
 	adminHandlers
 	service giftService
+	reader  giftSalesReader
 }
 
 func (h giftHandlers) result(w http.ResponseWriter, data any, err error) {
@@ -57,6 +58,20 @@ func (h giftHandlers) action(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, errorResponse{Error: "Выпуск доступен администратору и владельцу"})
 		return
 	}
+	if body.Kind == "reconcile" {
+		if a.Role != admin.RoleOwner || h.reader == nil {
+			writeJSON(w, 403, errorResponse{Error: "Сверка доступна владельцу при подключённом Saby"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		evidence, err := h.reader.GiftSales(ctx, time.Now())
+		if err != nil {
+			writeJSON(w, 503, errorResponse{Error: "Не удалось проверить чеки Saby"})
+			return
+		}
+		body.Evidence = evidence
+	}
 	g, e := h.service.GiftAction(r.Context(), a.CustomerID, a.Role == admin.RoleOwner, body)
 	h.result(w, g, e)
 }
@@ -90,8 +105,17 @@ func (h giftHandlers) sales(reader giftSalesReader) http.HandlerFunc {
 			defer cancel()
 			items, err := reader.GiftSales(ctx, time.Now())
 			if err == nil {
-				links, err := h.service.GiftSaleLinks(ctx, items)
-				h.result(w, map[string]any{"items": items, "links": links}, err)
+				issues := []integration.GiftSale{}
+				payments := []integration.GiftSale{}
+				for _, sale := range items {
+					if sale.PaymentOrder == "" {
+						issues = append(issues, sale)
+					} else if actor.Role == admin.RoleOwner {
+						payments = append(payments, sale)
+					}
+				}
+				links, err := h.service.GiftSaleLinks(ctx, issues)
+				h.result(w, map[string]any{"items": issues, "payments": payments, "links": links}, err)
 				return
 			}
 		}
