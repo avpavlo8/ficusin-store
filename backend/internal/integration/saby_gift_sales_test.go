@@ -66,6 +66,14 @@ func TestGiftFullPayment(t *testing.T) {
 	}
 	p["PayCertificate"] = float64(10)
 	if _, ok := giftPaymentFromOrder(o, "2026-01-02"); ok {
-		t.Fatal("partial payment")
+		t.Fatal("inconsistent payment")
+	}
+	p["CertificateSum"] = float64(10)
+	if sale, ok := giftPaymentFromOrder(o, "2026-01-02"); !ok || !sale.Mixed || sale.Amount != 1000 {
+		t.Fatal("mixed payment", sale)
+	}
+	o["Return"] = true
+	if _, ok := giftPaymentFromOrder(o, "2026-01-02"); ok {
+		t.Fatal("return")
 	}
 }

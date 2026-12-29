@@ -12,6 +12,8 @@ import (
 )
 
 type giftService interface {
+	GiftWidget(context.Context, *bool) (bool, error)
+	UnlinkedPayments(context.Context, []integration.GiftSale) ([]integration.GiftSale, error)
 	GiftSaleLinks(context.Context, []integration.GiftSale) (map[string]string, error)
 	Gifts(context.Context, int64, string) ([]order.Gift, error)
 	GiftAction(context.Context, int64, bool, order.GiftRequest) (order.Gift, error)
@@ -58,8 +60,8 @@ func (h giftHandlers) action(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, errorResponse{Error: "Выпуск доступен администратору и владельцу"})
 		return
 	}
-	if body.Kind == "reconcile" {
-		if a.Role != admin.RoleOwner || h.reader == nil {
+	if body.Kind == "reconcile" || body.Kind == "receiptSpend" {
+		if (body.Kind == "reconcile" && a.Role != admin.RoleOwner) || h.reader == nil {
 			writeJSON(w, 403, errorResponse{Error: "Сверка доступна владельцу при подключённом Saby"})
 			return
 		}
@@ -110,7 +112,7 @@ func (h giftHandlers) sales(reader giftSalesReader) http.HandlerFunc {
 				for _, sale := range items {
 					if sale.PaymentOrder == "" {
 						issues = append(issues, sale)
-					} else if actor.Role == admin.RoleOwner {
+					} else if actor.Role == admin.RoleOwner && !sale.Mixed {
 						payments = append(payments, sale)
 					}
 				}
@@ -121,4 +123,51 @@ func (h giftHandlers) sales(reader giftSalesReader) http.HandlerFunc {
 		}
 		writeJSON(w, 503, errorResponse{Error: "Не удалось загрузить продажи Saby. Введите данные по чеку вручную."})
 	}
+}
+
+func (h giftHandlers) widget(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		h.result(w, map[string]bool{"enabled": false}, nil)
+		return
+	}
+	enabled, err := h.service.GiftWidget(r.Context(), nil)
+	h.result(w, map[string]bool{"enabled": enabled}, err)
+}
+
+func (h giftHandlers) configureWidget(w http.ResponseWriter, r *http.Request) {
+	_, a, ok := h.authorize(w, r, admin.PermissionOrdersEdit)
+	if !ok {
+		return
+	}
+	if a.Role != admin.RoleOwner {
+		writeJSON(w, 403, errorResponse{Error: "Только владелец"})
+		return
+	}
+	var input struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if decodeJSON(r, &input) != nil || input.Enabled == nil {
+		writeJSON(w, 400, errorResponse{Error: "Укажите видимость виджета"})
+		return
+	}
+	enabled, err := h.service.GiftWidget(r.Context(), input.Enabled)
+	h.result(w, map[string]bool{"enabled": enabled}, err)
+}
+
+func (h giftHandlers) payments(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if _, _, ok := h.authorize(w, r, admin.PermissionOrdersEdit); !ok {
+		return
+	}
+	if h.reader != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		sales, err := h.reader.GiftSales(ctx, time.Now())
+		if err == nil {
+			items, e := h.service.UnlinkedPayments(ctx, sales)
+			h.result(w, map[string]any{"items": items}, e)
+			return
+		}
+	}
+	writeJSON(w, 503, errorResponse{Error: "Не удалось загрузить чеки. Введите ФН/ФД вручную."})
 }

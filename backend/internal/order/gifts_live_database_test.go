@@ -187,7 +187,24 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 	spend := GiftRequest{Kind: "spend", GiftKey: keyGift, Version: g.Version, Receipt: receipt + "1"}
 	reject(spend)
 	spend.Receipt = receipt + "2"
-	g = action(spend)
+	auto := spend
+	auto.Kind = "receiptSpend"
+	reject(auto)
+	auto.Evidence = []integration.GiftSale{{PaymentOrder: "1234", Amount: g.Held + 1, Receipt: spend.Receipt}}
+	reject(auto)
+	auto.Evidence[0].Amount = g.Held
+	unlinked, er := svc.UnlinkedPayments(ctx, auto.Evidence)
+	if er != nil || len(unlinked) != 1 {
+		t.Fatal("missing receipt", er)
+	}
+	g = action(auto)
+	if g.Events[0].Kind != "spend" {
+		t.Fatal("expected spend")
+	}
+	unlinked, er = svc.UnlinkedPayments(ctx, auto.Evidence)
+	if er != nil || len(unlinked) != 0 {
+		t.Fatal("duplicate receipt", er)
+	}
 	reject(spend)
 	if g.Held != 0 || g.Balance != 200000 || g.Saby != number {
 		t.Fatal("spend", g)
@@ -250,5 +267,38 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 	}
 	if _, e = pool.Exec(ctx, "UPDATE orders SET status='completed',payment_status='paid' WHERE order_number=$1", created.OrderNumber); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestGiftWidgetLiveDatabase(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err = pool.Exec(ctx, "CREATE TEMP TABLE settings (LIKE public.settings INCLUDING ALL)"); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(pool, nil, nil, quietLogger())
+	if on, err := svc.GiftWidget(ctx, nil); err != nil || on {
+		t.Fatal("not disabled", err)
+	}
+	for _, value := range []bool{true, false} {
+		if on, err := svc.GiftWidget(ctx, &value); err != nil || on != value {
+			t.Fatal("switch", err)
+		}
+		if on, err := svc.GiftWidget(ctx, nil); err != nil || on != value {
+			t.Fatal("readback", err)
+		}
 	}
 }

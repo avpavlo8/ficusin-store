@@ -6,10 +6,12 @@ import { chatModalMedia, type ChatContext } from "./lib/chat";
 export default function QuickChat({
   open,
   context,
+  draft,
   onClose,
 }: {
   open: boolean;
   context?: ChatContext;
+  draft?: { text: string };
   onClose: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
@@ -130,7 +132,7 @@ export default function QuickChat({
           <ChatIcon name="close" />
         </button>
       </header>
-      <ChatThread context={context} visible={open} />
+      <ChatThread draft={draft} context={context} visible={open} />
     </section>
   );
 }

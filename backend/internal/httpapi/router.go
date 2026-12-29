@@ -257,6 +257,9 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/v1/delivery/cdek", cdekAPI.get)
 	mux.HandleFunc("POST /api/v1/delivery/cdek", cdekAPI.calculate)
 	gifts := giftHandlers{adminAPI, dependencies.Gifts, dependencies.GiftSales}
+	mux.HandleFunc("GET /api/v1/gifts/widget", gifts.widget)
+	mux.HandleFunc("PUT /api/v1/admin/gifts/widget", gifts.configureWidget)
+	mux.HandleFunc("GET /api/v1/admin/gifts/payments", newRateLimiter(12, time.Minute).guard("Повторите через минуту", gifts.payments))
 	mux.HandleFunc("GET /api/v1/admin/gifts/sales", newRateLimiter(6, time.Minute).guard("Повторите через минуту", gifts.sales(dependencies.GiftSales)))
 	mux.HandleFunc("GET /api/v1/admin/gifts", gifts.list)
 	mux.HandleFunc("POST /api/v1/admin/gifts", newRateLimiter(120, time.Minute).guard("Повторите через минуту", gifts.action))

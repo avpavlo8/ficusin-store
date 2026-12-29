@@ -3,6 +3,7 @@ import { api } from "./adminShared";
 import { formatMoney, toKopecks } from "./lib/money";
 import GiftArtwork from "./GiftArtwork";
 import "./styles/gifts.css";
+import { GiftReceipts, GiftWidgetSettings } from "./GiftDesk";
 
 const labels: Record<string, string> = {
   issue: "Выпуск",
@@ -116,7 +117,12 @@ export default function AdminGifts({ role }: { role: string }) {
     setVerified(false);
     setAck(false);
   }
-  async function run(kind: string, g = selected, settlement?: { sale: Sale; payment: Sale }) {
+  async function run(
+    kind: string,
+    g = selected,
+    settlement?: { sale: Sale; payment: Sale },
+    selectedReceipt?: string,
+  ) {
     if (busy) return;
     if (
       ["release", "repin", "block", "unblock", "restore", "refund", "spend", "issue"].includes(
@@ -177,7 +183,7 @@ export default function AdminGifts({ role }: { role: string }) {
                   : cents(amount),
           pin,
           saby: settlement?.sale.number ?? saby.trim(),
-          receipt: settlement?.payment.receipt ?? receipt.trim(),
+          receipt: selectedReceipt ?? settlement?.payment.receipt ?? receipt.trim(),
           recipient,
           sender,
           greeting,
@@ -220,7 +226,11 @@ export default function AdminGifts({ role }: { role: string }) {
           value={receipt}
           onChange={(e) => {
             setAck(false);
-            setReceipt(e.target.value.replace(/\s/g, ""));
+            const value = e.target.value.replace(/\s/g, "");
+            const fields = new URLSearchParams(value);
+            const fn = fields.get("fn"),
+              fd = fields.get("i");
+            setReceipt(fn && fd && fields.has("fp") && fields.has("t") ? fn + "/" + fd : value);
           }}
         />
       </label>
@@ -434,10 +444,19 @@ export default function AdminGifts({ role }: { role: string }) {
                     Спишите ровно {rub(c.held)}, примите доплату и пробейте чек. При расхождении
                     остановите расчёт и проверьте историю.
                   </p>
-                  {receiptField}
-                  <button disabled={!payReady} onClick={() => run("spend")}>
-                    Чек выдан · списать {rub(c.held)}
-                  </button>
+                  <GiftReceipts
+                    key={c.code}
+                    number={c.saby}
+                    held={c.held}
+                    onSpend={(value) => void run("receiptSpend", c, undefined, value)}
+                  />
+                  <details>
+                    <summary>Ввести чек вручную или сканировать QR чека</summary>
+                    {receiptField}
+                    <button disabled={!payReady} onClick={() => run("spend")}>
+                      Чек выдан · списать {rub(c.held)}
+                    </button>
+                  </details>
                 </>
               )}
               {c.held > 0 && (c.mine || owner) && (
@@ -584,7 +603,7 @@ export default function AdminGifts({ role }: { role: string }) {
           <>
             <p>
               Введите номер Saby или отсканируйте QR в поиск. Старые файлы можно найти по прежнему
-              номеру. До оплаты проверьте резерв, после оплаты внесите чек.
+              номеру. После оплаты выберите чек СБИС.
             </p>
             <form
               className="gift-tools"
@@ -601,6 +620,8 @@ export default function AdminGifts({ role }: { role: string }) {
               />
               <button>Найти</button>
             </form>
+            <GiftReceipts />
+            {owner && <GiftWidgetSettings />}
             {items.length === 0 && <p>Сертификатов не найдено</p>}
             {items.map((i) => (
               <button className="gift-row" key={i.code} onClick={() => run("view", i)}>

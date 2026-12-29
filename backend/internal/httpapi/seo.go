@@ -22,6 +22,7 @@ import (
 // настоящий: раньше любой набор букв возвращал «200 ОК», и поисковики
 // заводили в индекс пустые страницы, которых у магазина нет.
 var appRoutes = map[string]bool{
+	"/certificates":          true,
 	"/discounts":             true,
 	"/care":                  true,
 	"/care/mealybug":         true,
@@ -101,7 +102,7 @@ func sitemapHandler(logger *slog.Logger, repository sitemapCatalog, collections 
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		base := canonicalBase(configuredBase)
 		set := sitemapSet{Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9"}
-		for _, path := range []string{"/", "/discounts", "/delivery-and-returns", "/contacts", "/offer", "/privacy", "/personal-data-consent", "/requisites", "/care", "/care/mealybug", "/care/spider-mite", "/care/yellow-leaves", "/care/root-problems"} {
+		for _, path := range []string{"/", "/certificates", "/discounts", "/delivery-and-returns", "/contacts", "/offer", "/privacy", "/personal-data-consent", "/requisites", "/care", "/care/mealybug", "/care/spider-mite", "/care/yellow-leaves", "/care/root-problems"} {
 			set.URLs = append(set.URLs, sitemapURL{
 				Location: base + path, Changefreq: "weekly", Priority: "0.8",
 			})
@@ -215,6 +216,7 @@ const (
 
 var publicRouteMeta = map[string]routeMeta{
 	"/personal-data-consent": {"Согласие на обработку персональных данных — Фикусин", "Отдельное согласие пользователя на обработку данных магазина Фикусин.", true},
+	"/certificates":          {"Подарочный сертификат на растения — Фикусин", "Выберите сумму и добавьте поздравление. Электронный сертификат или бланк для печати. Можно тратить частями в магазине Фикусин в Рязани.", true},
 	"/discounts":             {"Растения со скидкой — Фикусин", "Растения, вернувшиеся после доставки и проходящие восстановление. Индивидуальная скидка с учётом состояния каждого экземпляра. Посмотрите растение в магазине в Рязани.", true},
 	"/care":                  {"Помощь комнатным растениям — Фикусин", "Понятные инструкции: мучнистый червец, паутинный клещ, жёлтые листья и проблемы с корнями. Как распознать причину и помочь растению.", true},
 	"/care/mealybug":         {"Мучнистый червец на комнатных растениях: что делать — Фикусин", "Как распознать мучнистого червеца, удалить видимых вредителей, выбрать обработку и проверить результат.", true},
