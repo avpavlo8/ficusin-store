@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -365,4 +366,30 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 		return empty, e
 	}
 	return g, tx.Commit(ctx)
+}
+
+// GiftSaleLinks reconciles issue receipts only. A matching amount is never
+// sufficient to identify the certificate used in a later sale.
+func (s *Service) GiftSaleLinks(ctx context.Context, sales []integration.GiftSale) (map[string]string, error) {
+	links := make(map[string]string)
+	if len(sales) == 0 {
+		return links, nil
+	}
+	receipts := make([]string, len(sales))
+	for i, sale := range sales {
+		receipts[i] = sale.Receipt
+	}
+	rows, err := s.pool.Query(ctx, `SELECT a.receipt,g.saby_number FROM gift_actions a JOIN gift_cards g USING(code) WHERE a.kind='issue' AND a.receipt=ANY($1::text[])`, receipts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var receipt, number string
+		if err := rows.Scan(&receipt, &number); err != nil {
+			return nil, err
+		}
+		links[receipt] = number
+	}
+	return links, rows.Err()
 }
