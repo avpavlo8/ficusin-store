@@ -56,13 +56,12 @@ export default function GiftCheckout({
               type="text"
               autoComplete="off"
               disabled={busy}
-              maxLength={14}
-              inputMode="numeric"
-              placeholder="12 цифр"
+              maxLength={64}
+              placeholder="Как на сертификате, например 001"
               value={gift.code}
               onChange={(e) => {
                 setError("");
-                change({ ...gift, code: e.target.value.replace(/\D/g, "").slice(0, 12) });
+                change({ ...gift, code: e.target.value.replace(/\s/g, "").toUpperCase() });
               }}
             />
           </label>
@@ -84,7 +83,7 @@ export default function GiftCheckout({
           </label>
           <button
             type="button"
-            disabled={busy || gift.code.length !== 12 || gift.pin.length !== 8}
+            disabled={busy || !gift.code || gift.pin.length !== 8}
             onClick={check}
           >
             {busy ? "Проверяем…" : "Проверить и применить"}

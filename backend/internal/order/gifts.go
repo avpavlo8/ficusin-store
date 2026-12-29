@@ -86,7 +86,7 @@ func giftDigest(k GiftKey) []byte {
 
 const giftSelect = `SELECT g.code,g.recipient,g.sender,g.greeting,g.face,g.balance,g.blocked,g.version,
  coalesce(h.amount,0),coalesce(o.order_number,''),h.cashier IS NOT NULL,coalesce(h.cashier=$1,false),
- CASE WHEN h.cashier=$1 THEN g.saby_number ELSE '' END,g.created_at
+ g.saby_number,g.created_at
  FROM gift_cards g LEFT JOIN gift_holds h USING(code) LEFT JOIN orders o ON o.id=h.order_id `
 
 func scanGift(r pgx.Row) (g Gift, err error) {
@@ -94,7 +94,7 @@ func scanGift(r pgx.Row) (g Gift, err error) {
 	return
 }
 func (s *Service) Gifts(ctx context.Context, staff int64, search string) ([]Gift, error) {
-	rows, err := s.pool.Query(ctx, giftSelect+` WHERE $2='' OR g.code=$2 OR o.order_number=$2 OR position(lower($2) in lower(g.recipient))>0 ORDER BY (h.code IS NOT NULL) DESC,g.created_at DESC LIMIT 100`, staff, strings.TrimSpace(search))
+	rows, err := s.pool.Query(ctx, giftSelect+` WHERE $2='' OR g.code=$2 OR g.saby_number=upper($2) OR o.order_number=$2 OR position(lower($2) in lower(g.recipient))>0 ORDER BY (h.code IS NOT NULL) DESC,g.created_at DESC LIMIT 100`, staff, strings.TrimSpace(search))
 	if err != nil {
 		return nil, err
 	}
@@ -105,27 +105,30 @@ func (s *Service) Gifts(ctx context.Context, staff int64, search string) ([]Gift
 		if err != nil {
 			return nil, err
 		}
-		g.Saby = ""
 		list = append(list, g)
 	}
 	return list, rows.Err()
 }
-func giftCheck(ctx context.Context, tx pgx.Tx, k GiftKey) (int64, error) {
+
+// Resolve the printed Saby number or a legacy QR to the immutable internal key.
+// Keep PIN hashes and foreign keys tied to the original key on every path.
+func giftCheck(ctx context.Context, tx pgx.Tx, k *GiftKey) (int64, error) {
 	bad := invalid("Проверьте номер и PIN сертификата")
-	if !giftNumber.MatchString(k.Code) || !giftPin.MatchString(k.Pin) {
+	number := strings.ToUpper(strings.TrimSpace(k.Code))
+	if !sabyNumber.MatchString(number) || !giftPin.MatchString(k.Pin) {
 		return 0, bad
 	}
 	var hash []byte
 	var bal int64
 	var blocked, held bool
-	err := tx.QueryRow(ctx, `SELECT pin_hash,balance,blocked FROM gift_cards WHERE code=$1 FOR UPDATE`, k.Code).Scan(&hash, &bal, &blocked)
+	err := tx.QueryRow(ctx, `SELECT code,pin_hash,balance,blocked FROM gift_cards WHERE saby_number=$1 OR code=$1 FOR UPDATE`, number).Scan(&k.Code, &hash, &bal, &blocked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, bad
 	}
 	if err != nil {
 		return 0, err
 	}
-	if subtle.ConstantTimeCompare(hash, giftDigest(k)) != 1 {
+	if subtle.ConstantTimeCompare(hash, giftDigest(*k)) != 1 {
 		return 0, bad
 	}
 	if blocked || bal == 0 {
@@ -145,10 +148,10 @@ func (s *Service) CheckGift(ctx context.Context, k GiftKey) (int64, error) {
 		return 0, e
 	}
 	defer tx.Rollback(ctx)
-	return giftCheck(ctx, tx, k)
+	return giftCheck(ctx, tx, &k)
 }
 func reserveGift(ctx context.Context, tx pgx.Tx, k GiftReservation, total, id int64) (int64, error) {
-	bal, e := giftCheck(ctx, tx, k.GiftKey)
+	bal, e := giftCheck(ctx, tx, &k.GiftKey)
 	if e != nil {
 		return 0, e
 	}
@@ -203,6 +206,18 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 		if err != nil {
 			return empty, err
 		}
+		// A 12-digit number must never identify another card through its old QR.
+		// Serialize the cross-column uniqueness check for simultaneous issues.
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(720013,1)"); err != nil {
+			return empty, err
+		}
+		var conflict bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM gift_cards WHERE code=$1 OR saby_number=$2)", in.Saby, in.Code).Scan(&conflict); err != nil {
+			return empty, err
+		}
+		if conflict {
+			return empty, invalid("Номер совпадает с другим сертификатом. Проверьте журнал")
+		}
 		pin, err = giftDigits(8)
 		if err != nil {
 			return empty, err
@@ -239,6 +254,13 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 		}
 		amount = 0
 		switch in.Kind {
+		case "reprint":
+			if g.Blocked || g.Balance == 0 || g.Claimed || !giftPin.MatchString(in.Pin) || subtle.ConstantTimeCompare(oldHash, giftDigest(in.GiftKey)) != 1 {
+				return empty, invalid("Проверьте PIN и статус сертификата")
+			}
+			// Only echo a PIN already supplied by the bearer. No balance or version change.
+			g.Pin = in.Pin
+			return g, nil
 		case "claim":
 			if !giftPin.MatchString(in.Pin) || g.Blocked || g.Claimed || subtle.ConstantTimeCompare(oldHash, giftDigest(in.GiftKey)) != 1 {
 				return empty, invalid("Проверьте PIN, блокировку и активную кассу")

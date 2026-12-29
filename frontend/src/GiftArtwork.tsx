@@ -7,7 +7,7 @@ type Artwork = {
   sender: string;
   greeting: string;
   face: number;
-  code?: string;
+  saby: string;
   pin?: string;
 };
 
@@ -142,9 +142,9 @@ function paint(
   if (g.sender) text("От " + g.sender, 92, 749, 32, 890, "#e3cf99");
   c.fillStyle = ivory;
   c.fillRect(0, 810, 1680, 382);
-  text("Номер сертификата", 92, 904, 30, 500, ink);
-  text((g.code || "••••••••••••").match(/.{1,4}/g)?.join(" ") || "", 90, 976, 54, 580, ink);
-  text("PIN", 775, 904, 30, 300, ink);
+  text("Номер сертификата · Saby", 92, 894, 30, 620, ink);
+  text(g.saby || "•••", 90, 984, 78, 620, ink);
+  text("PIN для проверки", 775, 894, 30, 440, ink);
   text(g.pin || "••••••••", 775, 976, 54, 420, ink);
   text("Бессрочно  ·  Можно тратить частями  ·  ficusin.ru", 92, 1060, 36, 1135, ink);
   text("В магазине и при самовывозе. Покажите сертификат кассиру.", 92, 1120, 32, 1160, ink);
@@ -179,7 +179,7 @@ export default function GiftArtwork(g: Artwork) {
     const el = card.current;
     if (!el || ready !== key || !g.pin) return;
     const link = document.createElement("a");
-    link.download = "ficusin-" + g.code + (pdf ? ".pdf" : ".png");
+    link.download = "ficusin-" + g.saby + (pdf ? ".pdf" : ".png");
     link.href = pdf ? URL.createObjectURL(giftPDF(el)) : el.toDataURL("image/png");
     link.click();
     if (pdf) setTimeout(() => URL.revokeObjectURL(link.href), 30000);
@@ -188,7 +188,7 @@ export default function GiftArtwork(g: Artwork) {
     <div className="gift-art">
       <QRCodeCanvas
         ref={qr}
-        value={g.code || "preview"}
+        value={g.saby || "preview"}
         marginSize={4}
         size={290}
         level="M"

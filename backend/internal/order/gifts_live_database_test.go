@@ -84,7 +84,7 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 	gift := action(req)
 	issuedCode = gift.Code
 	defer pool.Exec(ctx, "DELETE FROM gift_holds WHERE code=$1", gift.Code)
-	if !giftNumber.MatchString(gift.Code) || !giftPin.MatchString(gift.Pin) || gift.Saby != "" || gift.Balance != 300000 {
+	if !giftNumber.MatchString(gift.Code) || !giftPin.MatchString(gift.Pin) || gift.Saby != number || gift.Balance != 300000 {
 		t.Fatal("invalid issue")
 	}
 	reject(req)
@@ -94,8 +94,27 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 		t.Fatal("bad PIN")
 	}
 	keyGift := gift.GiftKey
+	req.Saby = gift.Code
+	req.Receipt = receipt + "9"
+	reject(req)
+	for _, q := range []string{number, gift.Code} {
+		cards, err := svc.Gifts(ctx, staff, q)
+		if err != nil || len(cards) != 1 || cards[0].Saby != number || cards[0].Code != gift.Code || cards[0].Pin != "" {
+			t.Fatal("search", err)
+		}
+		if value, err := svc.CheckGift(ctx, GiftKey{q, gift.Pin}); err != nil || value != gift.Balance {
+			t.Fatal("preview", err)
+		}
+	}
+	reprint := GiftRequest{Kind: "reprint", GiftKey: keyGift, Version: gift.Version}
+	if copy := action(reprint); copy.GiftKey != keyGift || copy.Saby != number || copy.Version != gift.Version || copy.Balance != gift.Balance {
+		t.Fatal("reprint")
+	}
+	reprint.Pin = "invalid"
+	reject(reprint)
+	printed := GiftKey{number, gift.Pin}
 	view := func() Gift { return action(GiftRequest{GiftKey: GiftKey{Code: gift.Code}, Kind: "view"}) }
-	input := CreateInput{Customer: CustomerInput{Name: "Анна", Phone: "+79991234567", Email: email}, Delivery: "pickup", PaymentMethod: payment.MethodOnDelivery, Consent: true, OfferAccepted: true, Items: []ItemInput{{ID: sku, Quantity: 2}}, Gift: &GiftReservation{keyGift, 199998}}
+	input := CreateInput{Customer: CustomerInput{Name: "Анна", Phone: "+79991234567", Email: email}, Delivery: "pickup", PaymentMethod: payment.MethodOnDelivery, Consent: true, OfferAccepted: true, Items: []ItemInput{{ID: sku, Quantity: 2}}, Gift: &GiftReservation{printed, 199998}}
 	input.PaymentMethod = payment.MethodOnline
 	input.OnlinePaymentReady = true
 	if _, e := svc.Create(ctx, input); e == nil {
@@ -112,7 +131,7 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 		t.Fatal(e)
 	}
 	g := view()
-	if g.Order != created.OrderNumber || g.Held != 199998 || g.Pin != "" || g.Saby != "" || g.Balance != 300000 {
+	if g.Order != created.OrderNumber || g.Held != 199998 || g.Pin != "" || g.Saby != number || g.Balance != 300000 {
 		t.Fatal("hold", g)
 	}
 	if _, e = svc.Create(ctx, input); e == nil {
@@ -143,7 +162,7 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 	spend.Receipt = receipt + "2"
 	g = action(spend)
 	reject(spend)
-	if g.Held != 0 || g.Balance != 200000 || g.Saby != "" {
+	if g.Held != 0 || g.Balance != 200000 || g.Saby != number {
 		t.Fatal("spend", g)
 	}
 	restore := GiftRequest{Kind: "restore", Amount: 100001, GiftKey: keyGift, Version: g.Version, Receipt: receipt + "3"}

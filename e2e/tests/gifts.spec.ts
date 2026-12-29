@@ -7,7 +7,7 @@ test("@desktop @phone сертификат резервируется тольк
   await mockApi(page);
   await page.route("**/api/v1/gifts/check", (r) =>
     r.fulfill(
-      r.request().postDataJSON().code === "123456789012"
+      r.request().postDataJSON().code === "001"
         ? { json: { balance: 100000 } }
         : { status: 400, json: { error: "Неверный код" } },
     ),
@@ -39,7 +39,7 @@ test("@desktop @phone сертификат резервируется тольк
   await panel.locator("[name=paymentMethod][value=gift]").check();
   const submit = panel.getByRole("button", { name: /Оформить заказ/ });
   await expect(submit).toBeDisabled();
-  await panel.getByLabel("Номер сертификата").fill("123456789012");
+  await panel.getByLabel("Номер сертификата").fill("001");
   await panel.getByLabel("PIN", { exact: true }).fill("87654321");
   await panel.getByRole("button", { name: "Проверить и применить" }).click();
   await expect(panel.locator(".gift-checkout")).toContainText(
@@ -50,7 +50,7 @@ test("@desktop @phone сертификат резервируется тольк
   await submit.click();
   expect((await order).postDataJSON()).toMatchObject({
     paymentMethod: "on_delivery",
-    gift: { code: "123456789012", pin: "87654321", expectedMinor: 100000 },
+    gift: { code: "001", pin: "87654321", expectedMinor: 100000 },
   });
   await expect(panel.getByText(/Сумма зарезервирована/)).toBeVisible();
 });
@@ -110,11 +110,70 @@ test("@desktop @phone выдача сертификата и скачивани�
         page.waitForEvent("download"),
         page.getByText("Скачать " + ext).click(),
       ]);
-      expect(file.suggestedFilename()).toBe(
-        "ficusin-123456789012." + ext.toLowerCase(),
-      );
+      expect(file.suggestedFilename()).toBe("ficusin-001." + ext.toLowerCase());
       await file.saveAs(testInfo.outputPath("gift." + ext.toLowerCase()));
     }
   }
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+});
+
+test("@desktop @phone старый QR открывает номер Saby и повторную печать без смены PIN", async ({
+  page,
+}) => {
+  await mockApi(page, owner);
+  await page.route("**/api/v1/admin/dashboard", (r) =>
+    r.fulfill({
+      json: {
+        user: { fullName: "Анна" },
+        role: "owner",
+        permissions: ["orders.edit"],
+        dashboard: {},
+      },
+    }),
+  );
+  const card = {
+    code: "123456789012",
+    saby: "001",
+    face: 4000,
+    balance: 4000,
+    held: 0,
+    version: 1,
+    recipient: "Анна",
+    sender: "",
+    greeting: "",
+    events: [],
+  };
+  const actions: string[] = [];
+  await page.route("**/api/v1/admin/gifts*", (r) => {
+    if (r.request().method() === "GET") {
+      const query = new URL(r.request().url()).searchParams.get("q");
+      return r.fulfill({
+        json: {
+          items: query === card.saby || query === card.code ? [card] : [],
+        },
+      });
+    }
+    const data = r.request().postDataJSON();
+    actions.push(data.kind);
+    expect(data.code).toBe(card.code);
+    if (data.kind === "reprint") expect(data.pin).toBe("87654321");
+    return r.fulfill({
+      json: { ...card, pin: data.kind === "reprint" ? data.pin : undefined },
+    });
+  });
+  await page.goto("/admin?section=gifts");
+  for (const key of [card.saby, card.code]) {
+    await page.getByLabel("Поиск сертификата").fill(key);
+    await page.getByRole("button", { name: "Найти", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: /Сертификат № 001/ }),
+    ).toBeVisible();
+    await expect(page.locator(".gift-admin")).not.toContainText(card.code);
+    if (key === card.saby)
+      await page.getByRole("button", { name: "К журналу" }).click();
+  }
+  await page.getByLabel("PIN с сертификата").fill("87654321");
+  await page.getByRole("button", { name: /Скачать повторно/ }).click();
+  await expect(page.getByText(/Скачать PDF/)).toBeVisible();
+  expect(actions).toEqual(["view", "view", "reprint"]);
 });

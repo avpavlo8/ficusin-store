@@ -2255,7 +2255,7 @@ paths:
       parameters:
         - {name: q, in: query, schema: {type: string}}
       responses:
-        "200": {description: Up to 100 cards without PIN or Saby number. Holds first.}
+        "200": {description: Up to 100 cards with Saby number and without PIN. Holds first.}
     post:
       operationId: manageGiftCard
       x-source: backend/internal/httpapi/gifts.go#action
@@ -2271,7 +2271,7 @@ paths:
               additionalProperties: false
               required: [kind]
               properties:
-                kind: {type: string, enum: [issue, view, claim, release, spend, block, unblock, restore, refund, repin]}
+                kind: {type: string, enum: [issue, view, reprint, claim, release, spend, block, unblock, restore, refund, repin]}
                 code: {type: string}
                 pin: {type: string, writeOnly: true}
                 version: {type: integer}
@@ -2282,7 +2282,7 @@ paths:
                 sender: {type: string, maxLength: 40}
                 greeting: {type: string, maxLength: 160}
       responses:
-        "200": {description: Card and history in kopecks. PIN only on issue or repin. Saby number only for active cashier.}
+        "200": {description: Card and history in kopecks. The printed number is saby. The code is the internal key and legacy alias. PIN returned on issue or repin or verified reprint.}
         "400": {description: Invalid action or stale version}
         "403": {description: Insufficient permissions}
   /gifts/check:
@@ -2300,7 +2300,7 @@ paths:
               additionalProperties: false
               required: [code, pin]
               properties:
-                code: {type: string, pattern: "^[0-9]{12}$"}
+                code: {type: string, minLength: 1, maxLength: 64, description: Printed Saby number or legacy website number}
                 pin: {type: string, pattern: "^[0-9]{8}$", writeOnly: true}
       responses:
         "200":
@@ -7469,7 +7469,7 @@ paths:
                   additionalProperties: false
                   required: [code, pin, expectedMinor]
                   properties:
-                    code: {type: string, pattern: "^[0-9]{12}$"}
+                    code: {type: string, minLength: 1, maxLength: 64, description: Printed Saby number or legacy website number}
                     pin: {type: string, pattern: "^[0-9]{8}$", writeOnly: true}
                     expectedMinor: {type: integer, minimum: 1}
                 promoCode:

@@ -28,7 +28,7 @@ type EventRow = {
 type Card = {
   code: string;
   pin?: string;
-  saby?: string;
+  saby: string;
   face: number;
   balance: number;
   held: number;
@@ -129,7 +129,7 @@ export default function AdminGifts({ role }: { role: string }) {
         if (
           kind === "search" &&
           result.items.length === 1 &&
-          result.items[0].code === query.trim()
+          [result.items[0].code, result.items[0].saby].includes(query.trim().toUpperCase())
         ) {
           select(
             await api<Card>(path, {
@@ -163,11 +163,11 @@ export default function AdminGifts({ role }: { role: string }) {
         }),
       });
       reset();
-      select(result);
+      select(kind === "reprint" && g ? { ...result, events: g.events } : result);
       setItems((prev) =>
         [result, ...prev.filter((i) => i.code !== result.code)].map(({ ...c }) => {
           delete c.pin;
-          delete c.saby;
+
           return c;
         }),
       );
@@ -249,7 +249,13 @@ export default function AdminGifts({ role }: { role: string }) {
               {amountField}
               <label>
                 Номер проданного сертификата Saby
-                <input value={saby} onChange={(e) => setSaby(e.target.value)} autoComplete="off" />
+                <input
+                  maxLength={64}
+                  placeholder="Как в Saby, с нулями в начале"
+                  value={saby}
+                  onChange={(e) => setSaby(e.target.value)}
+                  autoComplete="off"
+                />
               </label>
               <label>
                 Кому
@@ -282,6 +288,7 @@ export default function AdminGifts({ role }: { role: string }) {
               </button>
             </div>
             <GiftArtwork
+              saby={saby.trim().toUpperCase()}
               face={cents(amount)}
               recipient={recipient}
               sender={sender}
@@ -292,17 +299,14 @@ export default function AdminGifts({ role }: { role: string }) {
           <div className="gift-layout">
             <div className="gift-stack">
               <h3>
-                № {c.code} · {status(c)}
+                Сертификат № {c.saby} · {status(c)}
               </h3>
               <strong>
                 {rub(c.balance)} из {rub(c.face)}
               </strong>
               {c.recipient && <span>{c.recipient}</span>}
               {c.pin && (
-                <p>
-                  PIN {c.pin} · Скачайте файл сейчас. После закрытия для повторной печати владельцу
-                  потребуется заменить PIN.
-                </p>
+                <p>PIN {c.pin} · Скачайте файл. Для повторной печати введите этот же PIN.</p>
               )}
               {c.held > 0 && (
                 <p>
@@ -323,6 +327,11 @@ export default function AdminGifts({ role }: { role: string }) {
                       onChange={(e) => setPin(e.target.value)}
                     />
                   </label>
+                  {!c.pin && (
+                    <button disabled={pin.length !== 8} onClick={() => run("reprint")}>
+                      Скачать повторно с тем же PIN
+                    </button>
+                  )}
                   <button
                     disabled={pin.length !== 8 || (!c.held && !(Number(amount) > 0))}
                     onClick={() => run("claim")}
@@ -359,7 +368,7 @@ export default function AdminGifts({ role }: { role: string }) {
                     </button>
                   )}
                   {owner && !c.blocked && c.balance > 0 && (
-                    <button onClick={() => run("repin")}>Новый PIN и файл</button>
+                    <button onClick={() => run("repin")}>Заменить утерянный PIN</button>
                   )}
                 </div>
               )}
@@ -417,8 +426,8 @@ export default function AdminGifts({ role }: { role: string }) {
         ) : (
           <>
             <p>
-              Отсканируйте QR-код в поле поиска или введите номер. При выдаче интернет-заказа
-              найдите его резерв. Окончательный баланс и чек проверяйте в Saby.
+              Введите номер Saby или отсканируйте QR в поиск. Старые файлы можно найти по прежнему
+              номеру. До оплаты проверьте резерв, после оплаты внесите чек.
             </p>
             <form
               className="gift-tools"
@@ -429,7 +438,7 @@ export default function AdminGifts({ role }: { role: string }) {
             >
               <input
                 aria-label="Поиск сертификата"
-                placeholder="Номер, заказ или имя"
+                placeholder="Номер Saby, заказ или имя"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -439,7 +448,7 @@ export default function AdminGifts({ role }: { role: string }) {
             {items.map((i) => (
               <button className="gift-row" key={i.code} onClick={() => run("view", i)}>
                 <b>
-                  {i.code} · {i.recipient}
+                  № {i.saby} · {i.recipient}
                 </b>
                 <span>
                   {status(i)} {i.order} {i.held ? rub(i.held) : ""}
