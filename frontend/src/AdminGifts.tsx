@@ -18,6 +18,7 @@ const labels: Record<string, string> = {
   repin: "Замена PIN",
 };
 type EventRow = {
+  previous?: string;
   kind: string;
   amount: number;
   order: string;
@@ -43,7 +44,11 @@ type Card = {
   events: EventRow[];
 };
 type Sale = { number: string; time: string; amount: number; receipt: string };
-type Sales = { items: Sale[]; links: Record<string, string> };
+type Sales = {
+  payments?: (Sale & { paymentOrder: string })[];
+  items: Sale[];
+  links: Record<string, string>;
+};
 const path = "/api/v1/admin/gifts";
 const rub = (v: number) => formatMoney(v / 100);
 const cents = (s: string) =>
@@ -54,7 +59,9 @@ const status = (c: Card) =>
     : c.held
       ? "В резерве"
       : !c.balance
-        ? "Исчерпан"
+        ? c.blocked
+          ? "Исчерпан · Заблокирован"
+          : "Исчерпан"
         : c.blocked
           ? "Заблокирован"
           : "Активен";
@@ -75,6 +82,8 @@ export default function AdminGifts({ role }: { role: string }) {
     [greeting, setGreeting] = useState("");
   const [restore, setRestore] = useState("");
   const [sales, setSales] = useState<Sales>();
+  const [matched, setMatched] = useState("");
+  const [verified, setVerified] = useState(false);
   const [ack, setAck] = useState(false);
   const list = async (q: string) => api<{ items: Card[] }>(path + "?q=" + encodeURIComponent(q));
   useEffect(() => {
@@ -103,9 +112,11 @@ export default function AdminGifts({ role }: { role: string }) {
     setSender("");
     setGreeting("");
     setRestore("");
+    setMatched("");
+    setVerified(false);
     setAck(false);
   }
-  async function run(kind: string, g = selected) {
+  async function run(kind: string, g = selected, settlement?: { sale: Sale; payment: Sale }) {
     if (busy) return;
     if (
       ["release", "repin", "block", "unblock", "restore", "refund", "spend", "issue"].includes(
@@ -155,8 +166,9 @@ export default function AdminGifts({ role }: { role: string }) {
           kind,
           code: g?.code,
           version: g?.version,
-          amount:
-            kind === "refund"
+          amount: settlement
+            ? settlement.sale.amount
+            : kind === "refund"
               ? g?.balance
               : kind === "restore"
                 ? cents(restore)
@@ -164,8 +176,8 @@ export default function AdminGifts({ role }: { role: string }) {
                   ? g.held
                   : cents(amount),
           pin,
-          saby: saby.trim(),
-          receipt: receipt.trim(),
+          saby: settlement?.sale.number ?? saby.trim(),
+          receipt: settlement?.payment.receipt ?? receipt.trim(),
           recipient,
           sender,
           greeting,
@@ -188,6 +200,17 @@ export default function AdminGifts({ role }: { role: string }) {
     }
   }
   const c = selected;
+  const sale = sales?.items.find(
+    (s) =>
+      s.receipt === c?.events?.find((e) => e.kind === "issue")?.receipt &&
+      s.number !== c?.saby &&
+      s.amount === c?.face &&
+      s.number.replace(/^0+/, "") === c?.saby.replace(/^0+/, ""),
+  );
+  const payments =
+    sales?.payments?.filter((p) => sale && p.time > sale.time && p.amount === sale.amount) ?? [];
+  const payment = payments.find((p) => p.receipt === matched);
+
   const receiptField = (
     <>
       <label>
@@ -432,6 +455,79 @@ export default function AdminGifts({ role }: { role: string }) {
                   )}
                 </div>
               )}
+              {owner &&
+                c.blocked &&
+                c.balance === c.face &&
+                !c.held &&
+                c.events?.every((e) => ["issue", "block"].includes(e.kind)) && (
+                  <details>
+                    <summary>Сверить ошибку в нулях номера с Saby</summary>
+                    <div className="gift-stack">
+                      <p>
+                        Только для полного списания в день выпуска. Проверьте номер продажи в
+                        истории сертификата Saby и нулевой остаток. По сумме определить сертификат
+                        нельзя.
+                      </p>
+                      <button
+                        onClick={() => {
+                          setMatched("");
+                          setVerified(false);
+                          void run("sales");
+                        }}
+                      >
+                        Сверить чеки за сегодня
+                      </button>
+                      {sales && (!sale || !payments.length) && (
+                        <p>Не найдена пара чеков. Проверьте данные в Saby.</p>
+                      )}
+                      {sale && payments.length > 0 && (
+                        <>
+                          <strong>
+                            По чеку выпуска № {c.saby} → № {sale.number}
+                          </strong>
+                          {payments.map((pay) => (
+                            <label key={pay.receipt}>
+                              <input
+                                type="radio"
+                                name="settlement"
+                                checked={pay.receipt === matched}
+                                onChange={() => {
+                                  setMatched(pay.receipt);
+                                  setVerified(false);
+                                }}
+                              />
+                              Продажа № {pay.paymentOrder} · {pay.time} · {rub(pay.amount)} ·{" "}
+                              {pay.receipt}
+                            </label>
+                          ))}
+                          {payment && (
+                            <>
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={verified}
+                                  onChange={(e) => setVerified(e.target.checked)}
+                                />
+                                В истории № {sale.number} в Saby проверил продажу №{" "}
+                                {payment.paymentOrder} и остаток 0 ₽
+                              </label>
+                              <button
+                                disabled={!verified}
+                                onClick={() => run("reconcile", c, { sale, payment })}
+                              >
+                                Исправить номер на {sale.number} и учесть списание{" "}
+                                {rub(payment.amount)} на сайте
+                              </button>
+                              <small>
+                                Блокировка сохранится. Повторного списания в Saby не будет.
+                              </small>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </details>
+                )}
               {owner && !c.held && (
                 <details>
                   <summary>Возвраты после операции в Saby</summary>
@@ -471,6 +567,7 @@ export default function AdminGifts({ role }: { role: string }) {
               {c.events?.map((e, i) => (
                 <div className="gift-row" key={i}>
                   <b>
+                    {e.previous && "Сверка № " + e.previous + " → № " + c.saby + " · "}
                     {labels[e.kind]} {e.amount ? rub(e.amount) : ""}
                   </b>
                   <span>

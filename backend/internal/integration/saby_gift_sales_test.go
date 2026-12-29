@@ -57,3 +57,15 @@ func TestGiftSaleExcludesReturnsAndAmbiguity(t *testing.T) {
 		}
 	}
 }
+
+func TestGiftFullPayment(t *testing.T) {
+	p := map[string]any{"PayCertificate": float64(50), "CertificateSum": float64(50), "KKTFiscalNumber": "1234567890123456", "FiscalNumber": float64(25), "CarriedWTZ": "2026-01-02 12:00", "Nonfiscal": false}
+	o := map[string]any{"Number": float64(23), "Return": false, "Payments": []any{p}, "TotalPrice": float64(50), "ClosedWTZ": "2026-01-02 12:02:11"}
+	if sale, ok := giftPaymentFromOrder(o, "2026-01-02"); !ok || sale.PaymentOrder != "23" || sale.Amount != 5000 || sale.Time != "12:02" {
+		t.Fatal(sale)
+	}
+	p["PayCertificate"] = float64(10)
+	if _, ok := giftPaymentFromOrder(o, "2026-01-02"); ok {
+		t.Fatal("partial payment")
+	}
+}
