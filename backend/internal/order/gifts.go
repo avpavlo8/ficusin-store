@@ -66,7 +66,7 @@ type GiftEvent struct {
 
 var giftNumber = regexp.MustCompile("^[0-9]{12}$")
 var giftPin = regexp.MustCompile("^[0-9]{8}$")
-var sabyNumber = regexp.MustCompile("^[A-Z0-9_-]{4,64}$")
+var sabyNumber = regexp.MustCompile("^([0-9]{1,3}|[A-Z0-9_-]{4,64})$")
 var fiscalID = regexp.MustCompile("^[0-9]{16}/[1-9][0-9]{0,9}$")
 
 func giftDigits(n int) (string, error) {
@@ -190,8 +190,14 @@ func (s *Service) GiftAction(ctx context.Context, staff int64, owner bool, in Gi
 	var pin string
 	amount := in.Amount
 	if in.Kind == "issue" {
-		if !sabyNumber.MatchString(in.Saby) || amount < 100 || amount > 100000000 || utf8.RuneCountInString(in.Recipient) > 40 || utf8.RuneCountInString(in.Sender) > 40 || utf8.RuneCountInString(in.Greeting) > 160 {
-			return empty, invalid("Проверьте номер Saby, номинал и длину поздравления")
+		if !sabyNumber.MatchString(in.Saby) {
+			return empty, invalid("Проверьте номер проданного сертификата Saby. Введите его целиком, включая начальные нули")
+		}
+		if amount < 100 || amount > 100000000 {
+			return empty, invalid("Введите номинал от 1 до 1 000 000 ₽")
+		}
+		if utf8.RuneCountInString(in.Recipient) > 40 || utf8.RuneCountInString(in.Sender) > 40 || utf8.RuneCountInString(in.Greeting) > 160 {
+			return empty, invalid("Имена должны быть до 40 символов каждое, поздравление до 160 символов")
 		}
 		in.Code, err = giftDigits(12)
 		if err != nil {

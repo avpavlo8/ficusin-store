@@ -74,9 +74,9 @@ test("@desktop @phone выдача сертификата и скачивани�
     const data = r.request().postDataJSON();
     expect(data).toMatchObject({
       kind: "issue",
-      saby: "1234567",
+      saby: "001",
       receipt: "1234567890123456/123",
-      amount: 300000,
+      amount: 4000,
     });
     return r.fulfill({
       json: {
@@ -91,7 +91,8 @@ test("@desktop @phone выдача сертификата и скачивани�
   });
   await page.goto("/admin?section=gifts");
   await page.getByText("Выпустить сертификат", { exact: true }).click();
-  await page.getByLabel("Номер проданного").fill("1234567");
+  await page.getByLabel("Номинал в рублях").fill("40");
+  await page.getByLabel("Номер проданного").fill("001");
   await page.getByLabel("Кому", { exact: true }).fill("Екатерине");
   await page.getByLabel("От кого").fill("Александра");
   await page
