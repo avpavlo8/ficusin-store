@@ -361,6 +361,7 @@ func main() {
 		Auth:                authService,
 		Orders:              orderRepository,
 		OrderCreator:        orderService,
+		GiftSales:           sabyProcurementClient,
 		Gifts:               orderService,
 		Promos:              orderService,
 		CDEK:                cdekClient,

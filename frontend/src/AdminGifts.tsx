@@ -42,6 +42,8 @@ type Card = {
   greeting: string;
   events: EventRow[];
 };
+type Sale = { number: string; time: string; amount: number; receipt: string };
+type Sales = { items: Sale[]; links: Record<string, string> };
 const path = "/api/v1/admin/gifts";
 const rub = (v: number) => formatMoney(v / 100);
 const cents = (s: string) =>
@@ -72,6 +74,7 @@ export default function AdminGifts({ role }: { role: string }) {
     [sender, setSender] = useState(""),
     [greeting, setGreeting] = useState("");
   const [restore, setRestore] = useState("");
+  const [sales, setSales] = useState<Sales>();
   const [ack, setAck] = useState(false);
   const list = async (q: string) => api<{ items: Card[] }>(path + "?q=" + encodeURIComponent(q));
   useEffect(() => {
@@ -91,6 +94,7 @@ export default function AdminGifts({ role }: { role: string }) {
     setError("");
     select(undefined);
     setIssue(false);
+    setSales(undefined);
     setAmount("");
     setReceipt("");
     setPin("");
@@ -123,6 +127,11 @@ export default function AdminGifts({ role }: { role: string }) {
     setBusy(true);
     setError("");
     try {
+      if (kind === "sales") {
+        setSales(undefined);
+        setSales(await api<Sales>(path + "/sales"));
+        return;
+      }
       if (kind === "search" || kind === "list") {
         const result = await list(query.trim());
         setItems(result.items);
@@ -186,7 +195,10 @@ export default function AdminGifts({ role }: { role: string }) {
         <input
           placeholder="16 цифр ФН / номер ФД"
           value={receipt}
-          onChange={(e) => setReceipt(e.target.value.replace(/\s/g, ""))}
+          onChange={(e) => {
+            setAck(false);
+            setReceipt(e.target.value.replace(/\s/g, ""));
+          }}
         />
       </label>
       <label className="gift-check">
@@ -205,7 +217,10 @@ export default function AdminGifts({ role }: { role: string }) {
         min={issue ? 1 : 0.01}
         max={issue ? 1000000 : (c?.balance ?? 0) / 100}
         value={amount}
-        onChange={(e) => setAmount(e.target.value)}
+        onChange={(e) => {
+          setAck(false);
+          setAmount(e.target.value);
+        }}
       />
     </label>
   );
@@ -229,7 +244,6 @@ export default function AdminGifts({ role }: { role: string }) {
                 onClick={() => {
                   reset();
                   setIssue(true);
-                  setAmount("3000");
                 }}
               >
                 Выпустить сертификат
@@ -246,6 +260,49 @@ export default function AdminGifts({ role }: { role: string }) {
                 Один сертификат на чек. На сайте внесите данные после оплаты. Повторно деньги не
                 принимайте.
               </p>
+              <button onClick={() => run("sales")}>
+                {sales ? "Обновить продажи Saby" : "Выбрать продажу из Saby за сегодня"}
+              </button>
+              {sales && (
+                <div className="gift-stack">
+                  {sales.items.length === 0 && (
+                    <p>Сегодня подходящих чеков пока нет. Можно заполнить форму вручную.</p>
+                  )}
+                  {sales.items.map((sale) => {
+                    const linked = sales.links[sale.receipt];
+                    return (
+                      <button
+                        key={sale.receipt}
+                        className="gift-row"
+                        disabled={!!linked}
+                        onClick={() => {
+                          setAmount(String(sale.amount / 100));
+                          setSaby(sale.number);
+                          setReceipt(sale.receipt);
+                          setAck(false);
+                          setSales(undefined);
+                          setError("");
+                        }}
+                      >
+                        <b>
+                          {sale.time} · № {sale.number} · {rub(sale.amount)}
+                        </b>
+                        <span>
+                          {linked
+                            ? linked === sale.number
+                              ? "Уже выпущен"
+                              : "Расхождение — на сайте № " + linked
+                            : "Заполнить по чеку"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <p>
+                    Проверьте номер, номинал, остаток и ФН/ФД по чеку перед выпуском. Возвраты и
+                    списания здесь не учитываются.
+                  </p>
+                </div>
+              )}
               {amountField}
               <label>
                 Номер проданного сертификата Saby
@@ -253,7 +310,10 @@ export default function AdminGifts({ role }: { role: string }) {
                   maxLength={64}
                   placeholder="Как в Saby, с нулями в начале"
                   value={saby}
-                  onChange={(e) => setSaby(e.target.value)}
+                  onChange={(e) => {
+                    setAck(false);
+                    setSaby(e.target.value);
+                  }}
                   autoComplete="off"
                 />
               </label>

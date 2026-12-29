@@ -177,3 +177,59 @@ test("@desktop @phone старый QR открывает номер Saby и по
   await expect(page.getByText(/Скачать PDF/)).toBeVisible();
   expect(actions).toEqual(["view", "view", "reprint"]);
 });
+
+test("@desktop @phone выбор продажи Saby сохраняет нули и не дублирует чек", async ({
+  page,
+}) => {
+  await mockApi(page, owner);
+  await page.route("**/api/v1/admin/dashboard", (r) =>
+    r.fulfill({
+      json: {
+        user: { fullName: "Анна" },
+        role: "owner",
+        permissions: ["orders.edit"],
+        dashboard: {},
+      },
+    }),
+  );
+  await page.route("**/api/v1/admin/gifts?*", (r) =>
+    r.fulfill({ json: { items: [] } }),
+  );
+  await page.route("**/api/v1/admin/gifts/sales", (r) =>
+    r.fulfill({
+      json: {
+        items: [
+          {
+            number: "001",
+            amount: 4000,
+            receipt: "1234567890123456/123",
+            time: "13:12",
+          },
+          {
+            number: "002",
+            amount: 40050,
+            receipt: "1234567890123456/124",
+            time: "13:20",
+          },
+        ],
+        links: { "1234567890123456/123": "0001" },
+      },
+    }),
+  );
+  await page.goto("/admin?section=gifts");
+  await page.getByText("Выпустить сертификат", { exact: true }).click();
+  await page.getByRole("button", { name: /Выбрать продажу из Saby/ }).click();
+  await expect(
+    page.getByRole("button", { name: /Расхождение/ }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: /Заполнить по чеку/ }).click();
+  await expect(page.getByLabel("Номинал в рублях")).toHaveValue("400.5");
+  await expect(page.getByLabel("Номер проданного")).toHaveValue("002");
+  await expect(page.getByLabel("ФН/ФД из чека")).toHaveValue(
+    "1234567890123456/124",
+  );
+  await expect(
+    page.getByRole("button", { name: /Выпустить на/ }),
+  ).toBeDisabled();
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+});

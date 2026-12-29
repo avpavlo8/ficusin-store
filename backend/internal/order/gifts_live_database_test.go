@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/payment"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -83,6 +84,10 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 	}
 	gift := action(req)
 	issuedCode = gift.Code
+	links, e := svc.GiftSaleLinks(ctx, []integration.GiftSale{{Number: "0001", Receipt: req.Receipt}, {Number: number, Receipt: receipt + "2"}})
+	if e != nil || len(links) != 1 || links[req.Receipt] != number {
+		t.Fatal("receipt mismatch", links, e)
+	}
 	defer pool.Exec(ctx, "DELETE FROM gift_holds WHERE code=$1", gift.Code)
 	if !giftNumber.MatchString(gift.Code) || !giftPin.MatchString(gift.Pin) || gift.Saby != number || gift.Balance != 300000 {
 		t.Fatal("invalid issue")
