@@ -2275,7 +2275,7 @@ paths:
                 code: {type: string}
                 pin: {type: string, writeOnly: true}
                 version: {type: integer}
-                saby: {type: string}
+                saby: {type: string, description: "Saby certificate identifier as printed, including leading zeroes such as 001."}
                 receipt: {type: string, description: Unique FN/FD from the Saby receipt}
                 amount: {type: integer, description: Kopecks}
                 recipient: {type: string, maxLength: 40}

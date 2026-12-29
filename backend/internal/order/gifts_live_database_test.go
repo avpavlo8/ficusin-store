@@ -53,18 +53,19 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 			}
 		}
 	}()
-	number := fmt.Sprint(time.Now().UnixNano())
+	number := "001"
 	var staff int64
 	if err := pool.QueryRow(ctx, `INSERT INTO customers(email,phone,full_name,consent_at,retail_discount_bps) VALUES($1,$2,'test',now(),500) RETURNING id`, email, "+7"+key[len(key)-10:]).Scan(&staff); err != nil {
 		t.Fatal(err)
 	}
+	var issuedCode string
 	defer func() {
-		pool.Exec(ctx, `DELETE FROM gift_actions WHERE code IN (SELECT code FROM gift_cards WHERE saby_number=$1)`, number)
-		pool.Exec(ctx, "DELETE FROM gift_cards WHERE saby_number=$1", number)
+		pool.Exec(ctx, `DELETE FROM gift_actions WHERE code=$1`, issuedCode)
+		pool.Exec(ctx, "DELETE FROM gift_cards WHERE code=$1", issuedCode)
 		pool.Exec(ctx, `DELETE FROM customers WHERE id=$1`, staff)
 	}()
 	svc := NewService(pool, nil, nil, quietLogger())
-	receipt := number[:16] + "/"
+	receipt := fmt.Sprint(time.Now().UnixNano())[:16] + "/"
 	req := GiftRequest{Kind: "issue", Saby: number, Receipt: receipt + "1", Amount: 300000}
 	action := func(in GiftRequest) Gift {
 		t.Helper()
@@ -81,6 +82,7 @@ func TestGiftCheckoutLiveDatabase(t *testing.T) {
 		}
 	}
 	gift := action(req)
+	issuedCode = gift.Code
 	defer pool.Exec(ctx, "DELETE FROM gift_holds WHERE code=$1", gift.Code)
 	if !giftNumber.MatchString(gift.Code) || !giftPin.MatchString(gift.Pin) || gift.Saby != "" || gift.Balance != 300000 {
 		t.Fatal("invalid issue")
