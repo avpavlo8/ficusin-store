@@ -3,6 +3,8 @@ import { api } from "./adminShared";
 import { giftWidget } from "./lib/giftShop";
 import { formatMoney } from "./lib/money";
 
+export type GiftSale = { number: string; time: string; amount: number; receipt: string };
+type Feed = { items: Payment[]; issues?: GiftSale[]; links?: Record<string, string> };
 type Payment = {
   receipt: string;
   time: string;
@@ -14,22 +16,24 @@ export function GiftReceipts({
   held,
   number,
   onSpend,
+  onIssue,
 }: {
   held?: number;
   number?: string;
+  onIssue?: (sale: GiftSale) => void;
   onSpend?: (receipt: string) => void;
 }) {
-  const [rows, setRows] = useState<Payment[]>(),
+  const [feed, setFeed] = useState<Feed>(),
     [selected, pick] = useState<Payment>(),
     [refresh, update] = useState(0),
     [error, fail] = useState(false);
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
-      void api<{ items: Payment[] }>("/api/v1/admin/gifts/payments")
+      void api<Feed>("/api/v1/admin/gifts/payments")
         .then((data) => {
           if (active) {
-            if (Array.isArray(data.items)) setRows(data.items);
+            if (Array.isArray(data.items)) setFeed(data);
             else fail(true);
           }
         })
@@ -42,6 +46,7 @@ export function GiftReceipts({
       clearTimeout(timer);
     };
   }, [refresh]);
+  const rows = feed?.items;
   const matches = rows?.filter((r) => !held || r.amount === held);
   return (
     <div className="gift-stack">
@@ -49,7 +54,7 @@ export function GiftReceipts({
         <strong>{held ? "Чеки на сумму резерва" : "Чеки без привязки"} · сегодня</strong>
         <button
           onClick={() => {
-            setRows(undefined);
+            setFeed(undefined);
             pick(undefined);
             fail(false);
             update(refresh + 1);
@@ -59,6 +64,46 @@ export function GiftReceipts({
           {rows || error ? "Обновить чеки СБИС" : "Ищем чеки…"}
         </button>
       </div>
+      {onIssue && feed?.issues && feed.links && (
+        <div className="gift-stack">
+          <strong>Продано в СБИС сегодня · {feed.issues.length}</strong>
+          {!!feed.issues.length && (
+            <small>
+              В чеке указан номинал. Текущий остаток проверьте в{" "}
+              <a
+                href="https://ret.saby.ru/page/composite-sale-page"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                реестре СБИС ↗
+              </a>
+              . Если были списания или возвраты, не создавайте бланк на полный номинал.
+            </small>
+          )}
+          {feed.issues.map((sale) => {
+            const linked = feed.links?.[sale.receipt];
+            return (
+              <button
+                className="gift-row"
+                key={sale.receipt}
+                disabled={!!linked}
+                onClick={() => onIssue(sale)}
+              >
+                <b>
+                  № {sale.number} · {sale.time} · номинал {formatMoney(sale.amount / 100)}
+                </b>
+                <span>
+                  {linked
+                    ? linked === sale.number
+                      ? "Бланк уже создан"
+                      : "Расхождение с № " + linked
+                    : "Оформить по чеку СБИС"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {error && <small>Список временно недоступен. Проверьте чек в СБИС.</small>}
       {matches?.length === 0 && (
         <small>
