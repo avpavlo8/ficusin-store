@@ -289,7 +289,10 @@ func applyRouteMeta(base, path string, shell []byte, meta routeMeta, structured 
 	if path == "/" && structured == nil {
 		head.WriteString(`<link rel="preload" as="image" fetchpriority="high" href="/assets/redesign/home-hero-4k.webp">` + "\n")
 		structured = map[string]any{"@context": "https://schema.org", "@graph": []any{
-			map[string]any{"@type": "Store", "@id": base + "/#organization", "name": "Фикусин", "url": base, "telephone": "+79156151100", "logo": base + brandLogoPath, "image": base + "/assets/redesign/home-hero-4k.webp", "address": map[string]any{"@type": "PostalAddress", "streetAddress": "ул. Новосёлов, 40А", "addressLocality": "Рязань", "addressCountry": "RU"}, "openingHoursSpecification": []any{map[string]any{"@type": "OpeningHoursSpecification", "dayOfWeek": []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}, "opens": "08:00", "closes": "20:00"}}, "sameAs": []string{"https://t.me/ficusin62", "https://vk.ru/ficusin", "https://www.instagram.com/ficusin_62/", "https://max.ru/channel_ficusin"}},
+			map[string]any{"@type": "Store", "@id": base + "/#organization", "name": "Фикусин", "url": base, "telephone": "+79156151100", "logo": base + brandLogoPath, "image": base + "/assets/redesign/home-hero-4k.webp", "address": map[string]any{"@type": "PostalAddress", "streetAddress": "ул. Новосёлов, 40А", "addressLocality": "Рязань", "addressCountry": "RU"}, "openingHoursSpecification": []any{map[string]any{"@type": "OpeningHoursSpecification", "dayOfWeek": []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}, "opens": "08:00", "closes": "20:00"}}, "specialOpeningHoursSpecification": []any{
+				map[string]any{"@type": "OpeningHoursSpecification", "validFrom": "2026-12-31", "validThrough": "2026-12-31", "opens": "08:00", "closes": "16:00"},
+				map[string]any{"@type": "OpeningHoursSpecification", "validFrom": "2027-01-01", "validThrough": "2027-01-03", "opens": "00:00", "closes": "00:00"},
+			}, "sameAs": []string{"https://t.me/ficusin62", "https://vk.ru/ficusin", "https://www.instagram.com/ficusin_62/", "https://max.ru/channel_ficusin"}},
 			map[string]any{"@type": "WebSite", "@id": base + "/#website", "name": "Фикусин", "url": base, "publisher": map[string]any{"@id": base + "/#organization"}, "inLanguage": "ru-RU"},
 		}}
 	}
