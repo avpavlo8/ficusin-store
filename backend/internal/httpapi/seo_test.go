@@ -65,6 +65,45 @@ func TestRouteMetaIndexesStorefrontAndHidesCheckout(t *testing.T) {
 	}
 }
 
+func TestHolidayStoreHoursInStructuredData(t *testing.T) {
+	shell := []byte(`<html><head><title>shop</title></head></html>`)
+	home := string(withRouteMeta("https://ficusin.ru", "/", shell))
+	_, script, found := strings.Cut(home, `<script type="application/ld+json">`)
+	if !found {
+		t.Fatal("home has no structured data")
+	}
+	data, _, _ := strings.Cut(script, "</script>")
+	type openingHours struct {
+		Opens        string `json:"opens"`
+		Closes       string `json:"closes"`
+		ValidFrom    string `json:"validFrom"`
+		ValidThrough string `json:"validThrough"`
+	}
+	var structured struct {
+		Graph []struct {
+			Type    string         `json:"@type"`
+			Regular []openingHours `json:"openingHoursSpecification"`
+			Special []openingHours `json:"specialOpeningHoursSpecification"`
+		} `json:"@graph"`
+	}
+	if err := json.Unmarshal([]byte(data), &structured); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range structured.Graph {
+		if entry.Type != "Store" {
+			continue
+		}
+		if len(entry.Regular) != 1 || entry.Regular[0] != (openingHours{Opens: "08:00", Closes: "20:00"}) {
+			t.Fatalf("unexpected regular hours: %+v", entry.Regular)
+		}
+		if len(entry.Special) != 2 || entry.Special[0] != (openingHours{Opens: "08:00", Closes: "16:00", ValidFrom: "2026-12-31", ValidThrough: "2026-12-31"}) || entry.Special[1] != (openingHours{Opens: "00:00", Closes: "00:00", ValidFrom: "2027-01-01", ValidThrough: "2027-01-03"}) {
+			t.Fatalf("unexpected holiday hours: %+v", entry.Special)
+		}
+		return
+	}
+	t.Fatal("home has no Store entry")
+}
+
 func TestSPAFallbackServesDirectCartURL(t *testing.T) {
 	staticDir := t.TempDir()
 	const shell = "<!doctype html><title>shop</title><div id=\"root\"></div>"
