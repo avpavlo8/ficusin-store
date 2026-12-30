@@ -54,11 +54,11 @@ func TestCrossOriginMutationIsRejected(t *testing.T) {
 	}
 }
 
-func TestSecurityHeadersScopeFramesToMapAndMetrikaMatch(t *testing.T) {
+func TestSecurityHeadersScopeFramesToMapMetrikaAndGiftCheckout(t *testing.T) {
 	response := httptest.NewRecorder()
 	securityHeaders(true, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/contacts", nil))
 	policy := response.Header().Get("Content-Security-Policy")
-	if !strings.Contains(policy, "frame-src 'self' https://yandex.ru https://mc.yandex.ru/metrika/match.html https://mc.yandex.com/metrika/match.html;") || !strings.Contains(policy, "frame-ancestors 'none';") {
+	if !strings.Contains(policy, "frame-src 'self' https://yandex.ru https://mc.yandex.ru/metrika/match.html https://mc.yandex.com/metrika/match.html https://site.saby.ru/booking/01a2c278-93a5-7150-b74e-088b4f2c3f7c;") || !strings.Contains(policy, "frame-ancestors 'none';") {
 		t.Fatalf("frame allowlist or framing protection differs: %q", policy)
 	}
 }

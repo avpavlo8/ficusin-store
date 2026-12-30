@@ -1,0 +1,98 @@
+.social-plan {
+  margin: auto;
+  max-width: 980px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: clamp(12px, 3vw, 30px);
+  color: #1e382b;
+  background: white;
+  border-radius: 18px;
+  overflow-wrap: anywhere;
+}
+.social-plan :is(header, article > div, fieldset > div) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.social-plan header > :first-child {
+  margin-right: auto;
+}
+.social-plan :is(h2, h3, p) {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.social-plan :is(small, summary) {
+  color: #53685c;
+  line-height: 1.55;
+  display: block;
+}
+.social-plan summary {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.social-plan aside,
+.social-plan [role="status"] {
+  background: #edf5ee;
+  border-radius: 12px;
+  padding: 14px;
+}
+.social-plan [role="alert"] {
+  color: #932f1b;
+}
+.social-plan :is(article, fieldset) {
+  display: grid;
+  gap: 10px;
+  border: 1px solid #dce5dc;
+  border-radius: 14px;
+  padding: 16px;
+  min-width: 0;
+  margin: 0;
+}
+.social-plan label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.social-plan fieldset > div > label {
+  flex: 1 1 220px;
+}
+.social-plan :is(button, input:not([type="checkbox"]), textarea, select) {
+  background: white;
+  border: 1px solid #cad7cc;
+  border-radius: 10px;
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px;
+  min-height: 42px;
+}
+.social-plan :is(input:not([type="checkbox"]), select, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 16px;
+}
+.social-plan button {
+  cursor: pointer;
+}
+.social-plan button.primary {
+  background: #24563c;
+  color: white;
+}
+.social-plan button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.social-plan article > span {
+  background: #f1f3eb;
+  padding: 5px 10px;
+  border-radius: 20px;
+  justify-self: start;
+  font-size: 13px;
+}
+.social-plan details p {
+  margin: 12px 0;
+}

@@ -10,6 +10,7 @@ export type ProductMedia = {
 
 export type Section =
   | "gifts"
+  | "social"
   | "promos"
   | "instructions"
   | "chat"
