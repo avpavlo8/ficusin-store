@@ -52,7 +52,8 @@ test("@desktop @phone workspace preserves real navigation and filters recent ord
   if (phone) await page.getByRole("button", { name: "Ещё", exact: true }).click();
   const menu = page.getByRole("navigation", { name: phone ? "Все разделы управления" : "Разделы управления" });
   // Инструкции доступны всем сотрудникам, включая роль без прав на интеграции.
-  await expect(menu.getByRole("link")).toHaveCount(12);
+  await expect(menu.getByRole("link")).toHaveCount(13);
+  await expect(menu.getByRole("link", { name: "Контент", exact: true })).toHaveCount(1);
   await expect(menu.getByRole("link", { name: "Промокоды", exact: true })).toHaveCount(1);
   await expect(menu.getByRole("link", { name: "Маркетплейсы", exact: true })).toHaveCount(1);
   await expect(menu.getByRole("link", { name: "Склад", exact: true })).toHaveCount(0);
