@@ -440,6 +440,7 @@ test("@desktop @phone покупатель выбирает подарок и п
   await expect(widget).toHaveAttribute("src", /^https:\/\/site\.saby\.ru\/booking\/.*pointId=278$/);
   await expect(page.locator(".certificate-page")).not.toContainText(/СБИС|Saby/i);
   await expect(page.getByText(/Чтобы узнать остаток/)).toBeVisible();
+  await expect(page.locator(".tab-bar")).toBeHidden();
   const amount = widget.contentFrame().getByLabel("Amount");
   await amount.fill("3500");
   await page.getByRole("button", { name: /Бумажный/ }).click();

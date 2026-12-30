@@ -213,3 +213,8 @@ body:has(.certificate-page) .chat-launcher {
 .certificate-page form :is(button, input, textarea) {
   scroll-margin-block: 100px;
 }
+
+/* Keep the fixed mobile bar from covering controls in the embedded checkout. */
+body:has(.certificate-page > div:not([hidden]) > iframe) .tab-bar {
+  display: none;
+}
