@@ -2432,6 +2432,56 @@ paths:
                   balance: {type: integer}
         "400": {description: Unavailable certificate}
         "429": {description: Rate limit exceeded}
+  /admin/social:
+    get:
+      operationId: socialPlan
+      x-source: backend/internal/httpapi/social.go#plan
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [dashboard.read]
+      description: Owner only. Bot task metadata excludes tokens, media and contact details.
+      responses:
+        "200":
+          description: Content plan, catalogue and bot state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan: {type: array, items: {type: object}}
+                  products: {type: array, items: {type: object}}
+                  tasks: {type: array, items: {type: object}}
+                  service: {type: object, nullable: true}
+        default:
+          $ref: "#/components/responses/ValidationError"
+    post:
+      operationId: changeSocialBrief
+      x-source: backend/internal/httpapi/social.go#plan
+      tags: [Administration]
+      security: [{Session: []}]
+      x-permissions: [dashboard.read]
+      description: Owner only. Queue sends a work assignment, never a public post.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [save, queue, cancel]}
+                id: {type: integer}
+                revision: {type: integer}
+                title: {type: string}
+                brief: {type: string}
+                draft: {type: string}
+                platform: {type: string}
+                publishAt: {type: string, format: date-time}
+                sku: {type: string}
+      responses:
+        "200": {description: Saved}
+        default:
+          $ref: "#/components/responses/ValidationError"
   /admin/promo-codes:
     get:
       operationId: listPromoCodes

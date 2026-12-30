@@ -5,6 +5,7 @@ import { currentAdminSection, canOpenSection } from "./adminNavigation";
 import { WorkspaceState } from "./WorkspaceUI";
 import { Categories, Collections, Products } from "./AdminCatalog";
 const AdminGifts = lazy(() => import("./AdminGifts"));
+const AdminSocial = lazy(() => import("./AdminSocial"));
 const AdminPromos = lazy(() => import("./AdminPromos"));
 const ProcurementReadOnly = lazy(() => import("./ProcurementReadOnly"));
 const Procurement = lazy(() =>
@@ -143,6 +144,11 @@ export default function AdminPage() {
                   fallback={<WorkspaceState kind="loading" title="Загружаем сертификаты…" />}
                 >
                   <AdminGifts role={data.role} />
+                </Suspense>
+              )}
+              {section === "social" && (
+                <Suspense fallback={<WorkspaceState kind="loading" title="Загружаем план…" />}>
+                  <AdminSocial />
                 </Suspense>
               )}
               {section === "promos" && (

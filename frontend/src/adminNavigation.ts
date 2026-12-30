@@ -19,6 +19,7 @@ export const sections: Array<{
   { id: "avito", label: "Авито", permission: "integrations.edit" },
   { id: "customers", label: "Клиенты", permission: "customers.read" },
   { id: "gifts", label: "Сертификаты", permission: "orders.edit" },
+  { id: "social", label: "Контент", owner: true },
   { id: "promos", label: "Промокоды" },
   { id: "analytics", label: "Аналитика", permission: "analytics.read" },
   { id: "instructions", label: "Инструкции" },
