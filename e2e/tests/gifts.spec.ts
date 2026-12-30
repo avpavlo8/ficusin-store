@@ -221,6 +221,31 @@ test("@desktop @phone выбор продажи Saby сохраняет нули
   await expect(
     page.getByRole("button", { name: /Бланк уже создан/ }),
   ).toBeDisabled();
+  await page.route("**/api/v1/admin/gifts/sales?day=2026-01-02", (r) =>
+    r.fulfill({
+      json: {
+        day: "2026-01-02",
+        items: [
+          {
+            number: "0009",
+            time: "13:00",
+            amount: 100000,
+            receipt: "1234567890123456/55",
+          },
+        ],
+        links: {},
+      },
+    }),
+  );
+  await page.getByText("Продажи СБИС за другую дату").click();
+  const day = page.getByLabel("Дата продажи по Москве");
+  await day.fill("2026-01-02");
+  await page.getByRole("button", { name: "Показать продажи" }).click();
+  await expect(page.getByText(/№ 0009 · 13:00/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /0009/ })).toHaveCount(0);
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+  await day.fill("2026-01-03");
+  await expect(page.getByText(/№ 0009 · 13:00/)).toHaveCount(0);
   await page.getByRole("button", { name: /Оформить по чеку СБИС/ }).click();
   await expect(page.getByLabel("Номер проданного")).toHaveValue("002");
   await expect(page.getByLabel("Номер проданного")).not.toBeEditable();
@@ -404,6 +429,9 @@ test("@desktop @phone покупатель выбирает подарок и п
   await expect(
     page.getByRole("link", { name: /Купить через СБИС/ }),
   ).toHaveAttribute("href", /^https:\/\/site\.saby\.ru\/booking\//);
+  await expect(page.getByText(/Чтобы узнать остаток/)).toBeVisible();
+  await expect(page.getByText(/PIN сайта для этого/)).toBeVisible();
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
 });
 
 test("@desktop @phone кассир выбирает чек на сумму резерва без ручного ввода", async ({

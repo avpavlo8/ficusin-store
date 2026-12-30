@@ -98,6 +98,15 @@ type giftSalesReader interface {
 	GiftSales(context.Context, time.Time) ([]integration.GiftSale, error)
 }
 
+func giftSalesDay(raw string, now time.Time) (time.Time, bool) {
+	msk := time.FixedZone("MSK", 3*3600)
+	if raw == "" {
+		return now.In(msk), true
+	}
+	day, err := time.ParseInLocation(time.DateOnly, raw, msk)
+	return day, err == nil && day.Year() >= 2000 && !day.After(now)
+}
+
 func (h giftHandlers) sales(reader giftSalesReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -109,22 +118,28 @@ func (h giftHandlers) sales(reader giftSalesReader) http.HandlerFunc {
 			writeJSON(w, 403, errorResponse{Error: "Доступно администратору и владельцу"})
 			return
 		}
+		rawDay := r.URL.Query().Get("day")
+		day, valid := giftSalesDay(rawDay, time.Now())
+		if !valid {
+			writeJSON(w, 400, errorResponse{Error: "Укажите дату продажи не позже сегодняшнего дня по Москве"})
+			return
+		}
 		if reader != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 			defer cancel()
-			items, err := reader.GiftSales(ctx, time.Now())
+			items, err := reader.GiftSales(ctx, day)
 			if err == nil {
 				issues := []integration.GiftSale{}
 				payments := []integration.GiftSale{}
 				for _, sale := range items {
 					if sale.PaymentOrder == "" {
 						issues = append(issues, sale)
-					} else if actor.Role == admin.RoleOwner && !sale.Mixed {
+					} else if rawDay == "" && actor.Role == admin.RoleOwner && !sale.Mixed {
 						payments = append(payments, sale)
 					}
 				}
 				links, err := h.service.GiftSaleLinks(ctx, issues)
-				h.result(w, map[string]any{"items": issues, "payments": payments, "links": links}, err)
+				h.result(w, map[string]any{"day": day.Format(time.DateOnly), "items": issues, "payments": payments, "links": links}, err)
 				return
 			}
 		}

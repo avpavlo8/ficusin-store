@@ -6,6 +6,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/order"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestGiftSalesRole(t *testing.T) {
@@ -46,6 +47,34 @@ func TestGiftIssueEvidence(t *testing.T) {
 		change(&sale)
 		if matchesGiftIssue(body, []integration.GiftSale{sale}) {
 			t.Fatal("mismatch accepted", sale)
+		}
+	}
+}
+
+func TestGiftSalesArchiveDay(t *testing.T) {
+	now := time.Date(2026, 12, 29, 21, 5, 0, 0, time.UTC)
+	for _, day := range []string{"", "2026-12-29", "2026-12-30"} {
+		d, ok := giftSalesDay(day, now)
+		_, offset := d.Zone()
+		want := day
+		if want == "" {
+			want = "2026-12-30"
+		}
+		if !ok || offset != 10800 || d.Format(time.DateOnly) != want {
+			t.Fatal(day, d, ok)
+		}
+	}
+	for _, day := range []string{"2026-12-31", "2026-02-29", "1999-12-31", "29.12.2026"} {
+		if _, ok := giftSalesDay(day, now); ok {
+			t.Fatal(day)
+		}
+	}
+	for role, want := range map[string]int{admin.RoleOwner: 400, admin.RoleAdministrator: 400, admin.RoleManager: 403} {
+		request := adminRequest("GET", "/api/v1/admin/gifts/sales?day=bad", "")
+		response := httptest.NewRecorder()
+		NewRouter(discardLogger(), adminDependencies(&adminRepositoryStub{}, role, "qa@example.invalid")).ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatal(role, response.Code)
 		}
 	}
 }

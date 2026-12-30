@@ -2323,8 +2323,14 @@ paths:
       tags: [Administration]
       security: [{Session: []}]
       x-permissions: [orders.edit]
-      description: Today's single-certificate issue receipts in Moscow time for owner and administrator. Read only. Links are registered website numbers by receipt.
+      description: Single-certificate issue receipts for owner and administrator. Links are registered website numbers by receipt. With day specified the result is for inspection only and excludes settlement suggestions.
+      parameters:
+        - in: query
+          name: day
+          description: Moscow calendar day from 2000-01-01 through today. Defaults to today.
+          schema: {type: string, format: date}
       responses:
+        "400": {description: Invalid or future date}
         "200":
           description: Candidates requiring manual confirmation of original sale and balance.
           content:
@@ -2332,6 +2338,7 @@ paths:
               schema:
                 type: object
                 properties:
+                  day: {type: string, format: date}
                   payments:
                     type: array
                     description: Owner only. Fully certificate-paid receipts without a certificate identifier. Verify paymentOrder in Saby history before reconcile.
