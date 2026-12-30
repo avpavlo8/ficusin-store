@@ -17,7 +17,7 @@ import (
 //     draft photos and videos before they have been uploaded.
 //   - style-src allows inline styles: React writes a few through the style
 //     attribute, which the browser treats as inline.
-//   - frame-src allows the map and the counter's two regional match frames.
+//   - frame-src allows the map, regional match frames and our gift checkout.
 //   - frame-ancestors none stops the site being framed, which is what makes
 //     clickjacking possible.
 const contentSecurityPolicy = "default-src 'self'; " +
@@ -26,7 +26,7 @@ const contentSecurityPolicy = "default-src 'self'; " +
 	"img-src 'self' data: blob: https:; " +
 	"media-src 'self' blob: https:; " +
 	"font-src 'self' data:; " +
-	"frame-src 'self' https://yandex.ru https://mc.yandex.ru/metrika/match.html https://mc.yandex.com/metrika/match.html; " +
+	"frame-src 'self' https://yandex.ru https://mc.yandex.ru/metrika/match.html https://mc.yandex.com/metrika/match.html https://site.saby.ru/booking/01a2c278-93a5-7150-b74e-088b4f2c3f7c; " +
 	"connect-src 'self' https://mc.yandex.ru https://mc.yandex.com wss://mc.yandex.ru wss://mc.yandex.com; " +
 	"manifest-src 'self'; " +
 	"worker-src 'self'; " +

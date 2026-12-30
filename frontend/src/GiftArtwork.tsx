@@ -142,7 +142,7 @@ function paint(
   if (g.sender) text("От " + g.sender, 92, 749, 32, 890, "#e3cf99");
   c.fillStyle = ivory;
   c.fillRect(0, 810, 1680, 382);
-  text("Номер сертификата · Saby", 92, 894, 30, 620, ink);
+  text("Номер сертификата", 92, 894, 30, 620, ink);
   text(g.saby || "•••", 90, 984, 78, 620, ink);
   text("PIN для проверки", 775, 894, 30, 440, ink);
   text(g.pin || "••••••••", 775, 976, 54, 420, ink);
