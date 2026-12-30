@@ -12,6 +12,97 @@ type Payment = {
   amount: number;
   mixed?: boolean;
 };
+type Archive = { day: string; items: GiftSale[]; links: Record<string, string> };
+
+function GiftArchive() {
+  const [day, choose] = useState("");
+  const [sales, show] = useState<Archive>();
+  const [loading, wait] = useState(false);
+  const [failed, fail] = useState(false);
+  async function load() {
+    if (!day || loading) return;
+    wait(true);
+    fail(false);
+    show(undefined);
+    try {
+      const result = await api<Archive>("/api/v1/admin/gifts/sales?day=" + encodeURIComponent(day));
+      if (result.day !== day || !Array.isArray(result.items) || !result.links) fail(true);
+      else show(result);
+    } catch {
+      fail(true);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <details>
+      <summary>Продажи СБИС за другую дату</summary>
+      <div className="gift-stack">
+        <div className="gift-tools">
+          <label>
+            Дата продажи по Москве
+            <input
+              type="date"
+              min="2000-01-01"
+              max={new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" })}
+              disabled={loading}
+              value={day}
+              onChange={(e) => {
+                choose(e.target.value);
+                show(undefined);
+                fail(false);
+              }}
+            />
+          </label>
+          <button type="button" disabled={!day || loading} onClick={load}>
+            {loading ? "Запрашиваем…" : "Показать продажи"}
+          </button>
+        </div>
+        {failed && (
+          <small role="alert">
+            Не удалось загрузить продажи. Проверьте дату и повторите запрос.
+          </small>
+        )}
+        {sales && (
+          <>
+            <small>
+              Данные по чекам за {sales.day.split("-").reverse().join(".")}. В выборке до 500 продаж
+              за день. Текущий остаток и возвраты смотрите в{" "}
+              <a
+                href="https://ret.saby.ru/page/composite-sale-page"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                реестре СБИС ↗
+              </a>
+              .
+            </small>
+            {!sales.items.length && <small>Подходящих чеков за эту дату не найдено.</small>}
+            {sales.items.map((sale) => {
+              const linked = sales.links[sale.receipt];
+              return (
+                <div key={sale.receipt} className="gift-row">
+                  <b>
+                    № {sale.number} · {sale.time} · номинал {formatMoney(sale.amount / 100)}
+                  </b>
+                  <span>ФД {sale.receipt.split("/")[1]}</span>
+                  <small>
+                    {!linked
+                      ? "Отдельного бланка на сайте нет"
+                      : linked === sale.number
+                        ? "Бланк уже создан"
+                        : "Расхождение с № " + linked}
+                  </small>
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function GiftReceipts({
   held,
   number,
@@ -104,6 +195,7 @@ export function GiftReceipts({
           })}
         </div>
       )}
+      {onIssue && <GiftArchive />}
       {error && <small>Список временно недоступен. Проверьте чек в СБИС.</small>}
       {matches?.length === 0 && (
         <small>
