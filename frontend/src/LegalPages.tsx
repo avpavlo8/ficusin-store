@@ -1,7 +1,8 @@
 import "./styles/customer-pages.css";
 import { usePageTitle } from "./lib/usePageTitle";
-import { Children, cloneElement, isValidElement, useState, type ReactNode } from "react";
+import { Children, Fragment, cloneElement, isValidElement, useState, type ReactNode } from "react";
 import { StoreHeader } from "./StoreHeader";
+import { storeHours } from "./lib/storeHours";
 
 const revision = "23 октября 2026 года";
 const mapURL =
@@ -18,6 +19,19 @@ const informationPages = [
   { href: "/requisites", label: "Реквизиты", title: "Контакты и реквизиты" },
   { href: "/contacts", label: "Контакты", title: "Контакты" },
 ];
+
+function StoreHours() {
+  return (
+    <>
+      {storeHours().map((line, index) => (
+        <Fragment key={line}>
+          {index > 0 && <br />}
+          {line}
+        </Fragment>
+      ))}
+    </>
+  );
+}
 
 function sectionHeading(children: ReactNode): ReactNode {
   for (const node of Children.toArray(children)) {
@@ -392,7 +406,9 @@ export function RequisitesPage() {
           </div>
           <div>
             <dt>Режим работы</dt>
-            <dd>ежедневно, 08:00–20:00</dd>
+            <dd>
+              <StoreHours />
+            </dd>
           </div>
         </dl>
       </section>
@@ -421,7 +437,9 @@ export function ContactsPage() {
             </div>
             <div>
               <dt>Режим работы</dt>
-              <dd>ежедневно, 08:00–20:00</dd>
+              <dd>
+                <StoreHours />
+              </dd>
             </div>
             <div>
               <dt>Телефон</dt>
@@ -488,7 +506,7 @@ export function DeliveryPage() {
               <p>
                 Рязань, ул. Новосёлов, д. 40А
                 <br />
-                Ежедневно, 08:00–20:00
+                <StoreHours />
               </p>
               <a href={mapURL} target="_blank" rel="noreferrer">
                 Построить маршрут ↗
