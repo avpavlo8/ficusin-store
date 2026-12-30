@@ -12,6 +12,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/chat"
 	"github.com/avpavlo8/ficusin-store/backend/internal/integration"
 	"github.com/avpavlo8/ficusin-store/backend/internal/perf"
+	"github.com/avpavlo8/ficusin-store/backend/internal/social"
 )
 
 // BuildVersion is injected by the production Docker build. It lets the smoke
@@ -40,6 +41,7 @@ type Dependencies struct {
 	OrderCreator        orderCreator
 	GiftSales           giftSalesReader
 	Gifts               giftService
+	Social              social.Store
 	Promos              promoService
 	CDEK                cdekService
 	CDEKOffice          CDEKOfficeCredentials
@@ -264,6 +266,9 @@ func NewRouter(logger *slog.Logger, dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/v1/admin/gifts", gifts.list)
 	mux.HandleFunc("POST /api/v1/admin/gifts", newRateLimiter(120, time.Minute).guard("Повторите через минуту", gifts.action))
 	mux.HandleFunc("POST /api/v1/gifts/check", newRateLimiter(12, 10*time.Minute).guard("Повторите через 10 минут", gifts.check))
+	content := socialHandlers{adminAPI, dependencies.Social}
+	mux.HandleFunc("GET /api/v1/admin/social", content.plan)
+	mux.HandleFunc("POST /api/v1/admin/social", content.plan)
 	promos := promoHandlers{adminAPI, dependencies.Promos}
 	mux.HandleFunc("GET /api/v1/admin/promo-codes", promos.list)
 	mux.HandleFunc("POST /api/v1/admin/promo-codes", promos.issue)

@@ -22,6 +22,7 @@ type IconName = Section | "search" | "arrow" | "more";
 export function AdminIcon({ name }: { name: IconName }) {
   const paths: Record<IconName, string> = {
     gifts: "M3 9h18v4H3ZM5 13v8h14v-8M12 9v12M12 9C-1 9 8-4 12 9C16-4 25 9 12 9",
+    social: "M4 5h16v13H9l-5 4ZM8 9h8M8 13h5",
     promos: "M3 3h9l9 9-9 9-9-9ZM7 7h1v1H7ZM10 15l5-5",
     instructions:
       "M12 5C8 2 4 3 2 4v15c3-1 6-1 10 1 4-2 7-2 10-1V4c-2-1-6-2-10 1Zm0 0v15M5 8h4M5 12h4m6-4h4m-4 4h4",

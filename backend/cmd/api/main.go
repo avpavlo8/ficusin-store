@@ -40,6 +40,7 @@ import (
 	"github.com/avpavlo8/ficusin-store/backend/internal/reviews"
 	"github.com/avpavlo8/ficusin-store/backend/internal/saby"
 	"github.com/avpavlo8/ficusin-store/backend/internal/settings"
+	"github.com/avpavlo8/ficusin-store/backend/internal/social"
 	"github.com/avpavlo8/ficusin-store/backend/internal/store"
 )
 
@@ -363,6 +364,7 @@ func main() {
 		OrderCreator:        orderService,
 		GiftSales:           sabyProcurementClient,
 		Gifts:               orderService,
+		Social:              social.Store{Pool: pool},
 		Promos:              orderService,
 		CDEK:                cdekClient,
 		CDEKOffice:          httpapi.CDEKOfficeCredentials{Login: cfg.CDEKOfficeLogin, Password: cfg.CDEKOfficePassword},
