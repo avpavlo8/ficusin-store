@@ -219,7 +219,7 @@ func (r *PostgresRepository) editorPriceRows(ctx context.Context, product, id in
 		if e != nil {
 			return nil, e
 		}
-		busy, e := ce.PriceContentBusy(ctx, r.pool, x.p.VariantID, x.p.Channel, r.editorPublicationMode)
+		busy, e := ce.PriceCommandBusy(ctx, r.pool, req, x.p.Channel, r.editorPublicationMode, x.origin)
 		if e != nil {
 			return nil, e
 		}

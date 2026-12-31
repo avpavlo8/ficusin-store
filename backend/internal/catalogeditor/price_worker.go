@@ -73,7 +73,7 @@ func pricePublicationStep(ctx context.Context, pool *pgxpool.Pool, publisher Pub
 	beforeWrite := progress.Stage == "" || progress.Stage == "price-send" || progress.Stage == "price-native-send"
 
 	if beforeWrite {
-		busy, err := PriceContentBusy(ctx, tx, variant, channel, mode)
+		busy, err := PriceCommandBusy(ctx, tx, req, channel, mode, origin)
 		if err != nil {
 			return err
 		}

@@ -232,3 +232,38 @@ func FlowwowRetailPrice(ctx context.Context, q PriceQuery, shop string, category
 	}
 	return amount, err
 }
+
+// PriceCommandBusy keeps all normal content interlocks. A stopped dimensions-only
+// readback cannot change a WB seller price. Allow only an owner-approved offer
+// raising that price on the same verified nmID. The card remains needs_attention.
+// The worker still validates the current formula and reads WB before writing.
+func PriceCommandBusy(ctx context.Context, q PriceQuery, r Request, channel, mode, origin string) (bool, error) {
+	busy, err := PriceContentBusy(ctx, q, r.VariantID, channel, mode)
+	if err != nil || !busy || !independentWBIncrease(r.Price, channel, origin) {
+		return busy, err
+	}
+	var stopped bool
+	err = q.QueryRow(ctx, `SELECT EXISTS (
+ SELECT 1 FROM catalog_editor_publications pub
+ JOIN catalog_editor_remote_links l USING(variant_id,channel,execution_mode)
+ JOIN plant_price_offers o USING(variant_id,channel)
+ WHERE pub.variant_id=$1 AND pub.channel='wb' AND pub.execution_mode=$2
+ AND pub.status='needs_attention' AND pub.pending_payload IS NULL
+ AND pub.payload @> '{"action":"update","packagingOnly":true}'
+ AND NOT (pub.payload ?| array['price','wbInitialPrice','procurementMeasurements'])
+ AND pub.progress->>'stage'='packaging-readback'
+ AND (pub.progress->>'checks')::int >= 10
+ AND l.remote_id=$3 AND l.remote_id=pub.payload->>'existingId'
+ AND l.remote_id=pub.progress#>>'{ids,productId}'
+ AND l.offer_id<>'' AND l.offer_id=pub.progress#>>'{ids,offerId}'
+ AND o.target=l.remote_id AND o.offer_minor=$4 AND o.retail_minor=$5
+ AND o.actor_id>0 AND o.stock_units IS NULL AND o.created_at>pub.updated_at
+ )`, r.VariantID, mode, r.Price.TargetID, r.Price.PriceMinor, r.PriceMinor).Scan(&stopped)
+	return !stopped, err
+}
+
+func independentWBIncrease(p *PriceRequest, channel, origin string) bool {
+	return channel == "wb" && origin == "formula" && p != nil && p.Automatic && !p.SellerProtection &&
+		p.WBPreviousLinkID == "" && p.TargetID != "" && p.PreviousMinor != nil && *p.PreviousMinor > 0 &&
+		p.PriceMinor > *p.PreviousMinor && p.CompareAtMinor != nil && *p.CompareAtMinor == 0
+}
