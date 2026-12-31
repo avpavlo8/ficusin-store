@@ -41,6 +41,7 @@ export const statusLabels: Record<string, string> = {
   ready: "Готов",
   shipped: "В доставке",
   completed: "Завершён",
+  waiting_stock: "В ожидании поступления",
   cancelled: "Отменён",
   draft: "Черновик",
   published: "Опубликован",

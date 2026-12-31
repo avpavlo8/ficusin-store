@@ -65,7 +65,7 @@ func loadOrderCDEK(ctx context.Context, reader interface {
 
 func (repository *PostgresRepository) cdekOrderState(d orderCDEKData) OrderCDEKState {
 	state := OrderCDEKState{Revision: d.revision, TrackNumber: d.track, OrderStatus: d.status, ManualTrack: d.state == "manual"}
-	if d.delivery != "cdek" || d.status == "cancelled" {
+	if d.delivery != "cdek" || d.status == "waiting_stock" || d.status == "cancelled" {
 		return state
 	}
 	switch d.state {
@@ -154,7 +154,7 @@ func (repository *PostgresRepository) UpdateOrderCDEK(ctx context.Context, actor
 		return OrderCDEKState{}, err
 	}
 	state := repository.cdekOrderState(data)
-	if input.Revision != state.Revision || data.delivery != "cdek" || data.status == "cancelled" {
+	if input.Revision != state.Revision || data.delivery != "cdek" || data.status == "waiting_stock" || data.status == "cancelled" {
 		return state, ErrOrderCDEKConflict
 	}
 	before := map[string]any{"state": data.state}

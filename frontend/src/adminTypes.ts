@@ -172,7 +172,7 @@ export type Customer = {
 
 export type OrderWorkflow = {
   status: string;
-  queue: "new" | "in_progress" | "in_delivery" | "completed" | "cancelled";
+  queue: "waiting_stock" | "new" | "in_progress" | "in_delivery" | "completed" | "cancelled";
   readyForAssembly: boolean;
   stockConfirmed: boolean;
   packagingConfirmed: boolean;

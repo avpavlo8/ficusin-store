@@ -22,7 +22,7 @@ export function Dashboard({ data, onNavigate }: { data: AdminData; onNavigate: N
     (order) =>
       filter === "all" ||
       (filter === "active"
-        ? !["cancelled", "completed"].includes(order.status)
+        ? !["waiting_stock", "cancelled", "completed"].includes(order.status)
         : order.status === filter),
   );
   const stats: Array<{

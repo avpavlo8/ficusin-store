@@ -277,7 +277,8 @@ func (repository *PostgresRepository) ListOrders(ctx context.Context) ([]Order, 
 			delivery_repack_requested = 1, payment_method, payment_status,
 			COALESCE(cdek_track_number, ''), has_preorder = 1, status,
 			total::DOUBLE PRECISION, created_at
-		FROM orders ORDER BY created_at DESC LIMIT 1000
+		FROM orders WHERE status='waiting_stock' OR id IN (SELECT id FROM orders ORDER BY created_at DESC LIMIT 1000)
+  ORDER BY created_at DESC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("query admin orders: %w", err)
@@ -408,6 +409,22 @@ func (repository *PostgresRepository) updateStatus(ctx context.Context, actor Ac
 			return Order{}, fmt.Errorf("%w: дождитесь обновления состава заказа в СБИС перед сборкой или выдачей", ErrInvalidInput)
 		}
 	}
+	restock := status == "waiting_stock" || currentStatus == "waiting_stock" && status != "cancelled"
+	if restock {
+		var acquired bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(7241,$1::integer)`, id).Scan(&acquired); err != nil {
+			return Order{}, err
+		}
+		if !acquired {
+			return Order{}, fmt.Errorf("%w: дождитесь завершения операции оплаты", ErrInvalidInput)
+		}
+		if status == currentStatus || status == "" {
+			return Order{}, ErrInvalidInput
+		}
+		if _, err := tx.Exec(ctx, `SELECT i.variant_id FROM inventory i JOIN order_items oi ON oi.variant_id=i.variant_id WHERE oi.order_id=$1 ORDER BY i.variant_id,i.warehouse_id FOR UPDATE OF i`, id); err != nil {
+			return Order{}, err
+		}
+	}
 	if status != "" && status != "cancelled" && status != currentStatus {
 		states, err := orderworkflow.Read(ctx, tx, []int64{id})
 		if err != nil {
@@ -415,6 +432,9 @@ func (repository *PostgresRepository) updateStatus(ctx context.Context, actor Ac
 		}
 		state := states[id]
 		if !slices.Contains(state.ManualStatuses, status) {
+			if restock {
+				return Order{}, fmt.Errorf("%w: проверьте остаток СБИС, платежи и реализацию заказа", ErrInvalidInput)
+			}
 			return Order{}, fmt.Errorf("%w: этапы доставки СДЭК обновляются автоматически; вручную доступны только разрешённые этапы самовывоза", ErrInvalidInput)
 		}
 	}
@@ -487,12 +507,21 @@ func (repository *PostgresRepository) updateStatus(ctx context.Context, actor Ac
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE orders SET status = COALESCE(NULLIF($2, ''), status),
+		UPDATE orders SET restock_resumed_at=CASE WHEN status='waiting_stock' AND $2='confirmed' THEN clock_timestamp() ELSE restock_resumed_at END,
+   status = COALESCE(NULLIF($2, ''), status),
 			payment_status = COALESCE(NULLIF($3, ''), payment_status),
-            has_preorder = CASE WHEN $2 IN ('assembling','ready') THEN 0 ELSE has_preorder END
+            has_preorder = CASE WHEN $2='waiting_stock' THEN 1 WHEN status='waiting_stock' AND $2='confirmed' THEN 0 WHEN $2 IN ('assembling','ready') THEN 0 ELSE has_preorder END
 		WHERE id = $1
 	`, id, status, paymentStatus); err != nil {
 		return Order{}, fmt.Errorf("update order status: %w", err)
+	}
+	if restock && status == "confirmed" {
+		if _, err := tx.Exec(ctx, `UPDATE order_items SET is_preorder=0 WHERE order_id=$1`, id); err != nil {
+			return Order{}, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE procurement_requests SET status='cancelled',updated_at=NOW() WHERE customer_order_id=$1 AND kind='customer_order' AND status='open'`, id); err != nil {
+			return Order{}, err
+		}
 	}
 	if status == "ready" && currentStatus != "ready" && deliveryMethod == "yandex" {
 		if err := order.QueueExpress(ctx, tx, id); err != nil {
@@ -530,6 +559,9 @@ func (repository *PostgresRepository) updateStatus(ctx context.Context, actor Ac
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Order{}, fmt.Errorf("commit order update: %w", err)
+	}
+	if restock {
+		return currentAdminOrder(ctx, repository, id)
 	}
 	// A letter about the same milestone. Queued, not sent: the customer
 	// hears about it either way, and a mail server having a bad minute must
@@ -1114,7 +1146,7 @@ func (repository *PostgresRepository) SetDeliveryFee(
 		return Order{}, err
 	}
 	var packingActive bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM order_packing_workflows WHERE order_id=$1 AND state NOT IN ('cancelled','stale')) OR EXISTS(SELECT 1 FROM orders WHERE id=$1 AND delivery_method='yandex')`, id).Scan(&packingActive); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM order_packing_workflows WHERE order_id=$1 AND state NOT IN ('cancelled','stale')) OR EXISTS(SELECT 1 FROM orders WHERE id=$1 AND (delivery_method='yandex' OR status='waiting_stock'))`, id).Scan(&packingActive); err != nil {
 		return Order{}, err
 	}
 	if packingActive {

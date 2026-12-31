@@ -92,7 +92,7 @@ func (repository *PostgresRepository) DetailForCustomer(
 				+ COALESCE((SELECT SUM(r.amount) FROM payment_refunds r WHERE r.order_id=o.id AND r.status='succeeded'),0),0)::DOUBLE PRECISION,
 			(o.has_preorder=0 AND o.payment_method='online'
 				AND (o.delivery_payee='carrier' OR o.delivery_fee_pending=0)
-				AND o.status NOT IN ('cancelled','completed')),
+				AND o.status NOT IN ('waiting_stock','cancelled','completed')),
 			o.created_at, COALESCE((o.attribution->>'metrikaServer')='true',false)
 		FROM orders o
 		WHERE o.customer_id = $1 AND o.order_number = $2

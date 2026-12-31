@@ -61,6 +61,7 @@ const orderStatusLabels: Record<string, string> = {
   ready: "Готов к выдаче",
   shipped: "В доставке",
   completed: "Выполнен",
+  waiting_stock: "В ожидании поступления",
   cancelled: "Отменён",
 };
 

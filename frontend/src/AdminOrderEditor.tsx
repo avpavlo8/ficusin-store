@@ -214,7 +214,7 @@ export function AdminOrderEditor({
   const [packingLoaded, setPackingLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [saved, setSaved] = useState(false);
-  const readOnly = ["cancelled", "completed", "shipped"].includes(order.status);
+  const readOnly = ["waiting_stock", "cancelled", "completed", "shipped"].includes(order.status);
   const packingLoading = order.deliveryMethod === "cdek" && !readOnly && !packingLoaded;
   const compositionReadOnly = readOnly || packingFrozen || packingLoading;
   const formDisabled = busy || disabled || compositionReadOnly;
@@ -668,7 +668,7 @@ export function AdminOrderEditor({
         ? "delivery"
         : null;
   const unpaid =
-    !["cancelled", "completed"].includes(order.status) &&
+    !["waiting_stock", "cancelled", "completed"].includes(order.status) &&
     !["cash", "on_delivery", "invoice", "manager_confirmation"].includes(
       order.paymentMethod || "",
     ) &&
@@ -694,11 +694,13 @@ export function AdminOrderEditor({
         ? { tone: "muted", text: "Возвращён" }
         : order.paymentStatus === "partially_paid"
           ? { tone: "attention", text: "Частично оплачен" }
-          : order.status === "cancelled"
-            ? { tone: "muted", text: "Не требуется" }
-            : order.paymentMethod === "on_delivery" || order.paymentMethod === "cash"
-              ? { tone: "muted", text: "При получении" }
-              : { tone: "attention", text: "Не оплачен" };
+          : order.status === "waiting_stock"
+            ? { tone: "muted", text: "Оплата приостановлена" }
+            : order.status === "cancelled"
+              ? { tone: "muted", text: "Не требуется" }
+              : order.paymentMethod === "on_delivery" || order.paymentMethod === "cash"
+                ? { tone: "muted", text: "При получении" }
+                : { tone: "attention", text: "Не оплачен" };
 
   const summary =
     view === "summary" ? (

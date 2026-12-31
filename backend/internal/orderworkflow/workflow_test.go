@@ -181,6 +181,59 @@ func TestOrderWorkflowLocalDatabase(t *testing.T) {
 	}
 	repo := admin.NewPostgresRepository(pool)
 	actor := admin.Actor{CustomerID: customer, Role: admin.RoleOwner}
+	t.Run("waiting releases stock until manual resume", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		must(err)
+		defer tx.Rollback(ctx)
+		var intent int64
+		must(tx.QueryRow(ctx, `INSERT INTO order_sale_intents(event_key,order_id,source,snapshot,event_trigger,warehouse_id)VALUES($1,$2,'automatic','{}','created',$3) RETURNING id`, sabyID, order, warehouse).Scan(&intent))
+		_, err = tx.Exec(ctx, `INSERT INTO order_sale_intent_lines(intent_id,order_item_id,quantity,variant_id) VALUES($1,$2,1,$3)`, intent, orderItem, variant)
+		must(err)
+		for _, step := range []struct {
+			status   string
+			reserved int
+		}{{"new", 1}, {"waiting_stock", 0}, {"confirmed", 1}} {
+			_, err = tx.Exec(ctx, `UPDATE orders SET status=$2,payment_status='pending',restock_resumed_at=CASE WHEN $2='confirmed' THEN clock_timestamp() END WHERE id=$1`, order, step.status)
+			must(err)
+			var qty int
+			must(tx.QueryRow(ctx, `SELECT 3 - (available_qty - reserved_qty) FROM order_sale_inventory WHERE warehouse_id=$1 AND variant_id=$2`, warehouse, variant).Scan(&qty))
+			if qty != step.reserved {
+				t.Fatalf("%s reserved %d", step.status, qty)
+			}
+		}
+	})
+	t.Run("manual restock pause and resume", func(t *testing.T) {
+		if _, err := repo.UpdateOrderStatus(ctx, actor, order, "waiting_stock", ""); err == nil {
+			t.Fatal("paused paid order")
+		}
+		_, err := pool.Exec(ctx, `UPDATE orders SET status='new',payment_status='pending',created_at=NOW()-INTERVAL '7 days',has_preorder=1 WHERE id=$1`, order)
+		must(err)
+		_, err = pool.Exec(ctx, `UPDATE inventory SET available_qty=0 WHERE variant_id=$1`, variant)
+		must(err)
+		paused, err := repo.UpdateOrderStatus(ctx, actor, order, "waiting_stock", "")
+		must(err)
+		if paused.Status != "waiting_stock" || paused.Workflow.Queue != "waiting_stock" || paused.Workflow.ReadyForAssembly {
+			t.Fatal("incorrect waiting queue", paused.Workflow)
+		}
+		if _, err = repo.UpdateOrderStatus(ctx, actor, order, "confirmed", ""); err == nil {
+			t.Fatal("resumed without stock")
+		}
+		_, err = pool.Exec(ctx, `UPDATE inventory SET available_qty=3 WHERE variant_id=$1`, variant)
+		must(err)
+		must(flow.Refresh(ctx, pool, []int64{order}))
+		s, err := flow.Read(ctx, pool, []int64{order})
+		must(err)
+		if s[order].Queue != "waiting_stock" || !slices.Equal(s[order].ManualStatuses, []string{"confirmed"}) {
+			t.Fatal(s[order])
+		}
+		_, err = repo.UpdateOrderStatus(ctx, actor, order, "confirmed", "")
+		must(err)
+		var ready bool
+		must(pool.QueryRow(ctx, `SELECT status='confirmed' AND has_preorder=0 AND payment_status='pending' AND restock_resumed_at>NOW()-INTERVAL '1 minute' FROM orders WHERE id=$1`, order).Scan(&ready))
+		if !ready {
+			t.Fatal("payment window not reset")
+		}
+	})
 	if _, err = repo.UpdateOrderStatus(ctx, actor, order, "shipped", ""); err == nil {
 		t.Fatal("manual CDEK shipping accepted")
 	}

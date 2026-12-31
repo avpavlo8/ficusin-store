@@ -194,3 +194,26 @@ test("@desktop оплаченный заказ продолжает обновл
   await expect(page.getByRole("heading", { name: "Готов к выдаче", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /Оплатить/ })).toHaveCount(0);
 });
+
+test("@desktop @phone ожидание поступления блокирует оплату до звонка", async ({ page }) => {
+  await mockApi(page, owner);
+  let status = "waiting_stock";
+  await page.route("**/api/v1/account/orders/0001-wait", (route) => route.fulfill({ json: {
+    order: {
+      orderNumber: "0001-wait", deliveryMethod: "cdek", address: "Пункт СДЭК", comment: "",
+      customerName: "Покупатель", phone: "+79990000000", email: "test@example.com",
+      status, paymentStatus: "pending", paymentMethod: "online",
+      deliveryFee: 200, hasPreorder: false, deliveryFeePending: false,
+      subtotal: 1490, total: 1690, paidAmount: 0, refundedAmount: 0,
+      amountDue: 1690, paymentReady: true, createdAt: "2026-10-21T12:00:00Z",
+      items: [{ productName: "Бонсай", unitPrice: 1490, quantity: 1 }], shipmentOffers: [],
+    },
+  } }));
+  await page.goto("/account/orders/0001-wait");
+  await expect(page.getByRole("heading", { name: "В ожидании поступления" })).toBeVisible();
+  await expect(page.getByText(/мы позвоним вам/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Оплатить/ })).toHaveCount(0);
+  status = "confirmed";
+  await page.reload();
+  await expect(page.getByRole("button", { name: /Оплатить/ })).toBeVisible();
+});

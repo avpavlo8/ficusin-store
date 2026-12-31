@@ -3,6 +3,9 @@ package payment
 import "testing"
 
 func TestBalanceFromStateWaitsForPlantsAndShopDeliveryQuote(t *testing.T) {
+	if b := balanceFromState(orderMoneyState{total: 150000, method: MethodOnline, status: "waiting_stock"}); b.Ready || b.Due != 1500 {
+		t.Fatal(b)
+	}
 	waiting := balanceFromState(orderMoneyState{total: 150000, hasPreorder: true, method: MethodOnline, status: "new"})
 	if waiting.Ready || waiting.Due != 1500 || waiting.PaymentStatus != StatusPending {
 		t.Fatalf("заказ с недоступными растениями не должен оплачиваться: %+v", waiting)
