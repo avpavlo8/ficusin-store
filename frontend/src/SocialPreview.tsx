@@ -26,7 +26,10 @@ function Attachment({ file }: { file: File }) {
     const element = movie.current ?? photo.current;
     if (!element || !formats.includes(file.type)) return;
     const url = URL.createObjectURL(file);
-    if (url.startsWith("blob:")) element.src = url;
+    const parsed = new URL(url);
+    if (parsed.protocol === "blob:" && parsed.origin === window.location.origin) {
+      element.src = parsed.href;
+    }
     return () => {
       element.removeAttribute("src");
       URL.revokeObjectURL(url);
