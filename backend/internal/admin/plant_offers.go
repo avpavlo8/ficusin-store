@@ -10,12 +10,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type PlantChoice struct {
+	Target string
+	Rubles int64 // zero restores the current formula
+}
 type PlantOfferRequest struct {
-	Channel string
-	Percent int64
-	Limits  map[string]int64 // target identifier -> maximum seller price in whole rubles
-	Stock   map[string]int64
-	Confirm string
+	Individual bool
+	Selected   map[int64]PlantChoice
+	Channel    string
+	Percent    int64
+	Limits     map[string]int64 // target identifier -> maximum seller price in whole rubles
+	Stock      map[string]int64
+	Confirm    string
 }
 type PlantOfferLine struct {
 	Variant, Retail, Original, Current, Next int64
@@ -50,6 +56,19 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 		return out, ErrForbidden
 	}
 	if r.editorPublicationMode != "live" || (in.Channel != "wb" && in.Channel != "ozon") || in.Percent < 0 || in.Percent > 15 || len(in.Limits) > 2000 {
+		return out, ErrInvalidInput
+	}
+	if in.Individual {
+		limit := 5
+		// The WB reader shares a ten-second seller-wide interval. Bound work
+		// to one WB read within the HTTP server's 30-second write timeout.
+		if in.Channel == "wb" {
+			limit = 1
+		}
+		if in.Percent != 0 || in.Stock != nil || in.Limits != nil || len(in.Selected) > limit || (len(in.Selected) == 0 && in.Confirm != "") {
+			return out, ErrInvalidInput
+		}
+	} else if in.Selected != nil {
 		return out, ErrInvalidInput
 	}
 	for k, v := range in.Limits {
@@ -100,6 +119,12 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 			return out, e
 		}
 		if l.Target == "" {
+			continue
+		}
+		if in.Individual {
+			if _, ok := in.Selected[l.Variant]; ok || len(in.Selected) == 0 {
+				out.Lines = append(out.Lines, l)
+			}
 			continue
 		}
 		if in.Stock != nil {
@@ -158,7 +183,53 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 			}
 		}
 	}
-	payload, _ := json.Marshal([]any{a.CustomerID, in.Channel, in.Percent, out.Lines})
+	if in.Individual && len(in.Selected) > 0 {
+		if len(out.Lines) != len(in.Selected) || r.editorPriceReader == nil {
+			return out, ErrInvalidInput
+		}
+		seen := map[string]bool{}
+		for i := range out.Lines {
+			l := &out.Lines[i]
+			choice := in.Selected[l.Variant]
+			links, err := editorLinkedChannels(ctx, tx, l.Variant, r.editorPublicationMode)
+			if err != nil {
+				return out, err
+			}
+			if seen[l.Target] || l.Target == "!ambiguous" || links[in.Channel] != l.Target || choice.Target != l.Target {
+				return out, ErrInvalidInput
+			}
+			seen[l.Target] = true
+			base, err := procurement.PlantOfferBase(ctx, tx, l.Variant, in.Channel, l.Retail)
+			if err != nil {
+				return out, err
+			}
+			if base <= 0 {
+				return out, ErrInvalidInput
+			}
+			// Always show and bind confirmation to today’s seasonal quote.
+			l.Original = base
+			remote, err := r.editorPriceReader.ReadSellerPrice(ctx, in.Channel, l.Target, "")
+			if err != nil || remote.Minor <= 0 || remote.Unset {
+				return out, ErrInvalidInput
+			}
+			l.Current = remote.Minor
+			if in.Channel == "wb" {
+				if remote.WBBaseMinor <= 0 || remote.WBDiscount == nil || remote.WBClubDiscount == nil || *remote.WBClubDiscount != 0 || remote.WBClubMinor != remote.Minor {
+					return out, ErrInvalidInput
+				}
+			} else if remote.PromotionMinor > 0 && remote.PromotionMinor < l.Current {
+				l.Current = remote.PromotionMinor
+			}
+			l.State = "Проверено перед изменением"
+			if !setPlantChoice(l, choice, in.Channel) {
+				return out, ErrInvalidInput
+			}
+			if plantChanged(*l, true) {
+				out.Changed++
+			}
+		}
+	}
+	payload, _ := json.Marshal([]any{a.CustomerID, in.Channel, in.Percent, in.Individual, in.Selected, out.Lines})
 	out.Token = fmt.Sprintf("%x", sha256.Sum256(payload))
 	if in.Confirm == "" {
 		return out, nil
@@ -168,12 +239,19 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 	}
 	batch := &pgx.Batch{}
 	for _, l := range out.Lines {
-		if l.Next == 0 || l.Next == l.Current {
+		if !plantChanged(l, in.Individual) {
 			continue
 		}
-		if in.Percent == 0 && in.Stock == nil {
+		// An individual change replaces the entire previous snapshot, including
+		// any obsolete stock threshold and previous retail price.
+		restore := in.Percent == 0 && in.Stock == nil
+		if in.Individual {
+			restore = l.Next == l.Original
+		}
+		if restore || in.Individual {
 			batch.Queue("DELETE FROM plant_price_offers WHERE variant_id=$1 AND channel=$2", l.Variant, in.Channel)
-		} else {
+		}
+		if !restore {
 			batch.Queue(`INSERT INTO plant_price_offers(variant_id,channel,target,retail_minor,original_minor,offer_minor,actor_id,stock_units,cost_rub)
  VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8::bigint,0),CASE WHEN $8::bigint>0 THEN (SELECT current_unit_cost_rub FROM product_variants WHERE id=$1) END) ON CONFLICT(variant_id,channel) DO UPDATE SET stock_units=excluded.stock_units,cost_rub=excluded.cost_rub,offer_minor=excluded.offer_minor,actor_id=excluded.actor_id,created_at=now()`, l.Variant, in.Channel, l.Target, l.Retail, l.Original, l.Next, a.CustomerID, l.Stock)
 		}
@@ -196,4 +274,28 @@ func offerCovered(l PlantOfferLine, ch string) bool {
 		keep = 0.495
 	}
 	return .89*float64(l.Retail)/100-6-l.Cost-keep*float64(l.Original-l.Next)/100 > 1
+}
+
+func plantChanged(l PlantOfferLine, individual bool) bool {
+	if l.Next <= 0 {
+		return false
+	}
+	if individual {
+		return l.Next != l.Current || (l.Next == l.Original && l.Active) || (l.Next != l.Original && l.Next != l.Saved)
+	}
+	return l.Next != l.Current
+}
+
+func setPlantChoice(l *PlantOfferLine, c PlantChoice, ch string) bool {
+	if c.Target == "" || l.Target != c.Target || l.Original <= 0 || l.Current <= 0 || c.Rubles < 0 || c.Rubles > l.Original/100 {
+		return false
+	}
+	l.Next = l.Original
+	if c.Rubles != 0 {
+		l.Next = c.Rubles * 100
+	}
+	if l.Next == l.Original {
+		return true
+	}
+	return l.Next*100 >= l.Original*85 && (l.Next >= l.Current || offerCovered(*l, ch))
 }

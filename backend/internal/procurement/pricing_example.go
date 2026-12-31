@@ -49,6 +49,16 @@ func EditorRetailMarketplacePrice(ctx context.Context, db pricingReader, variant
 	return EditorRetailPriceWithPackage(ctx, db, variantID, channel, retailMinor, nil)
 }
 func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64, patch map[string]any) (int64, int64, bool, error) {
+	return editorRetailQuote(ctx, db, variantID, channel, retailMinor, patch, true)
+}
+
+// PlantOfferBase returns the same seasonal quote before applying a saved offer.
+func PlantOfferBase(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64) (int64, error) {
+	base, _, _, err := editorRetailQuote(ctx, db, variantID, channel, retailMinor, nil, false)
+	return base, err
+}
+
+func editorRetailQuote(ctx context.Context, db pricingReader, variantID int64, channel string, retailMinor int64, patch map[string]any, applyOffer bool) (int64, int64, bool, error) {
 	settings, err := loadPricingSettings(ctx, db)
 	if err != nil {
 		return 0, 0, false, err
@@ -67,6 +77,9 @@ func EditorRetailPriceWithPackage(ctx context.Context, db pricingReader, variant
 	quote := preview.Quotes[channel]
 	if quote.PriceRUB == nil || len(quote.Missing) != 0 {
 		return 0, 0, false, nil
+	}
+	if !applyOffer {
+		return *quote.PriceRUB * 100, 0, true, nil
 	}
 	// A saved offer is tied to one listing and one unmodified quote. It
 	// cannot compound on the next reconciliation or follow a changed price.
