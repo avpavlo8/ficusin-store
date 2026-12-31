@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import SocialPreview from "./SocialPreview";
 import { api } from "./adminShared";
 import { formatMoney } from "./lib/money";
 import "./styles/admin-social.css";
@@ -78,6 +79,7 @@ const details = (p: Product) =>
 export default function AdminSocial() {
   const [data, setData] = useState<Plan>();
   const [edit, setEdit] = useState<Brief | null>();
+  const [preview, setPreview] = useState<number>();
   const [sku, setSku] = useState("");
   const [query, setQuery] = useState("");
   const [incoming, setIncoming] = useState(false);
@@ -100,6 +102,7 @@ export default function AdminSocial() {
     };
   }, []);
   function open(row: Brief | null) {
+    setPreview(undefined);
     setEdit(row);
     setSku(row?.sku || "");
     setQuery("");
@@ -109,6 +112,7 @@ export default function AdminSocial() {
     setError("");
   }
   async function run(body?: Record<string, unknown>) {
+    setPreview(undefined);
     setBusy(true);
     setError("");
     setNotice("");
@@ -133,7 +137,12 @@ export default function AdminSocial() {
   }
   const product = data?.products.find((p) => p.sku === sku);
   const online = data?.service?.online;
-  const rows = data?.plan.filter((r) => !date || moscow(r.publish_at).startsWith(date)) || [];
+  const tasks = new Map(data?.tasks.map((t) => [t.id, t]));
+  const scheduledTime = (r: Brief) => {
+    const time = tasks.get("shop-" + r.id)?.date;
+    return time && Number.isFinite(Date.parse(time)) ? time : r.publish_at;
+  };
+  const rows = data?.plan.filter((r) => !date || moscow(scheduledTime(r)).startsWith(date)) || [];
   return (
     <section className="social-plan">
       <header>
@@ -144,7 +153,7 @@ export default function AdminSocial() {
         <button disabled={busy} onClick={() => void run()}>
           Обновить
         </button>
-        {edit === undefined && data && (
+        {edit === undefined && preview === undefined && data && (
           <button className="primary" onClick={() => open(null)}>
             Новое задание
           </button>
@@ -160,7 +169,7 @@ export default function AdminSocial() {
               ? "Бот на связи. Настроены площадки — " +
                 (channels.filter((c) => data.service?.channels[c.toLowerCase()]).join(", ") ||
                   "нет")
-              : "Бот не на связи. Можно готовить и сохранять черновики."}
+              : "Передача в Telegram недоступна. Можно сохранять и проверять черновики без отправки."}
             {data.service && <small>Последний сигнал · {when(data.service.seen)}</small>}
           </aside>
           {edit !== undefined && (
@@ -315,37 +324,74 @@ export default function AdminSocial() {
                 aria-label="Дата плана"
                 type="date"
                 value={date}
+                disabled={preview !== undefined}
                 onChange={(e) => setDate(e.target.value)}
               />
             </label>
-            {date && <button onClick={() => setDate("")}>Все даты</button>}
+            {date && (
+              <button disabled={preview !== undefined} onClick={() => setDate("")}>
+                Все даты
+              </button>
+            )}
           </header>
           {!rows.length && <p>Заданий на выбранный период пока нет.</p>}
           {rows.map((r) => {
-            const task = data.tasks.find((t) => t.id === "shop-" + r.id);
+            const task = tasks.get("shop-" + r.id);
+            const current = r.sku ? data.products.find((p) => p.sku === r.sku) : undefined;
+            const issue = !r.sku
+              ? ""
+              : !current || (!current.stock && !current.arrival)
+                ? "Товар недоступен. Выберите другой вариант."
+                : (["sku", "name", "code", "minor", "stock", "label", "arrival"] as const).some(
+                      (k) => current[k] !== r.product?.[k],
+                    )
+                  ? "Данные товара изменились. Сверьте текст с каталогом и сохраните черновик заново."
+                  : "";
             const enabled = online && data.service?.channels[r.platform.toLowerCase()];
             return (
               <article key={r.id}>
                 <small>
-                  {when(r.publish_at)} · {r.platform}
+                  {when(scheduledTime(r))} · {r.platform}
                 </small>
                 <strong>{r.title}</strong>
                 <span>{labels[task?.status || r.status] || r.status}</span>
+                {r.status === "draft" && issue && preview !== r.id && <p role="alert">{issue}</p>}
                 <details>
-                  <summary>Задание и текст</summary>
+                  <summary>{task ? "Исходное задание и текст" : "Задание и текст"}</summary>
                   <p>{r.brief}</p>
                   {r.product && <p>При сохранении · {details(r.product)}</p>}
                   <p>{r.draft}</p>
                 </details>
-                {edit === undefined && (
+                {edit === undefined && preview === r.id && r.status === "draft" && (
+                  <SocialPreview
+                    platform={r.platform}
+                    text={r.draft}
+                    time={r.publish_at}
+                    issue={issue}
+                    edit={() => open(r)}
+                    close={() => setPreview(undefined)}
+                  />
+                )}
+                {edit === undefined && preview !== r.id && (
                   <div>
                     {r.status === "draft" && (
                       <>
-                        <button disabled={busy} onClick={() => open(r)}>
+                        {r.platform !== "Instagram" && (
+                          <button
+                            disabled={busy || preview !== undefined}
+                            onClick={() => {
+                              setNotice("");
+                              setPreview(r.id);
+                            }}
+                          >
+                            Проверить без отправки
+                          </button>
+                        )}
+                        <button disabled={busy || preview !== undefined} onClick={() => open(r)}>
                           Изменить
                         </button>
                         <button
-                          disabled={busy || !enabled}
+                          disabled={busy || preview !== undefined || !enabled || !!issue}
                           onClick={() => {
                             if (
                               confirm(
@@ -361,7 +407,7 @@ export default function AdminSocial() {
                     )}
                     {["draft", "queued"].includes(r.status) && (
                       <button
-                        disabled={busy}
+                        disabled={busy || preview !== undefined}
                         onClick={() => {
                           if (confirm("Отменить задание?"))
                             void run({ action: "cancel", id: r.id, revision: r.revision });
