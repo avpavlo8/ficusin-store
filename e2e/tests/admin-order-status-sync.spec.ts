@@ -1,7 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { owner } from "./helpers";
 
-type MockStatus = "new" | "assembling" | "ready";
+type MockStatus =
+  | "waiting_stock"
+  | "confirmed"
+  | "new"
+  | "assembling"
+  | "ready";
 type SyncFixture = {
   documentId: string;
   rejectStatus: boolean;
@@ -17,9 +22,9 @@ declare global {
 const number = "TEST-STATUS-51";
 const refusal = "Не удалось изменить статус тестового заказа.";
 
-async function mockOrder(page: Page, express = false) {
+async function mockOrder(page: Page, express = false, restock = false) {
   await page.addInitScript(
-    ({ user, number, refusal, express }) => {
+    ({ user, number, refusal, express, restock }) => {
       const originalFetch = window.fetch.bind(window);
       const state = (window.__statusSyncFixture = {
         documentId: crypto.randomUUID(),
@@ -28,12 +33,18 @@ async function mockOrder(page: Page, express = false) {
       });
       const workflow = (status: MockStatus) => ({
         status,
-        queue: status === "new" ? "new" : "in_progress",
-        readyForAssembly: status !== "new",
+        queue: restock
+          ? status === "waiting_stock"
+            ? status
+            : "new"
+          : status === "new"
+            ? "new"
+            : "in_progress",
+        readyForAssembly: !restock && status !== "new",
         stockConfirmed: true,
         packagingConfirmed: true,
         blockers:
-          status === "new"
+          !restock && status === "new"
             ? [
                 {
                   code: "pickup_payment",
@@ -42,14 +53,16 @@ async function mockOrder(page: Page, express = false) {
                 },
               ]
             : [],
-        manualStatuses: [
-          status === "new"
-            ? "assembling"
-            : status === "assembling"
-              ? "ready"
-              : "completed",
-          "cancelled",
-        ],
+        manualStatuses: restock
+          ? [status === "waiting_stock" ? "confirmed" : "waiting_stock"]
+          : [
+              status === "new"
+                ? "assembling"
+                : status === "assembling"
+                  ? "ready"
+                  : "completed",
+              "cancelled",
+            ],
       });
       const order = {
         id: 51,
@@ -66,8 +79,8 @@ async function mockOrder(page: Page, express = false) {
         deliveryFeePending: false,
         repackRequested: false,
         hasPreorder: false,
-        paymentMethod: express ? "online" : "on_delivery",
-        paymentStatus: express ? "paid" : "on_delivery",
+        paymentMethod: restock || express ? "online" : "on_delivery",
+        paymentStatus: restock ? "pending" : express ? "paid" : "on_delivery",
         status: "new" as MockStatus,
         subtotal: 1490,
         total: 1490,
@@ -176,7 +189,11 @@ async function mockOrder(page: Page, express = false) {
               due: 1490,
               overpaid: 0,
               ready: true,
-              paymentStatus: express ? "paid" : "on_delivery",
+              paymentStatus: restock
+                ? "pending"
+                : express
+                  ? "paid"
+                  : "on_delivery",
               issues: [],
             },
           });
@@ -197,7 +214,7 @@ async function mockOrder(page: Page, express = false) {
         return originalFetch(input, init);
       };
     },
-    { user: owner.user, number, refusal, express },
+    { user: owner.user, number, refusal, express, restock },
   );
 }
 
@@ -370,5 +387,28 @@ test("@desktop @phone Yandex surcharge requires staff approval above 100 rubles"
   ).toBeVisible();
   await expect(
     workspace(page).getByRole("button", { name: /Вызвать курьера за 450,51/ }),
+  ).toBeVisible();
+});
+
+test("@desktop @phone restock waits for a call before payment", async ({
+  page,
+}) => {
+  await mockOrder(page, false, true);
+  await page.goto("/admin?section=orders");
+  await openOrder(page);
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "В ожидание", exact: true }).click();
+  await expect(statusControl(page)).toHaveValue("waiting_stock");
+  await expect(
+    page.getByRole("button", { name: "Создать новую ссылку на оплату" }),
+  ).toHaveCount(0);
+  await page.getByRole("link", { name: /К заказам/ }).click();
+  await expect(queueLink(page, "В ожидании")).toContainText("1");
+  await expect(page.getByText("В наличии · можно звонить")).toBeVisible();
+  await openOrder(page);
+  await page.getByRole("button", { name: "Вернуть к оплате" }).click();
+  await expect(statusControl(page)).toHaveValue("confirmed");
+  await expect(
+    page.getByRole("button", { name: "Создать новую ссылку на оплату" }),
   ).toBeVisible();
 });
