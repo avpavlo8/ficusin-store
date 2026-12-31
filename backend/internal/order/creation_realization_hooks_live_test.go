@@ -109,6 +109,7 @@ func TestCreationRealizationHooksPostgres(t *testing.T) {
 	migrations = append(migrations,
 		"../../../timeweb/migrations/20261115_cashier_stock_reservations.sql",
 		"../../../timeweb/migrations/20261201_z_cdek_courier_address.sql",
+		"../../../timeweb/migrations/20270102_order_restock.sql",
 	)
 	for _, path := range migrations {
 		raw, err := os.ReadFile(path)
@@ -155,6 +156,18 @@ func TestCreationRealizationHooksPostgres(t *testing.T) {
 	exec(`UPDATE inventory SET available_qty=10 WHERE variant_id=1`)
 	exec(`UPDATE orders SET created_at=now()-INTERVAL '25 hours' WHERE id=$1`, id)
 	worker := NewExpiryWorker(pool, creationRealizationSettings{}, nil, quietLogger())
+	// Even an old checkout gets a full payment window after the call.
+	for _, stage := range []string{"waiting_stock", "confirmed"} {
+		exec(`UPDATE orders SET status=$2,restock_resumed_at=CASE WHEN $2='confirmed' THEN now() END WHERE id=$1`, id, stage)
+		if err = worker.cancel(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		var current string
+		if err = pool.QueryRow(ctx, `SELECT status FROM orders WHERE id=$1`, id).Scan(&current); err != nil || current != stage {
+			t.Fatal("premature expiry", current, err)
+		}
+	}
+	exec(`UPDATE orders SET restock_resumed_at=now()-INTERVAL '25 hours' WHERE id=$1`, id)
 	if err = worker.cancel(ctx, id); err != nil {
 		t.Fatal(err)
 	}
