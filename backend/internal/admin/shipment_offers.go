@@ -170,7 +170,7 @@ func (repository *PostgresRepository) QuoteShipmentOffer(ctx context.Context, ac
 	if delivery != "cdek" {
 		return ShipmentOfferQuote{}, errors.New("тариф СДЭК нужен только для доставки СДЭК")
 	}
-	if status == "cancelled" || status == "completed" || status == "shipped" {
+	if status == "waiting_stock" || status == "cancelled" || status == "completed" || status == "shipped" {
 		return ShipmentOfferQuote{}, errors.New("для закрытого или отправленного заказа нельзя рассчитать отправку")
 	}
 	if cityCode <= 0 {
@@ -242,7 +242,7 @@ func (repository *PostgresRepository) CreateShipmentOffer(ctx context.Context, a
 	if activeCDEK {
 		return ShipmentOffer{}, errors.New("для заказа уже создаётся или зарегистрирована заявка СДЭК: сначала сверьте и отмените её у перевозчика")
 	}
-	if status == "cancelled" || status == "completed" || status == "shipped" {
+	if status == "waiting_stock" || status == "cancelled" || status == "completed" || status == "shipped" {
 		return ShipmentOffer{}, errors.New("для закрытого или отправленного заказа нельзя создать предложение")
 	}
 	discountBPS := 0

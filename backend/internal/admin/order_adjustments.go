@@ -180,7 +180,7 @@ func (repository *PostgresRepository) EditOrder(ctx context.Context, actor Actor
 	if activeCDEK {
 		return Order{}, fmt.Errorf("заявка СДЭК уже создаётся или зарегистрирована: сначала сверьте и отмените её у перевозчика перед изменением состава или доставки")
 	}
-	if status == "cancelled" || status == "completed" || status == "shipped" {
+	if status == "waiting_stock" || status == "cancelled" || status == "completed" || status == "shipped" {
 		return Order{}, fmt.Errorf("состав уже закрытого или отправленного заказа менять нельзя")
 	}
 	if err := filterUnchangedOrderEditFields(ctx, tx, id, &edit); err != nil {

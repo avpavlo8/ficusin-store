@@ -96,7 +96,7 @@ func (repository *PostgresRepository) OrderPacking(ctx context.Context, id int64
 	if state.CityCode <= 0 {
 		state.Blockers = append(state.Blockers, "В заказе не указан город СДЭК")
 	}
-	if status == "cancelled" || status == "completed" || status == "shipped" {
+	if status == "waiting_stock" || status == "cancelled" || status == "completed" || status == "shipped" {
 		state.Blockers = append(state.Blockers, "Заказ закрыт или уже передан в доставку")
 	}
 	if method != "online" {
@@ -462,7 +462,7 @@ func (repository *PostgresRepository) FinalizeOrderPacking(ctx context.Context, 
 	if revision != input.Revision {
 		return OrderPackingState{}, errors.New("заказ изменился — обновите карточку")
 	}
-	if status == "cancelled" || status == "completed" || status == "shipped" || delivery != "cdek" || method != "online" || payee != "shop" || preorder {
+	if status == "waiting_stock" || status == "cancelled" || status == "completed" || status == "shipped" || delivery != "cdek" || method != "online" || payee != "shop" || preorder {
 		return OrderPackingState{}, errors.New("условия заказа изменились — обновите карточку и проверьте причины")
 	}
 	if uuid != "" || cdekState == "creating" || cdekState == "unknown" || cdekState == "registered" || cdekState == "manual" {

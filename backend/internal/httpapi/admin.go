@@ -260,7 +260,7 @@ func (handlers adminHandlers) updateOrder(response http.ResponseWriter, request 
 		writeJSON(response, http.StatusOK, map[string]any{"order": order})
 		return
 	}
-	if body.Status != "" && !slices.Contains([]string{"new", "confirmed", "assembling", "ready", "shipped", "completed", "cancelled"}, body.Status) {
+	if body.Status != "" && !slices.Contains([]string{"new", "waiting_stock", "confirmed", "assembling", "ready", "shipped", "completed", "cancelled"}, body.Status) {
 		writeJSON(response, http.StatusBadRequest, errorResponse{Error: "Некорректный статус заказа"})
 		return
 	}

@@ -42,7 +42,7 @@ type Facts struct {
 	FeePending, AddressConfirmed, PaymentUncertain                  bool
 	Lines                                                           []Line
 	RevisionPending, RevisionNeedsAttention                         bool
-	BoxesConfirmed                                                  bool
+	BoxesConfirmed, RestockBlocked                                  bool
 }
 
 func Evaluate(f Facts) State {
@@ -116,6 +116,16 @@ func Evaluate(f Facts) State {
 			add("cdek_review", "Отправление СДЭК требует проверки", "delivery")
 		}
 	}
+	if f.Status == "waiting_stock" {
+		s.Queue = "waiting_stock"
+		if s.StockConfirmed && !f.PaymentUncertain && !f.RevisionPending && !f.RestockBlocked && f.PaymentStatus == "pending" && f.PaymentMethod == "online" {
+			s.ManualStatuses = append(s.ManualStatuses, "confirmed")
+		}
+		return s
+	}
+	if (f.Status == "new" || f.Status == "confirmed") && f.PaymentMethod == "online" && f.PaymentStatus == "pending" && f.DeliveryMethod != "yandex" && !f.PaymentUncertain && !f.RevisionPending && !f.RestockBlocked {
+		s.ManualStatuses = append(s.ManualStatuses, "waiting_stock")
+	}
 	s.ReadyForAssembly = len(s.Blockers) == 0
 	if f.DeliveryMethod == "yandex" && !f.PaymentUncertain && !f.RevisionPending && f.PaymentStatus == "paid" {
 		switch f.Status {
@@ -175,7 +185,15 @@ const factsSQL = `
   COALESCE((SELECT jsonb_object_agg(oi.id::text,oi.quantity) FROM order_items oi WHERE oi.order_id=o.id),'{}'::jsonb),
   order_sale_revision_pending(o.id),
   EXISTS(SELECT 1 FROM order_sale_intents i JOIN order_sale_publications p ON p.intent_id=i.id
-    WHERE i.order_id=o.id AND i.event_trigger='created' AND p.status IN ('needs_attention','failed'))
+    WHERE i.order_id=o.id AND i.event_trigger='created' AND p.status IN ('needs_attention','failed')),
+  (COALESCE(o.cdek_uuid,'')<>'' OR COALESCE(o.cdek_track_number,'')<>'' OR o.cdek_create_state IN ('creating','unknown','manual')
+   OR EXISTS(SELECT FROM payments WHERE order_id=o.id AND status IN ('paid','pending','waiting_for_capture'))
+   OR EXISTS(SELECT FROM order_items WHERE order_id=o.id AND discount_return_id IS NOT NULL)
+   OR EXISTS(SELECT FROM order_packing_workflows WHERE order_id=o.id AND state NOT IN ('cancelled','stale'))
+   OR EXISTS(SELECT FROM shipment_offers WHERE order_id=o.id AND status NOT IN ('cancelled','expired','stale'))
+   OR EXISTS(SELECT FROM order_sale_intents i LEFT JOIN order_sale_publications p ON p.intent_id=i.id
+    WHERE i.order_id=o.id AND (i.event_trigger<>'created' OR i.cancellation_requested_at IS NOT NULL OR p.status IS DISTINCT FROM 'queued'
+     OR p.create_attempted OR p.post_attempted OR p.stock_verified OR p.document_id<>'' OR p.document_uuid<>'')))
  FROM orders o WHERE o.id=ANY($1::bigint[]) ORDER BY o.id`
 
 func Read(ctx context.Context, db Querier, ids []int64) (map[int64]State, error) {
@@ -192,7 +210,7 @@ func Read(ctx context.Context, db Querier, ids []int64) (map[int64]State, error)
 		var id int64
 		var f Facts
 		var lines, boxes, quantities []byte
-		if err = rows.Scan(&id, &f.Status, &f.PaymentStatus, &f.PaymentMethod, &f.DeliveryMethod, &f.FeePending, &f.CDEKState, &f.AddressConfirmed, &f.PaymentUncertain, &lines, &boxes, &quantities, &f.RevisionPending, &f.RevisionNeedsAttention); err != nil {
+		if err = rows.Scan(&id, &f.Status, &f.PaymentStatus, &f.PaymentMethod, &f.DeliveryMethod, &f.FeePending, &f.CDEKState, &f.AddressConfirmed, &f.PaymentUncertain, &lines, &boxes, &quantities, &f.RevisionPending, &f.RevisionNeedsAttention, &f.RestockBlocked); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(lines, &f.Lines); err != nil {

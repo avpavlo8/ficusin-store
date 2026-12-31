@@ -70,6 +70,7 @@ const orderStatusLabels: Record<string, string> = {
   ready: "Готов к выдаче",
   shipped: "В доставке",
   completed: "Выполнен",
+  waiting_stock: "В ожидании поступления",
   cancelled: "Отменён",
 };
 
@@ -230,16 +231,18 @@ export default function AccountOrderPage({ orderNumber }: { orderNumber: string 
     }
   };
 
+  const waiting = order?.status === "waiting_stock";
   const cancelled = order?.status === "cancelled";
   const cashOnPickup = order?.deliveryMethod === "pickup" && order?.paymentMethod === "on_delivery";
   const needsConfirmation =
     !!order &&
-    !["cancelled", "ready", "shipped", "completed"].includes(order.status) &&
+    !["waiting_stock", "cancelled", "ready", "shipped", "completed"].includes(order.status) &&
     (order.hasPreorder ||
       order.deliveryFeePending ||
       (!order.paymentReady && !cashOnPickup && order.status === "new" && order.amountDue > 0));
   const canPay =
     !!order &&
+    !waiting &&
     !cancelled &&
     !cashOnPickup &&
     order.paymentReady &&
@@ -268,27 +271,29 @@ export default function AccountOrderPage({ orderNumber }: { orderNumber: string 
       : "";
   const statusText = !order
     ? ""
-    : cancelled
-      ? `${order.cancellationReason ? `${order.cancellationReason}. ` : ""}Заказ отменён. Если растения ещё нужны, оформите новый заказ по актуальным цене и наличию.`
-      : needsConfirmation
-        ? order.hasPreorder
-          ? "Менеджер уточнит наличие растений и свяжется с вами. Оплата пока не требуется."
-          : order.deliveryFeePending
-            ? deliveryPendingText(order)
-            : "Менеджер проверит детали заказа. После подтверждения здесь появится кнопка оплаты."
-        : canPay && order.status === "confirmed"
-          ? "Заказ готов к оплате. Проверьте состав и способ получения."
-          : order.status === "completed"
-            ? "Спасибо, что выбрали Фикусин!"
-            : order.status === "shipped"
-              ? "Заказ передан в доставку. Трек-номер, если он уже доступен, указан ниже."
-              : order.status === "ready"
-                ? pickup
-                  ? "Растения готовы к выдаче в магазине."
-                  : "Растения собраны и готовы к отправке."
-                : order.status === "assembling" || order.status === "processing"
-                  ? "Собираем и проверяем ваши растения."
-                  : "Заказ принят. Здесь можно следить за его статусом и деталями.";
+    : waiting
+      ? "Ждём поступления растений. Когда они появятся, мы позвоним вам. Пока оплачивать заказ не нужно."
+      : cancelled
+        ? `${order.cancellationReason ? `${order.cancellationReason}. ` : ""}Заказ отменён. Если растения ещё нужны, оформите новый заказ по актуальным цене и наличию.`
+        : needsConfirmation
+          ? order.hasPreorder
+            ? "Менеджер уточнит наличие растений и свяжется с вами. Оплата пока не требуется."
+            : order.deliveryFeePending
+              ? deliveryPendingText(order)
+              : "Менеджер проверит детали заказа. После подтверждения здесь появится кнопка оплаты."
+          : canPay && order.status === "confirmed"
+            ? "Заказ готов к оплате. Проверьте состав и способ получения."
+            : order.status === "completed"
+              ? "Спасибо, что выбрали Фикусин!"
+              : order.status === "shipped"
+                ? "Заказ передан в доставку. Трек-номер, если он уже доступен, указан ниже."
+                : order.status === "ready"
+                  ? pickup
+                    ? "Растения готовы к выдаче в магазине."
+                    : "Растения собраны и готовы к отправке."
+                  : order.status === "assembling" || order.status === "processing"
+                    ? "Собираем и проверяем ваши растения."
+                    : "Заказ принят. Здесь можно следить за его статусом и деталями.";
 
   return (
     <main className="account-page order-detail-page">
@@ -353,7 +358,7 @@ export default function AccountOrderPage({ orderNumber }: { orderNumber: string 
               >
                 <div className="order-journey-copy" aria-live="polite" aria-atomic="true">
                   <h3>{statusTitle}</h3>
-                  {!cancelled && (
+                  {!waiting && !cancelled && (
                     <img
                       className="order-journey-art"
                       src="/assets/redesign/order-plant-parcel-studio-v2.webp"
@@ -372,7 +377,7 @@ export default function AccountOrderPage({ orderNumber }: { orderNumber: string 
                     </a>
                   )}
                 </div>
-                {!cancelled && (
+                {!waiting && !cancelled && (
                   <ol className="order-journey-steps" aria-label="Этапы заказа" tabIndex={0}>
                     {stages.map((label, index) => (
                       <li
@@ -666,17 +671,19 @@ export default function AccountOrderPage({ orderNumber }: { orderNumber: string 
                   </dl>
                   <div className="order-detail-payment" id="order-payment" tabIndex={-1}>
                     <span>
-                      {cancelled
-                        ? "Заказ отменён"
-                        : order.amountDue === 0 && order.paymentStatus === "paid"
-                          ? "Заказ полностью оплачен"
-                          : cashOnPickup
-                            ? order.giftHeldMinor
-                              ? "Резерв по сертификату " +
-                                money.format(order.giftHeldMinor / 100) +
-                                " · покажите на кассе"
-                              : "Наличными при получении"
-                            : (paymentLabels[order.paymentStatus] ?? order.paymentStatus)}
+                      {waiting
+                        ? "Оплата приостановлена"
+                        : cancelled
+                          ? "Заказ отменён"
+                          : order.amountDue === 0 && order.paymentStatus === "paid"
+                            ? "Заказ полностью оплачен"
+                            : cashOnPickup
+                              ? order.giftHeldMinor
+                                ? "Резерв по сертификату " +
+                                  money.format(order.giftHeldMinor / 100) +
+                                  " · покажите на кассе"
+                                : "Наличными при получении"
+                              : (paymentLabels[order.paymentStatus] ?? order.paymentStatus)}
                     </span>
                     {needsConfirmation && (
                       <p>

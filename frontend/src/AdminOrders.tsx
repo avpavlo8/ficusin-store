@@ -14,6 +14,7 @@ const AdminOrderRealizations = lazy(() => import("./AdminOrderRealizations"));
 const filters = [
   { id: "new", label: "Новые", empty: "Новых заказов пока нет" },
   { id: "in_progress", label: "В работе", empty: "Заказов в работе пока нет" },
+  { id: "waiting_stock", label: "В ожидании", empty: "Нет заказов в ожидании поступления" },
   { id: "in_delivery", label: "В доставке", empty: "Заказов в доставке пока нет" },
   { id: "completed", label: "Завершённые", empty: "Завершённых заказов пока нет" },
   { id: "all", label: "Все", empty: "Заказов пока нет" },
@@ -56,6 +57,7 @@ function matchesFilter(order: Order, filter: Filter) {
 }
 
 function paymentLabel(order: Order) {
+  if (order.status === "waiting_stock") return "Приостановлена";
   if (
     order.status === "cancelled" &&
     ["pending", "manager_confirmation", "payment_provider_pending", "on_delivery"].includes(
@@ -79,6 +81,8 @@ type OrderWarning = NonNullable<Order["workflow"]>["blockers"][number];
 
 function orderWarnings(order: Order): OrderWarning[] {
   if (order.workflow) {
+    if (order.workflow.queue === "waiting_stock")
+      return order.workflow.blockers.filter((b) => b.code.startsWith("stock_"));
     if (order.workflow.queue !== "new") return [];
     // Payment already has its own column. Keep the remaining blockers available
     // without repeating the same state for every line of the order.
@@ -288,6 +292,20 @@ function OrderList({ canRefund = false, focusOrder, onError, registerBeforeLeave
         },
       );
       updateOrder(result.order);
+      if (status === "waiting_stock" || order.status === "waiting_stock")
+        applyNavigation(
+          {
+            ...navigationRef.current,
+            query: "",
+            filter:
+              status === "waiting_stock"
+                ? "waiting_stock"
+                : status === "cancelled"
+                  ? "cancelled"
+                  : "new",
+          },
+          "replace",
+        );
       if (result.refundWarning) onError(result.refundWarning);
     } catch (error) {
       onError((error as Error).message);
@@ -560,7 +578,11 @@ function OrderList({ canRefund = false, focusOrder, onError, registerBeforeLeave
                     </td>
                     <td className="orders-cell-status" role="cell">
                       <span className="orders-status-label" data-status={order.status}>
-                        {statusLabels[order.status] || order.status}
+                        {order.status === "waiting_stock"
+                          ? order.workflow?.manualStatuses.includes("confirmed")
+                            ? "В наличии · можно звонить"
+                            : "В ожидании"
+                          : statusLabels[order.status] || order.status}
                       </span>
                     </td>
                     <td className="orders-cell-payment" data-label="Оплата" role="cell">

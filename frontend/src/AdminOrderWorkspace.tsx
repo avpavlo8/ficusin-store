@@ -63,6 +63,7 @@ export function AdminOrderWorkspace({
   // stage. Keep the PATCH response visible while the editor refreshes it.
   const workflow = review?.workflow?.status === order.status ? review.workflow : order.workflow;
   const currentStatus = workflow?.status || order.status;
+  const waiting = currentStatus === "waiting_stock";
   const closed = ["cancelled", "completed"].includes(currentStatus);
   const reasons = useMemo(() => {
     const result: OrderReason[] = [];
@@ -160,6 +161,21 @@ export function AdminOrderWorkspace({
       )
     )
       return;
+    if (
+      status === "waiting_stock" &&
+      !window.confirm(
+        `Перевести заказ ${order.orderNumber} в ожидание поступления? Резерв будет снят, оплата приостановлена.`,
+      )
+    )
+      return;
+    if (
+      waiting &&
+      status === "confirmed" &&
+      !window.confirm(
+        "Вы согласовали заказ с покупателем? После подтверждения снова начнётся срок оплаты.",
+      )
+    )
+      return;
     setChangingStatus(true);
     try {
       await onStatusChange(order, status);
@@ -188,33 +204,48 @@ export function AdminOrderWorkspace({
     q: order.orderNumber,
   })}`;
 
-  const nowBlock =
-    currentStatus === "cancelled" ? (
-      <section className="order-now is-muted" aria-label="Что нужно сделать">
-        <h2>Заказ отменён</h2>
-      </section>
-    ) : reason ? (
-      <section className="order-now order-next-step" aria-label="Что нужно сделать">
-        <div>
-          <h2>{reason.title}</h2>
-          {reasonDetail && <p>{reasonDetail}</p>}
-        </div>
-        {realization && canRefund && (
-          <a className="ws-button" href={realizationUrl} target="_blank" rel="noopener noreferrer">
-            Открыть реализацию
-          </a>
-        )}
-        {reason.view && reason.code !== "payment" && (
-          <button type="button" className="ws-button" onClick={() => setView(reason.view!)}>
-            {reason.view === "items"
-              ? "Проверить состав"
-              : reason.view === "delivery"
-                ? "Открыть доставку"
-                : "Проверить оплату"}
-          </button>
-        )}
-      </section>
-    ) : null;
+  const nowBlock = waiting ? (
+    <section className="order-now order-next-step" aria-label="Что нужно сделать">
+      <div>
+        <h2>
+          {workflow?.manualStatuses.includes("confirmed")
+            ? "Растения в наличии"
+            : "Ждём поступления"}
+        </h2>
+        <p>
+          {workflow?.manualStatuses.includes("confirmed")
+            ? "Позвоните покупателю и согласуйте заказ. Затем верните его к оплате."
+            : workflow?.blockers.find((b) => b.code.startsWith("stock_"))?.message ||
+              "Проверьте остатки и реализацию в СБИС."}
+        </p>
+      </div>
+    </section>
+  ) : currentStatus === "cancelled" ? (
+    <section className="order-now is-muted" aria-label="Что нужно сделать">
+      <h2>Заказ отменён</h2>
+    </section>
+  ) : reason ? (
+    <section className="order-now order-next-step" aria-label="Что нужно сделать">
+      <div>
+        <h2>{reason.title}</h2>
+        {reasonDetail && <p>{reasonDetail}</p>}
+      </div>
+      {realization && canRefund && (
+        <a className="ws-button" href={realizationUrl} target="_blank" rel="noopener noreferrer">
+          Открыть реализацию
+        </a>
+      )}
+      {reason.view && reason.code !== "payment" && (
+        <button type="button" className="ws-button" onClick={() => setView(reason.view!)}>
+          {reason.view === "items"
+            ? "Проверить состав"
+            : reason.view === "delivery"
+              ? "Открыть доставку"
+              : "Проверить оплату"}
+        </button>
+      )}
+    </section>
+  ) : null;
 
   const canCancel = !["cancelled", "completed", "shipped", "shipping"].includes(currentStatus);
   const renderActions = (editTarget: OrderView | null) =>
@@ -231,7 +262,17 @@ export function AdminOrderWorkspace({
           </button>
         )}
         <span className="order-actions-gap" />
-        {editTarget && (
+        {workflow?.manualStatuses.includes("waiting_stock") && (
+          <button
+            type="button"
+            className="ws-button"
+            disabled={changingStatus || dirty}
+            onClick={() => void changeStatus("waiting_stock")}
+          >
+            В ожидание
+          </button>
+        )}
+        {editTarget && !waiting && (
           <button type="button" className="ws-button" onClick={() => setView(editTarget)}>
             Изменить заказ
           </button>
@@ -270,7 +311,7 @@ export function AdminOrderWorkspace({
           </option>
         ))}
       </select>
-      {order.deliveryMethod === "cdek" && !closed && (
+      {order.deliveryMethod === "cdek" && !waiting && !closed && (
         <small>Переход на сборку и этапы СДЭК обновляются автоматически.</small>
       )}
       {order.deliveryMethod === "yandex" && (
@@ -323,6 +364,8 @@ export function AdminOrderWorkspace({
 // Следующий обычный шаг по статусу — одна кнопка вместо поиска нужного
 // пункта в списке статусов.
 function nextStep(order: Order, workflow?: OrderWorkflow) {
+  if (order.status === "waiting_stock" && workflow?.manualStatuses.includes("confirmed"))
+    return { status: "confirmed", action: "Вернуть к оплате" };
   if (order.deliveryMethod === "yandex" && workflow?.manualStatuses.includes("shipped"))
     return { status: "shipped", action: "Передан курьеру" };
   if (!["pickup", "yandex"].includes(order.deliveryMethod)) return null;

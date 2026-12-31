@@ -8799,7 +8799,7 @@ components:
       required: [status, queue, readyForAssembly, stockConfirmed, packagingConfirmed, blockers, manualStatuses]
       properties:
         status: { type: string }
-        queue: { type: string, enum: [new, in_progress, in_delivery, completed, cancelled] }
+        queue: { type: string, enum: [new, waiting_stock, in_progress, in_delivery, completed, cancelled] }
         readyForAssembly: { type: boolean }
         stockConfirmed: { type: boolean }
         packagingConfirmed: { type: boolean }

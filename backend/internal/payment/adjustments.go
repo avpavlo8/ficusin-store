@@ -65,7 +65,7 @@ func balanceFromState(state orderMoneyState) Balance {
 		due = 0
 	}
 	ready := !(state.feePending && state.deliveryPayee == "shop") && !state.hasPreorder && state.method == MethodOnline &&
-		state.status != "cancelled" && state.status != "completed"
+		state.status != "waiting_stock" && state.status != "cancelled" && state.status != "completed"
 
 	status := StatusPending
 	switch {
@@ -278,6 +278,9 @@ func (service *Service) startOutstandingLocked(ctx context.Context, guard pgx.Tx
 	if state.method != MethodOnline {
 		return "", balance, errors.New("для заказа выбран другой способ оплаты")
 	}
+	if state.status == "waiting_stock" {
+		return "", balance, errors.New("заказ ожидает поступления")
+	}
 	if state.status == "cancelled" || state.status == "completed" {
 		return "", balance, errors.New("этот заказ уже закрыт")
 	}
@@ -402,7 +405,7 @@ func (service *Service) StartShipmentOffer(ctx context.Context, token string, cu
 	if err != nil {
 		return "", err
 	}
-	if orderStatus == "cancelled" || orderStatus == "completed" || orderStatus == "shipped" {
+	if orderStatus == "waiting_stock" || orderStatus == "cancelled" || orderStatus == "completed" || orderStatus == "shipped" {
 		return "", errors.New("заказ закрыт — оплатить отправку нельзя")
 	}
 	if status == "paid" {
@@ -488,7 +491,7 @@ func (service *Service) reserveOfferAndCreatePayment(ctx context.Context, offerI
 	if err := tx.QueryRow(ctx, `SELECT status FROM orders WHERE id=$1 FOR UPDATE`, orderID).Scan(&orderStatus); err != nil {
 		return 0, err
 	}
-	if orderStatus == "cancelled" || orderStatus == "completed" || orderStatus == "shipped" {
+	if orderStatus == "waiting_stock" || orderStatus == "cancelled" || orderStatus == "completed" || orderStatus == "shipped" {
 		return 0, errors.New("заказ закрыт — оплатить отправку нельзя")
 	}
 	var status string
