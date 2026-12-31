@@ -244,6 +244,21 @@ test("@desktop @phone выбор продажи Saby сохраняет нули
   await expect(page.getByText(/№ 0009 · 13:00/)).toBeVisible();
   await expect(page.getByRole("button", { name: /0009/ })).toHaveCount(0);
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+  const archive = page.locator("details").filter({hasText:"Продажи СБИС за другую дату"});
+  await archive.getByRole("button",{name:"Печать оплаченного сертификата"}).click();
+  const original=archive.getByLabel("Номер с телефона покупателя");
+  await original.fill("9");
+  const proof=archive.getByLabel(/Сверил оригинал/);
+  await expect(proof).toBeDisabled();
+  await original.fill("0009");
+  await proof.check();
+  const pdf=archive.getByRole("button",{name:/Скачать PDF/});
+  await expect(pdf).toBeVisible();
+  const download=page.waitForEvent("download");
+  await pdf.click();
+  expect((await download).suggestedFilename()).toBe("ficusin-0009.pdf");
+  await original.fill("9");
+  await expect(pdf).toHaveCount(0);
   await day.fill("2026-01-03");
   await expect(page.getByText(/№ 0009 · 13:00/)).toHaveCount(0);
   await page.getByRole("button", { name: /Оформить по чеку СБИС/ }).click();
@@ -393,64 +408,45 @@ test("@desktop @phone владелец сверяет заблокированн
   await expect(page.getByText(/Сверка № 00072/)).toBeVisible();
 });
 
-test("@desktop @phone покупатель выбирает подарок и проверяет черновик до отправки", async ({
-  page,
-}, info) => {
+test("@desktop @phone одна оплата для бумаги и электронной версии без чата", async ({page},info) => {
   await mockApi(page, owner);
   let enabled = false;
-  await page.route("https://site.saby.ru/booking/**", (r) =>
-    r.fulfill({ contentType: "text/html; charset=utf-8", body: "<input aria-label='Amount'>" }),
-  );
-  await page.route("**/api/v1/gifts/widget", (r) =>
-    r.fulfill({ json: { enabled } }),
-  );
-  await page.goto("/certificates");
-  await expect(
-    page.getByRole("heading", { name: "Подарочный сертификат", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.locator(".certificate-page iframe"),
-  ).toHaveCount(0);
-  await page.getByLabel("Своя сумма, ₽").fill("2500");
-  await page.getByLabel("Кому", { exact: true }).fill("Ире");
-  await page.getByRole("button", { name: /Бумажный/ }).click();
-  await page.getByLabel("Поздравление", { exact: true }).fill("С праздником!");
-  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
-  await expect(page.locator(".chat-launcher")).toBeHidden();
-  await page.screenshot({
-    fullPage: true,
-    scale: "css",
-    path: info.outputPath("certificate.png"),
+  let loads = 0;
+  await page.route("https://site.saby.ru/booking/**", (r) => {
+    loads++;
+    return r.fulfill({ contentType: "text/html; charset=utf-8", body: "<input aria-label='Amount'>" });
   });
-  await page.getByRole("button", { name: /Перейти в чат/ }).click();
-  await expect(page.locator("#quick-chat textarea")).toHaveValue(
-    /2.500.*\n.*Бумажный.*Новосёлов, 40А.*\n.*Ире.*\n.*С праздником!/,
-  );
-  expect(page.url()).not.toContain("2500");
+  await page.route("**/api/v1/gifts/widget", (r) => r.fulfill({json:{enabled}}));
+  await page.goto("/certificates");
+  const main = page.locator(".certificate-page");
+  await expect(page.getByRole("heading", { name: "Подарочный сертификат", exact: true })).toBeVisible();
+  await expect(main.getByRole("status")).toContainText(/временно недоступна|более новой/);
+  await expect(main.locator("iframe")).toHaveCount(0);
+  await page.getByRole("button", { name: /Бумажный/ }).click();
+  await expect(page.getByText(/распечатаем сертификат при вас/)).toBeVisible();
+  await expect(main).not.toContainText(/СБИС|Saby|в чат/i);
+  await expect(page).toHaveURL(/format=paper/);
   enabled = true;
   await page.reload();
+  await expect(page.getByRole("button", {name:/Бумажный/})).toHaveAttribute("aria-pressed","true");
   if (info.project.name === "iphone" && /iPhone OS 15_/.test(info.project.use.userAgent ?? "")) {
-    await expect(page.getByText(/сотрудник пришлёт/)).toBeVisible();
-    await expect(page.locator(".certificate-page iframe")).toHaveCount(0);
-    await page.getByRole("button", { name: /Перейти в чат/ }).click();
-    await expect(page.locator("#quick-chat textarea")).toHaveValue(/Электронный сертификат/);
+    await expect(main.getByRole("status")).toContainText(/более новой/);
+    await expect(main.locator("iframe")).toHaveCount(0);
     return;
   }
-  const widget = page.getByTitle("Электронный сертификат Фикусина");
+  const widget = page.getByTitle("Покупка сертификата Фикусина");
   await expect(widget).toHaveAttribute("src", /^https:\/\/site\.saby\.ru\/booking\/.*pointId=278$/);
-  await expect(page.locator(".certificate-page")).not.toContainText(/СБИС|Saby/i);
-  await expect(page.getByText(/Чтобы узнать остаток/)).toBeVisible();
   await expect(page.locator(".tab-bar")).toBeHidden();
-  const amount = widget.contentFrame().getByLabel("Amount");
+  const amount=widget.contentFrame().getByLabel("Amount");
   await amount.fill("3500");
-  await page.getByRole("button", { name: /Бумажный/ }).click();
-  await expect(widget).toBeHidden();
-  await expect(page.getByText(/Мы напечатаем/)).toBeVisible();
-  await page.getByRole("button", { name: /Электронный/ }).click();
+  await page.getByRole("button", {name:/Электронный/}).click();
+  await expect(page.getByText(/Ссылка по СМС/)).toBeVisible();
   await expect(amount).toHaveValue("3500");
-  await page.getByRole("button", { name: /Не открывается форма/ }).click();
-  await expect(page.getByText(/сотрудник пришлёт/)).toBeVisible();
   await expect(page).toHaveURL(/\/certificates$/);
+  await page.getByRole("button", {name:/Бумажный/}).click();
+  await expect(amount).toHaveValue("3500");
+  expect(loads).toBe(1);
+  await expect(page.locator("#quick-chat")).toBeHidden();
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
 });
 

@@ -9,6 +9,7 @@ type Artwork = {
   face: number;
   saby: string;
   pin?: string;
+  paidCopy?: boolean;
 };
 
 // Embed a single high-resolution JPEG on an A6 landscape page. Use byte offsets
@@ -144,11 +145,13 @@ function paint(
   c.fillRect(0, 810, 1680, 382);
   text("Номер сертификата", 92, 894, 30, 620, ink);
   text(g.saby || "•••", 90, 984, 78, 620, ink);
-  text("PIN для проверки", 775, 894, 30, 440, ink);
-  text(g.pin || "••••••••", 775, 976, 54, 420, ink);
+  if (!g.paidCopy) {
+    text("PIN для проверки", 775, 894, 30, 440, ink);
+    text(g.pin || "••••••••", 775, 976, 54, 420, ink);
+  }
   text("Бессрочно  ·  Можно тратить частями  ·  ficusin.ru", 92, 1060, 36, 1135, ink);
   text("В магазине и при самовывозе. Покажите сертификат кассиру.", 92, 1120, 32, 1160, ink);
-  if (g.pin) c.drawImage(qr, 1300, 853, 290, 290);
+  if (g.pin || g.paidCopy) c.drawImage(qr, 1300, 853, 290, 290);
   else text("ОБРАЗЕЦ", 1300, 975, 44, 295, ink);
 }
 export default function GiftArtwork(g: Artwork) {
@@ -157,6 +160,7 @@ export default function GiftArtwork(g: Artwork) {
   const [ready, setReady] = useState(""),
     [failed, setFailed] = useState(false);
   const key = JSON.stringify(g);
+  const canPrint = Boolean(g.pin || (g.paidCopy && g.saby && g.face > 0));
   useEffect(() => {
     let current = true;
     const logo = new Image();
@@ -177,7 +181,7 @@ export default function GiftArtwork(g: Artwork) {
   }, [key]);
   function save(pdf: boolean) {
     const el = card.current;
-    if (!el || ready !== key || !g.pin) return;
+    if (!el || ready !== key || !canPrint) return;
     const link = document.createElement("a");
     link.download = "ficusin-" + g.saby + (pdf ? ".pdf" : ".png");
     link.href = pdf ? URL.createObjectURL(giftPDF(el)) : el.toDataURL("image/png");
@@ -195,8 +199,8 @@ export default function GiftArtwork(g: Artwork) {
         style={{ display: "none" }}
       />
       <canvas ref={card} width={1680} height={1192} aria-label="Макет подарочного сертификата" />
-      {failed && <p role="alert">Не удалось загрузить логотип. Сохраните номер и PIN.</p>}
-      {g.pin && ready === key && (
+      {failed && <p role="alert">Не удалось загрузить логотип. Повторите попытку.</p>}
+      {canPrint && ready === key && (
         <div className="gift-tools">
           <button onClick={() => save(false)}>Скачать PNG</button>
           <button onClick={() => save(true)}>Скачать PDF · A6</button>
