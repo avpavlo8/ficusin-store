@@ -236,6 +236,7 @@ function IndividualOffers({ channel }: { channel: string }) {
     [selected, select] = useState<Record<number, string>>({}),
     [busy, setBusy] = useState(false),
     [message, notify] = useState("");
+  const limit = channel === "wb" ? 1 : 5;
   const picked = rows.filter((l) => Object.hasOwn(selected, l.Variant));
   const visible = rows.filter((l) =>
     (l.Name + " " + l.Target).toLowerCase().includes(query.trim().toLowerCase()),
@@ -255,7 +256,8 @@ function IndividualOffers({ channel }: { channel: string }) {
     try {
       const Selected: Record<number, { Target: string; Rubles: number }> = {};
       if (action !== "load") {
-        if (!picked.length || picked.length > 5) throw Error("Выберите от 1 до 5 товаров");
+        if (!picked.length || picked.length > limit)
+          throw Error("Проверьте количество выбранных товаров");
         for (const l of picked) {
           const value = selected[l.Variant];
           if (!/^(0|[1-9]\d{0,8})$/.test(value))
@@ -296,8 +298,12 @@ function IndividualOffers({ channel }: { channel: string }) {
   return (
     <fieldset disabled={busy} style={{ minWidth: 0 }}>
       <p>
-        Выберите до пяти товаров. Укажите цену продавца в рублях или 0 для возврата к формуле.
-        Скидка от формулы до 15%. Перед сохранением сверим цены с площадкой.
+        {" "}
+        {channel === "wb"
+          ? "Из-за интервала проверки WB меняйте по одному товару."
+          : "Выберите до пяти товаров."}{" "}
+        Укажите цену продавца в рублях или 0 для возврата к формуле. Скидка от формулы до 15%. Перед
+        сохранением сверим цены с площадкой.
       </p>
       <button type="button" onClick={() => void run("load")}>
         Загрузить товары
@@ -333,7 +339,7 @@ function IndividualOffers({ channel }: { channel: string }) {
                         <input
                           type="checkbox"
                           checked={Object.hasOwn(selected, l.Variant)}
-                          disabled={!Object.hasOwn(selected, l.Variant) && picked.length >= 5}
+                          disabled={!Object.hasOwn(selected, l.Variant) && picked.length >= limit}
                           onChange={(e) => edit(l.Variant, e.target.checked ? "" : undefined)}
                         />
                         {l.Name}
@@ -353,7 +359,9 @@ function IndividualOffers({ channel }: { channel: string }) {
               </tbody>
             </table>
           </div>
-          <p>Выбрано — {picked.length} из 5</p>
+          <p>
+            Выбрано — {picked.length} из {limit}
+          </p>
           {picked.map((l) => (
             <p key={l.Variant}>
               <label>

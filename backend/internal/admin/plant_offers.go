@@ -59,7 +59,13 @@ func (r *PostgresRepository) PlantOffers(ctx context.Context, a Actor, in PlantO
 		return out, ErrInvalidInput
 	}
 	if in.Individual {
-		if in.Percent != 0 || in.Stock != nil || in.Limits != nil || len(in.Selected) > 5 || (len(in.Selected) == 0 && in.Confirm != "") {
+		limit := 5
+		// The WB reader shares a ten-second seller-wide interval. Bound work
+		// to one WB read within the HTTP server's 30-second write timeout.
+		if in.Channel == "wb" {
+			limit = 1
+		}
+		if in.Percent != 0 || in.Stock != nil || in.Limits != nil || len(in.Selected) > limit || (len(in.Selected) == 0 && in.Confirm != "") {
 			return out, ErrInvalidInput
 		}
 	} else if in.Selected != nil {
