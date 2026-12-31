@@ -132,6 +132,29 @@ func TestAtomicRetailPreviewAndRetry(t *testing.T) {
 		if got != offerRubles(base/100, 10, 0)*100 {
 			t.Fatal(base, got)
 		}
+		t.Run("WB confirmed increase is independent only of stopped packaging readback", func(t *testing.T) {
+			exec(`INSERT INTO catalog_editor_publications(variant_id,channel,execution_mode,fingerprint,status,payload,progress,updated_at)
+ VALUES($1,'wb','live','packcheck','needs_attention',jsonb_build_object('action','update','packagingOnly',true,'existingId',$2::text),
+ jsonb_build_object('stage','packaging-readback','checks',10,'ids',jsonb_build_object('productId',$2::text,'offerId',$2::text)),now()-interval '1 hour')`, v, tag)
+			defer exec("DELETE FROM catalog_editor_publications WHERE variant_id=$1 AND channel='wb'", v)
+			old, zero := got-100, int64(0)
+			req := ce.Request{VariantID: v, PriceMinor: 10000, Price: &ce.PriceRequest{Automatic: true, TargetID: tag, PriceMinor: got, PreviousMinor: &old, CompareAtMinor: &zero}}
+			check := func(want bool) {
+				t.Helper()
+				busy, err := ce.PriceCommandBusy(ctx, pool, req, "wb", "live", "formula")
+				if err != nil || busy != want {
+					t.Fatalf("busy=%v want=%v err=%v", busy, want, err)
+				}
+			}
+			check(false)
+			req.Price.TargetID = "different"
+			check(true)
+			req.Price.TargetID = tag
+			exec("UPDATE catalog_editor_publications SET status='processing' WHERE variant_id=$1 AND channel='wb'", v)
+			check(true)
+			exec("UPDATE catalog_editor_publications SET status='needs_attention',progress=jsonb_set(progress,'{checks}','9') WHERE variant_id=$1 AND channel='wb'", v)
+			check(true)
+		})
 		pending, e := live.PlantOffers(ctx, actor, PlantOfferRequest{Channel: "wb", Stock: map[string]int64{tag: 31}})
 		must(e)
 		if len(pending.Lines) != 1 || pending.Lines[0].Saved != got || pending.Changed != 0 {
