@@ -1,0 +1,91 @@
+.certificate-info .gift-art canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 14px;
+  box-shadow: 0 12px 35px #183f321a;
+  margin: 22px 0;
+}
+.certificate-purchase {
+  border: 1px solid #dfe4da;
+  background: white;
+  border-radius: 24px;
+  padding: clamp(16px, 3vw, 34px);
+  margin-top: 22px;
+}
+.certificate-purchase fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.certificate-purchase legend {
+  font:
+    normal 28px Georgia,
+    serif;
+}
+.certificate-purchase .certificate-formats {
+  margin: 16px 0 8px;
+}
+.certificate-purchase label {
+  display: grid;
+  gap: 7px;
+  margin: 17px 0 0;
+  font-weight: 600;
+  min-width: 0;
+}
+.certificate-purchase input,
+.certificate-purchase textarea,
+.gift-values button,
+.gift-pay {
+  font-family: inherit;
+  font-weight: 400;
+  font-size: 16px;
+  background: #fafbf8;
+  padding: 12px;
+  border: 1px solid #cbd6c9;
+  border-radius: 12px;
+  min-width: 0;
+  color: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+.gift-names,
+.gift-values {
+  display: flex;
+  gap: 10px;
+}
+.gift-names label {
+  flex: 1;
+}
+.gift-values button {
+  padding: 10px 0;
+  font-size: 14px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+.gift-values button[aria-pressed="true"] {
+  background: #e8f0df;
+  border-color: #214833;
+}
+.gift-pay {
+  font-weight: 600;
+  background: #214833;
+  color: white;
+  padding: 16px;
+  margin: 18px 0 8px;
+  cursor: pointer;
+}
+.gift-pay:disabled {
+  cursor: default;
+}
+@media (max-width: 480px) {
+  .certificate-purchase .certificate-formats button {
+    padding: 9px 5px;
+    font-size: 14px;
+    text-align: center;
+  }
+  .gift-names {
+    gap: 6px;
+  }
+}
