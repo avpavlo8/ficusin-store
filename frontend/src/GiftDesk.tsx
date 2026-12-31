@@ -1,3 +1,4 @@
+import GiftArtwork from "./GiftArtwork";
 import { useEffect, useState } from "react";
 import { api } from "./adminShared";
 import { giftWidget } from "./lib/giftShop";
@@ -13,6 +14,94 @@ type Payment = {
   mixed?: boolean;
 };
 type Archive = { day: string; items: GiftSale[]; links: Record<string, string> };
+
+function PaidCopy({ sale }: { sale: GiftSale }) {
+  const [shown, open] = useState(false);
+  const [number, enter] = useState("");
+  const [verified, verify] = useState(false);
+  const [recipient, to] = useState("");
+  const [sender, from] = useState("");
+  const [greeting, say] = useState("");
+  if (!shown)
+    return (
+      <button type="button" onClick={() => open(true)}>
+        Печать оплаченного сертификата
+      </button>
+    );
+  return (
+    <div className="gift-stack">
+      <strong>
+        Бумажная копия № {sale.number} · {formatMoney(sale.amount / 100)}
+      </strong>
+      <small>
+        Попросите покупателя открыть сертификат по ссылке. В реестре СБИС сверьте номер, статус и
+        полный остаток. При возврате или частичном списании копию на номинал не выдавайте. Повторно
+        оплату не принимайте.
+      </small>
+      <label>
+        Номер с телефона покупателя
+        <input
+          autoComplete="off"
+          maxLength={64}
+          value={number}
+          onChange={(e) => {
+            enter(e.target.value);
+            verify(false);
+          }}
+        />
+      </label>
+      {number && number.trim() !== sale.number && (
+        <small role="alert">Номер не совпадает. Проверьте начальные нули.</small>
+      )}
+      <label className="gift-check">
+        <input
+          type="checkbox"
+          disabled={number.trim() !== sale.number}
+          checked={verified}
+          onChange={(e) => verify(e.target.checked)}
+        />
+        Сверил оригинал и остаток в СБИС, сертификат активен и не использован
+      </label>
+      {verified && number.trim() === sale.number && (
+        <>
+          <label>
+            Кому
+            <input maxLength={40} value={recipient} onChange={(e) => to(e.target.value)} />
+          </label>
+          <label>
+            От кого
+            <input maxLength={40} value={sender} onChange={(e) => from(e.target.value)} />
+          </label>
+          <label>
+            Поздравление
+            <textarea maxLength={160} value={greeting} onChange={(e) => say(e.target.value)} />
+          </label>
+          <GiftArtwork
+            paidCopy
+            saby={sale.number}
+            face={sale.amount}
+            recipient={recipient}
+            sender={sender}
+            greeting={greeting}
+          />
+        </>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          open(false);
+          verify(false);
+          enter("");
+          to("");
+          from("");
+          say("");
+        }}
+      >
+        Закрыть копию
+      </button>
+    </div>
+  );
+}
 
 function GiftArchive() {
   const [day, choose] = useState("");
@@ -93,6 +182,7 @@ function GiftArchive() {
                         ? "Бланк уже создан"
                         : "Расхождение с № " + linked}
                   </small>
+                  {!linked && <PaidCopy sale={sale} />}
                 </div>
               );
             })}
@@ -174,23 +264,21 @@ export function GiftReceipts({
           {feed.issues.map((sale) => {
             const linked = feed.links?.[sale.receipt];
             return (
-              <button
-                className="gift-row"
-                key={sale.receipt}
-                disabled={!!linked}
-                onClick={() => onIssue(sale)}
-              >
-                <b>
-                  № {sale.number} · {sale.time} · номинал {formatMoney(sale.amount / 100)}
-                </b>
-                <span>
-                  {linked
-                    ? linked === sale.number
-                      ? "Бланк уже создан"
-                      : "Расхождение с № " + linked
-                    : "Оформить по чеку СБИС"}
-                </span>
-              </button>
+              <div key={sale.receipt} className="gift-stack">
+                <button className="gift-row" disabled={!!linked} onClick={() => onIssue(sale)}>
+                  <b>
+                    № {sale.number} · {sale.time} · номинал {formatMoney(sale.amount / 100)}
+                  </b>
+                  <span>
+                    {linked
+                      ? linked === sale.number
+                        ? "Бланк уже создан"
+                        : "Расхождение с № " + linked
+                      : "Оформить по чеку СБИС"}
+                  </span>
+                </button>
+                {!linked && <PaidCopy sale={sale} />}
+              </div>
             );
           })}
         </div>
@@ -292,8 +380,8 @@ export function GiftWidgetSettings() {
           Проверить виджет СБИС ↗
         </a>
         <p>
-          Включите форму покупки, когда в виджете есть сертификат и настроена оплата. Именные заявки
-          останутся в чате.
+          Включите форму покупки, когда в виджете есть сертификат и настроена оплата. Оба варианта
+          оплачиваются онлайн. Для выдачи бумаги выберите печать оплаченного сертификата по чеку.
         </p>
         {error && <p role="alert">Проверьте настройку после обновления страницы.</p>}
         {enabled !== undefined && (
