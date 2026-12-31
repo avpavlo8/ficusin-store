@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 
 type Props = {
   platform: string;
@@ -9,21 +9,49 @@ type Props = {
   close: () => void;
 };
 
+const formats = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+];
+
+function Attachment({ file }: { file: File }) {
+  const movie = useRef<HTMLVideoElement>(null);
+  const photo = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const element = movie.current ?? photo.current;
+    if (!element || !formats.includes(file.type)) return;
+    const url = URL.createObjectURL(file);
+    if (url.startsWith("blob:")) element.src = url;
+    return () => {
+      element.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+  return file.type.startsWith("video/") ? (
+    <video controls ref={movie} />
+  ) : (
+    <img ref={photo} alt="Предпросмотр вложения" />
+  );
+}
+
 export default function SocialPreview({ platform, text, time, issue, edit, close }: Props) {
   const [approved, setApproved] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const [video, setVideo] = useState(false);
-  const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File>();
+  const unsupported = file && !formats.includes(file.type);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  useEffect(() => {
-    if (url) return () => URL.revokeObjectURL(url);
-  }, [url]);
   const due = Date.parse(time);
   const error =
     issue ||
+    (unsupported && "Выберите JPEG, PNG, WebP, GIF, MP4, WebM или MOV.") ||
     (!text.trim()
       ? "Добавьте текст публикации."
       : (!Number.isFinite(due) || due <= now) && !approved
@@ -42,8 +70,7 @@ export default function SocialPreview({ platform, text, time, issue, edit, close
       </small>
       <div className="social-copy">
         <strong>Фикусин · {platform}</strong>
-        {url &&
-          (video ? <video controls src={url} /> : <img src={url} alt="Предпросмотр вложения" />)}
+        {file && !unsupported && <Attachment file={file} />}
         <p>{text}</p>
         <small>
           {text.length} зн. ·{" "}
@@ -55,21 +82,16 @@ export default function SocialPreview({ platform, text, time, issue, edit, close
           МСК
         </small>
       </div>
-      {!approved && (
-        <label>
-          Фото или видео для проверки
-          <input
-            type="file"
-            accept="image/*,video/*"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              setVideo(!!file?.type.startsWith("video/"));
-              setUrl(file ? URL.createObjectURL(file) : "");
-            }}
-          />
-        </label>
-      )}
-      {url && platform === "Telegram" && text.length > 1024 && (
+      <label>
+        Фото или видео для проверки
+        <input
+          type="file"
+          disabled={approved}
+          accept={formats.join(",")}
+          onChange={(e) => setFile(e.target.files?.[0])}
+        />
+      </label>
+      {file && !unsupported && platform === "Telegram" && text.length > 1024 && (
         <small>В Telegram текст пойдёт отдельным сообщением после вложения.</small>
       )}
       {error && <p role="alert">{error}</p>}

@@ -130,6 +130,14 @@ test("@desktop @phone пробное согласование не затраг�
     await expect(region).toContainText(entry.draft);
     if (index === 0) {
       await region.getByLabel("Фото или видео для проверки").setInputFiles({
+        name: "test.svg",
+        mimeType: "image/svg+xml",
+        buffer: Buffer.from("<svg/>"),
+      });
+      await expect(region.getByRole("alert")).toContainText("JPEG");
+      await expect(region.getByRole("img")).toHaveCount(0);
+      await expect(button("Одобрить для проверки")).toBeDisabled();
+      await region.getByLabel("Фото или видео для проверки").setInputFiles({
         name: "test.png",
         mimeType: "image/png",
         buffer: Buffer.from(
@@ -147,6 +155,9 @@ test("@desktop @phone пробное согласование не затраг�
     }
     await expect(button("Передать в Telegram").first()).toBeDisabled();
     await button("Одобрить для проверки").click();
+    await expect(
+      region.getByLabel("Фото или видео для проверки"),
+    ).toBeDisabled();
     await expect(region.getByRole("status")).toContainText("Отправки не будет");
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
     if (index < 2) {
