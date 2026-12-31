@@ -96,3 +96,27 @@
 .social-plan details p {
   margin: 12px 0;
 }
+.social-preview {
+  display: grid;
+  gap: 12px;
+  padding: clamp(10px, 2vw, 20px);
+  border-radius: 12px;
+  background: #edf5ee;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.social-copy {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 520px);
+  justify-self: center;
+  box-sizing: border-box;
+  background: white;
+  padding: 16px;
+  border-radius: 14px;
+}
+.social-copy :is(img, video) {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+}
